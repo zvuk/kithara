@@ -14,7 +14,7 @@ use kithara_ui::{
         EndpointCategory::{Command, Model, Parameter},
         EndpointDesc, MapEndpoints, ValueKind,
     },
-    render::{ReadValue, Reads, ScrollSnap, Skin, SnapMode, UiEvent, WriteValue},
+    render::{ReadValue, Reads, ScrollPhase, ScrollSnap, Skin, SnapMode, UiEvent, WriteValue},
 };
 
 use super::{
@@ -22,7 +22,7 @@ use super::{
         Act, CLICK, DIAL, Desk, END, ENTER, HOME, LEFT, MODULES, SPACE, UP, WIDE, adaptive,
         documents, published, write,
     },
-    modal::{Page, Step, WINDOW, centre, compiled, laid, page, with_retained},
+    modal::{Page, Step, WINDOW, both, centre, compiled, laid, page, with_retained},
     press::trigger,
     rack::{app, assert_both, pt},
 };
@@ -493,5 +493,240 @@ fn a_held_secondary_button_keeps_a_finger_off_the_dial_inside_a_scroll() {
 
         assert_eq!(retained, expected, "{module} retained");
         assert_eq!(host.app().published, expected, "{module} immediate");
+    }
+}
+
+fn routing_page(slot: Option<&str>) -> Page {
+    let mut snap = ScrollSnap::builder()
+        .axis(ScrollAxis::Vertical)
+        .snap(SnapMode::Page)
+        .keys(vec![7, 9])
+        .build();
+    if let Some(path) = slot {
+        snap.slots.insert(path.to_owned(), 7);
+    }
+    Page {
+        snap: Some(snap),
+        ..Page::default()
+    }
+}
+
+#[kithara::test]
+fn a_slotted_pressable_leaves_the_next_finger_free_to_turn_a_dial() {
+    for module in MODULES {
+        let resolver = page(module, LIST, false);
+        let aligned = || routing_page(Some("demo/row0"));
+        let [row, dial] = with_retained(&resolver, aligned(), |ui| {
+            ["demo/row0-face", DIAL].map(|path| centre(laid(ui, path)))
+        });
+        let steps = [
+            Step::Touch(1, PointerPhase::Down, row),
+            Step::Touch(1, PointerPhase::Up, row),
+            Step::Touch(2, PointerPhase::Down, dial),
+            Step::Touch(2, PointerPhase::Up, dial),
+        ];
+        for events in both(&resolver, aligned, &steps) {
+            let [
+                UiEvent::Scroll {
+                    path,
+                    phase: ScrollPhase::Tap { key: 7 },
+                    ..
+                },
+                picked,
+            ] = events.as_slice()
+            else {
+                panic!("{module}: {events:?}");
+            };
+            assert_eq!(path, "demo/list");
+            assert_eq!(*picked, trigger("fixture.pick"), "{module}");
+        }
+    }
+}
+
+const OVERLAP: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+    child: nid: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [
+        Chip(id: "rear", label: "REAR", size: (w: Fixed(200.0), h: Fixed(200.0)),
+            read: Model(id: "fixture.open"), write: Command(id: "fixture.row0")),
+        BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+            write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.pick")),
+    ])"#;
+
+#[kithara::test]
+fn a_covered_slot_cannot_admit_a_finger_to_the_front_dial() {
+    for module in MODULES {
+        let resolver = page(module, OVERLAP, false);
+        let aligned = || routing_page(Some("demo/rear"));
+        let (dial, retained) = with_retained(&resolver, aligned(), |ui| {
+            let dial = centre(laid(ui, DIAL));
+            assert!(laid(ui, "demo/rear").contains(dial), "{module}");
+            let secondary = Some(PointerButton::Secondary);
+            let finger = PointerId::finger(1);
+            for (id, button, phase, at) in [
+                (MOUSE, None, PointerPhase::Move, dial),
+                (MOUSE, secondary, PointerPhase::Down, dial),
+                (finger, None, PointerPhase::Down, dial),
+                (finger, None, PointerPhase::Up, dial),
+            ] {
+                ui.input(Input::Pointer(PointerInput::new(
+                    id,
+                    button,
+                    phase,
+                    Some(at),
+                    1,
+                )));
+            }
+            assert!(ui.app().published.is_empty(), "{module}");
+            let next = PointerId::finger(2);
+            for (id, button, phase, at) in [
+                (MOUSE, secondary, PointerPhase::Up, dial),
+                (next, None, PointerPhase::Down, dial),
+                (next, None, PointerPhase::Up, dial),
+            ] {
+                ui.input(Input::Pointer(PointerInput::new(
+                    id,
+                    button,
+                    phase,
+                    Some(at),
+                    1,
+                )));
+            }
+            (dial, ui.app().published.clone())
+        });
+
+        let document = compiled(&resolver);
+        let mut host = Immediate::mount(aligned(), &document, builtin::skin(), WINDOW);
+        host.hover_at(dial);
+        host.play(dial.into(), &iced::Event::Mouse(ButtonPressed(Right)));
+        host.finger_at(1, PointerPhase::Down, dial);
+        host.finger_at(1, PointerPhase::Up, dial);
+        assert!(
+            host.app().published.is_empty(),
+            "{module}: {:?}",
+            host.app().published
+        );
+        host.play(dial.into(), &iced::Event::Mouse(ButtonReleased(Right)));
+        host.finger_at(2, PointerPhase::Down, dial);
+        host.finger_at(2, PointerPhase::Up, dial);
+
+        let expected = [trigger("fixture.pick")];
+        assert_eq!(retained, expected, "{module} retained");
+        assert_eq!(host.app().published, expected, "{module} immediate");
+    }
+}
+
+const COLUMNS: &str = r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    Scroll(id: "a", size: (w: Fill, h: Fixed(80.0)),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.pick")),
+            Spacer(id: "a0", size: (w: Fill, h: Fixed(400.0))),
+        ])),
+    Scroll(id: "b", size: (w: Fill, h: Fixed(80.0)),
+        child: Spacer(id: "b0", size: (w: Fill, h: Fixed(400.0)))),
+])"#;
+
+fn assert_routing_columns(events: &[UiEvent], module: &str, mouse_first: bool) {
+    let others: Vec<_> = events
+        .iter()
+        .filter(|event| !matches!(event, UiEvent::Scroll { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        others.len(),
+        2,
+        "{module} mouse_first={mouse_first}: {events:?}"
+    );
+    assert_eq!(
+        others[0],
+        trigger("fixture.pick"),
+        "{module} mouse_first={mouse_first}"
+    );
+    assert!(
+        matches!(&others[1], UiEvent::Write { key, .. } if key == "fixture.dial"),
+        "{module} mouse_first={mouse_first}: {events:?}"
+    );
+    let releases: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            UiEvent::Scroll {
+                path,
+                phase: ScrollPhase::Release { changed: true },
+                position,
+            } => Some((path.as_str(), position.key)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        releases,
+        [("demo/b", 9)],
+        "{module} mouse_first={mouse_first}: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, UiEvent::Scroll { path, .. } if path == "demo/a")),
+        "{module} mouse_first={mouse_first}: {events:?}"
+    );
+}
+
+#[kithara::test]
+fn a_mouse_pan_and_a_finger_turn_in_separate_columns() {
+    for module in MODULES {
+        for mouse_first in [true, false] {
+            let resolver = page(module, COLUMNS, false);
+            let aligned = || routing_page(None);
+            let (dial, start, end, turned, retained) = with_retained(&resolver, aligned(), |ui| {
+                let dial = centre(laid(ui, DIAL));
+                let free = laid(ui, "demo/b0");
+                let start = pt(free.x + free.w * 0.5, free.y + 70.0);
+                let end = pt(start.x, start.y - 60.0);
+                let turned = pt(dial.x, dial.y + 35.0);
+                let primary = Some(PointerButton::Primary);
+                let finger = PointerId::finger(1);
+                let mouse_down = (MOUSE, primary, PointerPhase::Down, start);
+                let finger_down = (finger, None, PointerPhase::Down, dial);
+                let [first, second] = if mouse_first {
+                    [mouse_down, finger_down]
+                } else {
+                    [finger_down, mouse_down]
+                };
+                for (id, button, phase, at) in [
+                    (MOUSE, None, PointerPhase::Move, start),
+                    first,
+                    second,
+                    (MOUSE, None, PointerPhase::Move, end),
+                    (MOUSE, primary, PointerPhase::Up, end),
+                    (finger, None, PointerPhase::Move, turned),
+                    (finger, None, PointerPhase::Up, turned),
+                ] {
+                    ui.input(Input::Pointer(PointerInput::new(
+                        id,
+                        button,
+                        phase,
+                        Some(at),
+                        1,
+                    )));
+                }
+                (dial, start, end, turned, ui.app().published.clone())
+            });
+
+            let document = compiled(&resolver);
+            let mut host = Immediate::mount(aligned(), &document, builtin::skin(), WINDOW);
+            host.hover_at(start);
+            if mouse_first {
+                host.press_at(start);
+                host.finger_at(1, PointerPhase::Down, dial);
+            } else {
+                host.finger_at(1, PointerPhase::Down, dial);
+                host.press_at(start);
+            }
+            host.hover_at(end);
+            host.release_at(end);
+            host.finger_at(1, PointerPhase::Move, turned);
+            host.finger_at(1, PointerPhase::Up, turned);
+
+            assert_routing_columns(&retained, module, mouse_first);
+            assert_routing_columns(&host.app().published, module, mouse_first);
+        }
     }
 }

@@ -23,7 +23,10 @@ use iced::{
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
     hosts::scroll::Window,
-    iced::controls::{PaintState, Probe, paint_region, snapped},
+    iced::{
+        controls::{PaintState, Probe, paint_region, snapped},
+        tree::geometry::{Pick, Picked, PressKind},
+    },
     interact::{
         Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
         iced as iced_interact,
@@ -371,6 +374,25 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        if let Some(probe) = Pick::request(operation, layout.bounds()) {
+            let state = tree.state.downcast_ref::<CustomState>();
+            let hit = self.hit(layout, Input::Pointer(probe.pointer), probe.cursor());
+            let widget = state.widget.borrow();
+            let eligible = state.holds.is_none()
+                && probe.cursor().is_over(probe.clip)
+                && hit.at().is_some()
+                && widget.as_ref().is_some_and(|widget| widget.hit_test(hit));
+            if eligible {
+                Pick::report(
+                    operation,
+                    layout.bounds(),
+                    Picked::control(self.route, PressKind::Custom),
+                );
+            } else {
+                Pick::miss(operation, layout.bounds(), self.route);
+            }
+            return;
+        }
         let bounds = snapped(layout.bounds());
         let posed = self.posed_bounds(bounds);
         let state = self.state_for(tree);

@@ -17,7 +17,7 @@ use iced::{
 };
 use kithara_platform::time::Instant;
 
-use super::geometry::HostedLayout;
+use super::geometry::{HostedLayout, Pick, Picked, PressKind};
 use crate::{
     backends::rect_rectangle,
     consts,
@@ -486,14 +486,38 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.custom(
-            None,
-            layout.bounds(),
-            &mut tree.state.downcast_mut::<State>().zone,
-        );
+        let bounds = layout.bounds();
+        operation.custom(None, bounds, &mut tree.state.downcast_mut::<State>().zone);
+        let Some(probe) = Pick::request(operation, bounds) else {
+            self.child
+                .as_widget_mut()
+                .operate(&mut tree.children[0], layout, renderer, operation);
+            return;
+        };
+        if self
+            .layout
+            .picker_snapshots(&tree.state.downcast_ref::<State>().engine)
+            .iter()
+            .any(|(_, snapshot)| snapshot.open)
+        {
+            Pick::report(operation, bounds, Picked::surface(PressKind::Blocked));
+            return;
+        }
+        let mut child = Pick::new(probe);
         self.child
             .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+            .operate(&mut tree.children[0], layout, renderer, &mut child);
+        let misses = std::mem::take(&mut child.misses);
+        let found = child.target.take();
+        child.target = self.layout.press_target(
+            layout,
+            probe.cursor(),
+            &tree.state.downcast_ref::<State>().engine,
+            found,
+            &misses,
+        );
+        child.misses = misses;
+        child.finish(operation, bounds);
     }
 
     fn overlay<'a>(

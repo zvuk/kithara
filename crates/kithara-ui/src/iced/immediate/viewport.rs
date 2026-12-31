@@ -24,7 +24,10 @@ use crate::{
     backends::{finish, replay_ordered},
     draw::{DrawListBuilder, Pt, Rect},
     hosts::scroll::{Bar, Window},
-    iced::tree::{Semantics, absorb_shell, blur_skipped},
+    iced::tree::{
+        absorb_shell, blur_skipped,
+        geometry::{Pick, Picked, PressKind},
+    },
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         iced as iced_interact,
@@ -254,63 +257,62 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         operation: &mut dyn Operation,
     ) {
         let bounds = layout.bounds();
-        let Some(child) = layout.children().next() else {
+        let child = layout.children().next();
+        if let Some(probe) = Pick::request(operation, bounds) {
+            let Some(probe) = probe.within(bounds) else {
+                return;
+            };
+            let Some(child) = child else {
+                return;
+            };
+            let mut pick = Pick::new(probe);
+            self.child
+                .as_widget_mut()
+                .operate(&mut tree.children[0], child, renderer, &mut pick);
+            if let Some((path, _)) = &self.snap
+                && !pick.blocked()
+                && tree
+                    .state
+                    .downcast_ref::<Held>()
+                    .window
+                    .position()
+                    .is_some()
+            {
+                let target = pick
+                    .target
+                    .get_or_insert_with(|| Picked::surface(PressKind::Free));
+                if target.viewport.is_none() {
+                    target.viewport = Some((*path).to_owned());
+                }
+            }
+            pick.finish(operation, bounds);
             return;
-        };
+        }
         operation.container(None, bounds);
         operation.traverse(&mut |operation| {
             let held = tree.state.downcast_mut::<Held>();
-            let mut probe = PressProbe(None);
-            operation.custom(None, bounds, &mut probe);
-            let control = probe.0.is_some_and(|pointer| {
-                let Some(at) = pointer.at else {
-                    return false;
-                };
-                if held.window.has_contact(pointer.id)
-                    || held.window.dragging()
-                    || super::custom::captured(&tree.children[0])
-                {
-                    return false;
-                }
-                let cursor = Cursor::Available(Point::new(at.x, at.y));
-                if self.child.as_widget().mouse_interaction(
-                    &tree.children[0],
-                    child,
-                    cursor,
-                    &bounds,
-                    renderer,
-                ) == Interaction::None
-                {
-                    return false;
-                }
-                if self
-                    .snap
-                    .as_ref()
-                    .is_some_and(|(_, snap)| !snap.slots.is_empty())
-                {
-                    let mut semantics = Semantics::default();
-                    self.child.as_widget_mut().operate(
-                        &mut tree.children[0],
-                        child,
-                        renderer,
-                        &mut semantics,
-                    );
-                    if held
-                        .window
-                        .slot(|path| semantics.bounds(path).is_some_and(|rect| rect.contains(at)))
-                        .is_some()
-                    {
-                        return false;
+            let mut destination = Destination(None);
+            operation.custom(None, bounds, &mut destination);
+            match destination.0.as_deref() {
+                Some(path) => {
+                    if self.snap.as_ref().is_some_and(|(own, _)| *own == path) {
+                        if held.window.dragging() || super::custom::captured(&tree.children[0]) {
+                            operation.custom(None, bounds, &mut Occupied);
+                        } else {
+                            operation.custom(None, bounds, held);
+                        }
                     }
                 }
-                true
-            });
-            if !control {
-                operation.custom(None, bounds, held);
+                None => operation.custom(None, bounds, held),
             }
-            self.child
-                .as_widget_mut()
-                .operate(&mut tree.children[0], child, renderer, operation);
+            if let Some(child) = child {
+                self.child.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    child,
+                    renderer,
+                    operation,
+                );
+            }
         });
     }
 
@@ -695,25 +697,72 @@ impl Held {
     }
 }
 
-struct PressProbe(Option<PointerInput>);
+struct Destination(Option<String>);
+struct Occupied;
 
 pub(crate) struct Admission<'shell, 'messages> {
     pub(crate) shell: &'shell mut Shell<'messages, Published>,
     pub(crate) pointer: PointerInput,
     pub(crate) claimed: bool,
     pub(crate) preserve_focus: Option<Id>,
+    pub(crate) target: Option<Picked>,
+    pub(crate) contact: bool,
+    pub(crate) started: bool,
+}
+
+impl Admission<'_, '_> {
+    /// Starts the contact the pick chose, when this window can own it.
+    fn begin(&mut self, held: &mut Held, bounds: Rectangle) {
+        if held.window.position().is_none() {
+            return;
+        }
+        let Some((kind, route)) = self
+            .target
+            .as_ref()
+            .map(|target| (target.kind, target.route.clone()))
+        else {
+            return;
+        };
+        let slot = match kind {
+            PressKind::Free => None,
+            PressKind::Activation => {
+                let Some(route) = route.as_deref() else {
+                    return;
+                };
+                let Some(slot) = held.window.slot(|path| path == route) else {
+                    return;
+                };
+                Some(slot)
+            }
+            PressKind::Custom => {
+                self.claimed = true;
+                return;
+            }
+            PressKind::Control | PressKind::Blocked => return,
+        };
+        held.snap(Input::Pointer(self.pointer), bounds, slot, self.shell);
+        self.started = held.window.has_contact(self.pointer.id) && held.window.dragging();
+        self.claimed |= self.started;
+    }
 }
 
 impl Operation for Admission<'_, '_> {
     fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
-        if let Some(probe) = state.downcast_mut::<PressProbe>() {
-            if self.pointer.presses_primary()
-                && self
-                    .pointer
-                    .at
-                    .is_some_and(|at| bounds.contains(Point::new(at.x, at.y)))
-            {
-                probe.0 = Some(self.pointer);
+        if let Some(destination) = state.downcast_mut::<Destination>() {
+            destination.0 = self
+                .target
+                .as_ref()
+                .and_then(|target| target.viewport.clone());
+            return;
+        }
+        if self.target.is_some() {
+            if self.started || self.shell.is_event_captured() {
+                return;
+            }
+            if state.is::<Occupied>() {
+                self.shell.capture_event();
+            } else if let Some(held) = state.downcast_mut::<Held>() {
+                self.begin(held, bounds);
             }
             return;
         }
@@ -729,16 +778,23 @@ impl Operation for Admission<'_, '_> {
         let Some(held) = state.downcast_mut::<Held>() else {
             return;
         };
-        if held.window.has_contact(self.pointer.id) {
+        if self.pointer == PointerInput::cancel_every() {
+            if let Some(owner) = held.window.contact() {
+                held.snap(
+                    Input::Pointer(PointerInput {
+                        id: owner,
+                        ..self.pointer
+                    }),
+                    bounds,
+                    None,
+                    self.shell,
+                );
+            }
+            return;
+        }
+        if held.window.has_contact(self.pointer.id) && !self.contact {
+            self.contact = true;
             held.snap(Input::Pointer(self.pointer), bounds, None, self.shell);
-        } else if self.pointer.presses_primary()
-            && held.window.position().is_some()
-            && self
-                .pointer
-                .at
-                .is_some_and(|at| bounds.contains(Point::new(at.x, at.y)))
-        {
-            self.claimed = true;
         }
     }
 

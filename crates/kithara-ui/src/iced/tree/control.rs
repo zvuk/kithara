@@ -186,6 +186,15 @@ impl HostedControl {
             _ => None,
         }
     }
+
+    /// The route of a plan that activates on a press, which is what a scroll
+    /// slot binds. Every other plan keeps its own gesture.
+    pub(super) fn activation_path(&self) -> Option<&str> {
+        match &self.plan {
+            HostedControlPlan::Activation { path, .. } => Some(path.as_str()),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn append_control_targets<'a>(

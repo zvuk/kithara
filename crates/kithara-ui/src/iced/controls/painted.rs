@@ -38,10 +38,14 @@ use crate::{
         immediate::cache,
         paint::PainterLength,
         table::local_rect,
-        tree::{activate, publish, scalar},
+        tree::{
+            activate,
+            geometry::{Pick, Picked, PressKind},
+            publish, scalar,
+        },
     },
     interact::{
-        CursorShape, Hit, Hover, Input, Outcome, iced as iced_interact,
+        CursorShape, Hit, Hover, Input, Outcome, PointerInput, iced as iced_interact,
         recognizers::{Crossing, Scalar, ScalarState, Span as SpanRecognizer, SpanState, click},
     },
     render::{Published, Skin},
@@ -609,6 +613,25 @@ where
         Hit::new(hit.at(), self.paint.grip_bounds(hit.area()))
     }
 
+    /// Whether this leaf takes a press at `pointer`, by its own recognizer.
+    fn accepts_press(&self, pointer: PointerInput, bounds: Rectangle) -> bool {
+        if !pointer.presses_primary()
+            || Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled)
+        {
+            return false;
+        }
+        let input = Input::Pointer(pointer);
+        let hit = Hit::new(pointer.at, bounds.into());
+        match &self.recognize {
+            Recognize::Press => click::on_input(input, &hit).is_captured(),
+            Recognize::Drag(_) => self.gripped(hit).inside().is_some(),
+            Recognize::Index { count, .. } => self.paint.index_at(&hit, *count).is_some(),
+            Recognize::Span(span) => span
+                .on_input(&mut SpanState::default(), input, &self.gripped(hit))
+                .is_captured(),
+        }
+    }
+
     pub(crate) fn index(
         path: &str,
         paint: Paint<'skin, Painter>,
@@ -795,6 +818,27 @@ where
                 .into(),
             Recognize::Index { count, .. } => self.indexed_cursor(&hit, *count).into(),
             Recognize::Span(span) => span.cursor(&state.span, &self.gripped(hit)).into(),
+        }
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let bounds = layout.bounds();
+        let Some(probe) = Pick::request(operation, bounds) else {
+            return;
+        };
+        if self.accepts_press(probe.pointer, bounds) {
+            let kind = if matches!(&self.recognize, Recognize::Press) {
+                PressKind::Activation
+            } else {
+                PressKind::Control
+            };
+            Pick::report(operation, bounds, Picked::control(&self.path, kind));
         }
     }
 

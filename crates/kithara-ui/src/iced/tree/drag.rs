@@ -17,14 +17,19 @@ use iced::{
     keyboard::{self, Modifiers},
 };
 
-use super::host::Zone;
+use super::{
+    geometry::{Pick, PressKind, Probe},
+    host::{Zone, blur_skipped},
+};
 use crate::{
     hosts::{
         drag::{Carried, DragSession},
         window::DragGhost,
     },
     iced::{
-        immediate::{Admission, Release, Retired, cancel_captures, captured, reconcile_captures},
+        immediate::{
+            Admission, Pressed, Release, Retired, cancel_captures, captured, reconcile_captures,
+        },
         layer::draw_host_layer,
         table::carried,
     },
@@ -478,23 +483,76 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
         root.flush(shell);
         let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
-            iced_interact::input(event)
-            && (matches!(event, Event::Touch(_)) || pointer.presses_primary())
-        {
+            iced_interact::input_at(event, cursor)
+            && !pointer.is_other_button()
+            && matches!(
+                pointer.phase,
+                PointerPhase::Down | PointerPhase::Move | PointerPhase::Up | PointerPhase::Cancel
+            ) {
             let mut admission = Admission {
                 shell,
                 pointer,
                 claimed: false,
                 preserve_focus: None,
+                target: None,
+                contact: false,
+                started: false,
             };
             child.operate(&mut children[0], layout, renderer, &mut admission);
+            if admission.contact {
+                if matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel) {
+                    root.lead.routes(pointer);
+                }
+                return;
+            }
+            if pointer.presses_primary()
+                && !admission.claimed
+                && pointer.at.is_some_and(|at| viewport.contains(at.into()))
+            {
+                let mut pick = Pick::new(Probe {
+                    pointer,
+                    clip: *viewport,
+                });
+                child.operate(&mut children[0], layout, renderer, &mut pick);
+                if let Some(target) = pick.target
+                    && target.viewport.is_some()
+                    && target.kind != PressKind::Blocked
+                {
+                    admission.target = Some(target);
+                    child.operate(&mut children[0], layout, renderer, &mut admission);
+                }
+            }
+            if admission.started {
+                let at = pointer
+                    .at
+                    .map_or(Cursor::Unavailable, |point| Cursor::Available(point.into()));
+                if admission.preserve_focus.is_none() {
+                    child.operate(
+                        &mut children[0],
+                        layout,
+                        renderer,
+                        &mut focusable::unfocus(),
+                    );
+                }
+                blur_skipped(&mut children[0], admission.shell);
+                if let Some(mut pressed) = Pressed::of(Some(Input::Pointer(pointer)), at) {
+                    child.operate(&mut children[0], layout, renderer, &mut pressed);
+                }
+                if let Some(id) = admission.preserve_focus.take() {
+                    child.operate(
+                        &mut children[0],
+                        layout,
+                        renderer,
+                        &mut focusable::focus::<()>(id),
+                    );
+                }
+                admission.shell.request_redraw();
+                return;
+            }
             if admission.shell.is_event_captured() {
                 return;
             }
-            (
-                matches!(event, Event::Touch(_)) && admission.claimed,
-                admission.preserve_focus,
-            )
+            (admission.claimed, admission.preserve_focus)
         } else {
             (false, None)
         };

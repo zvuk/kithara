@@ -13,7 +13,10 @@ use iced::{
 };
 
 use crate::{
-    iced::skin::IcedSkin,
+    iced::{
+        skin::IcedSkin,
+        tree::geometry::{Pick, Picked, PressKind},
+    },
     module::{PopoverAlign, PopoverAt},
     render::Skin,
     skin::PopSkin,
@@ -238,6 +241,14 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        if self.open && Pick::request(operation, layout.bounds()).is_some() {
+            Pick::report(
+                operation,
+                layout.bounds(),
+                Picked::surface(PressKind::Blocked),
+            );
+            return;
+        }
         let state = tree.state.downcast_mut::<State>();
         operation.custom(None, layout.bounds(), state);
         operation.container(None, layout.bounds());
