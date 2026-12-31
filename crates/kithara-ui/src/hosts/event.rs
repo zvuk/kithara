@@ -3,7 +3,7 @@ use crate::{
     render::{Carry, ControlAction, Published, UiEvent},
 };
 
-pub(crate) fn press_events(key: String, event: PressEvent, mut publish: impl FnMut(Published)) {
+pub(crate) fn press_events<F: FnMut(Published)>(key: String, event: PressEvent, mut publish: F) {
     let action = match event.kind {
         PressKind::Activate => Some(ControlAction::Activate),
         PressKind::DoubleActivate => Some(ControlAction::DoubleActivate),

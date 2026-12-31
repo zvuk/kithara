@@ -186,22 +186,22 @@ impl PressState {
         }
     }
 
-    pub fn drain_before(
+    pub fn drain_before<F: FnMut(PressEvent)>(
         &mut self,
         policy: &PressPolicy,
         now: Duration,
-        emit: impl FnMut(PressEvent),
+        emit: F,
     ) {
         if let Some(last) = now.checked_sub(Duration::from_nanos(1)) {
             self.drain_through(policy, last, emit);
         }
     }
 
-    pub fn drain_through(
+    pub fn drain_through<F: FnMut(PressEvent)>(
         &mut self,
         policy: &PressPolicy,
         now: Duration,
-        mut emit: impl FnMut(PressEvent),
+        mut emit: F,
     ) {
         while self.next_deadline().is_some_and(|t| t <= now) {
             self.fire_next(policy, &mut emit);

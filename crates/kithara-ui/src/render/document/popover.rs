@@ -39,9 +39,9 @@ impl Choices {
 }
 
 impl ExpandedNode {
-    pub(crate) fn choice_rows(
+    pub(crate) fn choice_rows<F: FnMut(InternId, &Binding) -> bool>(
         &self,
-        mut accept: impl FnMut(InternId, &Binding) -> bool,
+        mut accept: F,
     ) -> Option<usize> {
         let ExpandedNode::Column { children, .. } = self else {
             return None;
