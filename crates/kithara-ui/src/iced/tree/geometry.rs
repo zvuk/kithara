@@ -752,8 +752,15 @@ impl HostedLayout {
         let mut unranked = None;
         let leaf_wins = match child.as_ref() {
             Some(leaf) if matches!(leaf.kind, PressKind::Blocked) => true,
-            Some(leaf) => match leaf.route.as_deref() {
-                Some(path) => match targets.iter().rposition(|target| target.path == path) {
+            Some(leaf) => leaf.route.as_deref().map_or_else(
+                || {
+                    leaf.viewport.as_deref().is_some_and(|path| {
+                        windows
+                            .iter()
+                            .any(|(window, range)| *window == path && range.start > index)
+                    })
+                },
+                |path| match targets.iter().rposition(|target| target.path == path) {
                     Some(rank) => rank >= index,
                     None if matches!(self, Self::Pressable { child: None, .. }) || hit.native => {
                         true
@@ -763,12 +770,7 @@ impl HostedLayout {
                         false
                     }
                 },
-                None => leaf.viewport.as_deref().is_some_and(|path| {
-                    windows
-                        .iter()
-                        .any(|(window, range)| *window == path && range.start > index)
-                }),
-            },
+            ),
             None => false,
         };
         if leaf_wins {
