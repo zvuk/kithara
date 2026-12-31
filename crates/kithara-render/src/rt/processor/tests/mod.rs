@@ -1,5 +1,6 @@
 mod arena_contracts;
 mod core;
+mod deck_source;
 mod eq_programs;
 mod filter;
 mod filter_programs;

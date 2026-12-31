@@ -11,14 +11,17 @@ pub(crate) mod test_effects;
 pub mod track;
 
 pub(crate) use command::RenderClock;
-pub use config::{DeckMixerConfig, DeckMixerConfigPatch, DeckMixerConfigPatchError};
+pub use config::{DeckMixerConfig, DeckMixerConfigPatch, DeckMixerConfigPatchError, SlotCount};
 pub use context::{
     install_render_context, invalidate_render_context, publish_render_context, read_render_context,
 };
 pub use inputs::MixerInputs;
 #[cfg(any(test, feature = "mock"))]
 pub(crate) use processor::mock as processor_fixture;
-pub use processor::{BufferGeometryError, DeckMixer, StreamShape};
+pub use processor::{
+    BufferGeometryError, DeckMixer, DeckSource, PreparedSource, SourceLayout, SourceSwap,
+    StreamShape,
+};
 pub(crate) use processor::{OfflineProcessor, PreparedDeck};
 pub(crate) use render::RenderPass;
 pub use render::{

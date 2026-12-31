@@ -658,7 +658,7 @@ impl<Action> MasonryNode<Action> {
         let targets = std::mem::take(&mut self.registrations.engine_targets);
         let raises_menu = targets
             .iter()
-            .any(|target| matches!(target.item.plan, HostedControlPlan::Picker { .. }));
+            .any(|target| target.item.plan.menu().is_some());
         let engine = HostedEngine::new(
             self.widget.id(),
             targets,

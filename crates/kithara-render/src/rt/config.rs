@@ -11,6 +11,36 @@ use crate::{
     consts::{DEFAULT_DECK_SLOTS, DEFAULT_DECLICK, DEFAULT_EVICT_FADE, DEFAULT_SAMPLE_RATE},
 };
 
+/// Track slots a deck holds; an instrument deck holds zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotCount(usize);
+
+impl SlotCount {
+    /// Wraps `value` slots; zero describes an instrument deck.
+    #[must_use]
+    pub const fn new(value: usize) -> Self {
+        Self(value)
+    }
+
+    /// The number of slots.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+impl From<NonZeroUsize> for SlotCount {
+    fn from(value: NonZeroUsize) -> Self {
+        Self(value.get())
+    }
+}
+
+impl From<usize> for SlotCount {
+    fn from(value: usize) -> Self {
+        Self(value)
+    }
+}
+
 /// What a [`DeckMixer`](super::DeckMixer) is built with, fixed for its life.
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(default, fields(value, get(copy)), patch(fallible))]
@@ -22,8 +52,11 @@ pub struct DeckMixerConfig {
     #[config(builder(default = 10))]
     eq_bands: usize,
     /// How many tracks the deck holds at once; its owner assigns them. Default: 4.
-    #[config(builder(default = DEFAULT_DECK_SLOTS))]
-    slots: NonZeroUsize,
+    #[config(
+        builder(default = SlotCount::new(DEFAULT_DECK_SLOTS.get()), into),
+        patch(wire = NonZeroUsize, from = SlotCount::from)
+    )]
+    slots: SlotCount,
     /// The ramp a slot starts and stops with. Default: 5 ms.
     #[config(builder(default = DEFAULT_DECLICK))]
     declick: SmootherConfig,

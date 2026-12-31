@@ -261,6 +261,8 @@ impl Loader<'_> {
             | ControlNode::Chip { .. }
             | ControlNode::Knob { .. }
             | ControlNode::BipolarKnob { .. }
+            | ControlNode::DualRingKnob { .. }
+            | ControlNode::RouteBar { .. }
             | ControlNode::VuStereo { .. }
             | ControlNode::VuVertical { .. }
             | ControlNode::Meter { .. } => Ok(()),

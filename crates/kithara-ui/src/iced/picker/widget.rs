@@ -21,7 +21,7 @@ use super::{overlay::PickerPortal, program::targets};
 use crate::{
     draw::Rect,
     engine::{Descriptor, Engine, PickerSnapshot, Target},
-    hosts::picker::picker_selected_index,
+    hosts::picker::{PickerMenu, picker_selected_index},
     iced::{
         picker::paint::PickerPaint,
         tree::{engine as engine_event, widget_state_sync},
@@ -47,11 +47,23 @@ pub(crate) fn scope_picker<'a>(
     face: impl Fn(Rect) -> Rect + 'a,
 ) -> Element<'a, Published> {
     let selected = picker_selected_index(value, items.len());
+    let paint = PickerPaint::new(items, selected, skin, PickerMenu::new(skin));
+    picker(path, paint, owner, anchor, face)
+}
+
+/// Gives a control the menu that opens from a part of it.
+pub(crate) fn picker<'a>(
+    path: &str,
+    paint: PickerPaint<'a>,
+    owner: InputOwner,
+    anchor: Element<'a, Published>,
+    face: impl Fn(Rect) -> Rect + 'a,
+) -> Element<'a, Published> {
     Element::new(PickerWidget {
         anchor,
         owner,
         face: Box::new(face),
-        paint: Rc::new(PickerPaint::new(items, selected, skin)),
+        paint: Rc::new(paint),
         path: path.to_owned(),
     })
 }
@@ -224,7 +236,7 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
     crate::iced::forward_anchor_widget!();
 }
 
-#[derive(fieldwork::Fieldwork)]
+#[derive(Default, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(super) struct PickerState {
     engine: Option<Engine>,
@@ -233,20 +245,6 @@ pub(super) struct PickerState {
     #[field(get, vis = "pub(super)")]
     text: RefCell<Option<TextContext>>,
     path: String,
-}
-
-impl Default for PickerState {
-    fn default() -> Self {
-        Self {
-            engine: None,
-            path: String::new(),
-            snapshot: PickerSnapshot {
-                open: false,
-                highlighted: None,
-            },
-            text: RefCell::default(),
-        }
-    }
 }
 
 impl PickerState {

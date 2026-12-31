@@ -8,11 +8,12 @@ use super::{
     controls::{
         BipolarKnobPatch, BipolarKnobSkin, ButtonPatch, ButtonSkin, CellPatch, CellSkin,
         CheckboxPatch, CheckboxSkin, ChipPatch, ChipSkin, CrossfaderPatch, CrossfaderSkin,
-        DeckTagPatch, DeckTagSkin, FaderPatch, FaderSkin, KnobPatch, KnobSkin, MenuPatch, MenuSkin,
-        NavPatch, NavSkin, PortalMapPatch, PortalMapSkin, RangePatch, RangeSkin, ReadoutPatch,
-        ReadoutSkin, SegmentedPatch, SegmentedSkin, SelectPatch, SelectSkin, StatusDotPatch,
-        StatusDotSkin, SwatchPatch, SwatchSkin, TabLargePatch, TabLargeSkin, TextPatch, TextSkin,
-        TogglePatch, ToggleSkin, VisPatch, VisSkin, VuStereoPatch, VuStereoSkin, VuVerticalPatch,
+        DeckTagPatch, DeckTagSkin, DualRingKnobPatch, DualRingKnobSkin, FaderPatch, FaderSkin,
+        KnobPatch, KnobSkin, MenuPatch, MenuSkin, NavPatch, NavSkin, PortalMapPatch, PortalMapSkin,
+        RangePatch, RangeSkin, ReadoutPatch, ReadoutSkin, RouteBarPatch, RouteBarSkin,
+        SegmentedPatch, SegmentedSkin, SelectPatch, SelectSkin, StatusDotPatch, StatusDotSkin,
+        SwatchPatch, SwatchSkin, TabLargePatch, TabLargeSkin, TextPatch, TextSkin, TogglePatch,
+        ToggleSkin, VisPatch, VisSkin, VuStereoPatch, VuStereoSkin, VuVerticalPatch,
         VuVerticalSkin,
     },
     custom::{CustomDoc, CustomPatch},
@@ -46,6 +47,8 @@ macro_rules! skin_sections {
     ($expand:ident) => {
         $expand! {
             bipolar_knob: BipolarKnobSkin => BipolarKnobPatch,
+            dual_ring_knob: DualRingKnobSkin => DualRingKnobPatch,
+            route_bar: RouteBarSkin => RouteBarPatch,
             button: ButtonSkin => ButtonPatch,
             cell: CellSkin => CellPatch,
             checkbox: CheckboxSkin => CheckboxPatch,
@@ -335,6 +338,8 @@ impl SkinDoc {
         validate_dressed!(self, scroll, origin);
         validate_dressed!(self, knob, origin);
         validate_dressed!(self, bipolar_knob, origin);
+        validate_dressed!(self, route_bar, origin);
+        validate_dressed!(self, dual_ring_knob, origin);
         Ok(())
     }
 }
