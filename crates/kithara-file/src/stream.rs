@@ -54,7 +54,9 @@ fn coord_with_total(len: Option<u64>) -> Arc<FileCoord> {
 
 fn completed_coord(len: Option<u64>) -> Arc<FileCoord> {
     let coord = coord_with_total(len);
-    coord.set_download_pos(len.unwrap_or(0));
+    if let Some(len) = len {
+        coord.set_download_pos(len, len);
+    }
     coord
 }
 
@@ -400,9 +402,6 @@ where
             (coord, attachment)
         };
         let (reader, resource_lease, writer) = attachment;
-        if let Some(len) = reader.len() {
-            coord.set_download_pos(len);
-        }
         let inner = Arc::new(FileInner::new(
             config,
             FileSourceCtx {
@@ -414,8 +413,9 @@ where
             false,
             Some(resource_lease),
         ));
-        let peer_handle = downloader.register(Arc::new(FilePeer::new(&inner, writer)), Some(bus));
         inner.arm_reader_waker();
+        inner.refresh_cached();
+        let peer_handle = downloader.register(Arc::new(FilePeer::new(&inner, writer)), Some(bus));
         let mut source = FileSource::with_inner(inner, coord);
         source.set_peer_handle(peer_handle);
         Ok(source)

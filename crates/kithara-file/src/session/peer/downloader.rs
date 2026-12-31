@@ -539,7 +539,7 @@ mod tests {
         };
         use kithara_events::EventBus;
         use kithara_platform::{CancelToken, sync::Arc};
-        use kithara_stream::{PlayheadState, WorkerWake};
+        use kithara_stream::{PlayheadRead, PlayheadState, WorkerWake};
         use url::Url;
 
         use super::*;
@@ -705,7 +705,11 @@ mod tests {
             (store, key, inner, peer)
         }
 
-        pub(super) fn replay_full_body(inner: &Arc<TestInner>, peer: &TestPeer) {
+        pub(super) fn replay_full_body(
+            inner: &Arc<TestInner>,
+            peer: &TestPeer,
+            playheads: &[Arc<dyn PlayheadRead>],
+        ) {
             use kithara_stream::{ReadOutcome, Source, SourcePhase};
 
             const FULL_LEN: u64 = 4;
@@ -732,6 +736,9 @@ mod tests {
             fetch.take_on_response().expect("headers")(&headers);
             let mut write = fetch.take_writer().expect("writer");
             write(b"a").expect("first byte");
+            for playhead in playheads {
+                assert_eq!(playhead.cached(), Duration::from_secs(1));
+            }
             assert_eq!(source.phase_at(1..FULL_LEN), SourcePhase::Waiting);
             assert_eq!(
                 reader.read_at(0, &mut bytes).expect("replacement prefix"),
@@ -1891,6 +1898,7 @@ mod tests {
         #[case::writer_leaves(Handoff::Leave)]
         #[case::fetch_cancelled(Handoff::Cancel)]
         fn a_follower_reads_only_the_replacement_after_handoff(#[case] handoff: Handoff) {
+            const DURATION: Duration = Duration::from_secs(4);
             const PREFIX_LEN: u64 = 3;
 
             let (store, key, first, peer) = session_with_tail();
@@ -1898,6 +1906,18 @@ mod tests {
             let (reader, lease, writer) = attach_pending(&store, &key, &coord, None);
             assert!(writer.is_none());
             let follower = make_inner(reader, lease, coord, EventBus::default());
+            for inner in [&first, &follower] {
+                inner
+                    .source
+                    .coord
+                    .playhead_write()
+                    .set_duration(Some(DURATION));
+                inner.arm_reader_waker();
+            }
+            let mut playheads = vec![follower.source.coord.playhead_read()];
+            if !matches!(handoff, Handoff::SourceDrop) {
+                playheads.push(first.source.coord.playhead_read());
+            }
             let successor = make_peer(&follower, writer);
             let lease = first.resource_lease.as_ref().expect("first lease");
             let PeerAction::Fetch(plan) = peer.next_action(&first, lease) else {
@@ -1909,6 +1929,9 @@ mod tests {
             fetch.take_writer().expect("body")(b"old").expect("prefix");
             assert!(follower.asset.reader.contains_range(0..4));
             assert!(store.contains_range(&key, 0..4));
+            for playhead in &playheads {
+                assert_eq!(playhead.cached(), DURATION);
+            }
             match handoff {
                 Handoff::SourceDrop => drop(first),
                 Handoff::PeerDrop => drop(peer),
@@ -1922,7 +1945,13 @@ mod tests {
             assert!(!store.contains_range(&key, 0..1));
             assert!(!store.contains_range(&key, 3..4));
             assert_eq!(store.final_len(&key), None);
-            replay_full_body(&follower, &successor);
+            for playhead in &playheads {
+                assert_eq!(playhead.cached(), Duration::ZERO);
+            }
+            replay_full_body(&follower, &successor, &playheads);
+            for playhead in &playheads {
+                assert_eq!(playhead.cached(), DURATION);
+            }
             if let Some(complete) = fetch.take_on_complete() {
                 complete(PREFIX_LEN, Some(&headers), None);
             }
@@ -1951,7 +1980,7 @@ mod tests {
                 Some(&NetError::Cancelled),
             );
             assert_eq!(store.final_len(&key), None);
-            replay_full_body(&inner, &peer);
+            replay_full_body(&inner, &peer, &[]);
             assert_ready_bytes(&store, &key, b"abcd");
         }
 
@@ -2417,7 +2446,9 @@ mod tests {
         use crate::coord::FileCoord;
 
         fn serve_ranges(coord: &FileCoord) {
-            coord.set_total_bytes(Some(4096));
+            const FILE_LEN: u64 = 4096;
+
+            coord.set_total_bytes(Some(FILE_LEN));
             coord.note_accepts_ranges();
         }
 
@@ -2428,6 +2459,7 @@ mod tests {
             const TAIL_START: u64 = 3072;
 
             let (_store, _key, inner, writer) = fresh_session(None);
+            inner.arm_reader_waker();
             serve_ranges(&inner.source.coord);
             inner
                 .source
@@ -2458,6 +2490,7 @@ mod tests {
             use kithara_stream::Source;
 
             let (_store, _key, inner, writer) = fresh_session(None);
+            inner.arm_reader_waker();
             serve_ranges(&inner.source.coord);
             inner
                 .source
@@ -2488,7 +2521,8 @@ mod tests {
                 let release = Arc::clone(&release);
                 let mut pass = 0_u8;
                 move || {
-                    inner.source.coord.publish_cached(|cursor, total| {
+                    let len = inner.declared_total_bytes().expect("file length");
+                    inner.source.coord.publish_cached(len, |cursor, total| {
                         let end = inner
                             .asset
                             .reader
@@ -2523,6 +2557,7 @@ mod tests {
             use kithara_stream::Source;
 
             let (_store, _key, inner, writer) = fresh_session(None);
+            inner.arm_reader_waker();
             serve_ranges(&inner.source.coord);
             inner
                 .source
@@ -2553,7 +2588,8 @@ mod tests {
                 let release = Arc::clone(&release);
                 let mut pass = 0_u8;
                 move || {
-                    inner.source.coord.publish_cached(|cursor, total| {
+                    let len = inner.declared_total_bytes().expect("file length");
+                    inner.source.coord.publish_cached(len, |cursor, total| {
                         let end = inner
                             .asset
                             .reader

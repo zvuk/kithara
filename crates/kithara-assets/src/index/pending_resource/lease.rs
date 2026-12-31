@@ -142,7 +142,7 @@ where
         to self.entry {
             /// Register a one-shot synchronous reader wake capability.
             ///
-            /// Register before checking byte readiness. A write or terminal transition
+            /// Register before checking byte readiness. A coverage change or terminal transition
             /// consumes the registration, so the reader must rearm after every wake.
             pub fn register_reader_waker(&self, waker: &Waker);
             /// Register a one-shot peer-poll wake capability.
@@ -181,21 +181,18 @@ where
             .writer_claim
             .as_ref()
             .is_some_and(|claim| claim.belongs_to(&self.entry));
-        if was_writer {
-            state.release_writer();
-        }
         if matches!(&state.phase, SessionPhase::CleanupFailed(_)) {
             return;
         }
+        let wakers = if was_writer {
+            state.release_writer()
+        } else {
+            state.current_peer_waker().into_iter().collect()
+        };
         if !exact || !state.entries.is_empty() {
-            let peer_wakers = if was_writer {
-                state.peer_wakers()
-            } else {
-                state.current_peer_waker().into_iter().collect()
-            };
             drop(state);
             drop(entry);
-            for waker in peer_wakers {
+            for waker in wakers {
                 waker.wake();
             }
             return;

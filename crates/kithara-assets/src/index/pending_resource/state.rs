@@ -80,20 +80,22 @@ impl<S> DemandState<S> {
             .unwrap_or(0)
     }
 
-    pub(super) fn peer_wakers(&self) -> Vec<Waker> {
+    fn peer_wakers(&self) -> Vec<Waker> {
         self.entries
             .iter()
             .filter_map(|entry| entry.take_peer_waker())
             .collect()
     }
 
-    pub(super) fn release_writer(&mut self) {
+    pub(super) fn release_writer(&mut self) -> Vec<Waker> {
+        self.writer_claim = None;
         if self.requires_full_write
             && let Some(writer) = &self.writer
         {
             writer.discard_coverage();
+            return self.all_wakers();
         }
-        self.writer_claim = None;
+        self.peer_wakers()
     }
 
     pub(super) fn reader_wakers(&self) -> Vec<Waker> {
@@ -103,7 +105,7 @@ impl<S> DemandState<S> {
             .collect()
     }
 
-    pub(super) fn terminal_wakers(&self) -> Vec<Waker> {
+    pub(super) fn all_wakers(&self) -> Vec<Waker> {
         let mut wakers = self.reader_wakers();
         wakers.extend(self.peer_wakers());
         wakers

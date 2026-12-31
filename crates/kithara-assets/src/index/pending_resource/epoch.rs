@@ -104,7 +104,7 @@ where
                     let mut state = session.slot.state.lock();
                     let old_reader = state.reader.replace(reader);
                     state.phase = SessionPhase::Committed;
-                    (old_reader, state.terminal_wakers())
+                    (old_reader, state.all_wakers())
                 };
                 drop(old_reader);
                 occupied.remove();
@@ -114,7 +114,7 @@ where
                 let primary = error;
                 let (old_reader, wakers) = {
                     let mut state = session.slot.state.lock();
-                    (state.reader.take(), state.terminal_wakers())
+                    (state.reader.take(), state.all_wakers())
                 };
                 drop(old_reader);
                 match (session.slot.remove)(&session.key) {
@@ -240,8 +240,7 @@ where
             return WriterOutcome::Stale;
         };
         state.retained = true;
-        state.release_writer();
-        let wakers = state.peer_wakers();
+        let wakers = state.release_writer();
         if !state.requires_full_write {
             session
                 .inner
@@ -260,8 +259,7 @@ where
         let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        state.release_writer();
-        let wakers = state.peer_wakers();
+        let wakers = state.release_writer();
         drop(state);
         drop(occupied);
         wake(wakers);
@@ -286,7 +284,7 @@ where
             panic!("BUG: active pending resource lost its writer");
         };
         let reader = state.reader.take();
-        let wakers = state.terminal_wakers();
+        let wakers = state.all_wakers();
         drop(state);
 
         writer.fail(reason);

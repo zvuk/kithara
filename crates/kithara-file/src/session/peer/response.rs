@@ -107,9 +107,6 @@ where
         match self.epoch.write_at(pos, chunk, final_len).current() {
             Some(Ok(())) => {
                 self.offset.store(end, Ordering::Release);
-                if let Some(inner) = inner {
-                    inner.refresh_cached();
-                }
                 Ok(())
             }
             Some(Err(error)) => Err(Error::other(error)),
