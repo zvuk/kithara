@@ -824,12 +824,13 @@ where
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
-        let path = self.ctx.ui.route(path);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
+        self.state
+            .tag_path(self.ctx.ui.resolve(path), output.widget_id());
         output.add_engine_control(
             HostedControlPlan::Activation {
-                path: path.to_owned(),
+                path: self.ctx.ui.route(path).to_owned(),
                 presses,
             },
             true,

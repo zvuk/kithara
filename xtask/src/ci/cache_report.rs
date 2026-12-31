@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 /// Maximum bytes read from one cache observation.
 pub const INPUT_LIMIT: usize = 8 * 1024 * 1024;
+const RECORD_LIMIT: usize = 128;
 
 /// Parse one bounded JSON observation; unavailable data remains unknown.
 #[must_use]
@@ -186,8 +187,9 @@ pub fn observations(
     let full = full.unwrap_or(Value::Null);
     let explain = explain.unwrap_or(Value::Null);
     let causes = explain["causes"].as_array().map(|causes| {
-        retained_records(causes)
+        causes
             .iter()
+            .take(RECORD_LIMIT)
             .map(|cause| {
                 let category = cause["why"].as_str().and_then(|why| match why {
                     "built before with this exact key, but the entry was gone" => {
@@ -272,8 +274,7 @@ fn costly_units(input: &Value) -> Value {
 #[must_use]
 pub fn history(runtime: &Path) -> Option<Value> {
     let (events, truncated, invalid_records) = read_records(&runtime.join("events.jsonl"))?;
-    let records: Vec<_> = retained_records(&events)
-        .iter()
+    let records: Vec<_> = retained_history_records(&events)
         .map(|event| {
             let mut safe = numbers(
                 event,
@@ -350,9 +351,17 @@ pub fn transfer_history(runtime: &Path) -> Option<Value> {
         safe["ok"] = json!(event["ok"].as_bool());
         safe
     }).collect();
+    let outcome_count = |name: &str| {
+        events
+            .iter()
+            .filter(|event| event["outcome"].as_str() == Some(name))
+            .count()
+    };
     Some(
         json!({"scope": "job_runtime_only", "invalid_records": invalid_records,
-        "observed_failures": failures.len(), "truncated": truncated || failures.len() > records.len() || invalid_records > 0, "records": records}),
+        "observed_failures": failures.len(), "not_found": outcome_count("not_found"),
+        "skipped": outcome_count("skipped"), "cancelled": outcome_count("cancelled"),
+        "truncated": truncated || failures.len() > records.len() || invalid_records > 0, "records": records}),
     )
 }
 
@@ -393,9 +402,27 @@ fn read_records(path: &Path) -> Option<(Vec<Value>, bool, usize)> {
     Some((events, truncated, invalid_records))
 }
 
-fn retained_records(records: &[Value]) -> &[Value] {
-    const LIMIT: usize = 128;
-    &records[..records.len().min(LIMIT)]
+fn retained_history_records(events: &[Value]) -> impl Iterator<Item = &Value> {
+    let compiled = |event: &Value| matches!(event["result"].as_str(), Some("miss" | "dup"));
+    let reserved = events
+        .iter()
+        .filter(|event| compiled(event))
+        .take(RECORD_LIMIT)
+        .count();
+    let mut remaining = RECORD_LIMIT - reserved;
+    events
+        .iter()
+        .filter(move |event| {
+            if compiled(event) {
+                true
+            } else if remaining > 0 {
+                remaining -= 1;
+                true
+            } else {
+                false
+            }
+        })
+        .take(RECORD_LIMIT)
 }
 
 fn key_groups() -> impl Iterator<Item = &'static str> {
@@ -443,5 +470,90 @@ mod tests {
         let file = path(root.path(), "linux-lint", |_| None).unwrap();
         let report: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         assert_eq!(report["job"]["kache_env_names"], json!([]));
+    }
+
+    #[test]
+    fn transfer_history_counts_separated_s3_outcomes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("transfers.jsonl");
+        let events = [
+            json!({"ok": false, "direction": "download", "outcome": "not_found"}),
+            json!({"ok": false, "direction": "download", "outcome": "not_found"}),
+            json!({"ok": false, "direction": "download", "outcome": "skipped"}),
+            json!({"ok": true, "direction": "download", "outcome": "skipped"}),
+            json!({"ok": false, "direction": "download", "outcome": "cancelled"}),
+            json!({"ok": false, "direction": "download", "outcome": "validation_error",
+                "cache_key": "a".repeat(64), "elapsed_ms": 9}),
+            json!({"ok": false, "direction": "upload", "outcome": "upload_error"}),
+            json!({"ok": false, "direction": "download"}),
+        ];
+        let body = events
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, body).unwrap();
+
+        let retained = transfer_history(root.path()).unwrap();
+        assert_eq!(retained["not_found"], 2);
+        assert_eq!(retained["skipped"], 2);
+        assert_eq!(retained["cancelled"], 1);
+        assert_eq!(retained["observed_failures"], 3);
+        let records = retained["records"].as_array().unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["outcome"], "validation_error");
+        assert_eq!(records[1]["outcome"], "upload_error");
+        assert_eq!(records[2]["outcome"], "download_error");
+        assert!(records.iter().all(|record| {
+            !matches!(
+                record["outcome"].as_str(),
+                Some("not_found" | "skipped" | "cancelled")
+            )
+        }));
+    }
+
+    #[test]
+    fn history_retains_miss_and_dup_entries_under_the_cap() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("events.jsonl");
+        let hits = (0..128).map(|index| json!({"result": "local_hit", "elapsed_ms": index}));
+        let events = hits.chain([
+            json!({"result": "miss", "elapsed_ms": 201}),
+            json!({"result": "dup", "elapsed_ms": 202}),
+            json!({"result": "remote_hit", "elapsed_ms": 203}),
+        ]);
+        let lines = events
+            .map(|event| event.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(path, lines).unwrap();
+
+        let retained = history(root.path()).unwrap();
+        let records = retained["records"].as_array().unwrap();
+        assert_eq!(records.len(), 128);
+        assert_eq!(retained["truncated"], true);
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record["result"] == "miss")
+                .count(),
+            1
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record["result"] == "dup")
+                .count(),
+            1
+        );
+        assert_eq!(records[126]["result"], "miss");
+        assert_eq!(records[126]["elapsed_ms"], 201);
+        assert_eq!(records[127]["result"], "dup");
+        assert_eq!(records[127]["elapsed_ms"], 202);
+        assert!(records.iter().all(|record| {
+            record["elapsed_ms"] != 126
+                && record["elapsed_ms"] != 127
+                && record["elapsed_ms"] != 203
+        }));
     }
 }

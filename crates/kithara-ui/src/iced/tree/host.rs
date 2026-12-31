@@ -674,11 +674,11 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             self.sync_capture(&mut tree.children[0], layout, state);
             shell.request_redraw();
         }
-        if state
+        let took_focus = state
             .engine
             .focused_path()
-            .is_some_and(|path| focus_before.as_deref() != Some(path))
-        {
+            .is_some_and(|path| focus_before.as_deref() != Some(path));
+        if took_focus {
             let mut unfocus = focusable::unfocus();
             self.child.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -687,7 +687,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 &mut unfocus,
             );
         }
-        if captured.event && pointer_down(input) {
+        if (captured.event || took_focus) && pointer_down(input) {
             blur_tree(&mut tree.children[0]);
             shell.request_redraw();
         }
