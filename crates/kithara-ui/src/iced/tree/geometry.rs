@@ -38,18 +38,12 @@ use crate::{
     skin::ColorRole,
 };
 
-/// What owns a press at the topmost point of the document.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PressKind {
-    /// No control took the press, so the surface under it owns it.
     Free,
-    /// A control that activates a scroll slot on a press.
     Activation,
-    /// A control that keeps its own gesture.
     Control,
-    /// A custom widget that answers its own hit.
     Custom,
-    /// An open surface that keeps the press from the document under it.
     Blocked,
 }
 
@@ -76,13 +70,11 @@ impl Picked {
         }
     }
 
-    /// Whether this target keeps the press from an independent contact.
     pub(crate) fn vetoes(&self) -> bool {
         matches!(self.kind, PressKind::Blocked)
     }
 }
 
-/// One press and the box that still shows it.
 #[derive(Clone, Copy)]
 pub(crate) struct Probe {
     pub(crate) pointer: PointerInput,
@@ -96,7 +88,6 @@ impl Probe {
             .map_or(Cursor::Unavailable, |at| Cursor::Available(at.into()))
     }
 
-    /// The probe inside `bounds`, or `None` once the point left them.
     pub(crate) fn within(self, bounds: Rectangle) -> Option<Self> {
         let x = self.clip.x.max(bounds.x);
         let y = self.clip.y.max(bounds.y);
@@ -116,10 +107,8 @@ struct Request(Option<Probe>);
 struct Report(Option<Picked>);
 struct Miss(String);
 
-/// The pointer a captured component answers.
 pub(crate) struct Capture(pub(crate) PointerId);
 
-/// Finds what owns a press before the document routes it.
 pub(crate) struct Pick {
     probe: Probe,
     pub(crate) target: Option<Picked>,
@@ -149,7 +138,6 @@ impl Pick {
         operation.custom(None, bounds, &mut Miss(path.to_owned()));
     }
 
-    /// Sends what this scope found to the pick that started it.
     pub(crate) fn finish(self, operation: &mut dyn Operation, bounds: Rectangle) {
         for path in self.misses {
             operation.custom(None, bounds, &mut Miss(path));
@@ -159,7 +147,6 @@ impl Pick {
         }
     }
 
-    /// Whether a target that vetoes an independent contact was reported.
     pub(crate) fn vetoed(&self) -> bool {
         self.target.as_ref().is_some_and(Picked::vetoes)
     }
@@ -207,7 +194,6 @@ impl<'a> Rendered<'a> {
     }
 }
 
-/// Keep the wrapper when the title clears so the child retains its state.
 pub(super) fn hinted<'a>(
     element: Element<'a, Published>,
     hint: Option<&str>,
@@ -350,11 +336,8 @@ pub(super) enum HostedLayout {
         child: Box<Self>,
     },
     Scroll {
-        /// The aligned viewport this scroll mounts, or `None` for a placed child.
         viewport: Option<String>,
         grip: Option<String>,
-        /// Width of each rail that hides content from the pointer. A plain
-        /// window and a placed child keep zero.
         rail: f32,
         child: Box<Self>,
     },
@@ -706,103 +689,101 @@ impl HostedLayout {
         }
         targets
     }
+}
 
-    /// What owns a press at `cursor`, in paint order, with its viewport.
-    ///
-    /// A leaf the child walk found wins when the engine ranks it at or above
-    /// the engine hit. An unranked leaf wins only where the host gives its
-    /// child the press first.
-    pub(super) fn press_target<'a>(
-        &'a self,
-        layout: Layout<'_>,
-        cursor: Cursor,
-        engine: &Engine,
-        child: Option<Picked>,
-        misses: &[String],
-    ) -> Option<Picked> {
-        let mut targets: Vec<Target<'a>> = Vec::new();
-        let mut windows: Vec<(&'a str, Range<usize>)> = Vec::new();
-        let mut activations: Vec<String> = Vec::new();
-        append_targets(
-            self,
-            layout,
-            cursor,
-            Some(engine),
-            &mut targets,
-            &mut |node| match node {
-                Self::Pressable { plan, .. } => activations.push(plan.path().to_owned()),
-                Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) => {
-                    if let Some(path) = control.activation_path() {
-                        activations.push(path.to_owned());
-                    }
+pub(super) fn press_target<'a>(
+    node: &'a HostedLayout,
+    layout: Layout<'_>,
+    cursor: Cursor,
+    engine: &Engine,
+    child: Option<Picked>,
+    misses: &[String],
+) -> Option<Picked> {
+    let mut targets: Vec<Target<'a>> = Vec::new();
+    let mut windows: Vec<(&'a str, Range<usize>)> = Vec::new();
+    let mut activations: Vec<String> = Vec::new();
+    append_targets(
+        node,
+        layout,
+        cursor,
+        Some(engine),
+        &mut targets,
+        &mut |node| match node {
+            HostedLayout::Pressable { plan, .. } => activations.push(plan.path().to_owned()),
+            HostedLayout::Control(Some(control))
+            | HostedLayout::SelfMeasuredControl(Some(control)) => {
+                if let Some(path) = control.activation_path() {
+                    activations.push(path.to_owned());
                 }
-                _ => {}
-            },
-            &mut |path, range| windows.push((path, range)),
-        );
+            }
+            _ => {}
+        },
+        &mut |path, range| windows.push((path, range)),
+    );
 
-        let active = targets.iter().enumerate().rev().find(|(_, target)| {
-            !misses.iter().any(|path| path == target.path)
-                && engine.active_hit(std::slice::from_ref(*target)).is_some()
-        });
-        let Some((index, hit)) = active else {
-            return child;
-        };
+    let active = targets.iter().enumerate().rev().find(|(_, target)| {
+        !misses.iter().any(|path| path == target.path)
+            && engine.active_hit(std::slice::from_ref(*target)).is_some()
+    });
+    let Some((index, hit)) = active else {
+        return child;
+    };
 
-        let mut unranked = None;
-        let leaf_wins = match child.as_ref() {
-            Some(leaf) if matches!(leaf.kind, PressKind::Blocked) => true,
-            Some(leaf) => leaf.route.as_deref().map_or_else(
-                || {
-                    leaf.viewport.as_deref().is_some_and(|path| {
-                        windows
-                            .iter()
-                            .any(|(window, range)| *window == path && range.start > index)
-                    })
-                },
-                |path| match targets.iter().rposition(|target| target.path == path) {
-                    Some(rank) => rank >= index,
-                    None if matches!(self, Self::Pressable { child: None, .. }) || hit.native => {
-                        true
-                    }
-                    None => {
-                        unranked = Some(path.to_owned());
-                        false
-                    }
-                },
-            ),
-            None => false,
-        };
-        if leaf_wins {
-            return child;
-        }
-        if let Some(path) = unranked {
-            return Some(Picked::control(&path, PressKind::Control));
-        }
-
-        let target = if hit.native {
-            let Some(parent) = hit.parent.and_then(|path| {
-                targets.iter().find(|candidate| {
-                    candidate.path == path && candidate.hit.over() && !candidate.native
+    let mut unranked = None;
+    let leaf_wins = match child.as_ref() {
+        Some(leaf) if matches!(leaf.kind, PressKind::Blocked) => true,
+        Some(leaf) => leaf.route.as_deref().map_or_else(
+            || {
+                leaf.viewport.as_deref().is_some_and(|path| {
+                    windows
+                        .iter()
+                        .any(|(window, range)| *window == path && range.start > index)
                 })
-            }) else {
-                return Some(Picked::control(hit.path, PressKind::Control));
-            };
-            parent
-        } else {
-            hit
-        };
-        let kind = if activations.iter().any(|path| path == target.path) {
-            PressKind::Activation
-        } else {
-            PressKind::Control
-        };
-        let mut picked = Picked::control(target.path, kind);
-        picked.viewport = windows
-            .iter()
-            .find_map(|(path, range)| range.contains(&index).then(|| (*path).to_owned()));
-        Some(picked)
+            },
+            |path| match targets.iter().rposition(|target| target.path == path) {
+                Some(rank) => rank >= index,
+                None if matches!(node, HostedLayout::Pressable { child: None, .. })
+                    || hit.native =>
+                {
+                    true
+                }
+                None => {
+                    unranked = Some(path.to_owned());
+                    false
+                }
+            },
+        ),
+        None => false,
+    };
+    if leaf_wins {
+        return child;
     }
+    if let Some(path) = unranked {
+        return Some(Picked::control(&path, PressKind::Control));
+    }
+
+    let target = if hit.native {
+        let Some(parent) = hit.parent.and_then(|path| {
+            targets.iter().find(|candidate| {
+                candidate.path == path && candidate.hit.over() && !candidate.native
+            })
+        }) else {
+            return Some(Picked::control(hit.path, PressKind::Control));
+        };
+        parent
+    } else {
+        hit
+    };
+    let kind = if activations.iter().any(|path| path == target.path) {
+        PressKind::Activation
+    } else {
+        PressKind::Control
+    };
+    let mut picked = Picked::control(target.path, kind);
+    picked.viewport = windows
+        .iter()
+        .find_map(|(path, range)| range.contains(&index).then(|| (*path).to_owned()));
+    Some(picked)
 }
 
 fn native(path: Option<&str>, bounds: Rectangle, cursor: Cursor) -> Option<Target<'_>> {

@@ -515,7 +515,8 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .operate(&mut tree.children[0], layout, renderer, &mut child);
         let misses = std::mem::take(&mut child.misses);
         let found = child.target.take();
-        child.target = self.layout.press_target(
+        child.target = super::geometry::press_target(
+            &self.layout,
             layout,
             probe.cursor(),
             &tree.state.downcast_ref::<State>().engine,
