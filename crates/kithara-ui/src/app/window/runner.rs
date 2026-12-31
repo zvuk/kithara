@@ -81,7 +81,6 @@ struct Live<'config, Application> {
     window: Arc<Window>,
     clicks: Clicks,
     frames: FrameClock,
-    idle: IdleClock,
     modifiers: Modifiers,
     pointer: PhysicalPosition<f64>,
     pointer_known: bool,
@@ -118,26 +117,14 @@ impl FrameClock {
     }
 }
 
-pub(super) struct IdleClock {
-    next: WallInstant,
-}
-
-impl IdleClock {
-    pub(super) const PERIOD: Duration = Duration::from_millis(500);
-
-    pub(super) fn new(now: WallInstant) -> Self {
-        Self {
-            next: now + Self::PERIOD,
-        }
-    }
-
-    pub(super) fn wake(&mut self, now: WallInstant) -> bool {
-        if now < self.next {
-            return false;
-        }
-        self.next = now + Self::PERIOD;
-        true
-    }
+pub(super) fn wake_at(
+    last: WallInstant,
+    elapsed: Duration,
+    app: Option<Duration>,
+    transition: Option<Duration>,
+) -> Option<WallInstant> {
+    let deadline = app.into_iter().chain(transition).min()?;
+    last.checked_add(deadline.saturating_sub(elapsed))
 }
 
 pub(super) const fn surface_recovery(error: &SurfaceError) -> SurfaceRecovery {
@@ -192,18 +179,25 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
-        let now = WallInstant::now();
-        let due = live
-            .ui
-            .until_press()
-            .and_then(|delay| live.frames.last.checked_add(delay));
-        if live.idle.wake(now) || due.is_some_and(|at| at <= now) {
-            live.request_redraw();
-        }
-        let wake = due
-            .filter(|at| *at > now)
-            .map_or(live.idle.next, |at| at.min(live.idle.next));
-        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+        let next = wake_at(
+            live.frames.last,
+            live.ui.clock().elapsed,
+            live.ui.app().next_wake(),
+            live.ui
+                .next_transition_deadline()
+                .into_iter()
+                .chain(live.ui.next_press_deadline())
+                .min(),
+        );
+        let flow = match next {
+            Some(at) if at <= WallInstant::now() => {
+                live.request_redraw();
+                ControlFlow::Wait
+            }
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        };
+        event_loop.set_control_flow(flow);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -233,6 +227,11 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
+        let now = WallInstant::now();
+        let elapsed = now.saturating_duration_since(live.frames.last);
+        if live.ui.timestamp_input(elapsed) && !matches!(event, WindowEvent::RedrawRequested) {
+            live.request_redraw();
+        }
         if matches!(
             event,
             WindowEvent::MouseInput { .. }
@@ -242,7 +241,7 @@ where
                 | WindowEvent::KeyboardInput { .. }
                 | WindowEvent::MouseWheel { .. }
         ) {
-            live.ui.advance_input(live.frames.step(WallInstant::now()));
+            live.ui.advance_input(live.frames.step(now));
         }
         match event {
             WindowEvent::Resized(size) => live.resize(size),
@@ -439,7 +438,6 @@ where
             window,
             clicks: Clicks::default(),
             frames: FrameClock::new(WallInstant::now()),
-            idle: IdleClock::new(WallInstant::now()),
             modifiers: Modifiers::default(),
             placeholders: Placeholders::default(),
             pointer: PhysicalPosition::new(0.0, 0.0),
@@ -462,17 +460,19 @@ where
     fn draw(&mut self) {
         let elapsed = self.frames.step(WallInstant::now());
         self.ui.frame(elapsed);
+        if let Some(error) = self.ui.take_transition_error() {
+            tracing::error!(%error,"presentation rejected");
+        }
         if !self.ui.needs_frame() {
             return;
         }
-        let Ok(frame) = self
+        let frame = self
             .ui
             .render()
-            .inspect_err(|error| tracing::error!(%error, "redraw"))
-        else {
-            return;
-        };
-        if self.present(&frame) && self.ui.complete_frame() {
+            .inspect_err(|error| tracing::error!(%error, "redraw"));
+        if !frame.is_ok_and(|frame| self.present(&frame)) {
+            self.ui.presentation.discard_frame();
+        } else if self.ui.complete_frame() {
             self.request_redraw();
         }
     }

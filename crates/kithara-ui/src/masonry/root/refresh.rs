@@ -25,7 +25,7 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    pub(in crate::masonry) fn cancel_for_layout(&mut self) {
+    pub(crate) fn cancel_for_layout(&mut self) {
         if let Err(error) = self.cancel_owner() {
             tracing::error!(%error, "contact cancellation");
         }
@@ -179,14 +179,10 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         }
     }
 
-    pub(crate) fn refresh_settled(&mut self, ctx: Ctx<'_, '_>) {
-        match placements(ctx) {
-            Ok(poses) => self.update_widgets(ctx, &poses),
-            Err(error) => tracing::error!(%error, "rejected geometry update"),
-        }
-    }
-
     fn replaces_contact(&self, ctx: Ctx<'_, '_>, owner: WidgetId) -> bool {
+        if self.read_widget(owner, |node: &Node| Some(node.blocked())) == Some(true) {
+            return true;
+        }
         let covers = |id| {
             self.root
                 .get_widget(id)
@@ -194,7 +190,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         };
         self.blocks.iter().any(|block| {
             block.within.shown()
-                && covers(block.item.flow)
+                && covers(block.item.root)
                 && block.item.state.is_hidden() != hidden(&block.item, ctx)
         }) || self.watched.iter().any(|entry| {
             let Watched::Spot { id, binding } = &entry.item else {
@@ -259,11 +255,19 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
         let poses = placements(ctx)?;
         while self.fire_due(ctx.clock.elapsed, false) {}
-        self.update_widgets(ctx, &poses);
+        self.refresh_placed(ctx, &poses);
         Ok(())
     }
 
-    fn update_widgets(&mut self, ctx: Ctx<'_, '_>, poses: &Placements) {
+    pub(crate) fn refresh_placed(&mut self, ctx: Ctx<'_, '_>, poses: &Placements) {
+        if let Some(presentation) = ctx.presentation {
+            presentation.sync_input();
+            if self.root.focused_widget().is_some_and(|id| {
+                self.read_widget(id, |node: &Node| Some(node.blocked())) == Some(true)
+            }) {
+                self.root.focus_on(None);
+            }
+        }
         if self
             .contact_owner()
             .is_some_and(|owner| self.replaces_contact(ctx, owner))

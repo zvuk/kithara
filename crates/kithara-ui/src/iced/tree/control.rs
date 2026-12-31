@@ -49,11 +49,10 @@ pub(super) fn render_control<'a>(
     let cx = Cx {
         stretch: placed.stretch
             && matches!(spec, ControlSpec::Text { .. } | ControlSpec::Scalar { .. }),
-        owner: if ctx.ui.curve(route).is_some() {
-            InputOwner::Leaf
-        } else {
-            placed.owner
-        },
+        owner: ctx
+            .ui
+            .curve(route)
+            .map_or(placed.owner, |_| InputOwner::Leaf),
         takes_focus: spec.takes_focus(),
         transform: placed.transform,
         path: route,

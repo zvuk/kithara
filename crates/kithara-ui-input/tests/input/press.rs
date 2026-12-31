@@ -11,12 +11,10 @@ use kithara_ui_input::{
 const MS: fn(u64) -> Duration = Duration::from_millis;
 const A: PointerId = PointerId::finger(1);
 const B: PointerId = PointerId::finger(2);
-
 fn square(w: f32) -> Rect {
     let (x, y, h) = (0., 0., w);
     Rect { x, y, w, h }
 }
-
 fn stages(pairs: &[(u64, u64)]) -> Result<RepeatPolicy, PressError> {
     let stage = |&(s, i)| RepeatStage {
         start: MS(s),
@@ -46,12 +44,10 @@ impl Trace {
             events: vec![],
         }
     }
-
     fn at(&mut self, id: PointerId, phase: P, t: u64, x: f32) -> PointerOwnership {
         let at = Some(Pt { x, y: 0. });
         self.send(PointerInput::new(id, None, phase, at, 1), t)
     }
-
     fn check<const N: usize>(&self, expected: [(K, u64); N]) {
         let events = self.events.iter().map(|e| (e.kind, e.at.as_millis()));
         let expected = expected.map(|(k, t)| (k, u128::from(t)));
@@ -59,24 +55,20 @@ impl Trace {
         assert!(!self.state.is_pressed());
         assert_eq!(self.state.next_deadline(), None);
     }
-
     fn frame(&mut self, t: u64) {
         self.state
             .drain_through(&self.policy, MS(t), |e| self.events.push(e));
     }
-
     fn send(&mut self, p: PointerInput, t: u64) -> PointerOwnership {
         let hit = Hit::new(p.at, square(100.));
         let emit = |e| self.events.push(e);
         self.state.input(&self.policy, p, hit, MS(t), emit)
     }
-
     fn tap(&mut self, id: PointerId, t: u64, x: f32) {
         self.at(id, P::Down, t, x);
         self.at(id, P::Up, t, x);
     }
 }
-
 #[kithara::test]
 fn invalid_policies_report_the_offending_field_and_stage() {
     assert_eq!(stages(&[]).unwrap_err(), PressError::EmptyStages);
@@ -96,7 +88,6 @@ fn invalid_policies_report_the_offending_field_and_stage() {
         assert_eq!(build(None, None, t), PressError::Tolerance);
     }
 }
-
 #[kithara::test]
 fn late_frames_preserve_cadence_and_terminals_win_equality() {
     for (phase, end) in [(P::Up, Up), (P::Cancel, Cancel)] {
@@ -117,7 +108,6 @@ fn late_frames_preserve_cadence_and_terminals_win_equality() {
         }
     }
 }
-
 #[kithara::test]
 fn stage_offsets_replace_an_off_cadence_deadline_relative_to_down() {
     let mut r = Trace::new(None, &[(10, 30), (25, 10)], false);
@@ -125,7 +115,6 @@ fn stage_offsets_replace_an_off_cadence_deadline_relative_to_down() {
     r.at(A, P::Up, 145, 0.);
     check_trace!(r; Down @ 100, Repeat @ 110, Repeat @ 125, Repeat @ 135, Up @ 145);
 }
-
 #[kithara::test]
 fn hold_and_repeat_are_exclusive_and_release_can_preempt_both() {
     let held = [(400, LongPress, 400), (500, LongPress, 500)];
@@ -141,7 +130,6 @@ fn hold_and_repeat_are_exclusive_and_release_can_preempt_both() {
     r.at(A, P::DoubleClick, 500, 0.);
     r.check([(Down, 0), (Up, 500), (Activate, 500)]);
 }
-
 #[kithara::test]
 fn motion_and_release_test_closed_euclidean_tolerance() {
     for phase in [P::Move, P::MoveLongPress, P::Up] {
@@ -159,7 +147,6 @@ fn motion_and_release_test_closed_euclidean_tolerance() {
     r.at(A, P::Up, 5000, 0.);
     r.check([(Down, 0), (LongPress, 20), (Up, 5000)]);
 }
-
 #[kithara::test]
 fn only_the_admitted_primary_contact_can_end_a_press() {
     let mut r = Trace::new(None, &[], false);
@@ -180,7 +167,6 @@ fn only_the_admitted_primary_contact_can_end_a_press() {
     let primary = |e: &PressEvent| e.contact == A && e.button == PointerButton::Primary;
     assert!(r.events.iter().all(primary));
 }
-
 #[kithara::test]
 fn second_release_wins_through_expiry_and_triples_leave_one_single() {
     for t in [180, 250] {
@@ -195,7 +181,6 @@ fn second_release_wins_through_expiry_and_triples_leave_one_single() {
         assert_eq!(r.events[4].contact, B);
     }
 }
-
 #[kithara::test]
 fn a_second_down_does_not_extend_expiry_or_erase_an_older_single() {
     let mut r = Trace::new(None, &[], true);
@@ -210,7 +195,6 @@ fn a_second_down_does_not_extend_expiry_or_erase_an_older_single() {
     r.at(B, P::Up, 800, 0.);
     check_trace!(r; Down @ 0, Up @ 0, Down @ 200, Activate @ 250, LongPress @ 250, Up @ 800);
 }
-
 #[kithara::test]
 fn matching_prefers_the_latest_nearby_release_on_the_same_target_and_kind() {
     let mut r = Trace::new(None, &[], true);
@@ -229,7 +213,6 @@ fn matching_prefers_the_latest_nearby_release_on_the_same_target_and_kind() {
     let a = (Activate, A, MS(250));
     assert_eq!(actions, [double, a, (Activate, MOUSE, MS(270))]);
 }
-
 #[kithara::test]
 fn cancellation_and_retirement_clear_only_their_own_pending_work() {
     for active in [false, true] {
@@ -255,7 +238,6 @@ fn cancellation_and_retirement_clear_only_their_own_pending_work() {
     r.frame(250);
     r.check([(Down, 0), (Up, 0), (Down, 1), (Cancel, 2), (Activate, 250)]);
 }
-
 #[kithara::test]
 fn unrepresentable_deadlines_retire_without_replaying_maximum_time() {
     let p = Pt { x: 1., y: 1. };
@@ -273,7 +255,6 @@ fn unrepresentable_deadlines_retire_without_replaying_maximum_time() {
         assert_eq!(r.events.len(), if offset == 0 { 2 } else { 3 });
     }
 }
-
 #[kithara::test]
 fn direct_input_delivers_overdue_repeats_before_release_without_a_frame() {
     let mut r = Trace::new(None, &[(10, 10)], false);

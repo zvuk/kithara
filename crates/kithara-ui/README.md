@@ -14,22 +14,25 @@
 
 # kithara-ui
 
-Typed RON documents compile to a shared UI tree.
+RON layouts compile to `CompiledUi`.
 
-- Versioned `*.klayout.ron`, `*.kmodule.ron` and `*.kskin.ron` files define
-  module trees, controls and skins. `compile` validates includes and bindings,
-  substitutes parameters and returns `CompiledUi` or a typed error.
-- Key `ModuleDoc.interactions` by module-relative path. `Curved` adds a hit mask,
-  vertical or angular projection and an optional detent to a normalized fader.
-- `Press` sends timed `UiEvent::Press` events. Only single and double activation
-  write commands. Set the double binding and window together. Wake at
-  `Ui::next_press_deadline()` and batch input with `frame_with_input`.
-- The default supports wasm. `render` adds iced colors, fonts, icons and events.
-- A skin can register its own TrueType/OpenType faces with
-  `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
-  the declaring skin; a variable font can supply all weights in one file. The
-  declared families use these bytes for both measurement and painting without
-  replacing another skin's embedded fonts.
+- Key `ModuleDoc.interactions` by module-relative path. `Curved` adds a fader mask,
+  vertical or angular motion and an optional detent.
+- `Press` sends timed `UiEvent::Press` events. Only single and double activations
+  write commands. Set the double binding and window together. Use
+  `Ui::next_press_deadline` and `frame_with_input`.
+- An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
+  `layer_opacity`. Visible keys must be unique per stage. Tracks paint in
+  list order. Clips use parent coordinates. Groups apply opacity once.
+- Keep visible keys adjacent. Use the full stage path as scope. Increase
+  the revision per request. Tracks block input by default. For inverse hit
+  testing, use `InputPolicy::Destination`. Check `Ui::take_transition_error`.
+- Use `render::tree::try_present` or `App::transition`. With no rule or zero
+  duration, the target appears at once. Advance time. End each frame with
+  `Presentation::try_complete_frame` or `Ui::complete_frame`.
+  Arm the earliest deadline. Wait for events when idle.
+- Set `fonts: {Sans: ["sans.ttf"]}` relative to the skin. Each skin uses its
+  fonts for layout and paint. A variable font can supply all weights.
 - A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
   Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
@@ -40,9 +43,8 @@ Typed RON documents compile to a shared UI tree.
   node path. Set `axis`, ordered `keys` and `SnapMode::Item` or `Page`.
   Apply `UiEvent::Scroll` selections only on `Release` or `Rest` with
   `changed: true`. Each aligned viewport can own one contact.
-- Iced and the optional `masonry` host share `render::document` and layout.
-  Masonry adds retained widgets, custom content, typed actions, pointer
-  capture and native popover and window layers.
+- Iced and Masonry share `render::document` and layout. Masonry adds retained
+  widgets, typed actions, pointer capture and native layers.
 - `MasonryHost::with_custom` supplies pointer id, button and click count.
   Hit tests use local paint space. A singular pose cancels capture.
   Ordinary Masonry input has one capture.
@@ -99,7 +101,7 @@ fn main() -> Result<(), kithara_ui::error::UiDocError> {
 
 ## Integration
 
-A skin supplies caller-owned Lottie JSON through its ordinary resolver:
+Map caller-owned Lottie JSON.
 
 ```ron
 (schema: "kithara.skin", version: 1, id: "caller",
@@ -110,19 +112,20 @@ Overlays keep asset origins. Pass `skin.document()` to `compile` to reuse
 decoded sheets and animations. `Skin::artwork` returns an `Option`.
 With `render`, unknown Lottie names give `UiDocError::UnknownArtwork`.
 
-Use `Skin::resolve_for_layout` to validate the first layout and skin together.
-It reports the control path, state and backend for invalid control images.
-Standalone `Skin::resolve` checks all declarations without layout context.
+`Skin::resolve_for_layout` reports the control path, state and backend for
+invalid control images. `Skin::resolve` checks all declarations without a layout.
 
-Set `UiConfig.art_backend` before compilation. Iced's `tree::try_render`
-returns `Unsupported` before mount for incompatible images.
+Set `UiConfig.art_backend` before compilation. Use WGPU for keyed layers.
+Without a presentation, `try_render` rejects them with
+`AdmissionError::Image(Unsupported::Group)`. If the plan or device rejects
+a group, the error is `AdmissionError::Plan(TransitionError::Unsupported)`.
+
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.
 
-Iced uses native vertex-colour meshes for linear interpolation, coincident
-stops and premultiplied opacity. It caches prepared geometry to avoid
-retessellation.
+Iced caches meshes for linear interpolation, coincident stops and
+premultiplied opacity.
 
 Use `region::Editor::bind` to switch sources and `replace` for updates.
 

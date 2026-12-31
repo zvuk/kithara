@@ -10,7 +10,7 @@ use crate::{
     expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides, GeometryError},
-    module::{ChromeStyle, MeasureAxis, PopoverAlign, PopoverAt, TextAlign},
+    module::{ChromeStyle, MeasureAxis, PopoverAlign, PopoverAt, Pose, TextAlign},
     render::{InputOwner, ReadValue},
     size::{
         BlockNode, Dim, SizeSpec, Snapshot, branch as adaptive_branch,
@@ -201,7 +201,7 @@ struct PopoverNode<'a> {
     at: PopoverAt,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct FlowNode<'a> {
     active: Option<&'a Binding>,
     active_background: Option<&'a ColorSpec>,
@@ -343,6 +343,16 @@ fn mount_flow<H>(
 where
     H: Host,
 {
+    let (group, children) = flow(node, branch.round, ctx);
+    let children = expanded_group_children(children, group.axis, address, branch, &ctx, ctx, host);
+    host.group(group, children)
+}
+
+pub(crate) fn flow<'a>(
+    node: &'a ExpandedNode,
+    round: FrameCorners,
+    ctx: Ctx<'_, '_>,
+) -> (Group<'a>, &'a [ExpandedNode]) {
     let snapshot: &dyn Snapshot = &ctx;
     let (axis, active, active_background, active_frame_color) = match node {
         ExpandedNode::Row {
@@ -357,7 +367,14 @@ where
             *active_frame_color,
         ),
         ExpandedNode::Column { .. } => (Axis::Vertical, None, None, None),
-        _ => unreachable!("mount_flow is called only for a row or column"),
+        ExpandedNode::Slot { children, .. } => {
+            let slot = FlowNode {
+                pad: Some(0.0),
+                ..FlowNode::default()
+            };
+            return (flow_group(Axis::Vertical, slot, round, ctx), children);
+        }
+        _ => unreachable!("only rows, columns and slots use flow"),
     };
     let (ExpandedNode::Row {
         measure,
@@ -411,11 +428,10 @@ where
             surface: surface.as_ref(),
             align: *align,
         },
-        branch.round,
+        round,
         ctx,
     );
-    let children = expanded_group_children(children, axis, address, branch, snapshot, ctx, host);
-    host.group(group, children)
+    (group, children)
 }
 
 fn mount_illustrated<H: Host>(
@@ -563,9 +579,9 @@ where
             );
             host.slot(mounted, effective_size(node, ctx.skin, snapshot))
         }
-        ExpandedNode::Stage { children, .. } => {
+        ExpandedNode::Stage { id, children, .. } => {
             let scene = Scene::of(children, ctx);
-            let mounted = children
+            let mut mounted: Vec<_> = children
                 .iter()
                 .enumerate()
                 .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot))
@@ -575,6 +591,14 @@ where
                     output: mount_staged(child, &address.child(index), branch, &scene, ctx, host),
                 })
                 .collect();
+            if let Some((slot, output)) = host.composite(*id, mounted.len()) {
+                let layer = StageMount {
+                    output,
+                    block: None,
+                    floats: false,
+                };
+                mounted.insert(slot, layer);
+            }
             host.stage(mounted, effective_size(node, ctx.skin, snapshot))
         }
         ExpandedNode::Object { .. } => mount_object(node, address, branch, ctx, host),
@@ -745,34 +769,32 @@ fn block_of<N: BlockNode>(node: &N) -> Option<Binding> {
     node.block().map(|block| block.hidden.clone())
 }
 
-fn band_of(node: &ExpandedNode) -> Band {
+pub(super) fn band_of(node: &ExpandedNode) -> Band {
     match node {
         ExpandedNode::Reveal { from, until, .. } => Band::new(*from, *until),
         _ => Band::ALWAYS,
     }
 }
 
-impl ExpandedNode {
-    pub(crate) fn object_pose(&self, ctx: Ctx<'_, '_>) -> Transform {
-        let Self::Object {
-            pose,
-            to,
-            phase,
-            motion,
-            ..
-        } = self
-        else {
-            unreachable!("only objects have a track")
-        };
-        let along = match (phase, motion) {
-            (Some(phase), None) => scalar(ctx, phase),
-            (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
-            (None, None) | (Some(_), Some(_)) => None,
-        };
-        match (to, along) {
-            (Some(to), Some(along)) => pose.between(to, along).matrix(),
-            _ => pose.matrix(),
-        }
+pub(crate) fn object_pose(node: &ExpandedNode, ctx: Ctx<'_, '_>) -> Pose {
+    let ExpandedNode::Object {
+        pose,
+        to,
+        phase,
+        motion,
+        ..
+    } = node
+    else {
+        unreachable!("only objects have a track")
+    };
+    let along = match (phase, motion) {
+        (Some(phase), None) => scalar(ctx, phase),
+        (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
+        _ => None,
+    };
+    match (to, along) {
+        (Some(to), Some(along)) => pose.between(to, along),
+        _ => *pose,
     }
 }
 
@@ -793,6 +815,7 @@ fn mount_object<H: Host>(
 ) -> H::Output {
     let ExpandedNode::Object {
         path,
+        layer,
         hit_region,
         decorative,
         child,
@@ -801,9 +824,18 @@ fn mount_object<H: Host>(
     else {
         unreachable!("only objects have a track")
     };
-    branch.transform = node.object_pose(ctx).then(branch.transform);
+    branch.transform = match layer {
+        #[cfg(any(feature = "iced", feature = "masonry"))]
+        Some(_) if ctx.presentation.is_some() => branch.transform,
+        _ => object_pose(node, ctx).matrix().then(branch.transform),
+    };
     branch.decorative |= *decorative;
     let output = expanded(child, &address.child(0), branch, ctx, host);
+    let output = if layer.is_some() {
+        host.layer(output, ctx.ui.resolve(*path))
+    } else {
+        output
+    };
     let output = host.hit_region(
         output,
         *path,
@@ -898,7 +930,7 @@ where
     )
 }
 
-fn main_bounds(
+pub(super) fn main_bounds(
     node: &ExpandedNode,
     axis: Axis,
     skin: &SkinDoc,

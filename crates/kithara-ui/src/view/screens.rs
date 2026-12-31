@@ -22,6 +22,7 @@ fn fits(view: &ViewState, ui: &CompiledUi) -> bool {
 /// its compiled screen. The cache stores whole screens, including the
 /// active one. Revisiting a cached page is free; full caches drop the
 /// least recently shown screen.
+#[derive(Clone)]
 pub struct Screens {
     shown: CompiledUi,
     kept: Vec<CompiledUi>,
@@ -36,6 +37,13 @@ impl Screens {
             shown,
             kept: Vec::new(),
         }
+    }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn candidate(&self, view: &ViewState) -> Option<&CompiledUi> {
+        std::iter::once(&self.shown)
+            .chain(&self.kept)
+            .find(|ui| fits(view, ui))
     }
 
     /// Shows one screen and drops every page kept for the one before it.

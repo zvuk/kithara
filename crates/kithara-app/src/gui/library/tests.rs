@@ -443,8 +443,11 @@ mod explorer {
                 .filter(|(key, _)| *key != missing)
                 .collect();
             let catalog = catalog(&[worded.as_slice(), STATUSES.as_slice()].concat());
-            let (explorer, _) =
-                Explorer::registered(None, test_fixture::runtime().handle().clone());
+            let (explorer, _) = Explorer::registered(
+                None,
+                test_fixture::runtime().handle().clone(),
+                crate::gui::wake::UiWake::new(),
+            );
 
             assert!(
                 explorer.build(&catalog).is_err(),
@@ -565,6 +568,24 @@ mod explorer {
 
         assert_eq!(drawn(&rig, &name(dir.path())).1, None);
         assert_eq!(drawn(&rig, "Music Folders").1, Some(1));
+    }
+
+    #[kithara::test(native, cfg(feature = "masonry"))]
+    fn listing_wakes_the_idle_window_after_the_folder_pick() {
+        use ::kithara::platform::sync::{Arc, Mutex};
+        let mut rig = Rig::offline();
+        let dir = crate_with(&["track.mp3"]);
+        let signal = Arc::new(Mutex::new(false));
+        let wake = signal.clone();
+        rig.ui
+            .ui_wake
+            .set_waker(Arc::new(move || *wake.lock() = true));
+        pick(&mut rig, dir.path());
+        assert!(std::mem::take(&mut *signal.lock()));
+        write(&mut rig, "library.select", &name(dir.path()));
+        rig.until("listing wake", Rig::DEADLINE, |_| {}, |_| *signal.lock());
+        rig.frame();
+        assert!(!listed(&rig, ID).is_empty());
     }
 
     #[kithara::test(native)]

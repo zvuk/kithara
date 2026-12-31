@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Range};
 use iced::{
     Color, Font, Point, Radians, Rectangle, Size,
     advanced::{
-        graphics::{Gradient, gradient::Linear},
+        graphics::{Gradient, geometry::Renderer as Geometry, gradient::Linear},
         image::{FilterMethod, Handle, Image as IcedImage},
     },
     font::{Family, Stretch, Style, Weight},
@@ -31,13 +31,13 @@ use crate::{
     skin::{FontFamily, FontWeight},
 };
 
-pub(crate) struct IcedBackend<'frame> {
-    frame: &'frame mut Frame,
+struct IcedBackend<'frame, R: Geometry = iced::Renderer> {
+    frame: &'frame mut Frame<R>,
     resources: &'frame TextResources,
 }
 
-impl<'frame> IcedBackend<'frame> {
-    pub(crate) const fn new(frame: &'frame mut Frame, resources: &'frame TextResources) -> Self {
+impl<'frame, R: Geometry> IcedBackend<'frame, R> {
+    pub(crate) const fn new(frame: &'frame mut Frame<R>, resources: &'frame TextResources) -> Self {
         Self { frame, resources }
     }
 }
@@ -134,7 +134,12 @@ fn command_has(command: &DrawCmd, content: CommandContent) -> bool {
     }
 }
 
-fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, bounds: Rect) {
+pub(super) fn ordered(
+    commands: &[DrawCmd],
+    frame: &mut Frame<impl Geometry>,
+    resources: &TextResources,
+    bounds: Rect,
+) {
     let mut run: Vec<&DrawCmd> = Vec::new();
     for command in commands {
         if let DrawCmd::Clip { region, list } = command {
@@ -151,7 +156,12 @@ fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, b
     flush(&mut run, frame, resources, bounds);
 }
 
-fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, bounds: Rect) {
+fn flush(
+    run: &mut Vec<&DrawCmd>,
+    frame: &mut Frame<impl Geometry>,
+    resources: &TextResources,
+    bounds: Rect,
+) {
     if run.is_empty() {
         return;
     }
@@ -175,11 +185,12 @@ fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, 
     });
 }
 
+thread_local! {
+    pub(crate) static UPLOADED: RefCell<Uploads<Handle>> = RefCell::default();
+}
+
 /// Keeps the native image identity across redraws and independent wave widgets.
 fn handle(image: &Image) -> Option<Handle> {
-    thread_local! {
-        static UPLOADED: RefCell<Uploads<Handle>> = RefCell::default();
-    }
     UPLOADED.with_borrow_mut(|uploaded| {
         uploaded.get(image, |rgba| {
             Handle::from_rgba(image.width(), image.height(), rgba.to_vec())
@@ -196,7 +207,7 @@ pub(crate) const fn rect_rectangle(region: Rect) -> Rectangle {
     }
 }
 
-impl Backend for IcedBackend<'_> {
+impl<R: Geometry> Backend for IcedBackend<'_, R> {
     /// iced 0.14 only supports linear gradients; `iced_core` leaves radial
     /// undecided. No lower layer offers them, so radial ramps are refused
     /// instead of approximated flat.

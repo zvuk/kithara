@@ -79,6 +79,8 @@ pub(in crate::iced) fn press_engine(tree: &mut Tree) -> Option<&mut Engine> {
     (tree.tag == Tag::of::<State>()).then(|| &mut tree.state.downcast_mut::<State>().engine)
 }
 
+pub(in crate::iced) struct Retire(pub Option<PointerId>);
+
 pub(super) fn blur_tree(tree: &mut Tree) {
     blur(tree, None);
 }
@@ -292,7 +294,8 @@ impl Host<'_> {
         engine: &Engine,
         menu_open: bool,
     ) -> bool {
-        matches!(self.layout, HostedLayout::Pressable { child: None, .. })
+        let layout = self.layout.content();
+        matches!(layout, HostedLayout::Pressable { child: None, .. })
             || (picks_target(input)
                 && !engine.captures_pointer()
                 && !menu_open
@@ -355,7 +358,7 @@ impl Host<'_> {
         let pointer = control_pointer_answered(engine, input, &emission.path, event)
             || (event
                 && matches!(
-                    self.layout,
+                    self.layout.content(),
                     HostedLayout::SelfMeasuredControl(_)
                         | HostedLayout::Stage { .. }
                         | HostedLayout::Group {
@@ -458,7 +461,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         cursor: Cursor,
         viewport: &Rectangle,
     ) {
-        if let HostedLayout::Pressable { plan, .. } = &self.layout {
+        if let HostedLayout::Pressable { plan, .. } = self.layout.content() {
             plan.project_press(&tree.state.downcast_ref::<State>().engine);
         }
         self.child.as_widget().draw(
@@ -561,7 +564,15 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         operation.custom(None, bounds, &mut state.engine);
         let Some(probe) = Pick::request(operation, bounds) else {
             if let Some(holder) = state.holder.filter(|_| state.engine.captures_pointer()) {
-                operation.custom(None, bounds, &mut Capture(holder));
+                let mut retire = Retire(None);
+                operation.custom(None, bounds, &mut retire);
+                if retire.0 == Some(holder) {
+                    state.engine.retain_visible_input(&[]);
+                    state.holder = None;
+                    mark_windows(&mut tree.children[0], &[]);
+                } else {
+                    operation.custom(None, bounds, &mut Capture(holder));
+                }
             }
             self.child
                 .as_widget_mut()
@@ -922,6 +933,10 @@ pub(crate) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Pu
     if local.is_event_captured() {
         into.capture_event();
     }
+    absorb_effects(into, local);
+}
+
+pub(super) fn absorb_effects(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
     if local.is_layout_invalid() {
         into.invalidate_layout();
     }

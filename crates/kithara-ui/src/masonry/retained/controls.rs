@@ -42,7 +42,7 @@ use crate::{
 /// Built-ins take this route rather than the public custom-component contract
 /// because they need direct cursor and capture ownership, which that contract
 /// does not expose.
-pub(crate) trait MasonryControl {
+pub(crate) trait MasonryControl: std::any::Any {
     fn accepts_input(&self) -> bool;
 
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {
@@ -77,6 +77,10 @@ pub(crate) trait MasonryControl {
 
     fn hit_test(&self, _hit: Hit) -> bool {
         true
+    }
+
+    fn inherit(&mut self, _old: &mut dyn std::any::Any) -> bool {
+        false
     }
 
     fn input(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<HostAction>;

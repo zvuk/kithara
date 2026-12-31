@@ -13,31 +13,24 @@ use kithara_ui_input::{
 
 const CENTER: Pt = pt(5., 5.);
 const BAND: Detent = band(4., 5., 6.);
-
 const fn band(low: f64, value: f64, high: f64) -> Detent {
     Detent { value, low, high }
 }
-
 const fn pt(x: f32, y: f32) -> Pt {
     Pt { x, y }
 }
-
 fn area(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { x, y, w, h }
 }
-
 fn angular(curve: Curve) -> CurvedScalar {
     CurvedScalar::new(curve, Angular, 0., 1., [0., 1.], None).expect("unit arc")
 }
-
 fn arc() -> Curve {
     Curve::new(CENTER, 4., 0., 0.5, Clockwise).expect("valid curve")
 }
-
 fn spec(projection: Projection, detent: Option<Detent>) -> CurvedScalar {
     CurvedScalar::new(arc(), projection, 0., 10., [0., 10.], detent).expect("valid curve")
 }
-
 #[kithara::test]
 fn directed_arcs_cross_the_seam_and_clamp_to_the_nearest_end() {
     for (direction, start, sign) in [(Clockwise, -0.25, 1.), (Counterclockwise, 1.25, -1.)] {
@@ -57,7 +50,6 @@ fn directed_arcs_cross_the_seam_and_clamp_to_the_nearest_end() {
         }
     }
 }
-
 #[kithara::test]
 fn vertical_projection_ignores_x_and_the_handle_ignores_projection_and_detent() {
     let v = spec(Vertical, Some(BAND));
@@ -68,7 +60,6 @@ fn vertical_projection_ignores_x_and_the_handle_ignores_projection_and_detent() 
     assert_ne!(v.handle(0.4), v.handle(0.5));
     assert_eq!(v.project(pt(f32::NAN, 0.), 0.), None);
 }
-
 #[kithara::test]
 fn detent_includes_both_bounds_before_narrowing() {
     let s = spec(Vertical, Some(BAND));
@@ -83,7 +74,6 @@ fn detent_includes_both_bounds_before_narrowing() {
     assert_eq!(exact.apply_detent(0.4), 0.4);
     assert_eq!(exact.apply_detent(0.5), 0.5);
 }
-
 #[kithara::test]
 fn captured_projection_keeps_the_raw_angle_across_poles_and_invalid_motion() {
     let snapped = spec(Angular, Some(BAND));
@@ -112,7 +102,6 @@ fn captured_projection_keeps_the_raw_angle_across_poles_and_invalid_motion() {
     assert_eq!(sample(snapped, Down, 15., 25., f32::NAN), None);
     assert!(!state.captures_pointer());
 }
-
 #[kithara::test]
 fn only_the_drag_owner_can_move_or_release_a_scalar() {
     let scalar = Scalar::curved(Hover::new(CursorShape::ResizeV), spec(Vertical, None), 0.);
@@ -131,7 +120,6 @@ fn only_the_drag_owner_can_move_or_release_a_scalar() {
     assert!(send(2, Move) && send(2, Up));
     assert!(!state.captures_pointer());
 }
-
 #[kithara::test]
 fn invalid_geometry_and_overflow_fail_before_capture() {
     let build = |c, r, a, s| Curve::new(c, r, a, s, Clockwise);
@@ -184,7 +172,6 @@ fn invalid_geometry_and_overflow_fail_before_capture() {
         }
     }
 }
-
 #[kithara::test]
 fn vertical_drag_includes_closed_detent_edges() -> Result<(), CurveError> {
     for (height, max, low, y, expected) in [
@@ -198,7 +185,6 @@ fn vertical_drag_includes_closed_detent_edges() -> Result<(), CurveError> {
     }
     Ok(())
 }
-
 fn drag(spec: CurvedScalar, height: f32, x: f32, y: f32) -> Option<f32> {
     let p = Some(Pt { x, y });
     let hit = Hit::new(p, area(0., 0., 10., height));
@@ -209,7 +195,6 @@ fn drag(spec: CurvedScalar, height: f32, x: f32, y: f32) -> Option<f32> {
         .on_input(&mut state, input, &hit, Instant::now())
         .value()
 }
-
 #[kithara::test]
 fn arc_tie_prefers_start() {
     for (direction, start, sweep, side) in [
@@ -224,7 +209,6 @@ fn arc_tie_prefers_start() {
         assert_eq!(spec.project(near, 0.), Some(1.));
     }
 }
-
 #[kithara::test]
 #[case(2_f64.powi(53), 2_f64.powi(53) + 2.)]
 #[case(0., f64::from_bits(1))]
@@ -236,7 +220,6 @@ fn unmatched_detents_preserve_midpoints(#[case] min: f64, #[case] max: f64) {
         assert_eq!(drag(scalar, 10., 5., 5.), Some(0.5));
     }
 }
-
 #[kithara::test]
 #[case(Counterclockwise, -0.3)]
 #[case(Clockwise, 0.3)]
@@ -255,7 +238,6 @@ fn signed_starts_preserve_exact_ties(#[case] direction: Direction, #[case] start
         assert!((point.x - 3.763932).abs() < 1e-5 && (point.y - y).abs() < 1e-5);
     }
 }
-
 #[kithara::test]
 fn angular_detent_edges_survive_the_pole() -> Result<(), CurveError> {
     let center = pt(50., 50.);
@@ -278,7 +260,6 @@ fn angular_detent_edges_survive_the_pole() -> Result<(), CurveError> {
     }
     Ok(())
 }
-
 #[kithara::test]
 fn narrow_turns_keep_interior_offsets() -> Result<(), CurveError> {
     let x = 2_f32.powi(-60);
@@ -307,7 +288,6 @@ fn narrow_turns_keep_interior_offsets() -> Result<(), CurveError> {
     }
     Ok(())
 }
-
 #[kithara::test]
 fn octant_offsets_survive_ties_and_closed_detent_edges() -> Result<(), CurveError> {
     let x = 2_f32.powi(-80);
@@ -323,7 +303,6 @@ fn octant_offsets_survive_ties_and_closed_detent_edges() -> Result<(), CurveErro
     assert_eq!(drag(make(0., 0.25)?, 10., 1., 1.), Some(0.5));
     Ok(())
 }
-
 #[kithara::test]
 fn non_octant_boundaries_keep_coordinate_residuals() -> Result<(), CurveError> {
     for (side, end, value) in [(1., 1., 0.5), (-1., 0., 0.29516724)] {

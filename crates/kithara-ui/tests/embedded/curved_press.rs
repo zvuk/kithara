@@ -18,11 +18,9 @@ use super::{
 
 const PAD: &str = r#"Pressable(id:"pad",press:Command(id:"fixture.fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fill)))),
 interactions:{"pad":Press(tolerance:8.,stages:Some([(start_ms:300,interval_ms:100),(start_ms:600,interval_ms:50)]))}"#;
-
 fn point(phase: P) -> Input<'static> {
     Input::Pointer(mouse(phase, Some(Pt { x: 20., y: 20. })))
 }
-
 fn trace(board: &Board) -> Vec<(PressKind, u128)> {
     let mut trace = Vec::new();
     for event in &board.events {
@@ -33,7 +31,6 @@ fn trace(board: &Board) -> Vec<(PressKind, u128)> {
     }
     trace
 }
-
 #[kithara::test]
 #[case::up(P::Up, Up)]
 #[case::cancel(P::Cancel, Cancel)]
@@ -56,7 +53,6 @@ fn terminal_beats_repeat_at_equality(#[case] phase: P, #[case] kind: PressKind) 
         assert_eq!(ui.app().events.len(), 7);
     });
 }
-
 #[kithara::test]
 fn blur_cancels_the_owner_before_a_late_release() {
     mount(skin(), PAD, column(), |ui| {
@@ -71,7 +67,6 @@ fn blur_cancels_the_owner_before_a_late_release() {
         assert_eq!(ui.app().events.len(), 2);
     });
 }
-
 #[kithara::test]
 #[case::plain("")]
 #[case::illustrated(r#"label:"Pad",art:(normal:Icon(Play),pressed:Icon(Plus)),"#)]

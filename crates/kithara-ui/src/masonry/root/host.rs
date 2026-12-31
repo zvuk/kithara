@@ -278,10 +278,7 @@ where
         self.engines
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| {
-                let (at, key) = e.item.deadline()?;
-                Some((at, key, i))
-            })
+            .filter_map(|(i, e)| e.item.deadline().map(|(at, key)| (at, key, i)))
             .min()
     }
 
@@ -324,6 +321,13 @@ where
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn redraw(&mut self) -> Result<(Scene, Option<TreeUpdate>), MasonryRootError> {
+        for entry in &self.watched {
+            let Watched::Composite { id } = entry.item else {
+                continue;
+            };
+            self.root
+                .edit_widget(id, |mut widget| widget.ctx.request_paint_only());
+        }
         let rendered = self.root.redraw();
         self.sync()?;
         Ok(rendered)

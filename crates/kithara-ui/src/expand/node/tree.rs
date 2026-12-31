@@ -68,6 +68,9 @@ pub enum ExpandedNode {
     },
     /// A local pose and input policy for the subtree.
     Object {
+        layer: Option<InternId>,
+        layer_clip: Option<crate::geom::Rect>,
+        layer_opacity: Option<f32>,
         path: InternId,
         hit_region: Option<Box<HitRegion>>,
         decorative: bool,
@@ -634,6 +637,7 @@ impl ControlSpec {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Unprompted {
+    pub(crate) keyed: bool,
     pub(crate) continuous: bool,
     /// Something here is placed by an endpoint rather than by the document
     /// alone, so re-reading the endpoints can move a tree already mounted.
@@ -647,6 +651,7 @@ pub(crate) struct Unprompted {
 
 impl Unprompted {
     const DRIVEN: Self = Self {
+        keyed: false,
         driven: true,
         continuous: false,
     };
@@ -657,6 +662,7 @@ impl Unprompted {
 
     pub(crate) fn or(self, other: Self) -> Self {
         Self {
+            keyed: self.keyed || other.keyed,
             driven: self.driven || other.driven,
             continuous: self.continuous || other.continuous,
         }
@@ -666,17 +672,19 @@ impl Unprompted {
 pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
     match node {
         ExpandedNode::Object {
+            layer,
             to,
             phase,
             motion,
             child,
             ..
         } => {
-            let own = if to.is_some() && (phase.is_some() || motion.is_some()) {
+            let mut own = if to.is_some() && (phase.is_some() || motion.is_some()) {
                 Unprompted::DRIVEN
             } else {
                 Unprompted::default()
             };
+            own.keyed = layer.is_some();
             own.or(motion_of(child))
         }
         ExpandedNode::Row { children, .. }
@@ -697,6 +705,7 @@ pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
             .map(|(_, branch)| motion_of(branch))
             .fold(motion_of(base), Unprompted::or),
         ExpandedNode::Control { spec, .. } => Unprompted {
+            keyed: false,
             driven: false,
             continuous: spec.paints_every_frame(),
         },

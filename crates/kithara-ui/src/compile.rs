@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "render")]
 use {
     crate::{
-        doc::artwork::{ArtLibrary, ControlArt},
+        doc::artwork::ArtLibrary,
         draw::{DrawBuffers, PoolStats},
         ids::control_route,
         module::ControlNode,
@@ -55,6 +55,7 @@ pub struct CompiledUi {
     /// A host that stops redrawing animates this only on unrelated wakes, such
     /// as mouse movement, and freezes once input stops.
     pub animates: bool,
+    pub has_layers: bool,
     /// Where each press of this screen writes the screen's own state.
     ///
     /// The host handles these itself. Documents turning their own state list it
@@ -70,16 +71,6 @@ pub struct CompiledUi {
 }
 
 impl CompiledUi {
-    #[cfg(feature = "render")]
-    /// The admitted images and names if the path identifies one control.
-    #[must_use]
-    pub fn control_art(&self, path: &str) -> Option<&Arc<ControlArt>> {
-        match self.art.controls.get(path)?.as_slice() {
-            [Some(control)] => Some(control),
-            _ => None,
-        }
-    }
-
     /// Current allocation-reuse counters for this compiled document.
     #[cfg(feature = "render")]
     #[must_use]
@@ -312,6 +303,7 @@ pub fn compile(
         size,
         min,
         animates,
+        has_layers: unprompted.keyed,
         driven,
         interactions,
         includes,

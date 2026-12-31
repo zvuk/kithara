@@ -1,6 +1,7 @@
+use kithara_platform::sync::Arc;
 use masonry::{
     accesskit::ActionRequest,
-    core::{Handled, WidgetId, WindowEvent},
+    core::{Handled, PointerEvent, WidgetId, WindowEvent},
     dpi::PhysicalSize,
     kurbo::{Affine, Rect as MasonryRect, Size},
     ui_events::pointer::PointerInfo,
@@ -11,13 +12,16 @@ use crate::{
     interact::{PointerId, masonry::masonry_pointer_id},
     layout::{GeometryError, Insets},
     masonry::{
-        retained::node::Node,
+        retained::{MasonryState, node::Node, picker},
+        scroll::AlignedWindow,
         widgets::{built::Within, mount::Design},
     },
+    render::presentation::Recording,
 };
 
 pub(super) struct Contact {
     pub(super) info: PointerInfo,
+    press: PointerEvent,
     owner: WidgetId,
     map: Affine,
     size: Size,
@@ -36,7 +40,7 @@ where
         })
     }
 
-    pub(super) fn capture(&self, info: PointerInfo) -> Option<Contact> {
+    pub(super) fn capture(&self, info: PointerInfo, press: PointerEvent) -> Option<Contact> {
         let owner = self.root.pointer_capture_target().or_else(|| {
             self.engines
                 .iter()
@@ -46,6 +50,7 @@ where
         let ctx = widget.ctx();
         Some(Contact {
             info,
+            press,
             owner,
             map: ctx.window_transform(),
             size: ctx.size(),
@@ -109,6 +114,53 @@ where
         }
     }
 
+    fn handoff(
+        &mut self,
+        next: &mut Self,
+        states: (&MasonryState, &MasonryState),
+    ) -> Option<Contact> {
+        let c = self.contact.as_ref()?;
+        if self.root.pointer_capture_target().is_some() {
+            let at = picker::pressed_at(&c.press)?;
+            let id = states.0.replacement_id(c.owner, states.1, &next.root)?;
+            let widget = next.root.get_widget(id)?;
+            if widget.ctx().window_transform() != c.map
+                || widget.ctx().size() != c.size
+                || next.picked(at, next.covering_surface(Some(at))) != Some(id)
+                || !self.root.edit_widget(c.owner, |mut a| {
+                    next.root.edit_widget(id, |mut b| {
+                        b.downcast::<Node>()
+                            .widget
+                            .inherit(a.downcast::<Node>().widget)
+                    })
+                })
+            {
+                return None;
+            }
+            next.root.handle_pointer_event(c.press.clone());
+        } else if !self.engines.iter().any(|old| {
+            old.item.captures_pointer()
+                && next
+                    .engines
+                    .iter()
+                    .any(|new| new.within.shown() && picker::inherit_capture(&new.item, &old.item))
+        }) {
+            return None;
+        }
+        next.capture(c.info, c.press.clone())
+    }
+
+    pub(in crate::masonry) fn enclosing(
+        &self,
+        id: WidgetId,
+    ) -> impl Iterator<Item = &AlignedWindow> {
+        self.aligned.iter().filter(move |w| {
+            self.root
+                .get_widget(w.target.node)
+                .is_some_and(|node| node.find_widget_by_id(id).is_some())
+        })
+    }
+
     pub(in crate::masonry) fn has_contact(&self) -> bool {
         self.root.pointer_capture_target().is_some()
             || self
@@ -152,9 +204,57 @@ where
         Ok(())
     }
 
-    pub(crate) fn replace_with(&mut self, mut next: Self) -> Result<(), MasonryRootError> {
+    pub(crate) fn replace_with(
+        &mut self,
+        mut next: Self,
+        transition: Option<(&MasonryState, &MasonryState)>,
+    ) -> Result<(), MasonryRootError> {
         next.set_insets(self.reserved, Insets::default())?;
-        self.cancel_contact()?;
+        let mut taps = Vec::new();
+        picker::visit_taps(&self.engines, true, |target, timer| {
+            let path = target.plan.path().to_owned();
+            let owner = (self.slots(target), path, target.recording.clone());
+            let state = std::mem::take(&mut timer.state);
+            taps.push((owner, Arc::clone(&timer.policy), state));
+        });
+        for index in 0..self.aligned.len() {
+            let old = &self.aligned[index];
+            let Some(id) = old.view.borrow().contact() else {
+                continue;
+            };
+            if transition.is_none()
+                || !next.aligned.iter().any(|new| {
+                    new.path == old.path
+                        && next.scroll_active(new)
+                        && new.view.borrow_mut().inherit_contact(&old.view.borrow())
+                })
+            {
+                self.scroll_pointer(crate::interact::PointerInput {
+                    id,
+                    ..crate::interact::PointerInput::cancel_every()
+                })?;
+                if self.owns_contact(id) {
+                    self.cancel_owner()?;
+                }
+            }
+        }
+        next.contact = transition.and_then(|states| self.handoff(&mut next, states));
+        self.retire_presses();
+        if next.contact.is_none() {
+            self.cancel_owner()?;
+        }
+        if !taps.is_empty() {
+            picker::visit_taps(&next.engines, false, |target, timer| {
+                if let Some(i) = taps.iter().position(|((slots, path, layer), policy, _)| {
+                    Arc::ptr_eq(policy, &timer.policy)
+                        && path == target.plan.path()
+                        && *slots == next.slots(target)
+                        && Recording::same_owner(layer.as_ref(), target.recording.as_ref())
+                }) {
+                    timer.state = taps.swap_remove(i).2;
+                }
+            });
+        }
         next.cancelled = self.cancelled;
         next.reset_pointers |= self.reset_pointers;
         next.actions.append(&mut self.actions);
@@ -191,6 +291,12 @@ where
         self.reserved = reserved;
         self.sync_popovers();
         self.sync()
+    }
+
+    fn slots(&self, target: &picker::EngineTarget) -> Vec<(String, u64)> {
+        self.enclosing(target.stood.node)
+            .filter_map(|w| w.view.borrow().slot_identity(target.plan.path()))
+            .collect()
     }
 
     pub(crate) fn suspended(&self) -> bool {

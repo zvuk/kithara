@@ -34,7 +34,7 @@ impl ViewWrites {
             #[cfg(feature = "iced")]
             Published::Expired(ref bound) => (&bound.0, ControlAction::Activate),
             Published::Host(event) => return Some(event),
-            Published::Carry { .. } => return None,
+            Published::Carry { .. } | Published::Presented(_) => return None,
         };
         match target {
             Target::View(state, write) => {

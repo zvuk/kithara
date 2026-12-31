@@ -409,7 +409,6 @@ impl Alignment {
 }
 
 impl Window {
-    #[cfg(feature = "iced")]
     pub(crate) fn slot_identity(&self, path: &str) -> Option<(String, u64)> {
         let snap = self.snap.as_ref()?;
         let key = snap.binding.slot_key(path)?;
@@ -524,6 +523,20 @@ impl Window {
             Motion::Retired(id) => Some(id),
             _ => None,
         }
+    }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn inherit_contact(&mut self, old: &Self) -> bool {
+        let (Some(next), Some(mut previous)) = (&mut self.snap, old.snap.clone()) else {
+            return false;
+        };
+        if !previous.accepts(&next.path, &next.binding) {
+            return false;
+        }
+        next.motion = previous.motion;
+        next.anchor = previous.anchor;
+        self.offset = old.offset;
+        true
     }
 
     pub(crate) fn has_contact(&self, id: PointerId) -> bool {
@@ -674,10 +687,6 @@ impl Window {
             #[expr($.is_some_and(|s| matches!(s.motion, Motion::Contact(c) if c.child != PressTarget::Child)))]
             #[call(as_ref)]
             pub(crate) fn dragging(&self) -> bool;
-            #[cfg(feature = "masonry")]
-            #[expr($.map(|snap| &snap.binding))]
-            #[call(as_ref)]
-            pub(crate) fn binding(&self) -> Option<&ScrollSnap>;
         }
     }
 }

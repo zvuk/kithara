@@ -29,3 +29,6 @@ mod used;
     any(feature = "capture", feature = "capture-masonry")
 ))]
 mod stateful;
+
+#[cfg(all(feature = "masonry", feature = "capture"))]
+mod transitions;

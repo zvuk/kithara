@@ -21,7 +21,7 @@ use crate::{
     builtin,
     draw::{Pt, Transform},
     engine::Presses,
-    hosts::scroll::Window,
+    hosts::{hosted::HostedControlPlan, scroll::Window},
     iced::{
         immediate::{Custom, Viewport, press_kinds, viewport_window},
         placed::placed,
@@ -34,7 +34,7 @@ use crate::{
     },
     interact::{
         PointerPhase::{self, Cancel, Down, Move, Up},
-        PressKind, PressPolicy, ScrollAxis,
+        PressKind as K, PressPolicy, ScrollAxis,
     },
     module::MeasureAxis,
     render::{
@@ -135,6 +135,17 @@ impl<'a> Rig<'a> {
     fn touch(&mut self, id: u64, phase: PointerPhase, x: f32) -> Vec<Published> {
         self.event(&touch(id, phase, Point::new(x, 50.0)))
     }
+}
+
+#[kithara::test]
+fn an_initial_error_reports_once_across_rebuilds() {
+    let error = || super::frame_root(Space::new().into(), builtin::skin(), None, true, None);
+    let mut rig = Rig::new(error(), 100.);
+    let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let messages = rig.event(&redraw);
+    assert!(matches!(messages.as_slice(), [Published::Presented(false)]));
+    rig.replace(error());
+    assert!(rig.event(&redraw).is_empty());
 }
 
 fn write(key: &str) -> Published {
@@ -678,23 +689,45 @@ fn a_pager_picks_the_pad_at_the_press_before_the_next_move() {
 }
 
 #[kithara::test]
-fn overdue_hold_precedes_release_without_redraw() {
-    let policy =
-        PressPolicy::new(Some(Duration::from_millis(500)), None, None, 8.).expect("positive hold");
-    let keys = Presses::default();
-    let plan = HostedLayout::pressable("pad", keys, Some(policy.into()), Transform::IDENTITY);
+#[case::live(None, [K::Down, K::LongPress, K::Up])]
+#[case::queued_hold(Some(600), [K::Down, K::LongPress, K::Up])]
+#[case::queued_tap(Some(100), [K::Down, K::Up, K::Activate])]
+fn overdue_hold_precedes_release(#[case] queued: Option<u64>, #[case] expected: [K; 3]) {
+    let ms = Duration::from_millis;
+    let policy = PressPolicy::new(Some(ms(500)), None, None, 8.).expect("positive hold");
+    let plan = HostedLayout::pressable(HostedControlPlan::Activation {
+        path: "pad".into(),
+        art: None,
+        policy: Some(policy.into()),
+        presses: Presses::default(),
+    });
     let pad = Space::new().width(Length::Fill).height(Length::Fill);
     let skin = builtin::skin();
     let mut rig = Rig::new(drag_root(hosted(pad.into(), plan, skin), skin), 100.);
-    let mut events = rig.touch(1, Down, 50.);
-    rig.tree.state.downcast_mut::<Root>().last = Some(Instant::now() - Duration::from_millis(600));
-    events.extend(rig.touch(1, Up, 50.));
-    let kinds = events.iter().filter_map(|e| match e {
-        Published::Host(UiEvent::Press { event, .. }) => Some(event.kind),
+    let now = Instant::now();
+    let start = now - ms(700);
+    let events = if let Some(duration) = queued {
+        let clock = &mut rig.tree.state.downcast_mut::<Root>().clock;
+        for (phase, at) in [(Down, start), (Up, start + ms(duration))] {
+            let event = touch(1, phase, Point::new(50., 50.));
+            clock.deferred.push((event, Cursor::Unavailable, Some(at)));
+        }
+        rig.event(&Event::Window(window::Event::RedrawRequested(now)))
+    } else {
+        let mut events = rig.touch(1, Down, 50.);
+        rig.tree.state.downcast_mut::<Root>().clock.last = Some(start);
+        events.extend(rig.touch(1, Up, 50.));
+        events
+    };
+    let presses = events.iter().filter_map(|e| match e {
+        Published::Host(UiEvent::Press { event, .. }) => Some(event),
         _ => None,
     });
-    let expected = [PressKind::Down, PressKind::LongPress, PressKind::Up];
-    assert_eq!(kinds.collect::<Vec<_>>(), expected);
+    if let Some(duration) = queued {
+        let last = presses.clone().next_back();
+        assert_eq!(last.map(|e| e.at), Some(ms(duration)));
+    }
+    assert_eq!(presses.map(|e| e.kind).collect::<Vec<_>>(), expected);
 }
 
 #[kithara::test]

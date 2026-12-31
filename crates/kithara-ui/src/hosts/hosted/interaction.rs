@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use super::plan::{HostedControlPlan, HostedState};
-use crate::expand::Binding;
+use crate::{engine::Presses, expand::Binding, ids::InternId, render::Ctx};
 
 #[derive(Clone)]
 pub(crate) struct PressArt {
@@ -11,6 +11,16 @@ pub(crate) struct PressArt {
 }
 
 impl<S: HostedState> HostedControlPlan<S> {
+    pub(crate) fn pressable(ctx: Ctx<'_, '_>, path: InternId, presses: Presses) -> Self {
+        let path = ctx.ui.route(path);
+        Self::Activation {
+            path: path.to_owned(),
+            art: None,
+            policy: ctx.ui.press_policy(path),
+            presses,
+        }
+    }
+
     pub(crate) fn illustrated(
         path: &str,
         policy: crate::module::BoundPress,

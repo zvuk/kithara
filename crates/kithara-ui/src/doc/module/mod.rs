@@ -18,7 +18,7 @@ pub use self::{
     doc::{ChromeStyle, ModuleDoc, ModuleDrop, parse_module},
     hit::HitRegion,
     measure::{Measure, MeasureAxis, RowSide},
-    motion::{Easing, Motion, Pose, Repeat},
+    motion::{Easing, LayerClip, Motion, Pose, Repeat},
     node::ControlNode,
     node_parts::{AdaptiveStep, CrossfaderSide, Include, Magnet, PressButton},
     style::{

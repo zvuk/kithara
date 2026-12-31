@@ -205,14 +205,6 @@ impl Engine {
         }
     }
 
-    #[cfg(feature = "masonry")]
-    pub(crate) fn retire_press_path(&mut self, path: &str) {
-        let matches = self.timers().filter(|(key, _)| *key == path);
-        for (_, timed) in matches {
-            timed.retire();
-        }
-    }
-
     pub(crate) fn retire_presses(&mut self) {
         for (_, timed) in self.timers() {
             timed.retire();
@@ -274,7 +266,7 @@ impl Engine {
             .any(|c| c.path() == path && c.timed().is_some())
     }
 
-    fn timers(&mut self) -> impl Iterator<Item = (&str, &mut Timed)> {
+    pub(crate) fn timers(&mut self) -> impl Iterator<Item = (&str, &mut Timed)> {
         self.components
             .iter_mut()
             .filter_map(RetainedComponent::timed_mut)

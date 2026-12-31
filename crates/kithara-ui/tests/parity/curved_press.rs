@@ -36,10 +36,17 @@ use super::{
     press_fixture::{FADER, Fixture, Panel},
 };
 
+const MS: fn(u64) -> Duration = Duration::from_millis;
+const AT: Pt = Pt { x: 60., y: 60. };
+const HELD: &str = r#"Pressable(id:"pad",label:"Pad",art:(normal:Icon(Play),pressed:Icon(Plus)),press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))"#;
+const HOLD: &str = r#""pad":Press(hold_ms:500,tolerance:8.)"#;
+const BACK: &str = r#"Pressable(id:"back",press:Command(id:"twice"),child:Spacer(id:"under",size:Some((w:Fill,h:Fill))))"#;
+const SHIFTED: &str = r#"Object(id:"cover",transform:(position:(30.,0.)),hit_region:Disk(center:(80.,20.),radius:8.),child:Pressable(id:"pad",press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fixed(90.),h:Fill)))))"#;
+const DOUBLE: &str = r#""pad":Press(double_ms:250,tolerance:8.)"#;
+
 fn checked<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|e| panic!("{e:?}"))
 }
-
 fn capture(ui: &mut Ui<'_, Panel>, camera: &mut Offscreen, scale: u32) -> Vec<u8> {
     let mut pixels = Vec::new();
     let frame = checked(ui.render());
@@ -47,7 +54,6 @@ fn capture(ui: &mut Ui<'_, Panel>, camera: &mut Offscreen, scale: u32) -> Vec<u8
     ui.complete_frame();
     pixels
 }
-
 fn centroid(pixels: &[u8], scale: u32) -> Pt {
     let width = checked(usize::try_from(120 * scale));
     let pixel = |v: usize| v.to_f32().unwrap_or_else(|| panic!("pixel {v}")) + 0.5;
@@ -64,7 +70,6 @@ fn centroid(pixels: &[u8], scale: u32) -> Pt {
     let (x, y) = (sum.0 / divisor, sum.1 / divisor);
     Pt { x, y }
 }
-
 #[kithara::test(timeout(Long))]
 #[case::vertical(Vertical)]
 #[case::angular(Angular)]
@@ -132,7 +137,6 @@ fn both_hosts_paint_the_handle_at_the_effective_fraction(#[case] projection: Pro
         }
     }
 }
-
 #[kithara::test]
 #[case::vertical(Vertical, "{fader}", AT, Pt { x:100., ..AT }, Pt { y:132., ..AT }, 0.)]
 #[case::angular(Angular, "{fader}", AT, Pt { x:100., ..AT }, Pt { y:132., ..AT }, 0.5)]
@@ -165,12 +169,10 @@ fn masked_down_and_captured_travel_agree(
     assert_eq!(ui.app().level.get(), expected);
     assert_eq!(ui.app().events.len(), 2);
 }
-
 fn click(ui: &mut Ui<'_, Panel>, at: Pt) {
     ui.input(Input::Pointer(mouse(P::Down, Some(at))));
     ui.input(Input::Pointer(mouse(P::Up, Some(at))));
 }
-
 fn mouse_step(iced: &mut Immediate<'_, Panel>, phase: P, at: Pt) -> Input<'static> {
     match phase {
         P::Down => iced.press_at(at),
@@ -180,11 +182,9 @@ fn mouse_step(iced: &mut Immediate<'_, Panel>, phase: P, at: Pt) -> Input<'stati
     };
     Input::Pointer(mouse(phase, Some(at)))
 }
-
 fn immediate(doc: &kithara_ui::compile::CompiledUi) -> Immediate<'_, Panel> {
     Immediate::mount(Panel::default(), doc, builtin::skin(), (120, 120))
 }
-
 #[kithara::test(timeout(Long))]
 #[case::plain(false)]
 #[case::art(true)]
@@ -225,7 +225,6 @@ fn active_and_disabled_refresh_preserve_exclusive_actions(#[case] art: bool) {
         assert_eq!(kinds(disabled.app()), [Down, Cancel]);
     }
 }
-
 #[kithara::test]
 #[case::plain("")]
 #[case::illustrated(r#"label:"Pad",art:(normal:Icon(Play),pressed:Icon(Plus)),"#)]
@@ -284,34 +283,26 @@ fn column_arbitrates_before_recognition(#[case] art: &str) {
         }
     }
 }
-
-const MS: fn(u64) -> Duration = Duration::from_millis;
-const AT: Pt = Pt { x: 60., y: 60. };
-
 fn begin(iced: &mut Immediate<'_, Panel>, at: Pt) -> Instant {
-    let start = Instant::now() + MS(60000);
+    let start = Instant::now() + MS(60_000);
     iced.window_at(at, RedrawRequested(start));
     start
 }
-
 fn redraw(iced: &Immediate<'_, Panel>) -> window::RedrawRequest {
     let State::Updated { redraw_request, .. } = iced.state else {
         panic!("outdated interface");
     };
     redraw_request
 }
-
 fn presses(panel: &Panel) -> impl Iterator<Item = (&str, PressKind, u128)> {
     panel.events.iter().filter_map(|e| match e {
         UiEvent::Press { key, event } => Some((key.as_str(), event.kind, event.at.as_millis())),
         _ => None,
     })
 }
-
 fn kinds(panel: &Panel) -> Vec<PressKind> {
     presses(panel).map(|(_, kind, _)| kind).collect()
 }
-
 #[kithara::test]
 fn idle_redraw_does_not_age_a_new_press() {
     let doc = Fixture::pad(false, "hold_ms:500").compiled();
@@ -322,17 +313,14 @@ fn idle_redraw_does_not_age_a_new_press() {
     iced.window_at(AT, RedrawRequested(now));
     assert_eq!(kinds(iced.app()), [Down]);
 }
-
 fn strip(attrs: &str) -> String {
     format!(
         r#"Scroll(id:"strip",size:(w:Fill,h:Fill),child:Column(gap:0.,pad:0.,children:[Pressable(id:"pad",{attrs}press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(40.))))),Spacer(id:"tail",size:Some((w:Fill,h:Fixed(200.))))]))"#
     )
 }
-
 fn scrolled(p: &Panel) -> bool {
     p.events.iter().any(|e| matches!(e, UiEvent::Scroll { .. }))
 }
-
 fn scroll_panel(replacement: Option<ScrollSnap>) -> Panel {
     Panel {
         replacement,
@@ -340,7 +328,6 @@ fn scroll_panel(replacement: Option<ScrollSnap>) -> Panel {
         ..Panel::default()
     }
 }
-
 fn slotted(key: Option<u64>) -> ScrollSnap {
     let (extent, band) = (40., 0.5);
     ScrollSnap::builder()
@@ -351,7 +338,27 @@ fn slotted(key: Option<u64>) -> ScrollSnap {
         .slots(key.into_iter().map(|id| ("demo/pad".into(), id)).collect())
         .build()
 }
-
+#[kithara::test]
+#[case::pending(true, 10, vec![Down, Up, Activate])]
+#[case::recycled(false, 20, vec![Down, Cancel])]
+#[case::expired_slot(true, 20, vec![Down, Up])]
+fn remount_taps(#[case] tap: bool, #[case] key: u64, #[case] expected: Vec<PressKind>) {
+    let art = r#"Optional(id:"holder",hidden:Model(id:"active"),child:Object(id:"card",layer:Some("art"),child:Text(id:"title",label:"Back")))"#;
+    let list = strip(r#"double:Command(id:"twice"),"#);
+    let fixture = Fixture::new(&stage(art, &list), DOUBLE);
+    let mut ui = fixture.mount_panel(1, scroll_panel(Some(slotted(Some(key)))));
+    let event = |phase| Input::Pointer(mouse(phase, Some(AT)));
+    ui.input(event(P::Down));
+    if tap {
+        ui.input(event(P::Up));
+    }
+    ui.app().active.set(true);
+    ui.app().rebound.set(true);
+    ui.frame_with_input(MS(100), [event(P::Up)]);
+    assert!(ui.take_transition_error().is_none());
+    ui.frame(MS(250));
+    assert_eq!(kinds(ui.app()), expected);
+}
 #[kithara::test]
 #[case::recycle(false, Some(20), false, 100)]
 #[case::second_tap(true, Some(20), false, 100)]
@@ -366,14 +373,13 @@ fn deferred_press_retires_in_both_hosts(
     #[case] retirement: u64,
 ) {
     let attrs = r#"label:"Pad",disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus)),double:Command(id:"twice"),"#;
-    let policy = r#""pad":Press(double_ms:250,tolerance:8.)"#;
-    let fixture = Fixture::new(&strip(attrs), policy);
+    let fixture = Fixture::new(&strip(attrs), DOUBLE);
     let compiled = fixture.compiled();
-    let other = Fixture::new(&strip(attrs).replace("fire", "twice"), policy).compiled();
+    let other = Fixture::new(&strip(attrs).replace("fire", "twice"), DOUBLE).compiled();
     let panel = || scroll_panel(Some(slotted(key)));
     let mut iced = Immediate::mount(panel(), &compiled, builtin::skin(), (120, 120));
     let mut ui = fixture.mount_panel(1, panel());
-    let start = Instant::now() + MS(60000);
+    let start = Instant::now() + MS(60_000);
     let removed = retirement >= 250;
     for time in [0, 100, 150, retirement.max(250), 300, 401] {
         let delta = MS(time) - ui.clock().elapsed;
@@ -395,8 +401,8 @@ fn deferred_press_retires_in_both_hosts(
             click(&mut ui, AT);
         }
         let mut expected = [Down, Up].repeat(1 + usize::from(tap && time >= 150));
-        expected
-            .extend(((tap && time == 401) || (retirement > 250 && time > 250)).then_some(Activate));
+        let expired = (tap && time == 401) || (retirement > 250 && time > 250);
+        expected.extend(expired.then_some(Activate));
         for panel in [ui.app(), iced.app()] {
             assert_eq!(kinds(panel), expected, "at {time}");
         }
@@ -406,7 +412,6 @@ fn deferred_press_retires_in_both_hosts(
         assert!(matches!(iced.app().events.last(), Some(UiEvent::Write{key,..}) if key=="fire"));
     }
 }
-
 #[kithara::test(timeout(Long))]
 #[case::recycle(false, false, 500)]
 #[case::disable(true, false, 500)]
@@ -453,7 +458,6 @@ fn active_retirement_clears_contact_and_face(
     }
     assert_eq!(ui.next_press_deadline(), None);
 }
-
 #[kithara::test]
 #[case(180)]
 #[case(250)]
@@ -475,7 +479,6 @@ fn double_release_only_writes_twice(#[case] ms: u64) {
         matches!(&ui.app().events[5..], [UiEvent::Write{key,value:WriteValue::Trigger}] if key=="twice")
     );
 }
-
 #[kithara::test]
 fn timed_button_keeps_focus_across_rebuilds() {
     let doc = Fixture::new(r#"Pressable(id:"pad",button:(name:"Pad"),press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))"#, HOLD).compiled();
@@ -489,16 +492,14 @@ fn timed_button_keeps_focus_across_rebuilds() {
     let fire = |e: &UiEvent| matches!(e,UiEvent::Write{key,..} if key=="fire");
     assert!(commands.len() == 3 && commands.iter().all(fire));
 }
-
 #[kithara::test]
 #[case::focus_loss(true)]
 #[case::rebuilds(false)]
 fn retirement_preserves_action_order(#[case] blur: bool) {
-    let fixture = Fixture::new(
+    let doc = Fixture::new(
         r#"Column(gap:0.,pad:0.,children:[Pressable(id:"pad",press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(60.))))),Pressable(id:"held",label:"Hold",disabled:Model(id:"off"),art:(normal:Icon(Play)),press:Command(id:"fire"),child:Spacer(id:"other",size:Some((w:Fill,h:Fixed(60.)))))])"#,
         r#""pad":Press(double_ms:250,tolerance:8.),"held":Press(hold_ms:500,tolerance:8.)"#,
-    );
-    let doc = fixture.compiled();
+    ).compiled();
     let mut iced = immediate(&doc);
     let held = Pt { y: 90., ..AT };
     let now = begin(&mut iced, held);
@@ -525,7 +526,6 @@ fn retirement_preserves_action_order(#[case] blur: bool) {
     assert_eq!(kinds(iced.app()), expected);
     assert_eq!(iced.app().events.len(), 4);
 }
-
 #[kithara::test]
 fn playback_changes_do_not_advance_press_deadlines() {
     let fixture = Fixture::new(
@@ -559,11 +559,9 @@ fn playback_changes_do_not_advance_press_deadlines() {
     assert_eq!(iced.app().events, ui.app().events);
     assert_eq!(trace(ui.app()), [(Down, 0), (Repeat, 300), (Repeat, 400)]);
 }
-
 fn trace(panel: &Panel) -> Vec<(PressKind, u128)> {
     presses(panel).map(|(_, kind, ms)| (kind, ms)).collect()
 }
-
 #[kithara::test]
 fn secondary_click_preserves_primary_scroll_takeover() {
     let list = strip("");
@@ -606,7 +604,6 @@ fn secondary_click_preserves_primary_scroll_takeover() {
     assert_ne!(iced.app().level.get(), 0.);
     assert_eq!(iced.app().level.get(), ui.app().level.get());
 }
-
 #[kithara::test]
 #[case::cancel(P::Cancel)]
 #[case::distant(P::DoubleClick)]
@@ -626,10 +623,6 @@ fn second_contact_preserves_unmatched_single(#[case] end: P) {
     ui.frame(MS(130));
     assert_eq!(trace(ui.app()).last(), Some(&(Activate, 250)));
 }
-
-const HELD: &str = r#"Pressable(id:"pad",label:"Pad",art:(normal:Icon(Play),pressed:Icon(Plus)),press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))"#;
-const HOLD: &str = r#""pad":Press(hold_ms:500,tolerance:8.)"#;
-
 #[kithara::test]
 #[case::slotted(Some(10))]
 #[case::unslotted(None)]
@@ -648,19 +641,12 @@ fn repeat_owner_keeps_its_lift_after_another_down(#[case] key: Option<u64>) {
     iced.window_at(AT, RedrawRequested(start + MS(300)));
     assert_eq!(kinds(iced.app()), [Down, Repeat, Up]);
 }
-
-const BACK: &str = r#"Pressable(id:"back",press:Command(id:"twice"),child:Spacer(id:"under",size:Some((w:Fill,h:Fill))))"#;
-
 fn stage(back: &str, top: &str) -> String {
     format!(r#"Stage(id:"layer",size:(w:Fill,h:Fill),children:[{back},{top}])"#)
 }
-
 fn single_write(panel: &Panel, expected: &str) {
     assert!(matches!(panel.events.as_slice(), [UiEvent::Write{key,..}] if key==expected));
 }
-
-const SHIFTED: &str = r#"Object(id:"cover",transform:(position:(30.,0.)),hit_region:Disk(center:(80.,20.),radius:8.),child:Pressable(id:"pad",press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fixed(90.),h:Fill)))))"#;
-
 #[kithara::test]
 #[case::plain(Fixture::pad(false, ""), AT)]
 #[case::art(Fixture::pad(true, ""), AT)]
@@ -682,13 +668,12 @@ fn a_release_delivers_one_command_after_the_lifecycle(#[case] fixture: Fixture, 
     }
     assert!(matches!(&events[3],UiEvent::Write{key,value:WriteValue::Trigger} if key=="fire"));
 }
-
 #[kithara::test]
 #[case(250)]
 #[case(251)]
 fn replacement_settles_expired_view_writes(#[case] ms: u64) {
     let root = r#"Popover(id:"popup",open:View(id:"menu"),align:Start,anchor:Pressable(id:"pad",press:View(id:"menu"),double:Command(id:"twice"),child:Spacer(id:"face",size:Some((w:Fill,h:Fill)))),content:Spacer(id:"body",size:Some((w:Fill,h:Fixed(32.)))))"#;
-    let fixture = Fixture::new(root, r#""pad":Press(double_ms:250,tolerance:8.)"#);
+    let fixture = Fixture::new(root, DOUBLE);
     let (doc, next) = (fixture.compiled(), fixture.compiled());
     let mut iced = immediate(&doc);
     let start = begin(&mut iced, AT);
@@ -698,16 +683,13 @@ fn replacement_settles_expired_view_writes(#[case] ms: u64) {
     iced.window_at(AT, RedrawRequested(start + MS(ms)));
     assert_eq!(iced.view().flag("demo/menu"), ms > 250);
 }
-
 #[kithara::test]
 fn overlapping_layers_respect_masks_and_press_order() {
     let nested = format!(r#"Pressable(id:"pad",press:Command(id:"fire"),child:{FADER})"#);
     let narrow = nested.replace("w:Fill", "w:Fixed(90.)");
     let translated = format!(r#"Object(id:"cover",transform:(position:(30.,0.)),child:{narrow})"#);
-    let counter = translated.replace(
-        "child:Fader",
-        r#"child:Object(id:"inner",transform:(position:(-30.,0.)),child:Fader"#,
-    ) + ")";
+    let inner = r#"child:Object(id:"inner",transform:(position:(-30.,0.)),child:Fader"#;
+    let counter = translated.replace("child:Fader", inner) + ")";
     for (pad, at) in [(HELD, AT), (&counter, Pt { x: 110., ..AT })] {
         let doc = Fixture::new(&stage(BACK, pad), HOLD).compiled();
         let mut iced = immediate(&doc);
@@ -730,16 +712,13 @@ fn overlapping_layers_respect_masks_and_press_order() {
     };
     check(BACK, shifted, Pt { x: 110., ..AT }, "level");
     check(BACK, FADER, AT, "twice");
-    for mask in [
-        "decorative:true",
-        "hit_region:Disk(center:(60.,60.),radius:20.)",
-    ] {
+    let disk = "hit_region:Disk(center:(60.,60.),radius:20.)";
+    for mask in ["decorative:true", disk] {
         let cover = |child: &str| format!(r#"Object(id:"cover",{mask},child:{child})"#);
         check(BACK, &cover(FADER), edge, "twice");
         check(FADER, &cover(BACK), edge, "level");
     }
 }
-
 #[kithara::test]
 #[case::ordinary(None)]
 #[case::curved(Some(Angular))]
@@ -762,13 +741,9 @@ fn only_visible_faders_block_lower_commands(#[case] projection: Option<Projectio
         assert!(matches!(ui.app().events.last(), Some(UiEvent::Write { key:k,.. }) if k==key));
     }
 }
-
 #[kithara::test]
 fn changing_focus_preserves_a_deferred_tap() {
-    let root = format!(
-        r#"Stage(id:"layer",size:(w:Fill,h:Fill),children:[Column(pad:0.,gap:0.,children:[Pressable(id:"pad",press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(60.))))),{BACK}])])"#
-    );
-    let doc = Fixture::new(&root, r#""pad":Press(double_ms:250,tolerance:8.)"#).compiled();
+    let doc = Fixture::new(&format!(r#"Stage(id:"layer",size:(w:Fill,h:Fill),children:[Column(pad:0.,gap:0.,children:[Pressable(id:"pad",press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(60.))))),{BACK}])])"#), DOUBLE).compiled();
     let mut iced = immediate(&doc);
     let start = begin(&mut iced, AT);
     iced.click_at(Pt { y: 30., ..AT });
@@ -780,7 +755,6 @@ fn changing_focus_preserves_a_deferred_tap() {
         matches!(&iced.app().events[2..], [UiEvent::Write{key:a,..}, UiEvent::Press{..}, UiEvent::Write{key:b,..}] if a=="twice" && b=="fire")
     );
 }
-
 #[kithara::test]
 #[case::ordinary(None, FADER.to_owned())]
 #[case::hosted(None, stage(BACK, FADER))]
@@ -796,7 +770,6 @@ fn replaced_fader_drops_the_old_drag(#[case] mode: Option<Projection>, #[case] r
     iced.release_at(AT);
     single_write(iced.app(), "level");
 }
-
 #[kithara::test]
 fn modal_delivers_down_before_redraw_and_schedules_hold() {
     let root = format!(
@@ -817,13 +790,9 @@ fn modal_delivers_down_before_redraw_and_schedules_hold() {
     assert!(iced.app().events.is_empty());
     assert!(matches!(redraw(&iced), window::RedrawRequest::At(_)));
 }
-
 #[kithara::test]
 fn adaptive_resize_cancels_the_hidden_press() {
-    let root = format!(
-        r#"Adaptive(id:"bank",measure:Width,size:(w:Fill,h:Fill),base:{HELD},steps:[(from:180.,node:Spacer(id:"wide",size:Some((w:Fill,h:Fill))))])"#
-    );
-    let doc = Fixture::new(&root, HOLD).compiled();
+    let doc = Fixture::new(&format!(r#"Adaptive(id:"bank",measure:Width,size:(w:Fill,h:Fill),base:{HELD},steps:[(from:180.,node:Spacer(id:"wide",size:Some((w:Fill,h:Fill))))])"#), HOLD).compiled();
     let mut iced = immediate(&doc);
     iced.finger_at(1, P::Down, AT);
     assert_eq!(kinds(iced.app()), [Down]);
@@ -840,14 +809,12 @@ fn adaptive_resize_cancels_the_hidden_press() {
     iced.window_at(AT, RedrawRequested(now + Duration::from_secs(1)));
     assert_eq!(kinds(iced.app()), [Down, Cancel].repeat(2));
 }
-
 #[kithara::test]
 fn modal_orders_overdue_activations_by_deadline() {
-    let fixture = Fixture::new(
+    let doc = Fixture::new(
         r#"Modal(id:"modal",open:Model(id:"active"),close:Command(id:"twice"),content:Column(gap:0.,pad:0.,children:[Pressable(id:"a",label:"A",art:(normal:Icon(Play),pressed:Icon(Plus)),press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"first",size:Some((w:Fill,h:Fixed(60.))))),Pressable(id:"b",label:"B",art:(normal:Icon(Play),pressed:Icon(Plus)),press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"second",size:Some((w:Fill,h:Fixed(60.))))) ]))"#,
         r#""a":Press(double_ms:250,tolerance:8.),"b":Press(double_ms:250,tolerance:8.)"#,
-    );
-    let doc = fixture.compiled();
+    ).compiled();
     let mut iced = immediate(&doc);
     iced.app().active.set(true);
     let start = begin(&mut iced, AT);
@@ -863,7 +830,6 @@ fn modal_orders_overdue_activations_by_deadline() {
     assert_eq!(events, taps.into_iter().chain(actions).collect::<Vec<_>>());
     assert_eq!(redraw(&iced), window::RedrawRequest::Wait);
 }
-
 #[kithara::test]
 #[case::redraw(true, "hold_ms:500")]
 #[case::release(false, "hold_ms:20")]
@@ -884,7 +850,6 @@ fn rebuild_preserves_press_time(#[case] draw: bool, #[case] hold: &str) {
         assert_eq!(kinds(iced.app()), [Down, LongPress, Up]);
     }
 }
-
 #[kithara::test]
 #[case(true)]
 #[case(false)]

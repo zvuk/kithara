@@ -4,7 +4,7 @@ use kithara_ui::{
     app::{App, Config, Ui},
     builtin,
     compile::{CompiledUi, compile},
-    interact::Projection,
+    interact::{PressKind::Down, Projection},
     registry::{
         EndpointCategory::{Command, Model, Parameter, Telemetry},
         EndpointDesc, MapEndpoints,
@@ -48,14 +48,12 @@ impl Fixture {
             resolver,
         }
     }
-
     pub(crate) fn compiled(&self) -> CompiledUi {
         let (skin, text) = (builtin::skin_doc(), builtin::text_doc());
         let (r, e) = (&self.resolver, &self.endpoints);
         let config = UiConfig::default();
         compile("layout.ron", r, e, skin, text, &config, &view::EMPTY).expect("valid input fixture")
     }
-
     pub(crate) fn fader(root: &str, projection: Option<Projection>) -> Self {
         let Some(projection) = projection else {
             return Self::new(root, "");
@@ -66,11 +64,9 @@ impl Fixture {
         );
         Self::new(&root.replace("{fader}", FADER), &curve)
     }
-
     pub(crate) fn mount(&self) -> Ui<'_, Panel> {
         self.mount_panel(1, Panel::default())
     }
-
     pub(crate) fn mount_panel(&self, scale: u32, panel: Panel) -> Ui<'_, Panel> {
         let config = Config::builder()
             .endpoints(&self.endpoints)
@@ -81,7 +77,6 @@ impl Fixture {
         Ui::new(panel, config, size, f64::from(scale))
             .unwrap_or_else(|e| panic!("mount input fixture: {e:?}"))
     }
-
     pub(crate) fn pad(art: bool, policy: &str) -> Self {
         let labels = r#"label:"Pad",read:Model(id:"active"),disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus),active:Icon(Pause),disabled:Icon(Lock)),"#;
         let image = if art { labels } else { "" };
@@ -129,7 +124,6 @@ impl Reads for Panel {
             _ => None,
         }
     }
-
     fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
         [&self.snap, &self.replacement][usize::from(self.rebound.get())].as_ref()
     }
@@ -139,27 +133,22 @@ impl App for Panel {
     fn document(&self) -> &str {
         ["layout.ron", "empty.ron"][usize::from(self.removed.get())]
     }
-
     fn reads<R>(&self, f: impl FnOnce(&dyn Reads) -> R) -> R {
         f(self)
     }
-
     fn skin(&self) -> &Skin {
         self.skin.as_ref().unwrap_or_else(|| builtin::skin())
     }
-
     fn update(&mut self, event: UiEvent) {
-        if self.disable_on_down
-            && matches!(&event, UiEvent::Press{event,..} if event.kind == kithara_ui::interact::PressKind::Down)
-        {
-            self.off.set(true);
-        }
-        if let UiEvent::Write {
-            value: WriteValue::Scalar(value),
-            ..
-        } = &event
-        {
-            self.level.set(*value);
+        match &event {
+            UiEvent::Press { event: p, .. } if self.disable_on_down && p.kind == Down => {
+                self.off.set(true)
+            }
+            UiEvent::Write {
+                value: WriteValue::Scalar(v),
+                ..
+            } => self.level.set(*v),
+            _ => {}
         }
         self.events.push(event);
     }

@@ -9,7 +9,7 @@ use winit::{
 };
 
 use super::runner::{
-    Clicks, FrameClock, IdleClock, SurfaceRecovery, mouse_event, scale_pointer, surface_recovery,
+    Clicks, FrameClock, SurfaceRecovery, mouse_event, scale_pointer, surface_recovery, wake_at,
 };
 use crate::{
     draw::Pt,
@@ -50,15 +50,13 @@ fn the_frame_clock_reports_the_gap_between_two_wakes() {
 }
 
 #[kithara::test]
-fn idle_clock_wakes_once_per_period() {
+fn idle_has_no_wake_and_delays_use_the_earliest_deadline() {
     let start = WallInstant::now();
-    let mut clock = IdleClock::new(start);
-
-    assert!(!clock.wake(start));
-    assert!(!clock.wake(start + IdleClock::PERIOD / 2));
-    assert!(clock.wake(start + IdleClock::PERIOD));
-    assert!(!clock.wake(start + IdleClock::PERIOD));
-    assert!(clock.wake(start + IdleClock::PERIOD * 2));
+    let at = Duration::from_millis;
+    assert_eq!(wake_at(start, at(10), None, None), None);
+    let wake = wake_at(start, at(10), Some(at(50)), Some(at(30)));
+    assert_eq!(wake, Some(start + at(20)));
+    assert_eq!(wake_at(start, at(10), Some(at(5)), None), Some(start));
 }
 
 #[kithara::test]

@@ -6,7 +6,7 @@ use masonry::app::RenderRootSignal;
 use crate::{
     hosts::scroll::Window,
     masonry::{
-        retained::{MasonryRoot, MasonryRootError, MasonryState, custom::HostAction},
+        retained::{MasonryRoot, MasonryRootError, MasonryState, custom::HostAction, picker},
         widgets::built::NodeBox,
     },
     render::{Published, Reads, ScrollPosition, document::Ctx},
@@ -25,45 +25,33 @@ where
     Action: std::fmt::Debug + Send + 'static,
 {
     pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) -> bool {
-        let owner = self.contact_owner();
-        let mut cancel = false;
-        let mut retired_press = false;
-        for item in &self.aligned {
-            let view = item.view.borrow();
-            let old = view.binding();
-            let next = ctx.scroll(&item.path);
-            let paths = old.into_iter().flat_map(|snap| snap.slots.keys()).chain(
-                next.into_iter()
-                    .flat_map(|snap| snap.slots.keys())
-                    .filter(|path| !old.is_some_and(|snap| snap.slots.contains_key(*path))),
-            );
-            for path in paths {
-                if old.and_then(|snap| snap.slot_key(path))
-                    == next.and_then(|snap| snap.slot_key(path))
-                {
-                    continue;
+        if !self.aligned.is_empty() {
+            picker::visit_taps(&self.engines, true, |target, timer| {
+                let path = target.plan.path();
+                if self.enclosing(target.stood.node).any(|w| {
+                    let before = w.view.borrow().slot_identity(path).map(|v| v.1);
+                    before != ctx.scroll(&w.path).and_then(|s| s.slot_key(path))
+                }) {
+                    timer.retire();
                 }
-                for id in item.state.widget_ids(path) {
-                    if !self
-                        .root
-                        .get_widget(item.target.node)
-                        .is_some_and(|node| node.find_widget_by_id(id).is_some())
-                    {
-                        continue;
-                    }
-                    cancel |= owner == Some(id);
-                    let owners = self.engines.iter().filter(|e| e.item.timed_slot(path, id));
-                    for engine in owners {
-                        engine.item.retire_press_path(path);
-                        retired_press = true;
-                    }
+            });
+        }
+        if let Some(owner) = self.contact_owner()
+            && self.aligned.iter().any(|item| {
+                if !self.captured_in(item.target.node) {
+                    return false;
                 }
-            }
-        }
-        if retired_press {
-            self.flush_presses();
-        }
-        if cancel {
+                let view = item.view.borrow();
+                let next = ctx.scroll(&item.path);
+                let owns = |path: &str| item.state.widget_ids(path).contains(&owner);
+                view.slot(owns)
+                    .or_else(|| next?.slots.keys().find(|path| owns(path)).cloned())
+                    .is_some_and(|path| {
+                        view.slot_identity(&path).map(|(_, key)| key)
+                            != next.and_then(|snap| snap.slot_key(&path))
+                    })
+            })
+        {
             self.cancel_for_layout();
         }
         let mut rebound = false;
@@ -87,7 +75,7 @@ where
         rebound
     }
 
-    pub(super) fn scroll_active(&self, item: &AlignedWindow) -> bool {
+    pub(in crate::masonry) fn scroll_active(&self, item: &AlignedWindow) -> bool {
         self.root
             .get_widget(item.target.node)
             .is_some_and(|widget| !widget.ctx().is_stashed())
