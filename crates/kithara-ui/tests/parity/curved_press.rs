@@ -712,11 +712,15 @@ fn overlapping_layers_respect_masks_and_press_order() {
     iced.click_at(AT);
     assert_eq!(kinds(iced.app()), [Down, Up, Activate]);
     let nested = format!(r#"Pressable(id:"pad",press:Command(id:"fire"),child:{FADER})"#);
-    let doc = Fixture::new(&stage(BACK, &nested), HOLD).compiled();
-    let mut iced = immediate(&doc);
+    let narrow = nested.replace("w:Fill", "w:Fixed(90.)");
+    let translated = format!(r#"Object(id:"cover",transform:(position:(30.,0.)),child:{narrow})"#);
+    for (pad, x) in [(nested, 100.), (translated, 110.)] {
+        let doc = Fixture::new(&stage(BACK, &pad), HOLD).compiled();
+        let mut iced = immediate(&doc);
+        iced.click_at(Pt { x, ..AT });
+        single_write(iced.app(), "level");
+    }
     let edge = Pt { x: 100., ..AT };
-    iced.click_at(edge);
-    single_write(iced.app(), "level");
     let shifted = r#"Object(id:"cover",transform:(position:(30.,0.)),child:Fader(id:"level",size:Some((w:Fixed(90.),h:Fill)),read:Model(id:"level"),write:Parameter(id:"level")))"#;
     let check = |back: &str, top: &str, point, expected: &str| {
         let doc = Fixture::fader(&stage(back, top), Some(Angular)).compiled();

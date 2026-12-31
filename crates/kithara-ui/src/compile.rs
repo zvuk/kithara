@@ -80,6 +80,13 @@ impl CompiledUi {
         }
     }
 
+    /// Plain choices share the popover engine for keyboard navigation.
+    #[cfg(feature = "render")]
+    pub(crate) fn delegates_input(&self, path: InternId, illustrated: bool) -> bool {
+        let route = self.route(path);
+        self.interactions.contains_key(route) && (illustrated || !self.views.closes_on_press(route))
+    }
+
     /// Current allocation-reuse counters for this compiled document.
     #[cfg(feature = "render")]
     #[must_use]
@@ -120,11 +127,6 @@ impl CompiledUi {
         })
     }
 
-    #[must_use]
-    pub const fn views(&self) -> &ViewWrites {
-        &self.views
-    }
-
     delegate::delegate! {
         to self.arena {
             #[must_use]
@@ -132,6 +134,11 @@ impl CompiledUi {
             #[cfg(feature = "render")]
             pub(crate) fn route(&self, id: InternId) -> &str;
         }
+    }
+
+    #[must_use]
+    pub const fn views(&self) -> &ViewWrites {
+        &self.views
     }
 }
 

@@ -95,6 +95,15 @@ where
         self.settle();
     }
 
+    /// Feeds one neutral input event in. Whatever the document publishes in
+    /// response is applied to the application before this returns.
+    pub fn input(&mut self, input: Input<'_>) -> Handled {
+        self.press_batch(false);
+        let handled = self.handle_input(input);
+        self.press_batch(true);
+        handled
+    }
+
     fn handle_input(&mut self, input: Input<'_>) -> Handled {
         if self.root.suspended() {
             return Handled::No;
@@ -125,15 +134,6 @@ where
             }
         };
         self.settle();
-        handled
-    }
-
-    /// Feeds one neutral input event in. Whatever the document publishes in
-    /// response is applied to the application before this returns.
-    pub fn input(&mut self, input: Input<'_>) -> Handled {
-        self.press_batch(false);
-        let handled = self.handle_input(input);
-        self.press_batch(true);
         handled
     }
 

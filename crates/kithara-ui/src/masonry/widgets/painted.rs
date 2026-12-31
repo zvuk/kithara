@@ -182,16 +182,16 @@ where
         self.gripped(&hit).over()
     }
 
-    fn accessible_value(&self) -> Option<&str> {
-        Painter::accessible_value(&self.data)
-    }
-
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {
         Painter::artwork(&self.data)
     }
 
     fn clear_focus(&mut self) {
         self.press.clear_focus();
+    }
+
+    fn accessible_value(&self) -> Option<&str> {
+        Painter::accessible_value(&self.data)
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {

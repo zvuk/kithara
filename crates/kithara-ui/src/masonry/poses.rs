@@ -66,7 +66,7 @@ impl Host for &mut Poses {
         }
     }
 
-    fn hosted(&mut self, _node: &ExpandedNode, _child: Self::Output) {}
+    fn hosted(&mut self, _: &ExpandedNode, _: Self::Output, _: Transform) {}
 
     fn invalid_geometry(&mut self, (): (), error: GeometryError) {
         self.error = Some(error);

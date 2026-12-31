@@ -400,6 +400,12 @@ where
         self
     }
 
+    #[must_use]
+    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
+        self
+    }
+
     fn replay_into(
         &self,
         state: &ControlState<Painter>,
@@ -412,12 +418,6 @@ where
             |list| paint_region(self.transform, bounds.size(), list),
             self.text_resources,
         );
-    }
-
-    #[must_use]
-    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
-        self.stretch = stretch;
-        self
     }
 
     pub(crate) fn view(self) -> Element<'skin, Published> {

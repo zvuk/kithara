@@ -177,15 +177,24 @@ impl Root {
         allowed.then_some((at, before))
     }
 
-    /// Iced sends the batch to overlays before base widgets. Each pass needs
-    /// the last move before the press, independent of the batch's final cursor.
+    fn flush(&mut self, shell: &mut Shell<'_, Published>) {
+        for message in self.pending.drain(..) {
+            shell.publish(message);
+        }
+    }
+
+    /// Iced sends a batch to overlays first. Each pass tracks the last move
+    /// before each button event.
     fn event_cursor(last: &mut Option<Point>, event: &Event, cursor: Cursor) -> Cursor {
         match (event, cursor) {
             (Event::Mouse(mouse::Event::CursorMoved { position }), Cursor::Available(_)) => {
                 *last = Some(*position);
                 return Cursor::Available(*position);
             }
-            (Event::Mouse(mouse::Event::ButtonPressed(_)), Cursor::Available(_)) => {
+            (
+                Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_)),
+                Cursor::Available(_),
+            ) => {
                 return last.map_or(cursor, Cursor::Available);
             }
             (Event::Mouse(mouse::Event::CursorLeft | mouse::Event::CursorEntered), _)
@@ -197,12 +206,6 @@ impl Root {
             _ => {}
         }
         cursor
-    }
-
-    fn flush(&mut self, shell: &mut Shell<'_, Published>) {
-        for message in self.pending.drain(..) {
-            shell.publish(message);
-        }
     }
 
     fn follow(

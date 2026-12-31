@@ -5,7 +5,7 @@ use kithara_ui_input::{
     CursorShape, Curve, CurveError, CurvedScalar, Detent,
     Direction::{self, Clockwise, Counterclockwise},
     Hit, Hover, Input, PointerId, PointerInput,
-    PointerPhase::{Cancel, Down, Move, Up},
+    PointerPhase::{Cancel, DoubleClick, Down, Move, Up},
     Projection::{self, Angular, Vertical},
     mouse,
     recognizers::{Scalar, ScalarState},
@@ -125,7 +125,7 @@ fn only_the_drag_owner_can_move_or_release_a_scalar() {
         result.is_captured()
     };
     assert!(send(2, Down));
-    for phase in [Down, Move, Up, Cancel] {
+    for phase in [Down, Move, Up, Cancel, DoubleClick] {
         assert!(!send(1, phase));
     }
     assert!(send(2, Move) && send(2, Up));
@@ -299,12 +299,14 @@ fn narrow_turns_keep_interior_offsets() -> Result<(), CurveError> {
     let arc = Curve::new(pt(r, -y), r, 0.5, sweep, Counterclockwise)?;
     let spec = angular(arc);
     assert!(spec.handle(1.).distance(pt(8., 60.)) < 1e-4);
-    let radius = 2_f32.powi(116);
     let start = 2_f64.powi(-56) * f;
-    let sweep = 60. * f / f64::from(radius);
-    let arc = Curve::new(pt(-radius, -r), radius, start, sweep, Clockwise)?;
-    let spec = angular(arc);
-    assert!((spec.handle(1.).y - spec.handle(0.).y - 60.).abs() < 1e-4);
+    for radius in [2_f32.powi(112), 2_f32.powi(116)] {
+        let sweep = 60. * f / f64::from(radius);
+        let center = pt(-radius, -radius * 2_f32.powi(-56));
+        let spec = angular(Curve::new(center, radius, start, sweep, Clockwise)?);
+        assert!((spec.handle(1.).y - spec.handle(0.).y - 60.).abs() < 1e-4);
+        assert!(spec.handle(0.5625).y > spec.handle(0.5).y);
+    }
     Ok(())
 }
 

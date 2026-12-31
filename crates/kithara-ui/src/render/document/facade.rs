@@ -153,7 +153,11 @@ where
                     ctx,
                     host,
                 );
-                hosted_content(host, root, child, content_hosted)
+                if content_hosted {
+                    host.hosted(root, child, Transform::IDENTITY)
+                } else {
+                    child
+                }
             });
             host.module(
                 Module {
@@ -249,17 +253,6 @@ fn flow_group<'a>(
     }
 }
 
-fn hosted_content<H>(host: &mut H, node: &ExpandedNode, child: H::Output, hosted: bool) -> H::Output
-where
-    H: Host,
-{
-    if hosted {
-        host.hosted(node, child)
-    } else {
-        child
-    }
-}
-
 fn expanded<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -290,7 +283,7 @@ where
             ctx,
             host,
         );
-        return hosted_content(host, node, child, true);
+        return host.hosted(node, child, branch.transform);
     }
     mounted(node, address, branch, ctx, host)
 }
@@ -639,9 +632,10 @@ where
     if H::TRANSFORMS_PRESS_CHILD {
         branch.transform = Transform::IDENTITY;
     }
-    let mounted = expanded(child, &address.child(0), branch, ctx, host);
-    let timed = ctx.ui.interactions.contains_key(ctx.ui.route(*path));
-    let child = hosted_content(host, child, mounted, timed && owner == InputOwner::Engine);
+    let mut mounted = expanded(child, &address.child(0), branch, ctx, host);
+    if owner == InputOwner::Engine && ctx.ui.delegates_input(*path, false) {
+        mounted = host.hosted(child, mounted, branch.transform);
+    }
     let presses = Presses {
         secondary: secondary.is_some(),
         double: double.is_some(),
@@ -651,7 +645,7 @@ where
         *path,
         presses,
         owner,
-        child,
+        mounted,
         effective_size(node, ctx.skin, &ctx),
         transform,
     );
@@ -942,12 +936,11 @@ where
 {
     let (branch, ctx) = walk;
     let child = expanded(content, address, branch, ctx, host);
-    hosted_content(
-        host,
-        content,
-        child,
-        branch.input_owner == InputOwner::Engine,
-    )
+    if branch.input_owner == InputOwner::Engine {
+        host.hosted(content, child, branch.transform)
+    } else {
+        child
+    }
 }
 
 fn hosts_engine(ui: &CompiledUi, owner: InternId, address: &Address<'_>) -> bool {

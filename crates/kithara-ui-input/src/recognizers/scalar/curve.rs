@@ -207,8 +207,8 @@ impl CurvedScalar {
         let [turn, residual] = two_sum(c.start, step);
         let quadrant = (turn * 4.).round();
         let [offset, tail] = two_sum(turn - quadrant * 0.25, residual + c.sweep.mul_add(f, -step));
-        let correction = tail * TAU;
         let angle = offset * TAU;
+        let correction = tail.mul_add(TAU, offset.mul_add(TAU, -angle));
         let radius = f64::from(c.radius);
         let (rise, run) = angle.sin_cos();
         let drop = -2. * (angle * 0.5).sin().powi(2);

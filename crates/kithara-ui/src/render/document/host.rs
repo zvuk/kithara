@@ -109,8 +109,14 @@ pub trait Host {
         child
     }
 
-    /// Mounts the retained interaction owner around one produced subtree.
-    fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output;
+    /// Carries a rejected transform to the host admission boundary.
+    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
+        child
+    }
+
+    /// Mounts the interaction owner with the pose of its subtree.
+    fn hosted(&mut self, node: &ExpandedNode, child: Self::Output, pose: Transform)
+    -> Self::Output;
 
     /// Mounts artwork in the control box. A pressable takes its size from its child.
     fn illustrated(
@@ -122,11 +128,6 @@ pub trait Host {
         _transform: Transform,
     ) -> Option<Self::Output> {
         None
-    }
-
-    /// Carries a rejected transform to the host admission boundary.
-    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
-        child
     }
 
     /// Mounts the branches of a node that draws whichever one fits its room.

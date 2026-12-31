@@ -38,11 +38,11 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
     /// draws, which decides if a host tracks those edges and repaints on them.
     const READS_POINTER: bool = false;
 
-    fn accessible_value(_data: &Self::Data) -> Option<&str> {
+    fn artwork(_data: &Self::Data) -> Option<&crate::render::ArtFrame> {
         None
     }
 
-    fn artwork(_data: &Self::Data) -> Option<&crate::render::ArtFrame> {
+    fn accessible_value(_data: &Self::Data) -> Option<&str> {
         None
     }
 

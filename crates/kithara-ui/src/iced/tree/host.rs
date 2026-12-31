@@ -588,7 +588,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let input = iced_interact::input_at(event, cursor);
         if picks_target(input) && !self.admits(layout, cursor) {
             if pointer_down(input) {
-                blur_skipped(&mut tree.children[0], shell);
+                blur_skipped(tree, shell);
             }
             return;
         }
@@ -1044,12 +1044,17 @@ mod tests {
 
             const MOUNTS_HIDDEN: bool = <IcedHost<'a, '_> as Host>::MOUNTS_HIDDEN;
 
-            fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
+            fn hosted(
+                &mut self,
+                node: &ExpandedNode,
+                child: Self::Output,
+                pose: Transform,
+            ) -> Self::Output {
                 if ptr::eq(node, self.target) {
                     *self.child = Some(child);
                     Space::new().into()
                 } else {
-                    self.inner.hosted(node, child)
+                    self.inner.hosted(node, child, pose)
                 }
             }
 

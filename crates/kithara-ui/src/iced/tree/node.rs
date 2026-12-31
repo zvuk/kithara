@@ -163,8 +163,17 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         host::hosted(child, HostedLayout::Mask(pose, mask, layout), self.skin)
     }
 
-    fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
-        host::host(child, node, self.ctx, self.skin)
+    fn hosted(
+        &mut self,
+        node: &ExpandedNode,
+        child: Self::Output,
+        pose: Transform,
+    ) -> Self::Output {
+        if pose.is_identity() {
+            return host::host(child, node, self.ctx, self.skin);
+        }
+        let layout = Box::new(HostedLayout::new(node, self.ctx, self.skin));
+        host::hosted(child, HostedLayout::Transformed(pose, layout), self.skin)
     }
 
     fn illustrated(
@@ -331,12 +340,12 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Self::Output {
         let route = self.ctx.ui.route(path);
-        let policy = self.ctx.ui.press_policy(route);
-        let element = if owner == InputOwner::Engine && policy.is_none() {
+        let element = if owner == InputOwner::Engine && !self.ctx.ui.delegates_input(path, false) {
             widget::mouse_area(child)
                 .interaction(Interaction::Pointer)
                 .into()
         } else {
+            let policy = self.ctx.ui.press_policy(route);
             let layout = HostedLayout::pressable(route, presses, policy, transform);
             host::hosted(child, layout, self.skin)
         };

@@ -689,7 +689,7 @@ where
         child
     }
 
-    fn hosted(&mut self, _node: &ExpandedNode, mut child: Self::Output) -> Self::Output {
+    fn hosted(&mut self, _: &ExpandedNode, mut child: Self::Output, _: Transform) -> Self::Output {
         child.host_engine(Rc::clone(&self.map_event), self.skin);
         child
     }

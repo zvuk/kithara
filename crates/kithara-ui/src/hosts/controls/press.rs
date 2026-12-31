@@ -170,6 +170,11 @@ impl Press {
         Some(Outcome::set(action))
     }
 
+    fn reset_clicks(&mut self) {
+        self.double = false;
+        self.clicks = DoubleClick::default();
+    }
+
     pub(crate) fn clear_focus(&mut self) {
         self.focus = None;
         self.keys = HeldKeys::default();
@@ -225,11 +230,6 @@ impl Press {
             }
         };
         std::mem::replace(&mut self.pressed, pressed) != pressed
-    }
-
-    fn reset_clicks(&mut self) {
-        self.double = false;
-        self.clicks = DoubleClick::default();
     }
 
     pub(crate) const fn visual(&self) -> VisualState {

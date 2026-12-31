@@ -412,10 +412,16 @@ impl Alignment {
 }
 
 impl Window {
-    pub(crate) fn advance(&mut self, elapsed: Duration, inclusive: bool) -> Option<Published> {
+    pub(crate) fn slot_identity(&self, path: &str) -> Option<(String, u64)> {
+        let snap = self.snap.as_ref()?;
+        let key = snap.binding.slot_key(path)?;
+        Some((snap.path.clone(), key))
+    }
+
+    pub(crate) fn coasting(&self) -> bool {
         self.snap
-            .as_mut()?
-            .frame(&mut self.offset, elapsed, inclusive)
+            .as_ref()
+            .is_some_and(|snap| matches!(snap.motion, Motion::Coast { .. }))
     }
 
     pub(crate) fn arrest_coast(&mut self) {
@@ -428,6 +434,12 @@ impl Window {
                 elapsed: Duration::ZERO,
             };
         }
+    }
+
+    pub(crate) fn advance(&mut self, elapsed: Duration, inclusive: bool) -> Option<Published> {
+        self.snap
+            .as_mut()?
+            .frame(&mut self.offset, elapsed, inclusive)
     }
 
     pub(crate) fn bind(
@@ -508,12 +520,6 @@ impl Window {
         (true, cancelled)
     }
 
-    pub(crate) fn coasting(&self) -> bool {
-        self.snap
-            .as_ref()
-            .is_some_and(|snap| matches!(snap.motion, Motion::Coast { .. }))
-    }
-
     pub(crate) fn contact(&self) -> Option<PointerId> {
         match self.snap.as_ref()?.motion {
             Motion::Contact(contact) => Some(contact.id),
@@ -576,12 +582,6 @@ impl Window {
             .keys()
             .find(|path| hits(path) && binding.slot_key(path).is_some())
             .cloned()
-    }
-
-    pub(crate) fn slot_identity(&self, path: &str) -> Option<(String, u64)> {
-        let snap = self.snap.as_ref()?;
-        let key = snap.binding.slot_key(path)?;
-        Some((snap.path.clone(), key))
     }
 
     pub(crate) fn snap_input(

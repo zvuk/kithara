@@ -24,14 +24,6 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    pub(in crate::masonry) fn arrest_scroll_coasts(&self) {
-        for item in &self.aligned {
-            if self.scroll_active(item) && self.captured_in(item.target.node) {
-                item.view.borrow_mut().arrest_coast();
-            }
-        }
-    }
-
     pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) -> bool {
         let owner = self.contact_owner();
         let mut cancel = false;
@@ -99,6 +91,14 @@ where
         self.root
             .get_widget(item.target.node)
             .is_some_and(|widget| !widget.ctx().is_stashed())
+    }
+
+    pub(in crate::masonry) fn arrest_scroll_coasts(&self) {
+        for item in &self.aligned {
+            if self.scroll_active(item) && self.captured_in(item.target.node) {
+                item.view.borrow_mut().arrest_coast();
+            }
+        }
     }
 
     pub(crate) fn scroll_frame(

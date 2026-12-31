@@ -137,7 +137,8 @@ impl RetainedComponent {
             input,
             Input::Pointer(pointer)
                 if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
-        ) && self.timed().is_none()
+        ) && !matches!(self, Self::Scalar(_))
+            && self.timed().is_none()
         {
             self.cancel_pointer();
         }

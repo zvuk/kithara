@@ -677,17 +677,12 @@ fn overdue_hold_precedes_release_without_redraw() {
     let mut events = rig.touch(1, Down, 50.);
     rig.tree.state.downcast_mut::<Root>().last = Some(Instant::now() - Duration::from_millis(600));
     events.extend(rig.touch(1, Up, 50.));
-    let kinds: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            Published::Host(UiEvent::Press { event, .. }) => Some(event.kind),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        [PressKind::Down, PressKind::LongPress, PressKind::Up]
-    );
+    let kinds = events.iter().filter_map(|e| match e {
+        Published::Host(UiEvent::Press { event, .. }) => Some(event.kind),
+        _ => None,
+    });
+    let expected = [PressKind::Down, PressKind::LongPress, PressKind::Up];
+    assert_eq!(kinds.collect::<Vec<_>>(), expected);
 }
 
 #[kithara::test]
@@ -703,6 +698,7 @@ fn presses_share_the_last_move_only_while_the_cursor_is_available() {
     assert_eq!(cursor_at(&moved, end), start);
     assert_eq!(cursor_at(&down, start), start);
     assert_eq!(cursor_at(&up, start), start);
+    assert_eq!(cursor_at(&up, end), start);
     assert_eq!(cursor_at(&down, end), start);
     for cursor in [Cursor::Unavailable, Cursor::Levitating(position)] {
         cursor_at(&moved, start);

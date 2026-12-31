@@ -172,6 +172,7 @@ pub(super) fn apply_box<'a>(
 
 pub(super) enum HostedLayout {
     Leaf(String),
+    Transformed(Transform, Box<Self>),
     Mask(
         Transform,
         Option<Box<crate::module::HitRegion>>,
@@ -296,8 +297,8 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
-            ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. }
-                if ctx.ui.interactions.contains_key(ctx.ui.route(*path)) =>
+            ExpandedNode::Control { path, art, .. } | ExpandedNode::Pressable { path, art, .. }
+                if ctx.ui.delegates_input(*path, art.is_some()) =>
             {
                 Self::Leaf(ctx.ui.route(*path).to_owned())
             }
@@ -339,7 +340,7 @@ impl HostedLayout {
                 plan: HostedControlPlan::Activation {
                     path: ctx.ui.route(*path).to_owned(),
                     art: None,
-                    policy: None,
+                    policy: ctx.ui.press_policy(ctx.ui.route(*path)),
                     presses: Presses {
                         secondary: secondary.is_some(),
                         double: double.is_some(),
@@ -378,6 +379,7 @@ impl HostedLayout {
             }
             Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
             Self::Leaf(_)
+            | Self::Transformed(..)
             | Self::Mask(..)
             | Self::Group { .. }
             | Self::Measured { .. }
@@ -470,7 +472,8 @@ impl HostedLayout {
             Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
                 child.for_each_layout(visit);
             }
-            Self::Mask(_, _, Some(child))
+            Self::Transformed(_, child)
+            | Self::Mask(_, _, Some(child))
             | Self::Pressable {
                 child: Some(child), ..
             } => child.for_each_layout(visit),
@@ -719,7 +722,7 @@ fn append_targets<'a>(
             target.delegated = cursor.position().is_some();
             targets.push(target);
         }
-        HostedLayout::Mask(pose, _, Some(child)) => {
+        HostedLayout::Transformed(pose, child) | HostedLayout::Mask(pose, _, Some(child)) => {
             let at = iced_interact::hit(layout.bounds(), cursor)
                 .unapply(*pose)
                 .at();
