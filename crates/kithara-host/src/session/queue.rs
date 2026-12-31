@@ -263,7 +263,7 @@ fn settle_fx_receipt<T, S>(
         }
     };
     let seq = state.edit_seq(receipt.seq());
-    state.unsettled.retain(|edit| *edit != seq);
+    state.fx_due_removal.push(seq);
     state.settled.push(HostSettled::Batch { seq, outcome });
     cmds.iter().all(|p| matches!(p, HostPart::Fx(_)))
 }

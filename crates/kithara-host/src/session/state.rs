@@ -308,6 +308,8 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) unsettled: Vec<Seq>,
     pub(crate) edit_base: u64,
     pub(crate) last_edit: u64,
+    /// Root FX sequences a final pass still has to remove.
+    pub(crate) fx_due_removal: Vec<Seq>,
     pub(crate) output_device: crate::OutputDeviceSnapshot,
     pub(crate) pending_route_change: Option<PendingRouteChange>,
     pub(crate) pending_fallback: bool,
@@ -427,6 +429,7 @@ impl<T, S> SessionState<T, S> {
             unsettled: Vec::new(),
             edit_base: 0,
             last_edit: 0,
+            fx_due_removal: Vec::new(),
             iteration_clock: None,
             delivery_delay: None,
             deck_nodes: Vec::new(),
@@ -637,6 +640,9 @@ impl<T, S> SessionState<T, S> {
             if let HostSettled::Settings { seq, .. } = answer {
                 self.unsettled.retain(|unsettled| unsettled != seq);
             }
+        }
+        for seq in mem::take(&mut self.fx_due_removal) {
+            self.unsettled.retain(|unsettled| *unsettled != seq);
         }
         settled
     }
