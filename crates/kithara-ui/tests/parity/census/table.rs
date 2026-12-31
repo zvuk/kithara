@@ -124,6 +124,16 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
         r#"BipolarKnob(id: "control", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
     ),
     (
+        "DualRingKnob",
+        Paints::Yes,
+        r#"DualRingKnob(id: "control", items: ["SND","INS"], mode: Model(id: "library.scope"), write_mode: Command(id: "library.select_scope"), read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+    ),
+    (
+        "RouteBar",
+        Paints::Yes,
+        r#"RouteBar(id: "control", items: ["SND","INS"], mode: Model(id: "library.scope"), write_mode: Command(id: "library.select_scope"), read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+    ),
+    (
         "Chip",
         Paints::Yes,
         r#"Chip(id: "control", label: "A", read: Model(id: "ui.menu.open"), write: Command(id: "ui.menu.toggle"))"#,

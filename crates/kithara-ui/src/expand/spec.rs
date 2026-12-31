@@ -105,6 +105,19 @@ pub(super) fn control_spec(
             label: req_label!(context, machine, label, path),
         }),
         ControlNode::DeckTag { .. } => deck_tag_spec(context, machine, control, extra, path),
+        _ => return scalar_spec(context, control, extra, path, machine),
+    };
+    spec.map(Some)
+}
+
+fn scalar_spec(
+    context: &Context<'_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
+    path: &str,
+    machine: &mut Expander<'_, '_>,
+) -> Result<Option<ControlSpec>, UiDocError> {
+    let spec = match control {
         ControlNode::Knob {
             label,
             style,
@@ -119,6 +132,30 @@ pub(super) fn control_spec(
             hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
         }),
         ControlNode::BipolarKnob { .. } => bipolar_spec(context, machine, control, extra, path),
+        ControlNode::DualRingKnob {
+            selector,
+            title,
+            items,
+            off_index,
+            ..
+        } => Ok(ControlSpec::DualRingKnob {
+            selector: *selector,
+            title: optional_text(context, machine, title.as_deref(), path)?,
+            mode: mode_binding(context, machine, extra, path)?,
+            items: intern_texts(context, machine.interner, items, path, &context.origin)?,
+            off: *off_index,
+            disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
+            hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
+        }),
+        ControlNode::RouteBar {
+            items, off_index, ..
+        } => Ok(ControlSpec::RouteBar {
+            mode: mode_binding(context, machine, extra, path)?,
+            items: intern_texts(context, machine.interner, items, path, &context.origin)?,
+            off: *off_index,
+            disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
+            hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
+        }),
         ControlNode::Crossfader { .. } => crossfader_spec(context, machine, control, extra),
         _ => return caption_spec(context, control, path, machine),
     };
@@ -295,6 +332,21 @@ fn crossfader_spec(
         ticks: *ticks,
         left: intern_side(context, machine, extra.sides[0].as_ref())?,
         right: intern_side(context, machine, extra.sides[1].as_ref())?,
+    })
+}
+
+fn mode_binding(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    extra: &ExtraBindings,
+    path: &str,
+) -> Result<Binding, UiDocError> {
+    optional_binding(context, machine, extra.mode.as_ref())?.ok_or_else(|| {
+        UiDocError::MissingBinding {
+            origin: context.origin.clone(),
+            path: path.to_owned(),
+            field: "mode",
+        }
     })
 }
 
@@ -499,7 +551,9 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Readout { .. }
         | ControlNode::Chip { .. }
         | ControlNode::Knob { .. }
-        | ControlNode::BipolarKnob { .. } => None,
+        | ControlNode::BipolarKnob { .. }
+        | ControlNode::DualRingKnob { .. }
+        | ControlNode::RouteBar { .. } => None,
     }
 }
 

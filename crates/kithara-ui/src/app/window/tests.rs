@@ -18,14 +18,18 @@ use crate::{
 };
 
 #[kithara::test]
-fn the_window_forwards_both_edges_of_a_right_click() {
+fn the_window_forwards_both_edges_of_non_primary_presses() {
     for (state, phase) in [
         (ElementState::Pressed, PointerPhase::Down),
         (ElementState::Released, PointerPhase::Up),
     ] {
         assert_eq!(
             mouse_event(state, MouseButton::Right),
-            Some((phase, PointerButton::Secondary))
+            (phase, PointerButton::Secondary)
+        );
+        assert_eq!(
+            mouse_event(state, MouseButton::Other(6)),
+            (phase, PointerButton::Other(6))
         );
     }
 }

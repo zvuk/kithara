@@ -9,14 +9,17 @@ use super::{
     engine::Engine,
 };
 use crate::{
+    atoms::route::Disc,
+    builtin,
     draw::{Pt, Rect},
-    engine::{KnobInput, ScrollConfig, SignedInput},
+    engine::{KnobInput, KnobOwner, OwnedInput, RouteInput, ScrollConfig, Travel},
     interact::{
         CursorShape, Hit, Hover, Input, InputMethod, Key, LeadPointer, MOUSE, Modifiers, Outcome,
         PointerButton, PointerId, PointerInput, PointerOwnership, PointerPhase, Scroll, ScrollAxis,
         TextInputLayout, mouse as mouse_input,
         recognizers::{DragEvent, WheelStep},
     },
+    module::DualRingSelector,
 };
 
 fn knob(path: &str, current: f32) -> Descriptor {
@@ -28,11 +31,14 @@ fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bo
         path.to_owned(),
         KnobInput {
             current,
-            drag_range,
-            step,
+            travel: Travel::Up {
+                range: drag_range,
+                fine: 0.25,
+            },
+            key_step: step,
+            wheel_step: step,
             owner_resets,
-            fine_drag: 0.25,
-            signed: None,
+            owned: None,
         },
         None,
     )
@@ -41,20 +47,28 @@ fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bo
 fn signed(owner: &str, position: f64) -> Descriptor {
     let input = KnobInput {
         current: KnobInput::RESET,
-        drag_range: 200.0,
-        step: 0.025,
-        fine_drag: 0.25,
+        travel: Travel::Up {
+            range: 200.0,
+            fine: 0.25,
+        },
+        key_step: 0.025,
+        wheel_step: 0.025,
         owner_resets: false,
-        signed: Some(SignedInput {
-            detent: 0.04,
+        owned: Some(OwnedInput {
+            detent: Some(0.04),
             presses: true,
-            position: 0.0,
+            value: 0.0,
         }),
     };
     Descriptor::knob(
         "studio/route".to_owned(),
         input.at(position).expect("a position on the dial"),
-        Some(owner.to_owned()),
+        Some(KnobOwner {
+            amount: owner.to_owned(),
+            mode: None,
+            write: Some(format!("{owner}/write")),
+            write_mode: None,
+        }),
     )
 }
 
@@ -430,6 +444,178 @@ fn a_dial_of_another_endpoint_does_not_inherit_the_hand() {
     for phase in [PointerPhase::Move, PointerPhase::Cancel, PointerPhase::Up] {
         assert_eq!(route(&mut engine, phase, 0.0), None, "{phase:?}");
     }
+}
+
+#[kithara::test]
+fn a_route_selection_owns_the_pointer_until_its_terminal_event() {
+    let path = "studio/route";
+    let dial = Descriptor::route(
+        path.to_owned(),
+        RouteInput {
+            amount: None,
+            disc: Disc::new(builtin::skin(), true),
+            mode: Some(0),
+            modes: 2,
+            selector: DualRingSelector::Step,
+        },
+        None,
+    );
+    let button = Descriptor::select(path.to_owned(), "studio".to_owned(), 1);
+    for selector in [dial, button] {
+        let mut engine = Engine::default();
+        engine.reconcile([selector]);
+        for end in [
+            PointerPhase::Cancel,
+            PointerPhase::DoubleClick,
+            PointerPhase::Up,
+        ] {
+            assert_eq!(
+                route(&mut engine, PointerPhase::Down, 50.0),
+                Some((Some(EngineEvent::Index(1)), PointerOwnership::Claim))
+            );
+            assert_eq!(
+                route(&mut engine, PointerPhase::Down, 50.0),
+                Some((None, PointerOwnership::Unchanged))
+            );
+            assert_eq!(
+                route(&mut engine, end, 150.0),
+                Some((None, PointerOwnership::Release))
+            );
+            assert!(!engine.captures_pointer());
+        }
+    }
+}
+
+#[kithara::test]
+fn a_touch_on_off_cannot_select_a_mode_on_a_replacement_dial() {
+    let path = "studio/route";
+    let off = |amount: &str, mode: &str| {
+        Descriptor::route(
+            path.to_owned(),
+            RouteInput {
+                amount: None,
+                disc: Disc::new(builtin::skin(), true),
+                mode: Some(0),
+                modes: 3,
+                selector: DualRingSelector::Step,
+            },
+            Some(KnobOwner {
+                amount: amount.to_owned(),
+                mode: Some(mode.to_owned()),
+                write: Some("studio/write".to_owned()),
+                write_mode: Some("studio/select".to_owned()),
+            }),
+        )
+    };
+    let touch = |engine: &mut Engine, hand: Hand| {
+        let pointer = hand.input(50.0, PointerButton::Primary).unwrap();
+        engine.handle(
+            Input::Pointer(pointer),
+            &[target(path, 50.0, 50.0)],
+            Instant::now(),
+        )
+    };
+    for replacement in [off("b", "mode"), off("a", "other")] {
+        let mut engine = Engine::default();
+        engine.reconcile([off("a", "mode")]);
+        let _ = touch(&mut engine, Hand::Touch);
+        assert!(engine.captures_pointer());
+        engine.reconcile([replacement]);
+        assert!(touch(&mut engine, Hand::Lift).is_none());
+        assert!(!engine.captures_pointer());
+    }
+}
+
+#[kithara::test]
+fn a_touch_on_a_dial_whose_write_replaced_cannot_select_a_mode() {
+    let path = "studio/route";
+    let dial = |write: &str, write_mode: &str| {
+        Descriptor::route(
+            path.to_owned(),
+            RouteInput {
+                amount: None,
+                disc: Disc::new(builtin::skin(), true),
+                mode: Some(0),
+                modes: 3,
+                selector: DualRingSelector::Step,
+            },
+            Some(KnobOwner {
+                amount: "a".to_owned(),
+                mode: Some("mode".to_owned()),
+                write: Some(write.to_owned()),
+                write_mode: Some(write_mode.to_owned()),
+            }),
+        )
+    };
+    let touch = |engine: &mut Engine, hand: Hand| {
+        let pointer = hand.input(50.0, PointerButton::Primary).unwrap();
+        engine.handle(
+            Input::Pointer(pointer),
+            &[target(path, 50.0, 50.0)],
+            Instant::now(),
+        )
+    };
+    for replacement in [dial("b", "select"), dial("write", "b")] {
+        let mut engine = Engine::default();
+        engine.reconcile([dial("write", "select")]);
+        let _ = touch(&mut engine, Hand::Touch);
+        assert!(engine.captures_pointer());
+        engine.reconcile([replacement]);
+        assert!(touch(&mut engine, Hand::Lift).is_none());
+        assert!(!engine.captures_pointer());
+    }
+}
+
+#[kithara::test]
+fn a_step_dial_that_replaced_a_menu_selects_at_once() {
+    let path = "studio/route";
+    let dial = |selector: DualRingSelector, mode: usize| {
+        Descriptor::route(
+            path.to_owned(),
+            RouteInput {
+                amount: None,
+                disc: Disc::new(builtin::skin(), selector == DualRingSelector::Step),
+                mode: Some(mode),
+                modes: 3,
+                selector,
+            },
+            Some(KnobOwner {
+                amount: "a".to_owned(),
+                mode: Some("mode".to_owned()),
+                write: Some("write".to_owned()),
+                write_mode: Some("select".to_owned()),
+            }),
+        )
+    };
+    let touch = |engine: &mut Engine, hand: Hand| {
+        let pointer = hand.input(50.0, PointerButton::Primary).unwrap();
+        engine.handle(
+            Input::Pointer(pointer),
+            &[target(path, 50.0, 50.0)],
+            Instant::now(),
+        )
+    };
+    let mut engine = Engine::default();
+    engine.reconcile([dial(DualRingSelector::Menu, 0)]);
+    let _ = touch(&mut engine, Hand::Touch);
+    let _ = touch(&mut engine, Hand::Lift);
+    assert_eq!(
+        engine.picker_snapshot(path).map(|snapshot| snapshot.open),
+        Some(true)
+    );
+    engine.reconcile([dial(DualRingSelector::Step, 0)]);
+    let _ = touch(&mut engine, Hand::Touch);
+    assert_eq!(
+        touch(&mut engine, Hand::Lift).and_then(|emission| emission.outcome.value()),
+        Some(EngineEvent::Index(1))
+    );
+    engine.reconcile([dial(DualRingSelector::Step, 1)]);
+    assert_eq!(
+        engine
+            .handle(key_pressed(Key::Enter), &[], Instant::now())
+            .and_then(|emission| emission.outcome.value()),
+        Some(EngineEvent::Index(2))
+    );
 }
 
 fn scroll(path: &str) -> Descriptor {

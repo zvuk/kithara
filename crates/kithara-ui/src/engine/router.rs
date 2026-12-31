@@ -2,7 +2,7 @@ use kithara_platform::time::Instant;
 
 use super::{
     component::RetainedComponent,
-    model::{Emission, EngineEvent, Target},
+    model::{Emission, EngineEvent, Kind, Target},
 };
 use crate::interact::{
     CursorShape, Hit, Input, Key, Modifiers, Outcome, PointerInput, PointerPhase,
@@ -146,57 +146,33 @@ impl Router {
             .iter()
             .position(RetainedComponent::captures_pointer)
         {
-            self.focus_on_press(components, input, targets);
-            return Self::handle_captured(&mut components[index], input, targets, now);
+            let held_press = pointer_down(input) && components[index].holds_selection();
+            if !held_press {
+                self.focus_on_press(components, input, targets);
+            }
+            let component = &mut components[index];
+            let mut own = targets
+                .iter()
+                .filter(|target| target.path == component.path());
+            let target = if held_press {
+                own.rfind(|target| target.index.is_none() || target.hit.over())
+            } else {
+                own.next()
+            }?;
+            return Self::handle_captured(component, input, target, now);
         }
         if matches!(input, Input::ModifiersChanged(_)) {
             return None;
         }
-        let press = pointer_down(input);
-        let targeting = press || matches!(input, Input::Wheel(_));
-        for target in targets.iter().rev() {
-            let target = if targeting && native_hit(target) {
-                let Some(parent) = targets
-                    .iter()
-                    .find(|t| press && Some(t.path) == target.parent)
-                else {
-                    break;
-                };
-                parent
-            } else {
-                target
-            };
-            let Some(component) = components
-                .iter_mut()
-                .find(|component| component.path() == target.path)
-            else {
-                continue;
-            };
-            if press {
-                let held = Input::ModifiersChanged(self.modifiers);
-                let _ = component.handle(held, &target.hit, target.index, now);
-            }
-            let (outcome, child) = component.handle(input, &target.hit, target.index, now);
-            if outcome == Outcome::IGNORED && !(targeting && target.blocks) {
-                continue;
-            }
-            let result = emission(component.event_path().to_owned(), child, outcome);
-            self.focus_on_press(components, input, std::slice::from_ref(target));
-            return result;
-        }
-        self.focus_on_press(components, input, &[]);
-        None
+        self.hit_test(components, input, targets, now)
     }
 
     fn handle_captured(
         component: &mut RetainedComponent,
         input: Input<'_>,
-        targets: &[Target<'_>],
+        target: &Target<'_>,
         now: Instant,
     ) -> Option<Emission> {
-        let target = targets
-            .iter()
-            .find(|target| target.path == component.path())?;
         let hit = match input {
             Input::Pointer(p) if p.phase == PointerPhase::Move && target.hit.at().is_none() => {
                 Hit::new(p.at, target.hit.area())
@@ -235,6 +211,59 @@ impl Router {
         let (outcome, child) = component.handle_key(input);
         self.keyed |= outcome.is_captured();
         emission(component.event_path().to_owned(), child, outcome)
+    }
+
+    fn hit_test(
+        &mut self,
+        components: &mut [RetainedComponent],
+        input: Input<'_>,
+        targets: &[Target<'_>],
+        now: Instant,
+    ) -> Option<Emission> {
+        let press = pointer_down(input);
+        let targeting = press || matches!(input, Input::Wheel(_));
+        for target in targets.iter().rev() {
+            let target = if targeting && native_hit(target) {
+                let Some(parent) = targets
+                    .iter()
+                    .find(|t| press && Some(t.path) == target.parent)
+                else {
+                    break;
+                };
+                parent
+            } else {
+                target
+            };
+            let Some(component) = components
+                .iter_mut()
+                .find(|component| component.path() == target.path)
+            else {
+                continue;
+            };
+            if press {
+                let held = Input::ModifiersChanged(self.modifiers);
+                let _ = component.handle(held, &target.hit, target.index, now);
+            }
+            let (outcome, child) = component.handle(input, &target.hit, target.index, now);
+            if outcome == Outcome::IGNORED {
+                if targeting && target.blocks {
+                    self.focus_on_press(components, input, targets);
+                    return None;
+                }
+                continue;
+            }
+            let dismissed = press
+                && !target.hit.over()
+                && component.kind() == Kind::Route
+                && outcome.is_captured();
+            let result = emission(component.event_path().to_owned(), child, outcome);
+            if !dismissed {
+                self.focus_on_press(components, input, std::slice::from_ref(target));
+            }
+            return result;
+        }
+        self.focus_on_press(components, input, &[]);
+        None
     }
 
     pub(super) fn keyed_path(&self) -> Option<&str> {
