@@ -36,7 +36,7 @@ const CLIP_LEFT: [f32; 8] = [0.5, 0.25, 0.5, 0.25, 0.5, 0.25, 0.5, 0.25];
 const CLIP_RIGHT: [f32; 8] = [-0.25, -0.125, -0.25, -0.125, -0.25, -0.125, -0.25, -0.125];
 
 #[derive(Default)]
-struct Capture(Vec<f32>);
+pub(super) struct Capture(pub(super) Vec<f32>);
 
 impl RenderSink for Capture {
     fn write(&mut self, pcm: &[f32]) -> Result<(), RenderSinkError> {
@@ -163,40 +163,40 @@ impl LiveOutput for LockFreeStereoTap {
     }
 }
 
-struct ClipPcm {
-    clip: Clip,
-    left: Vec<f32>,
-    right: Vec<f32>,
+pub(super) struct ClipPcm {
+    pub(super) clip: Clip,
+    pub(super) left: Vec<f32>,
+    pub(super) right: Vec<f32>,
 }
 
-struct Note {
-    release_at: Option<i64>,
-    gain: f32,
-    start: i64,
-    release_frames: u64,
-    bus: usize,
+pub(super) struct Note {
+    pub(super) release_at: Option<i64>,
+    pub(super) gain: f32,
+    pub(super) start: i64,
+    pub(super) release_frames: u64,
+    pub(super) bus: usize,
 }
 
-fn hz(value: u32) -> NonZeroU32 {
+pub(super) fn hz(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).expect("sample rate")
 }
 
-fn nz(value: usize) -> NonZeroUsize {
+pub(super) fn nz(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("capacity")
 }
 
-fn unity_limiter() -> LimiterConfig {
+pub(super) fn unity_limiter() -> LimiterConfig {
     LimiterConfig::builder()
         .ceiling(Ceiling::try_from(1.0).expect("ceiling"))
         .lookahead_ms(LookaheadMs::try_from(0.0).expect("lookahead"))
         .build()
 }
 
-fn frame_of(frame: SessionFrame) -> i64 {
+pub(super) fn frame_of(frame: SessionFrame) -> i64 {
     frame.into()
 }
 
-fn stereo_clip(pools: &Pools, rate: NonZeroU32, frames: usize) -> ClipPcm {
+pub(super) fn stereo_clip(pools: &Pools, rate: NonZeroU32, frames: usize) -> ClipPcm {
     let mut pcm =
         PlanarBuffer::new(pools, AudioSpec::stereo(rate), FrameCount::new(frames)).expect("PCM");
     let mut left = Vec::with_capacity(frames);
@@ -242,7 +242,7 @@ fn attach_buses(ids: &[BusId], taps: &[LockFreeStereoTap]) -> SamplerOutputs {
     outputs
 }
 
-fn make_sampler(clip: Clip, buses: usize, voices: usize) -> Sampler {
+pub(super) fn make_sampler(clip: Clip, buses: usize, voices: usize) -> Sampler {
     Sampler::new(
         SamplerConfig::builder()
             .buses(nz(buses))
@@ -255,7 +255,11 @@ fn make_sampler(clip: Clip, buses: usize, voices: usize) -> Sampler {
     .expect("sampler")
 }
 
-fn offline_host(pools: PoolRegion<TestPools>, rate: NonZeroU32, block: u32) -> Host<TestPools> {
+pub(super) fn offline_host(
+    pools: PoolRegion<TestPools>,
+    rate: NonZeroU32,
+    block: u32,
+) -> Host<TestPools> {
     Host::new(
         HostConfig::offline(pools)
             .settings(HostSettings::builder().sample_rate(rate).build())
@@ -267,7 +271,7 @@ fn offline_host(pools: PoolRegion<TestPools>, rate: NonZeroU32, block: u32) -> H
     .expect("offline")
 }
 
-fn live_host(pools: PoolRegion<TestPools>, rate: NonZeroU32) -> Host<TestPools> {
+pub(super) fn live_host(pools: PoolRegion<TestPools>, rate: NonZeroU32) -> Host<TestPools> {
     Host::new(
         HostConfig::builder(pools)
             .output(RealtimeOutput::Null)
@@ -280,7 +284,7 @@ fn live_host(pools: PoolRegion<TestPools>, rate: NonZeroU32) -> Host<TestPools> 
     .expect("live")
 }
 
-fn render_span(
+pub(super) fn render_span(
     host: &mut Host<TestPools>,
     rate: NonZeroU32,
     frames: Range<u64>,
@@ -294,13 +298,13 @@ fn render_span(
         .expect("render");
 }
 
-fn release_frames(rate: NonZeroU32) -> u64 {
+pub(super) fn release_frames(rate: NonZeroU32) -> u64 {
     AudioSpec::mono(rate)
         .frame_at(Duration::from_millis(1))
         .expect("release")
 }
 
-fn held_release() -> Adsr {
+pub(super) fn held_release() -> Adsr {
     Adsr::builder().release(Duration::from_millis(1)).build()
 }
 
@@ -315,7 +319,12 @@ fn linear_release(step: u64, len: u64, from: f64) -> f32 {
     }
 }
 
-fn mix_buses(notes: &[Note], clip: &ClipPcm, frames: usize, buses: usize) -> Vec<Vec<f32>> {
+pub(super) fn mix_buses(
+    notes: &[Note],
+    clip: &ClipPcm,
+    frames: usize,
+    buses: usize,
+) -> Vec<Vec<f32>> {
     let mut out = vec![vec![0.0; frames * 2]; buses];
     for note in notes {
         for frame in 0..frames {
@@ -345,7 +354,7 @@ fn mix_buses(notes: &[Note], clip: &ClipPcm, frames: usize, buses: usize) -> Vec
     out
 }
 
-fn master_sum(buses: &[Vec<f32>]) -> Vec<f32> {
+pub(super) fn master_sum(buses: &[Vec<f32>]) -> Vec<f32> {
     let mut master = vec![0.0; buses.first().map_or(0, Vec::len)];
     for bus in buses {
         for (dst, src) in master.iter_mut().zip(bus) {
@@ -390,7 +399,7 @@ fn assert_taps(
     );
 }
 
-fn start_voice(
+pub(super) fn start_voice(
     control: &mut HostedSampler,
     plan: &SamplerSnapshot,
     bus: BusId,
@@ -418,7 +427,7 @@ fn drain_applied(control: &mut HostedSampler, count: usize) {
     );
 }
 
-fn retire(host: &mut Host<TestPools>, control: &HostedSampler) {
+pub(super) fn retire(host: &mut Host<TestPools>, control: &HostedSampler) {
     let closing = host.remove_sampler(control).expect("release");
     assert!(matches!(
         closing.wait_until(Instant::now() + Duration::from_secs(2)),
