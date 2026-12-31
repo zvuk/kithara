@@ -1,7 +1,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use kithara_output::{LiveConsumer, LiveOutput};
-use kithara_pcm_intake::{FormatChange, STEREO_CHANNELS, pop_stereo_scratch};
+use kithara_output::LiveOutput;
+use kithara_pcm_intake::{MarkerWriter, STEREO_CHANNELS};
 use kithara_platform::sync::{Arc, mpsc};
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_test_utils::{
@@ -9,7 +9,7 @@ use kithara_test_utils::{
     kithara,
 };
 use kithara_worker::{Task, TickResult, Wake, Worker, WorkerConfig};
-use ringbuf::{HeapRb, traits::Split};
+use ringbuf::traits::Consumer;
 
 use super::BroadcastTask;
 use crate::{
@@ -32,16 +32,13 @@ fn task(frames: usize, generations: usize) -> (BroadcastOutput, BroadcastTask<Te
         .generation_capacity(NonZeroUsize::new(generations).expect("generations"))
         .build();
     let len = frames * STEREO_CHANNELS;
-    let (samples, pcm) = config.pools.ring::<f32>(len).expect("test PCM ring");
-    let scratch = config.pools.get_with_len::<f32>(len).expect("test scratch");
-    let (formats, changes) = HeapRb::new(config.generation_capacity.get()).split();
     let (completed, _) = mpsc::channel();
     let origin = Arc::new(Origin::new(
         Arc::from(server::master_playlist(config.bit_rate)),
         PlaylistSnapshot::empty(),
     ));
     let control = Arc::new(Control::default());
-    let output = BroadcastOutput::new(
+    let (output, receiver) = BroadcastOutput::channel(
         BroadcastFeed {
             control: Arc::clone(&control),
             wake: Wake::default(),
@@ -50,10 +47,14 @@ fn task(frames: usize, generations: usize) -> (BroadcastOutput, BroadcastTask<Te
             ChannelLayout::unspecified(config.channels),
             NonZeroU32::new(config.sample_rate).expect("rate"),
         ),
-        samples,
-        formats,
-    );
-    let task = BroadcastTask::new(config, pcm, changes, control, scratch, completed, origin)
+        (len, len),
+        config.generation_capacity,
+        |n| config.pools.ring::<f32>(n),
+        |n| config.pools.get_with_len::<f32>(n),
+        MarkerWriter::channel,
+    )
+    .expect("intake");
+    let task = BroadcastTask::new(config, receiver, control, completed, origin)
         .expect("test broadcast task");
     (output, task)
 }
@@ -68,46 +69,48 @@ fn a_short_channel_places_the_boundary_after_the_last_complete_pair() {
     output.reconfigure(second);
     output.write_stereo(1, &[3.0], &[-3.0]);
 
-    let mut scratch = [0.0; 6];
-    assert_eq!(pop_stereo_scratch(&mut stream.pcm, &mut scratch), 4);
-    assert_eq!(&scratch[..4], &[1.0, -1.0, 3.0, -3.0]);
     assert_eq!(stream.control.dropped(), 2);
-    assert_eq!(stream.formats.due_format(0), None);
-    assert_eq!(
-        stream.formats.due_format(1),
-        Some(FormatChange {
-            spec: second,
-            frame: 1,
-        })
-    );
+    drop(output);
+    assert_eq!(task.tick(), TickResult::Done);
+    assert_eq!(task.receiver.frames(), 2);
+    assert_eq!(task.stream.config.sample_rate, second.sample_rate.get());
 }
 
 #[kithara::test(native)]
-fn full_ring_counts_missing_samples_and_places_formats_after_accepted_frames() {
+fn full_ring_counts_missing_samples_and_preserves_the_accepted_format() {
     let (mut output, mut task) = task(2, 1);
-    let stream = &mut task.stream;
-    let second = stereo(44_100);
     output.write_stereo(3, &[1.0, 2.0, 3.0], &[-1.0, -2.0, -3.0]);
     output.write_stereo(1, &[4.0], &[-4.0]);
-    output.reconfigure(second);
-    output.reconfigure(second);
-    assert_eq!(stream.control.dropped(), 4);
-    assert!(!stream.control.intake.is_generation_overflowed());
+    output.reconfigure(stereo(44_100));
+    output.reconfigure(stereo(44_100));
+    assert_eq!(task.stream.control.dropped(), 4);
+    assert!(task.stream.control.intake.is_accepting());
     output.reconfigure(stereo(48_000));
-    assert!(stream.control.intake.is_generation_overflowed());
-    assert!(!stream.control.intake.is_accepting());
-
-    let mut scratch = [0.0; 4];
-    assert_eq!(pop_stereo_scratch(&mut stream.pcm, &mut scratch), 4);
-    assert_eq!(scratch, [1.0, -1.0, 2.0, -2.0]);
-    assert_eq!(stream.formats.due_format(1), None);
-    let change = FormatChange {
-        spec: second,
-        frame: 2,
-    };
-    assert_eq!(stream.formats.due_format(2), Some(change));
     output.write_stereo(1, &[5.0], &[-5.0]);
-    assert_eq!(pop_stereo_scratch(&mut stream.pcm, &mut scratch), 0);
+    assert_eq!(task.tick(), TickResult::Done);
+    assert_eq!(task.receiver.frames(), 2);
+    assert_eq!(task.stream.config.sample_rate, 44_100);
+    assert!(task.stream.origin.last_error().is_some());
+}
+
+#[kithara::test(native)]
+fn separate_gaps_in_one_worker_pass_mark_separate_segments() {
+    let (mut output, mut task) = task(24_576, 1);
+    let samples = vec![0.1; 8_192];
+    for _ in 0..2 {
+        output.write_stereo(samples.len(), &samples, &samples);
+        output.write_stereo(1, &[], &[]);
+    }
+    output.write_stereo(samples.len(), &samples, &samples);
+    drop(output);
+    assert_eq!(task.tick(), TickResult::Done);
+    let snapshot = task.stream.origin.snapshot.load();
+    assert!(snapshot.is_finished);
+    assert_eq!(
+        snapshot.segments.iter().filter(|s| s.discontinuity).count(),
+        2
+    );
+    assert_eq!(task.stream.control.dropped(), 4);
 }
 
 #[kithara::test(native)]
@@ -120,7 +123,7 @@ fn a_format_inside_one_block_splits_generations_without_losing_frames() {
     drop(output);
     assert_eq!(task.tick(), TickResult::Done);
     assert!(task.stream.origin.last_error().is_none());
-    assert_eq!(task.stream.frames, 4_096);
+    assert_eq!(task.receiver.frames(), 4_096);
     let snapshot = task.stream.origin.snapshot.load();
     assert!(snapshot.is_finished);
     assert_eq!(snapshot.segments.len(), 2);
@@ -143,10 +146,10 @@ fn a_failed_format_stops_at_its_boundary_and_remains_pending_on_empty_input() {
     output.write_stereo(5, &samples, &samples);
     for _ in 0..2 {
         assert!(matches!(
-            task.stream.drain(&mut task.scratch),
+            task.receiver.drain(&mut task.stream, Consumer::pop_slice),
             Err(BroadcastError::LiveChannelCount { channels: 1 })
         ));
-        assert_eq!(task.stream.frames, 3);
+        assert_eq!(task.receiver.frames(), 3);
     }
 }
 
@@ -161,7 +164,7 @@ fn format_overflow_is_terminal_even_with_an_empty_pcm_ring() {
     assert!(!task.stream.control.intake.is_accepting());
     output.write_stereo(1, &[], &[]);
     assert!(matches!(
-        task.stream.drain(&mut task.scratch),
+        task.receiver.drain(&mut task.stream, Consumer::pop_slice),
         Err(BroadcastError::GenerationQueueOverflow { capacity: 2 })
     ));
     assert_eq!(task.tick(), TickResult::Done);

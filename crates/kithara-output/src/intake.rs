@@ -1,89 +1,118 @@
+use std::num::{NonZeroU64, NonZeroUsize};
+
 use kithara_signal::AudioSpec;
 
 use crate::LiveOutput;
 
-/// Storage and pressure policy for a single real-time producer.
-///
-/// All operations must be bounded. Only the producer writes to either ring.
+mod control;
+
+pub use control::LiveIntakeControl;
+
+type Channel<Tx, C, B, M> = (Tx, LiveReceiver<C, B, M>);
+
+/// Bounded operations on the producer's preallocated storage.
 pub trait LiveProducer: Send + 'static {
-    /// Preallocated stereo sample producer.
+    type Markers: Send + 'static;
     type Pcm: Send + 'static;
-    /// Preallocated format marker producer.
-    type Formats: Send + 'static;
 
-    /// Guard a nonempty PCM write against terminal drain while admission is open.
-    fn try_begin_write(&self, frames: usize) -> Option<impl Drop + '_>;
+    fn defer(&self);
+    fn intake(&self) -> &LiveIntakeControl;
+    fn queue(markers: &mut Self::Markers, frame: u64, spec: AudioSpec) -> bool;
 
-    /// Guard a changed format against terminal drain while admission is open.
-    fn try_begin_format(&self, current: AudioSpec, spec: AudioSpec) -> Option<impl Drop + '_>;
-
-    /// Return true only if the boundary entered the queue.
-    fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool;
-
-    /// Publish complete frames and return the accepted frame count.
-    /// Report pressure before returning, including rejection of the whole block.
+    /// Apply pressure policy and return the number of complete frames sent.
     fn send(
         &self,
         pcm: &mut Self::Pcm,
+        markers: &mut Self::Markers,
         frame: u64,
         frames: usize,
         left: &[f32],
         right: &[f32],
     ) -> usize;
-
-    /// Close admission and defer a final worker pass.
-    fn finish(&self);
-
-    /// Request a worker pass without unparking the worker.
-    fn defer(&self);
 }
 
-/// Preallocated PCM and format producers on one accepted-frame timeline.
+/// Single producer for PCM, formats and consumer split positions.
 #[non_exhaustive]
 pub struct LiveSender<P: LiveProducer> {
-    producer: P,
     spec: AudioSpec,
+    markers: P::Markers,
+    producer: P,
     pcm: P::Pcm,
-    formats: P::Formats,
-    frames: u64,
 }
 
 impl<P: LiveProducer> LiveSender<P> {
-    /// Bind empty rings to the initial worker format before real-time delivery.
-    #[must_use]
-    pub fn new(producer: P, spec: AudioSpec, pcm: P::Pcm, formats: P::Formats) -> Self {
-        Self {
-            producer,
-            spec,
-            pcm,
-            formats,
-            frames: 0,
-        }
+    /// Allocate the PCM ring, worker scratch and marker rings before delivery.
+    /// Reserve a split for each queued or in-flight frame and the final edge.
+    /// # Errors
+    /// Return the first pool error.
+    pub fn channel<C, B, M, E, R, S, F>(
+        producer: P,
+        spec: AudioSpec,
+        (buffer, tick): (usize, usize),
+        generations: NonZeroUsize,
+        ring: R,
+        scratch: S,
+        markers: F,
+    ) -> Result<Channel<Self, C, B, M>, E>
+    where
+        R: FnOnce(usize) -> Result<(P::Pcm, C), E>,
+        S: FnOnce(usize) -> Result<B, E>,
+        F: FnOnce(usize, usize) -> (P::Markers, M),
+    {
+        let scratch = scratch(tick)?;
+        let (pcm, reader) = ring(buffer)?;
+        let positions = buffer / 2 + tick.min(buffer) / 2 + 1;
+        let (markers, changes) = markers(generations.get(), positions);
+        Ok((
+            Self {
+                spec,
+                markers,
+                producer,
+                pcm,
+            },
+            LiveReceiver {
+                scratch,
+                pcm: reader,
+                markers: changes,
+                pending: None,
+                frames: 0,
+            },
+        ))
     }
 }
 
 impl<P: LiveProducer> LiveOutput for LiveSender<P> {
+    #[cfg_attr(all(rtsan, not(rtsan_standalone)), sanitize(realtime = "nonblocking"))]
     fn reconfigure(&mut self, spec: AudioSpec) {
-        let Some(guard) = self.producer.try_begin_format(self.spec, spec) else {
+        if spec == self.spec {
+            return;
+        }
+        let intake = self.producer.intake();
+        let Some(guard) = intake.try_enter_write() else {
             return;
         };
-        if self.producer.queue(&mut self.formats, self.frames, spec) {
+        if P::queue(&mut self.markers, intake.frames(), spec) {
             self.spec = spec;
+        } else {
+            intake.format_overflow();
         }
         drop(guard);
         self.producer.defer();
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        let Some(guard) = self.producer.try_begin_write(frames) else {
+        if frames == 0 {
+            return;
+        }
+        let intake = self.producer.intake();
+        let Some(guard) = intake.try_enter_write() else {
             return;
         };
-        let accepted = self
-            .producer
-            .send(&mut self.pcm, self.frames, frames, left, right);
-        self.frames = self
-            .frames
-            .saturating_add(u64::try_from(accepted).unwrap_or(u64::MAX));
+        let frame = intake.frames();
+        let accepted =
+            self.producer
+                .send(&mut self.pcm, &mut self.markers, frame, frames, left, right);
+        intake.publish(frame.saturating_add(u64::try_from(accepted).unwrap_or(u64::MAX)));
         drop(guard);
         self.producer.defer();
     }
@@ -91,7 +120,8 @@ impl<P: LiveProducer> LiveOutput for LiveSender<P> {
 
 impl<P: LiveProducer> Drop for LiveSender<P> {
     fn drop(&mut self) {
-        self.producer.finish();
+        self.producer.intake().finish();
+        self.producer.defer();
     }
 }
 
@@ -99,72 +129,111 @@ impl<P: LiveProducer> Drop for LiveSender<P> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Drain {
-    /// The worker consumed PCM or a boundary and can run again.
     Progress,
-    /// The worker needs more input.
     Waiting,
-    /// Admission closed and all accepted frames and boundaries were consumed.
     Finished,
 }
 
-/// Worker policy for PCM and ordered boundaries on one frame timeline.
+/// Worker policy for one live output.
 pub trait LiveConsumer {
-    /// Terminal intake or sink failure.
     type Error;
 
+    /// Apply a format change or a consumer split at the current frame.
     /// # Errors
-    /// Return any latched producer failure.
+    /// Return the sink failure and keep this boundary pending.
+    fn boundary(&mut self, spec: Option<AudioSpec>) -> Result<(), Self::Error>;
+
+    /// # Errors
+    /// Return a latched producer failure before final commit.
     fn check(&self) -> Result<(), Self::Error>;
 
-    /// Copy whole stereo frames into scratch and return the sample count.
-    fn pop(&mut self, scratch: &mut [f32]) -> usize;
+    fn intake(&self) -> &LiveIntakeControl;
 
-    /// Return true only after admission closes, the writer exits and PCM drains.
-    fn is_finished(&self) -> bool;
-
-    /// Apply one due boundary, also at the end of a block.
-    /// # Errors
-    /// Keep a failed format pending and return the sink error.
-    fn apply_boundary(&mut self) -> Result<bool, Self::Error>;
-
-    /// Return the prefix up to the next boundary. An empty prefix must
-    /// leave a due boundary for the next call to `apply_boundary`.
-    fn next_span<'a>(&mut self, samples: &'a [f32]) -> &'a [f32];
+    /// Limit a span to the next consumer split.
+    fn limit(&self) -> Option<NonZeroU64> {
+        None
+    }
 
     /// # Errors
-    /// Return a sink failure when the span cannot be committed.
+    /// Return a sink error if the span fails.
     fn push(&mut self, samples: &[f32]) -> Result<(), Self::Error>;
+}
 
-    /// Drain one scratch buffer. While admission is open, process at most
-    /// one trailing boundary per pass. On the final pass, apply all trailing
-    /// boundaries before checking for failures raised during the pass.
+/// Worker storage and cursor on the accepted-frame timeline.
+#[non_exhaustive]
+pub struct LiveReceiver<C, B, M> {
+    scratch: B,
+    pcm: C,
+    markers: M,
+    pending: Option<(u64, Option<AudioSpec>)>,
+    frames: u64,
+}
+
+impl<C, B: AsMut<[f32]>, M: Iterator<Item = (u64, Option<AudioSpec>)>> LiveReceiver<C, B, M> {
+    /// Drain one block. Apply accepted boundaries before a terminal error.
+    /// # Panics
+    /// Panic if the reader reports a partial frame or more samples than fit.
     /// # Errors
-    /// Return an intake, boundary, or sink failure before finalization.
-    fn drain(&mut self, scratch: &mut [f32]) -> Result<Drain, Self::Error> {
-        self.check()?;
-        let taken = self.pop(scratch);
+    /// Return the first sink error or the final intake failure.
+    pub fn drain<S, F>(&mut self, sink: &mut S, pop: F) -> Result<Drain, S::Error>
+    where
+        S: LiveConsumer,
+        F: FnOnce(&mut C, &mut [f32]) -> usize,
+    {
+        let scratch = self.scratch.as_mut();
+        let taken = pop(&mut self.pcm, scratch);
+        assert_eq!(taken % 2, 0, "PCM storage must return whole stereo frames");
         let mut samples = &scratch[..taken];
-        while !samples.is_empty() {
-            if self.apply_boundary()? {
+        loop {
+            let finished = samples.is_empty() && sink.intake().is_finished(self.frames);
+            if self.pending.is_none() {
+                self.pending = self.markers.next();
+            }
+            if let Some((at, spec)) = self.pending
+                && at <= self.frames
+            {
+                sink.boundary(spec)?;
+                self.pending = None;
+                if samples.is_empty() && !finished {
+                    return Ok(Drain::Progress);
+                }
                 continue;
             }
-            let span = self.next_span(samples);
-            if !span.is_empty() {
-                self.push(span)?;
-                samples = &samples[span.len()..];
+            if finished {
+                sink.check()?;
+                return Ok(Drain::Finished);
             }
-        }
-        if self.is_finished() {
-            while self.apply_boundary()? {}
-            self.check()?;
-            return Ok(Drain::Finished);
-        }
-        if self.apply_boundary()? || taken > 0 {
-            Ok(Drain::Progress)
-        } else {
-            Ok(Drain::Waiting)
+            if samples.is_empty() {
+                return Ok(if taken != 0 {
+                    Drain::Progress
+                } else {
+                    Drain::Waiting
+                });
+            }
+            let boundary = self.pending.map(|(at, _)| at - self.frames);
+            let count = span_frames(samples.len() / 2, boundary, sink.limit());
+            let (span, rest) = samples.split_at(count * 2);
+            sink.push(span)?;
+            self.frames = self
+                .frames
+                .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+            samples = rest;
         }
     }
+
+    /// Return the number of frames the sink has consumed.
+    #[must_use]
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+}
+
+fn span_frames(available: usize, boundary: Option<u64>, limit: Option<NonZeroU64>) -> usize {
+    boundary
+        .into_iter()
+        .chain(limit.map(NonZeroU64::get))
+        .filter_map(|frames| usize::try_from(frames).ok())
+        .fold(available, usize::min)
 }
 
 #[cfg(test)]

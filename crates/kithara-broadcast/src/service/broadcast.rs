@@ -1,7 +1,7 @@
 use std::{io, net::SocketAddr, num::NonZeroU32, thread::JoinHandle};
 
 use kithara_bufpool::HasPool;
-use kithara_pcm_intake::{is_stereo_channels, stereo_sample_capacities};
+use kithara_pcm_intake::{MarkerWriter, is_stereo_channels, stereo_sample_capacities};
 use kithara_platform::{
     CancelGroup, CancelScope, CancelToken,
     sync::{
@@ -13,7 +13,6 @@ use kithara_platform::{
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake};
-use ringbuf::{HeapRb, traits::Split};
 
 use super::{
     feed::{BroadcastFeed, BroadcastOutput, Control},
@@ -68,12 +67,8 @@ impl Broadcast {
                 channels: config.channels,
             });
         }
-        let (buffer_samples, tick_samples) =
-            stereo_sample_capacities(config.buffer_frames.get(), config.tick_frames.get())
-                .ok_or(BroadcastError::CapacityOverflow)?;
-        let scratch = config.pools.get_with_len::<f32>(tick_samples)?;
-        let (pcm_tx, pcm_rx) = config.pools.ring::<f32>(buffer_samples)?;
-        let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
+        let sizes = stereo_sample_capacities(config.buffer_frames.get(), config.tick_frames.get())
+            .ok_or(BroadcastError::CapacityOverflow)?;
         let control = Arc::new(Control::default());
         let (completed_tx, completed_rx) = mpsc::channel();
         let scope = CancelScope::new(config.cancel.clone());
@@ -105,12 +100,22 @@ impl Broadcast {
         let task_config = TaskConfig::new()
             .with_max_compute_tasks(config.max_compute_tasks)
             .with_priority(config.priority);
+        let (output, receiver) = BroadcastOutput::channel(
+            BroadcastFeed {
+                control: Arc::clone(&control),
+                wake: wake.clone(),
+            },
+            spec,
+            sizes,
+            config.generation_capacity,
+            |n| config.pools.ring::<f32>(n),
+            |n| config.pools.get_with_len::<f32>(n),
+            MarkerWriter::channel,
+        )?;
         let task = BroadcastTask::new(
             config,
-            pcm_rx,
-            format_rx,
+            receiver,
             Arc::clone(&control),
-            scratch,
             completed_tx,
             Arc::clone(&origin),
         )?;
@@ -142,15 +147,6 @@ impl Broadcast {
                 return Err(error.into());
             }
         };
-        let output = BroadcastOutput::new(
-            BroadcastFeed {
-                control: Arc::clone(&control),
-                wake: wake.clone(),
-            },
-            spec,
-            pcm_tx,
-            format_tx,
-        );
         let handle = BroadcastHandle {
             control,
             origin,
@@ -191,7 +187,7 @@ impl BroadcastHandle {
             url: Arc::clone(&self.url),
             is_live: !snapshot.is_finished,
             dropped_samples: self.control.dropped(),
-            segments: self.control.segments.load(Ordering::Relaxed),
+            segments: self.control.segments.load(Ordering::Acquire),
             encoder_delay_frames: snapshot.encoder_delay_frames,
             bind_addr: self.bind_addr,
             active_listeners: self.origin.active_listeners(),

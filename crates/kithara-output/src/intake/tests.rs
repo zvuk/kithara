@@ -1,10 +1,11 @@
-use std::{cell::Cell, collections::VecDeque, num::NonZeroU32};
+use std::{cell::Cell, mem, num::NonZeroU32};
 
-use kithara_signal::AudioSpec;
 use kithara_test_utils::kithara;
 
-use super::{Drain, LiveConsumer, LiveProducer, LiveSender};
-use crate::LiveOutput;
+use super::{
+    AudioSpec, Drain, LiveConsumer, LiveIntakeControl, LiveOutput, LiveProducer, LiveReceiver,
+    LiveSender, NonZeroUsize,
+};
 
 fn stereo(rate: u32) -> AudioSpec {
     AudioSpec::stereo(NonZeroU32::new(rate).expect("sample rate"))
@@ -12,127 +13,70 @@ fn stereo(rate: u32) -> AudioSpec {
 
 #[derive(Default)]
 struct Feed {
-    accepted: Cell<usize>,
-    reject_format: Cell<bool>,
-    closed: Cell<bool>,
-    writing: Cell<bool>,
     wakes: Cell<usize>,
+    control: LiveIntakeControl,
 }
 
-struct Guard<'writing>(&'writing Cell<bool>);
-
-impl Drop for Guard<'_> {
-    fn drop(&mut self) {
-        self.0.set(false);
-    }
-}
-
-impl Feed {
-    fn enter(&self) -> Option<Guard<'_>> {
-        if self.closed.get() {
-            return None;
-        }
-        assert!(!self.writing.replace(true));
-        Some(Guard(&self.writing))
-    }
-}
+type Marker = (u64, Option<AudioSpec>);
 
 impl LiveProducer for Feed {
-    type Formats = VecDeque<(u64, AudioSpec)>;
-    type Pcm = VecDeque<[f32; 2]>;
+    type Markers = Vec<Marker>;
+    type Pcm = usize;
 
-    fn try_begin_write(&self, _frames: usize) -> Option<impl Drop + '_> {
-        self.enter()
+    fn defer(&self) {
+        assert!(self.control.try_enter_write().is_some() || !self.control.is_accepting());
+        self.wakes.set(self.wakes.get() + 1);
     }
 
-    fn try_begin_format(&self, _current: AudioSpec, _spec: AudioSpec) -> Option<impl Drop + '_> {
-        self.enter()
+    fn intake(&self) -> &LiveIntakeControl {
+        &self.control
     }
 
-    fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool {
-        assert!(self.writing.get());
-        if self.reject_format.get() {
+    fn queue(markers: &mut Vec<Marker>, frame: u64, spec: AudioSpec) -> bool {
+        if markers.len() == markers.capacity() {
             return false;
         }
-        formats.push_back((frame, spec));
+        markers.push((frame, Some(spec)));
         true
     }
 
     fn send(
         &self,
-        pcm: &mut Self::Pcm,
-        frame: u64,
+        accepted: &mut usize,
+        _: &mut Vec<Marker>,
+        _: u64,
         frames: usize,
-        left: &[f32],
-        right: &[f32],
+        _: &[f32],
+        _: &[f32],
     ) -> usize {
-        assert!(self.writing.get());
-        assert_eq!(frame, u64::try_from(pcm.len()).expect("frame"));
-        let count = self.accepted.get();
-        assert!(count <= frames);
-        pcm.extend(left.iter().zip(right).take(count).map(|(&l, &r)| [l, r]));
-        count
-    }
-
-    fn finish(&self) {
-        self.closed.set(true);
-        self.defer();
-    }
-
-    fn defer(&self) {
-        assert!(!self.writing.get());
-        self.wakes.set(self.wakes.get() + 1);
+        assert!(self.control.try_enter_write().is_none());
+        assert!(*accepted <= frames);
+        *accepted
     }
 }
 
-enum Step {
-    Span(usize),
-    Format(AudioSpec),
-}
-
-#[derive(Default)]
-struct Sink {
-    reads: VecDeque<Vec<f32>>,
-    steps: VecDeque<Step>,
+struct Sink<'control> {
+    control: &'control LiveIntakeControl,
     blocks: Vec<(AudioSpec, Vec<f32>)>,
-    closed: bool,
-    overflow_on_finish: bool,
 }
 
-impl LiveConsumer for Sink {
+impl LiveConsumer for Sink<'_> {
     type Error = &'static str;
 
+    fn boundary(&mut self, spec: Option<AudioSpec>) -> Result<(), Self::Error> {
+        self.blocks.push((spec.expect("format"), Vec::new()));
+        Ok(())
+    }
+
     fn check(&self) -> Result<(), Self::Error> {
-        if self.overflow_on_finish && self.is_finished() {
+        if self.control.is_generation_overflowed() {
             return Err("overflow");
         }
         Ok(())
     }
 
-    fn pop(&mut self, scratch: &mut [f32]) -> usize {
-        let samples = self.reads.pop_front().unwrap_or_default();
-        scratch[..samples.len()].copy_from_slice(&samples);
-        samples.len()
-    }
-
-    fn is_finished(&self) -> bool {
-        self.closed && self.reads.is_empty()
-    }
-
-    fn apply_boundary(&mut self) -> Result<bool, Self::Error> {
-        let Some(&Step::Format(spec)) = self.steps.front() else {
-            return Ok(false);
-        };
-        self.steps.pop_front();
-        self.blocks.push((spec, Vec::new()));
-        Ok(true)
-    }
-
-    fn next_span<'a>(&mut self, samples: &'a [f32]) -> &'a [f32] {
-        let Some(Step::Span(count)) = self.steps.pop_front() else {
-            panic!("expected a scripted span");
-        };
-        &samples[..count]
+    fn intake(&self) -> &LiveIntakeControl {
+        self.control
     }
 
     fn push(&mut self, samples: &[f32]) -> Result<(), Self::Error> {
@@ -142,119 +86,80 @@ impl LiveConsumer for Sink {
 }
 
 #[kithara::test]
-fn sender_places_formats_after_accepted_frames_and_stops_on_close() {
+fn finish_drains_only_accepted_frames_and_trailing_formats() {
     let first = stereo(48_000);
     let second = stereo(44_100);
     let last = stereo(32_000);
-    let mut sender = LiveSender::new(Feed::default(), first, VecDeque::new(), VecDeque::new());
-    sender.producer.accepted.set(1);
-    sender.write_stereo(1, &[1.0], &[-1.0]);
-    sender.reconfigure(second);
-    sender.producer.accepted.set(2);
-    sender.write_stereo(3, &[2.0, 3.0, 4.0], &[-2.0, -3.0, -4.0]);
-    sender.producer.accepted.set(0);
-    sender.write_stereo(1, &[5.0], &[-5.0]);
-    sender.reconfigure(last);
-    assert_eq!(sender.formats, VecDeque::from([(1, second), (3, last)]));
-    assert_eq!(sender.producer.wakes.get(), 5);
-    sender.producer.finish();
-    sender.reconfigure(first);
-    sender.write_stereo(1, &[6.0], &[-6.0]);
-    assert_eq!(sender.producer.wakes.get(), 6);
-
-    assert_eq!(
-        sender.pcm,
-        VecDeque::from([[1.0, -1.0], [2.0, -2.0], [3.0, -3.0]])
-    );
-}
-
-#[kithara::test]
-fn drain_applies_formats_between_spans_and_after_the_last_read() {
-    let first = stereo(48_000);
-    let second = stereo(44_100);
-    let last = stereo(32_000);
+    let (mut tx, mut rx) = LiveSender::channel(
+        Feed::default(),
+        first,
+        (6, 4),
+        NonZeroUsize::new(2).expect("formats"),
+        |_| Ok::<_, ()>((1, [1.0, -1.0, 2.0, -2.0, 3.0, -3.0].into_iter())),
+        |n| Ok(vec![0.0; n]),
+        |n, _| (Vec::with_capacity(n), Vec::new().into_iter()),
+    )
+    .expect("channel");
+    tx.write_stereo(0, &[], &[]);
+    tx.reconfigure(first);
+    tx.write_stereo(1, &[1.0], &[-1.0]);
+    tx.reconfigure(second);
+    tx.pcm = 2;
+    tx.write_stereo(3, &[2.0, 3.0, 4.0], &[-2.0, -3.0, -4.0]);
+    tx.pcm = 0;
+    tx.write_stereo(1, &[5.0], &[-5.0]);
+    tx.reconfigure(last);
+    assert_eq!(tx.producer.wakes.get(), 5);
+    assert_eq!(tx.markers, [(1, Some(second)), (3, Some(last))]);
+    tx.producer.control.finish();
+    tx.reconfigure(first);
+    tx.write_stereo(1, &[], &[]);
+    assert_eq!(tx.producer.wakes.get(), 5);
+    rx.markers = mem::take(&mut tx.markers).into_iter();
     let mut sink = Sink {
-        reads: VecDeque::from([vec![1.0, -1.0, 2.0, -2.0], vec![3.0, -3.0]]),
-        steps: VecDeque::from([
-            Step::Span(2),
-            Step::Format(second),
-            Step::Span(2),
-            Step::Span(2),
-            Step::Format(last),
-        ]),
+        control: &tx.producer.control,
         blocks: vec![(first, Vec::new())],
-        closed: true,
-        ..Sink::default()
     };
-    let mut scratch = [0.0; 4];
-    assert_eq!(sink.drain(&mut scratch), Ok(Drain::Progress));
-    assert_eq!(
-        sink.blocks,
-        [(first, vec![1.0, -1.0]), (second, vec![2.0, -2.0])]
-    );
-    assert_eq!(sink.drain(&mut scratch), Ok(Drain::Finished));
+    let pop = |pcm: &mut std::array::IntoIter<f32, 6>, scratch: &mut [f32]| {
+        let n = scratch.len().min(pcm.len());
+        for (out, sample) in scratch.iter_mut().zip(pcm) {
+            *out = sample;
+        }
+        n
+    };
+    assert_eq!(rx.drain(&mut sink, pop), Ok(Drain::Progress));
+    assert_eq!(rx.drain(&mut sink, pop), Ok(Drain::Finished));
     assert_eq!(
         sink.blocks,
         [
             (first, vec![1.0, -1.0]),
             (second, vec![2.0, -2.0, 3.0, -3.0]),
-            (last, vec![]),
+            (last, vec![])
         ]
     );
 }
 
 #[kithara::test]
-fn rejected_format_keeps_the_last_queued_spec_and_defers_the_failure() {
-    let mut sender = LiveSender::new(
-        Feed::default(),
-        stereo(48_000),
-        VecDeque::new(),
-        VecDeque::new(),
-    );
-    sender.reconfigure(stereo(44_100));
-    sender.reconfigure(stereo(32_000));
-    sender.producer.reject_format.set(true);
-    sender.reconfigure(stereo(48_000));
-    assert_eq!(sender.spec, stereo(32_000));
-    assert_eq!(sender.producer.wakes.get(), 3);
-    assert_eq!(sender.formats.len(), 2);
-}
-
-#[kithara::test]
-fn the_last_write_failure_precedes_successful_finish() {
+fn accepted_markers_precede_overflow_between_passes() {
+    let spec = stereo(44_100);
+    let control = LiveIntakeControl::default();
     let mut sink = Sink {
-        reads: VecDeque::from([vec![0.5, -0.5]]),
-        steps: VecDeque::from([
-            Step::Span(2),
-            Step::Format(stereo(44_100)),
-            Step::Format(stereo(32_000)),
-        ]),
-        blocks: vec![(stereo(48_000), Vec::new())],
-        closed: true,
-        overflow_on_finish: true,
+        control: &control,
+        blocks: Vec::new(),
     };
-    assert_eq!(sink.drain(&mut [0.0; 2]), Err("overflow"));
-    assert!(sink.steps.is_empty());
-    assert_eq!(
-        sink.blocks,
-        [
-            (stereo(48_000), vec![0.5, -0.5]),
-            (stereo(44_100), vec![]),
-            (stereo(32_000), vec![]),
-        ]
-    );
-}
-
-#[kithara::test]
-fn an_open_empty_ring_yields_between_format_changes() {
-    let mut sink = Sink {
-        steps: VecDeque::from([Step::Format(stereo(44_100)), Step::Format(stereo(32_000))]),
-        ..Sink::default()
+    let mut rx = LiveReceiver {
+        scratch: [0.0; 2],
+        pcm: (),
+        markers: [(0, Some(spec)), (0, Some(stereo(32_000)))].into_iter(),
+        pending: None,
+        frames: 0,
     };
-    let mut scratch = [0.0; 2];
-    assert_eq!(sink.drain(&mut scratch), Ok(Drain::Progress));
+    let guard = control.try_enter_write().expect("admitted");
+    control.finish();
+    assert_eq!(rx.drain(&mut sink, |_, _| 0), Ok(Drain::Progress));
     assert_eq!(sink.blocks.len(), 1);
-    assert_eq!(sink.drain(&mut scratch), Ok(Drain::Progress));
-    assert_eq!(sink.blocks.len(), 2);
-    assert_eq!(sink.drain(&mut scratch), Ok(Drain::Waiting));
+    control.format_overflow();
+    drop(guard);
+    assert_eq!(rx.drain(&mut sink, |_, _| 0), Err("overflow"));
+    assert_eq!(sink.blocks, [(spec, vec![]), (stereo(32_000), vec![])]);
 }

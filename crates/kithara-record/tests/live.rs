@@ -315,9 +315,10 @@ fn bounded_overflow_aborts_the_open_part(record_signed: Vec<f32>) {
 }
 
 struct OverflowOnOpen {
+    rates: &'static [u32],
     output: Arc<Mutex<Option<RecordingOutput>>>,
     factory: TestFactory,
-    rates: &'static [u32],
+    queued: bool,
 }
 
 impl PartSinkFactory for OverflowOnOpen {
@@ -325,6 +326,9 @@ impl PartSinkFactory for OverflowOnOpen {
 
     fn open(&mut self, part: u64) -> Result<Self::Sink, io::Error> {
         let mut output = self.output.lock().take().expect("first accepted block");
+        if self.queued {
+            output.write_stereo(1, &[0.25], &[-0.25]);
+        }
         for &rate in self.rates {
             output.reconfigure(AudioSpec::stereo(NonZeroU32::new(rate).expect("rate")));
         }
@@ -334,15 +338,20 @@ impl PartSinkFactory for OverflowOnOpen {
     }
 }
 
-fn overflow_during_open(rotation: Option<NonZeroU64>, rates: &'static [u32]) -> LiveRecordingError {
+fn overflow_during_open(
+    rotation: Option<NonZeroU64>,
+    rates: &'static [u32],
+    queued: bool,
+) -> LiveRecordingError {
     let parts = Parts::default();
     let slot = Arc::new(Mutex::new(None));
     let factory = OverflowOnOpen {
+        rates,
+        queued,
         output: Arc::clone(&slot),
         factory: TestFactory {
             parts: parts.clone(),
         },
-        rates,
     };
     let recording = stereo_recording(96_000);
     let initial_rate = recording.encode().sample_rate;
@@ -358,7 +367,7 @@ fn overflow_during_open(rotation: Option<NonZeroU64>, rates: &'static [u32]) -> 
 
     let error = wait_terminal(&handle).expect_err("intake overflow");
     let status = handle.status();
-    assert_eq!((status.frames, status.parts), (1, 1));
+    assert_eq!((status.frames, status.parts), (1 + u64::from(queued), 1));
     assert_eq!(
         status.sample_rate,
         rates.first().copied().unwrap_or(initial_rate)
@@ -372,32 +381,40 @@ fn overflow_during_open(rotation: Option<NonZeroU64>, rates: &'static [u32]) -> 
     let parts = parts.take();
     assert_eq!(parts.len(), 1);
     assert_eq!(wav_sample_rate(&parts[0]), initial_rate);
-    assert_eq!(wav_samples(&parts[0]), [0.5, -0.5]);
+    let expected = [0.5, -0.5, 0.25, -0.25];
+    assert_eq!(
+        wav_samples(&parts[0]),
+        &expected[..if queued { 4 } else { 2 }]
+    );
     error
 }
 
 #[kithara::test(native)]
 fn overflow_during_open_preserves_the_completed_rotation() {
     assert!(matches!(
-        overflow_during_open(Some(NonZeroU64::MIN), &[]),
+        overflow_during_open(Some(NonZeroU64::MIN), &[], false),
         LiveRecordingError::BufferOverflow { buffer_frames: 1 }
     ));
 }
 
 #[kithara::test(native)]
 fn overflow_during_open_preserves_the_part_at_a_format_boundary() {
-    assert!(matches!(
-        overflow_during_open(None, &[44_100]),
-        LiveRecordingError::BufferOverflow { buffer_frames: 1 }
-    ));
+    for queued in [false, true] {
+        assert!(matches!(
+            overflow_during_open(None, &[44_100], queued),
+            LiveRecordingError::BufferOverflow { buffer_frames: 1 }
+        ));
+    }
 }
 
 #[kithara::test(native)]
 fn format_queue_overflow_commits_the_accepted_boundary_and_rejects_later_pcm() {
-    assert!(matches!(
-        overflow_during_open(None, &[44_100, 32_000]),
-        LiveRecordingError::GenerationQueueOverflow { capacity: 1 }
-    ));
+    for queued in [false, true] {
+        assert!(matches!(
+            overflow_during_open(None, &[44_100, 32_000], queued),
+            LiveRecordingError::GenerationQueueOverflow { capacity: 1 }
+        ));
+    }
 }
 
 struct FrameProbe(Arc<AtomicUsize>);
@@ -538,6 +555,55 @@ fn pre_gain_overload_latches_clip_until_cleared() {
         wav_samples(&recorded[0]),
         [1.2, 1.2, 1.2, 1.2, 0.4, 0.4, 0.4, 0.4]
     );
+}
+
+struct GatedFactory(Arc<Mutex<TestFactory>>);
+
+impl PartSinkFactory for GatedFactory {
+    type Sink = TestSink;
+
+    fn open(&mut self, part: u64) -> Result<Self::Sink, io::Error> {
+        self.0.lock().open(part)
+    }
+}
+
+#[kithara::test(native)]
+fn pending_cuts_keep_each_block_separate_through_output_drop(record_labels: Vec<f32>) {
+    let parts = Parts::default();
+    let commits = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&commits);
+    let callback: PartCommittedCallback =
+        Arc::new(move |part| observed.lock().push((part.part, part.frames)));
+    let gate = Arc::new(Mutex::new(TestFactory {
+        parts: parts.clone(),
+    }));
+    let config = LiveRecordingConfig::builder(
+        Worker::new(WorkerConfig::new()),
+        pools(),
+        GatedFactory(Arc::clone(&gate)),
+    )
+    .buffer_frames(NonZeroUsize::new(6).expect("buffer"))
+    .tick_frames(NonZeroUsize::new(6).expect("tick"))
+    .on_part_committed(callback)
+    .build();
+    let (mut output, handle) = LiveRecorder::start(config).expect("start");
+    let held = gate.lock();
+    write(&mut output, &record_labels[..4]);
+    handle.cut();
+    write(&mut output, &record_labels[4..8]);
+    handle.cut();
+    write(&mut output, &record_labels[8..12]);
+    drop(output);
+    drop(held);
+    let report = wait_terminal(&handle).expect("finish");
+    assert_eq!((report.frames, report.parts), (6, 3));
+    assert_eq!(commits.lock().as_slice(), &[(0, 2), (1, 2), (2, 2)]);
+    let recorded = parts.take();
+    assert_eq!(recorded.len(), 3);
+    for (part, expected) in recorded.iter().zip(record_labels[..12].chunks_exact(4)) {
+        assert_eq!(wav_samples(part), expected);
+    }
+    assert!(handle.take_result().is_none());
 }
 
 #[kithara::test(native)]

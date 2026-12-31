@@ -1,21 +1,19 @@
 use kithara_bufpool::{RingProd, SampleBuffer};
-use kithara_output::{LiveProducer, LiveSender};
-use kithara_pcm_intake::{
-    FormatChange, LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
-};
+use kithara_output::{LiveIntakeControl, LiveProducer, LiveSender};
+use kithara_pcm_intake::{MarkerWriter, STEREO_CHANNELS, push_stereo_interleaved};
 use kithara_platform::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use kithara_signal::AudioSpec;
 use kithara_worker::Wake;
-use ringbuf::HeapProd;
 
 #[derive(Default)]
 pub(super) struct Control {
+    pub(super) capacity_overflowed: AtomicBool,
+    pub(super) segments: AtomicU64,
     pub(super) intake: LiveIntakeControl,
     dropped: AtomicU64,
-    pub(super) segments: AtomicU64,
 }
 
 impl Control {
@@ -35,36 +33,41 @@ pub struct BroadcastFeed {
 }
 
 impl LiveProducer for BroadcastFeed {
-    type Formats = HeapProd<FormatChange>;
+    type Markers = MarkerWriter;
     type Pcm = RingProd<SampleBuffer>;
 
-    fn try_begin_write(&self, frames: usize) -> Option<impl Drop + '_> {
-        self.control.intake.try_begin_write(frames)
+    fn defer(&self) {
+        self.wake.defer();
     }
 
-    fn try_begin_format(&self, current: AudioSpec, spec: AudioSpec) -> Option<impl Drop + '_> {
-        let intake = &self.control.intake;
-        intake.format_boundary(current, spec)?;
-        intake.try_enter_write()
+    fn intake(&self) -> &LiveIntakeControl {
+        &self.control.intake
     }
 
-    fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool {
-        self.control.intake.reconfigure(
-            formats,
-            FormatChange { spec, frame },
-            ReconfigurePolicy::Finish,
-        )
+    fn queue(markers: &mut Self::Markers, frame: u64, spec: AudioSpec) -> bool {
+        markers.try_format(frame, spec).is_ok()
     }
 
     fn send(
         &self,
         pcm: &mut Self::Pcm,
-        _frame: u64,
+        markers: &mut Self::Markers,
+        frame: u64,
         frames: usize,
         left: &[f32],
         right: &[f32],
     ) -> usize {
         let (pushed, dropped) = push_stereo_interleaved(pcm, frames, left, right);
+        let accepted = pushed / STEREO_CHANNELS;
+        let end = u64::try_from(accepted)
+            .ok()
+            .and_then(|n| frame.checked_add(n));
+        if end.is_none_or(|at| dropped > 0 && markers.try_split(at).is_err()) {
+            self.control
+                .capacity_overflowed
+                .store(true, Ordering::Release);
+            self.control.intake.finish();
+        }
         if dropped > 0 {
             let count = u64::try_from(dropped).unwrap_or(u64::MAX);
             let total = self.control.dropped.load(Ordering::Relaxed);
@@ -72,15 +75,6 @@ impl LiveProducer for BroadcastFeed {
                 .dropped
                 .store(total.saturating_add(count), Ordering::Release);
         }
-        pushed / STEREO_CHANNELS
-    }
-
-    fn finish(&self) {
-        self.control.intake.finish();
-        self.defer();
-    }
-
-    fn defer(&self) {
-        self.wake.defer();
+        accepted
     }
 }

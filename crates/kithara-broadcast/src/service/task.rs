@@ -1,12 +1,11 @@
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_encode::{EncodedAccessUnit, StreamBackend, StreamEncoder};
-use kithara_output::{Drain, LiveConsumer};
-use kithara_pcm_intake::{
-    FormatChange, FormatQueue, STEREO_CHANNELS, is_stereo_channels, pop_stereo_scratch,
-};
+use kithara_output::{Drain, LiveConsumer, LiveIntakeControl, LiveReceiver};
+use kithara_pcm_intake::{MarkerReader, is_stereo_channels};
 use kithara_platform::sync::{Arc, atomic::Ordering, mpsc::Sender};
+use kithara_signal::AudioSpec;
 use kithara_worker::{Task, TickResult};
-use ringbuf::{HeapCons, traits::Observer};
+use ringbuf::traits::Consumer;
 
 use super::feed::Control;
 use crate::{
@@ -18,23 +17,19 @@ use crate::{
 };
 
 pub(super) struct BroadcastTask<S> {
-    scratch: SampleBuffer,
     stream: BroadcastStream<S>,
+    receiver: LiveReceiver<RingCons<SampleBuffer>, SampleBuffer, MarkerReader>,
 }
 
 struct BroadcastStream<S> {
     control: Arc<Control>,
     origin: Arc<Origin>,
     config: BroadcastConfig<S>,
-    formats: FormatQueue<HeapCons<FormatChange>>,
-    pcm: RingCons<SampleBuffer>,
     window: LiveWindow,
     completed: Option<Sender<()>>,
     encoder: Option<StreamEncoder>,
     encoder_delay_frames: Option<u32>,
     segmenter: Segmenter,
-    marked_drops: u64,
-    frames: u64,
 }
 
 impl<S> BroadcastTask<S>
@@ -43,10 +38,8 @@ where
 {
     pub(super) fn new(
         config: BroadcastConfig<S>,
-        pcm: RingCons<SampleBuffer>,
-        formats: HeapCons<FormatChange>,
+        receiver: LiveReceiver<RingCons<SampleBuffer>, SampleBuffer, MarkerReader>,
         control: Arc<Control>,
-        scratch: SampleBuffer,
         completed: Sender<()>,
         origin: Arc<Origin>,
     ) -> BroadcastResult<Self> {
@@ -61,17 +54,13 @@ where
             control,
             origin,
             config,
-            formats: FormatQueue::new(formats),
-            pcm,
             window,
             completed: Some(completed),
             encoder: Some(encoder),
             encoder_delay_frames,
             segmenter,
-            marked_drops: 0,
-            frames: 0,
         };
-        Ok(Self { scratch, stream })
+        Ok(Self { stream, receiver })
     }
 }
 
@@ -109,17 +98,6 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
         Ok(())
     }
 
-    fn mark_drops(&mut self) {
-        let total = self.control.dropped();
-        if total == self.marked_drops {
-            return;
-        }
-        self.marked_drops = total;
-        if let Some(segment) = self.segmenter.mark_drop() {
-            self.publish(segment);
-        }
-    }
-
     fn open_encoder(config: &BroadcastConfig<S>) -> BroadcastResult<StreamEncoder> {
         Ok(StreamEncoder::builder()
             .backend(StreamBackend::Fdk)
@@ -142,8 +120,8 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
 
     fn publish(&mut self, segment: Segment) {
         self.window.push(segment);
-        self.control.segments.fetch_add(1, Ordering::Relaxed);
         self.publish_snapshot();
+        self.control.segments.fetch_add(1, Ordering::Release);
     }
 
     fn publish_snapshot(&self) {
@@ -152,14 +130,14 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
         self.origin.snapshot.store(Arc::new(snapshot));
     }
 
-    fn reconfigure(&mut self, change: FormatChange) -> BroadcastResult<()> {
-        if !is_stereo_channels(change.spec.channels()) {
+    fn reconfigure(&mut self, spec: AudioSpec) -> BroadcastResult<()> {
+        if !is_stereo_channels(spec.channels()) {
             return Err(BroadcastError::LiveChannelCount {
-                channels: change.spec.channels(),
+                channels: spec.channels(),
             });
         }
         self.finish_encoder()?;
-        let config = self.config.with_sample_rate(change.spec.sample_rate.get());
+        let config = self.config.with_sample_rate(spec.sample_rate.get());
         if let Some(segment) = self.segmenter.reconfigure(&config)? {
             self.publish(segment);
         }
@@ -168,7 +146,6 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
         self.encoder = Some(encoder);
         self.publish_snapshot();
         self.config = config;
-        self.formats.clear();
         Ok(())
     }
 }
@@ -176,7 +153,20 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
 impl<S: Send + Sync + 'static> LiveConsumer for BroadcastStream<S> {
     type Error = BroadcastError;
 
+    fn boundary(&mut self, spec: Option<AudioSpec>) -> BroadcastResult<()> {
+        if let Some(spec) = spec {
+            return self.reconfigure(spec);
+        }
+        if let Some(segment) = self.segmenter.mark_drop() {
+            self.publish(segment);
+        }
+        Ok(())
+    }
+
     fn check(&self) -> BroadcastResult<()> {
+        if self.control.capacity_overflowed.load(Ordering::Acquire) {
+            return Err(BroadcastError::CapacityOverflow);
+        }
         if self.control.intake.is_generation_overflowed() {
             return Err(BroadcastError::GenerationQueueOverflow {
                 capacity: self.config.generation_capacity.get(),
@@ -185,24 +175,8 @@ impl<S: Send + Sync + 'static> LiveConsumer for BroadcastStream<S> {
         Ok(())
     }
 
-    fn pop(&mut self, scratch: &mut [f32]) -> usize {
-        pop_stereo_scratch(&mut self.pcm, scratch)
-    }
-
-    fn is_finished(&self) -> bool {
-        self.control.intake.is_finished(|| self.pcm.is_empty())
-    }
-
-    fn apply_boundary(&mut self) -> BroadcastResult<bool> {
-        let Some(change) = self.formats.due_format(self.frames) else {
-            return Ok(false);
-        };
-        self.reconfigure(change)?;
-        Ok(true)
-    }
-
-    fn next_span<'a>(&mut self, samples: &'a [f32]) -> &'a [f32] {
-        self.formats.next_span(samples, self.frames, None)
+    fn intake(&self) -> &LiveIntakeControl {
+        &self.control.intake
     }
 
     fn push(&mut self, samples: &[f32]) -> BroadcastResult<()> {
@@ -210,30 +184,23 @@ impl<S: Send + Sync + 'static> LiveConsumer for BroadcastStream<S> {
             let units = encoder.push(samples)?;
             self.package(units)?;
         }
-        let frames = u64::try_from(samples.len() / STEREO_CHANNELS)
-            .map_err(|_| BroadcastError::CapacityOverflow)?;
-        self.frames = self
-            .frames
-            .checked_add(frames)
-            .ok_or(BroadcastError::CapacityOverflow)?;
         Ok(())
     }
 }
 
 impl<S: Send + Sync + 'static> Task for BroadcastTask<S> {
     fn on_cancel(&mut self) {
-        self.stream.control.intake.stop_accepting();
+        self.stream.control.intake.finish();
         self.stream.encoder.take();
         self.stream.complete();
     }
 
     fn tick(&mut self) -> TickResult {
         let stream = &mut self.stream;
-        let state = match stream.drain(&mut self.scratch) {
+        let state = match self.receiver.drain(stream, Consumer::pop_slice) {
             Ok(state) => state,
             Err(error) => return stream.fail(&error),
         };
-        stream.mark_drops();
         match state {
             Drain::Progress => TickResult::Progress,
             Drain::Finished => {
