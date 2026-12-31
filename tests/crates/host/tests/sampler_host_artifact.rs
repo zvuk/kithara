@@ -242,7 +242,7 @@ fn render_once(sample: &LoadedSample, rate: NonZeroU32, parts: &[u64]) -> Record
         assert_eq!(receipt.seq(), *seq);
         let applied = match receipt.outcome() {
             Outcome::Applied { at, .. } => *at,
-            other => panic!("unexpected receipt: {other:?}"),
+            other @ Outcome::Rejected(_) => panic!("unexpected receipt: {other:?}"),
         };
         assert_eq!(applied, *requested);
         if *is_release {
@@ -360,8 +360,7 @@ fn record_sampler_host_listening_fixture() {
     let bank_revision = env::var("KITHARA_SAMPLER_BANK_REVISION").unwrap_or_default();
     let input_name = path
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let recorded = render_program(&sample, rate, &bank_revision, &input_name, build);
     let tap = AudioArtifactTap::from_env(&artifact_label(), rate.get(), 2)
         .expect("artifact directory")

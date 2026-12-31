@@ -216,9 +216,9 @@ pub(super) fn stereo_clip(pools: &Pools, rate: NonZeroU32, frames: usize) -> Cli
         }
     }
     ClipPcm {
-        clip: Clip::try_new(Arc::new(pcm)).expect("clip"),
         left,
         right,
+        clip: Clip::try_new(Arc::new(pcm)).expect("clip"),
     }
 }
 
