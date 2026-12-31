@@ -144,8 +144,9 @@ impl ContinuityOracle {
         for frame in 1..pcm.len() {
             let end = frame - 1;
             let start = (frame + consts::FLANK_START).min(pcm.len());
+            let stop = (start + self.dc_window).min(pcm.len());
             before.slide(pcm, end.saturating_sub(self.dc_window)..end);
-            after.slide(pcm, start..(start + self.dc_window).min(pcm.len()));
+            after.slide(pcm, start..stop);
 
             let delta = pcm[frame] - pcm[frame - 1];
             let first = delta.abs();
@@ -170,7 +171,7 @@ impl ContinuityOracle {
             let curvature =
                 consts::DIFFERENCE_RATIO * before.curvature_rms().max(after.curvature_rms());
             let bound = floor.max(level * self.config.envelope_ratio);
-            let pulse = if head && future.can_extrapolate(rms_after) {
+            let pulse = if head && future.fits_head(&pcm[start..stop], rms_after) {
                 head_residual(&pcm[frame..], &future)
             } else if head || forward.abs() <= bound.max(noise) {
                 0.0
@@ -328,15 +329,11 @@ fn head_residual(pcm: &[f64], future: &Prediction) -> f64 {
     let mut slopes = [0.0; consts::FLANK_START + 1];
     let mut predicted = pcm[slopes.len()];
     for i in (0..slopes.len()).rev() {
-        let slope = future.slope(|lag| {
+        slopes[i] = future.slope(|lag| {
             let j = i + lag;
-            slopes
-                .get(j)
-                .copied()
-                .unwrap_or_else(|| pcm[j + 1] - pcm[j])
+            slopes.get(j).map_or_else(|| pcm[j + 1] - pcm[j], |s| *s)
         });
-        slopes[i] = slope;
-        predicted -= slope;
+        predicted -= slopes[i];
     }
     (pcm[0] - predicted).abs()
 }

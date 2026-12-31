@@ -200,6 +200,20 @@ impl Prediction {
         !matches!(self.model, Model::Constant) && self.noise <= f64::from(f32::EPSILON).sqrt() * rms
     }
 
+    pub(super) fn fits_head(&self, flank: &[f64], rms: f64) -> bool {
+        let width = consts::TREND_FRAMES;
+        let mut seed = flank.windows(width).take(width);
+        let limit = f64::from(f32::EPSILON).sqrt() * rms;
+        self.can_extrapolate(rms)
+            || matches!(self.model, Model::Tone(_) | Model::Pair { .. })
+                && seed.len() == width
+                && seed.clone().any(|w| (w[1] - w[0]).abs() > limit)
+                && seed.all(|w| {
+                    let delta = |i: usize| w[i + 1] - w[i];
+                    (delta(0) - self.slope(delta)).abs() <= limit
+                })
+    }
+
     pub(super) fn slope<F: Fn(usize) -> f64>(&self, lag: F) -> f64 {
         match self.model {
             Model::Constant => 0.0,
@@ -236,12 +250,8 @@ impl Prediction {
         (0..frames)
             .map(|_| {
                 let [_, previous, value, next] = pairs;
-                pairs = [
-                    previous,
-                    value,
-                    next,
-                    self.slope(|i| pairs[pairs.len() - i]),
-                ];
+                let slope = self.slope(|i| pairs[pairs.len() - i]);
+                pairs = [previous, value, next, slope];
                 value
             })
             .sum()

@@ -115,15 +115,18 @@ fn full_dc_windows_resolve_a_cycle_longer_than_half_the_step_window() {
     check_carrier(&pcm, 480, 1e-6);
 }
 
+fn check_impulse(pcm: &[f32], at: usize, height: f32) -> f64 {
+    let mut damaged = pcm.to_vec();
+    damaged[at] += height;
+    let report = ContinuityOracle::check(STRICT, &damaged, 1, RATE);
+    assert_eq!(report.artifacts.len(), 1, "{report:?}");
+    matching(&report, ContinuityArtifactKind::StepClick, at, 0).magnitude
+}
+
 fn check_carrier(pcm: &[f32], seam: usize, tolerance: f64) {
     ContinuityOracle::check(STRICT, pcm, 1, RATE).assert_clean("carrier");
     for sign in [-1.0, 1.0] {
-        let mut impulse = pcm.to_vec();
-        impulse[seam] += sign * 0.5;
-        let clicks = ContinuityOracle::check(STRICT, &impulse, 1, RATE);
-        matching(&clicks, ContinuityArtifactKind::StepClick, seam, 0);
-        assert_eq!(clicks.artifacts.len(), 1, "{clicks:?}");
-
+        check_impulse(pcm, seam, sign * 0.5);
         let mut shifted = pcm.to_vec();
         for sample in &mut shifted[seam..] {
             *sample += sign * 0.25;
@@ -188,27 +191,25 @@ fn final_frame_needs_no_lookahead_to_report_a_step() {
 }
 
 #[kithara::test]
-#[case::last(481, 480..481, &[0.0, 10_f32.powf(-6.0 / 20.0)])]
-#[case::penultimate(482, 480..481, &[0.0, 10_f32.powf(-6.0 / 20.0)])]
-#[case::head(482, 1..7, &[0.0, -0.5])]
-#[case::shifted(482, 1..7, &[0.25, 0.25])]
-#[case::six_frame_cycle(482, 7..9, &[0.0, 0.25, 0.25])]
+#[case::last(481, 480..481, &[0.0, 10_f32.powf(-6.0 / 20.0)], 0.0)]
+#[case::penultimate(482, 480..481, &[0.0, 10_f32.powf(-6.0 / 20.0)], 0.0)]
+#[case::head(482, 1..7, &[0.0, -0.5], 0.0)]
+#[case::shifted(482, 1..7, &[0.25, 0.25], 0.0)]
+#[case::distant_change(482, 1..2, &[0.25, 0.25], 1.0 / 64.0)]
+#[case::six_frame_cycle(482, 7..9, &[0.0, 0.25, 0.25], 0.0)]
 fn impulse_at_the_capture_edge(
     #[case] frames: usize,
     #[case] onsets: std::ops::Range<usize>,
     #[case] half: &[f32],
+    #[case] distant_change: f32,
 ) {
     let period = half.iter().copied().chain(half.iter().map(|x| -x));
-    let pcm: Vec<_> = period.cycle().take(frames).collect();
+    let mut pcm: Vec<_> = period.cycle().take(frames).collect();
+    pcm[120] += distant_change;
     ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("clean edge");
     for at in onsets {
         for height in [-0.5, 0.5] {
-            let mut damaged = pcm.clone();
-            damaged[at] += height;
-            let report = ContinuityOracle::check(STRICT, &damaged, 1, RATE);
-            let click = matching(&report, ContinuityArtifactKind::StepClick, at, 0);
-            assert!(click.magnitude >= 0.5);
-            assert_eq!(report.artifacts.len(), 1, "{report:?}");
+            assert!(check_impulse(&pcm, at, height) >= 0.5);
         }
     }
 }
@@ -322,20 +323,12 @@ fn report_orders_simultaneous_and_staggered_dropouts_by_frame_then_channel() {
         }
     }
     let report = ContinuityOracle::check(STREAMING, &pcm, 3, RATE);
-    let hits: Vec<_> = report
-        .artifacts
-        .iter()
-        .map(|hit| (hit.frame, hit.channel, hit.kind))
-        .collect();
-    let gap = ContinuityArtifactKind::DigitalDropout;
-    assert_eq!(
-        hits,
-        [
-            (CONTEXT, 2, gap),
-            (CONTEXT + 72, 0, gap),
-            (CONTEXT + 72, 1, gap)
-        ]
-    );
+    let expected = [(CONTEXT, 2), (CONTEXT + 72, 0), (CONTEXT + 72, 1)];
+    assert_eq!(report.artifacts.len(), expected.len());
+    for (hit, at) in report.artifacts.iter().zip(expected) {
+        assert_eq!(hit.kind, ContinuityArtifactKind::DigitalDropout);
+        assert_eq!((hit.frame, hit.channel), at);
+    }
 }
 
 #[kithara::test]
