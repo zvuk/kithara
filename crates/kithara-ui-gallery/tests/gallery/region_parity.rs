@@ -21,7 +21,7 @@ use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,
-    compile::compile,
+    compile::{CompiledUi, compile},
     draw::{DrawCmd, DrawListBuilder, Geom, Rect},
     interact::{Hit, Input, Key, Outcome, PointerOwnership},
     region::{Axis, Band, Edit, Editor},
@@ -271,7 +271,7 @@ fn named(name: Named, code: Code) -> Event {
     })
 }
 
-fn immediate(external: bool, wave: bool, swap: bool) -> Trace {
+fn compiled(external: bool, wave: bool) -> (CompiledUi, Log, CustomKinds, Page) {
     let (registry, resolver) = documents(false);
     let ui = compile(
         ENTRY,
@@ -285,7 +285,11 @@ fn immediate(external: bool, wave: bool, swap: bool) -> Trace {
     .expect("valid document");
     let log = Log::default();
     let widgets = kinds(&log, external, wave);
-    let page = Page::default();
+    (ui, log, widgets, Page::default())
+}
+
+fn immediate(external: bool, wave: bool, swap: bool) -> Trace {
+    let (ui, log, widgets, page) = compiled(external, wave);
     load_once().expect("loaded fonts");
     let mut renderer = FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.)));
     let mut cache = Cache::default();
@@ -438,20 +442,7 @@ fn iced_admits_a_second_touch_after_cancel(
 }
 
 fn iced_trace(events: impl IntoIterator<Item = (Event, Cursor)>) -> Trace {
-    let (registry, resolver) = documents(false);
-    let ui = compile(
-        ENTRY,
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        kithara_ui_gallery::custom::config(),
-        &view::EMPTY,
-    )
-    .expect("valid document");
-    let log = Log::default();
-    let widgets = kinds(&log, true, true);
-    let page = Page::default();
+    let (ui, log, widgets, page) = compiled(true, true);
     load_once().expect("loaded fonts");
     let mut renderer = FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.)));
     let ctx = Ctx::new(
@@ -539,11 +530,14 @@ mod retained {
         app::{Config, Ui},
         draw::Pt,
         interact::{Modifiers, PointerButton, PointerId, PointerPhase, mouse},
+        registry::MapEndpoints,
+        source::MemResolver,
     };
 
     use super::{
-        super::region_documents, Duration, Input, Key, Log, Page, Repaint, Step, Trace, WriteValue,
-        builtin, check, check_secondary_first, documents, kinds, kithara, revision, sequence,
+        super::region_documents, CustomKinds, Duration, Input, Key, Log, Page, Repaint, Step,
+        Trace, WriteValue, builtin, check, check_secondary_first, documents, kinds, kithara,
+        revision, sequence,
     };
 
     fn key(key: Key<'static>) -> Input<'static> {
@@ -560,19 +554,24 @@ mod retained {
         Input::Pointer(p)
     }
 
-    fn retained(external: bool, wave: bool, swap: bool) -> Trace {
-        let (registry, resolver) = documents(false);
-        let log = Log::default();
-        let widgets = kinds(&log, external, wave);
+    fn mounted<'a>(docs: &'a (MapEndpoints, MemResolver), kinds: &'a CustomKinds) -> Ui<'a, Page> {
         let config = Config::builder()
-            .endpoints(&registry)
-            .resolver(&resolver)
-            .kinds(&widgets)
+            .endpoints(&docs.0)
+            .resolver(&docs.1)
+            .kinds(kinds)
             .text(builtin::text_doc())
             .build();
-        let mut ui = Ui::new(Page::default(), config, (200, 160), 1.).expect("mounted editor");
-        let y = if wave { 1. } else { 81. };
+        let mut ui = Ui::new(Page::default(), config, (200, 160), 1.).expect("mounted page");
         ui.scene().expect("initial scene");
+        ui
+    }
+
+    fn retained(external: bool, wave: bool, swap: bool) -> Trace {
+        let docs = documents(false);
+        let log = Log::default();
+        let widgets = kinds(&log, external, wave);
+        let mut ui = mounted(&docs, &widgets);
+        let y = if wave { 1. } else { 81. };
         ui.input(pointer(1, PointerPhase::Down, 50., y));
         ui.input(pointer(1, PointerPhase::Move, 55., y));
         ui.resize((400, 320), 2.);
@@ -615,16 +614,9 @@ mod retained {
 
     #[kithara::test(timeout(Long))]
     fn modal_admits_a_second_finger_before_the_first_lifts() {
-        let (registry, resolver) = documents(false);
+        let docs = documents(false);
         let widgets = kithara_ui_gallery::custom::kinds();
-        let config = Config::builder()
-            .endpoints(&registry)
-            .resolver(&resolver)
-            .kinds(&widgets)
-            .text(builtin::text_doc())
-            .build();
-        let mut ui = Ui::new(Page::default(), config, (200, 160), 1.).expect("mounted modal");
-        ui.scene().expect("initial scene");
+        let mut ui = mounted(&docs, &widgets);
         ui.input(pointer(1, PointerPhase::Down, 50., 1.));
         ui.input(pointer(1, PointerPhase::Move, 70., 1.));
         ui.frame(Duration::from_millis(16));
@@ -651,17 +643,10 @@ mod retained {
 
     #[kithara::test(timeout(Long))]
     fn masonry_secondary_first_keeps_primary_until_commit() {
-        let (registry, resolver) = documents(false);
+        let docs = documents(false);
         let log = Log::default();
         let widgets = kinds(&log, true, true);
-        let config = Config::builder()
-            .endpoints(&registry)
-            .resolver(&resolver)
-            .kinds(&widgets)
-            .text(builtin::text_doc())
-            .build();
-        let mut ui = Ui::new(Page::default(), config, (200, 160), 1.).expect("mounted editor");
-        ui.scene().expect("initial scene");
+        let mut ui = mounted(&docs, &widgets);
         let event = |phase, button, x| {
             let mut input = mouse(phase, Some(Pt { x, y: 1. }));
             input.button = button;
@@ -694,16 +679,9 @@ mod retained {
         #[case] other: Option<PointerButton>,
         #[case] phase: PointerPhase,
     ) {
-        let (registry, resolver) = documents(false);
+        let docs = documents(false);
         let widgets = kithara_ui_gallery::custom::kinds();
-        let config = Config::builder()
-            .endpoints(&registry)
-            .resolver(&resolver)
-            .kinds(&widgets)
-            .text(builtin::text_doc())
-            .build();
-        let mut ui = Ui::new(Page::default(), config, (200, 160), 1.).expect("mounted controls");
-        ui.scene().expect("initial scene");
+        let mut ui = mounted(&docs, &widgets);
         let event = |phase, button, x, y| {
             let mut input = mouse(phase, Some(Pt { x, y }));
             input.button = button;
@@ -754,16 +732,9 @@ mod retained {
         #[case] modal: bool,
         #[case] move_b: bool,
     ) {
-        let (registry, resolver) = region_documents(false, move_b);
+        let docs = region_documents(false, move_b);
         let widgets = kithara_ui_gallery::custom::kinds();
-        let config = Config::builder()
-            .endpoints(&registry)
-            .resolver(&resolver)
-            .kinds(&widgets)
-            .text(builtin::text_doc())
-            .build();
-        let mut ui = Ui::new(Page::default(), config, (200, 160), 1.).expect("mounted controls");
-        ui.scene().expect("initial scene");
+        let mut ui = mounted(&docs, &widgets);
         ui.input(pointer(1, PointerPhase::Down, 50., 1.));
         let x = if modal { 70. } else { 55. };
         ui.input(pointer(1, PointerPhase::Move, x, 1.));
