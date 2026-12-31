@@ -6,10 +6,7 @@ use iced::{
     widget,
 };
 
-use super::{
-    drag::{drag_root, frame_root},
-    node::IcedHost,
-};
+use super::{drag::frame_root, node::IcedHost};
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Rect, Unsupported},
@@ -44,7 +41,7 @@ pub fn render<'a>(node: &CompiledNode, ctx: Ctx<'a, '_>, skin: &'a Skin) -> Elem
         if ctx.presentation.is_none() {
             return child;
         }
-        frame_root(child, skin, None, true)
+        frame_root(child, skin, None, true, Some(ctx))
     })
 }
 
@@ -65,10 +62,8 @@ pub fn try_render<'a>(
         return Err(Unsupported::Group.into());
     }
     admit(ctx.ui)?;
-    Ok(drag_root(
-        document::render(node, ctx, IcedHost::new(ctx, skin)),
-        skin,
-    ))
+    let child = document::render(node, ctx, IcedHost::new(ctx, skin));
+    Ok(frame_root(child, skin, None, false, Some(ctx)))
 }
 
 pub(super) fn titlebar<'a>(
@@ -193,5 +188,5 @@ pub fn try_present<'a>(
     let ctx = ctx.with_presentation(presentation);
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
     let active = (automatic || !presentation.matches("")).then_some(presentation);
-    Ok(frame_root(child, skin, active, automatic))
+    Ok(frame_root(child, skin, active, automatic, Some(ctx)))
 }

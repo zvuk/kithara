@@ -153,7 +153,11 @@ where
                     ctx,
                     host,
                 );
-                hosted_content(host, root, child, content_hosted)
+                if content_hosted {
+                    host.hosted(root, child, Transform::IDENTITY)
+                } else {
+                    child
+                }
             });
             host.module(
                 Module {
@@ -249,17 +253,6 @@ fn flow_group<'a>(
     }
 }
 
-fn hosted_content<H>(host: &mut H, node: &ExpandedNode, child: H::Output, hosted: bool) -> H::Output
-where
-    H: Host,
-{
-    if hosted {
-        host.hosted(node, child)
-    } else {
-        child
-    }
-}
-
 fn expanded<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -290,7 +283,7 @@ where
             ctx,
             host,
         );
-        return hosted_content(host, node, child, true);
+        return host.hosted(node, child, branch.transform);
     }
     mounted(node, address, branch, ctx, host)
 }
@@ -638,7 +631,7 @@ where
 fn mount_pressable<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
 ) -> H::Output
@@ -658,7 +651,14 @@ where
     else {
         unreachable!("mount_pressable is called only for a pressable");
     };
-    let child = expanded(child, &address.child(0), branch, ctx, host);
+    let transform = branch.transform;
+    if H::TRANSFORMS_PRESS_CHILD {
+        branch.transform = Transform::IDENTITY;
+    }
+    let mut mounted = expanded(child, &address.child(0), branch, ctx, host);
+    if branch.input_owner == InputOwner::Engine && ctx.ui.delegates_input(*path) {
+        mounted = host.hosted(child, mounted, branch.transform);
+    }
     let presses = Presses {
         secondary: secondary.is_some(),
         double: double.is_some(),
@@ -668,8 +668,9 @@ where
         *path,
         presses,
         branch.input_owner,
-        child,
+        mounted,
         effective_size(node, ctx.skin, &ctx),
+        transform,
     );
     host.described(
         output,
@@ -841,6 +842,7 @@ fn mount_object<H: Host>(
         branch.transform,
         hit_region.as_deref(),
         *decorative,
+        (branch.input_owner == InputOwner::Engine).then_some(child),
     );
     if branch.decorative || branch.transform.is_invertible() {
         output
@@ -958,12 +960,11 @@ where
 {
     let (branch, ctx) = walk;
     let child = expanded(content, address, branch, ctx, host);
-    hosted_content(
-        host,
-        content,
-        child,
-        branch.input_owner == InputOwner::Engine,
-    )
+    if branch.input_owner == InputOwner::Engine {
+        host.hosted(content, child, branch.transform)
+    } else {
+        child
+    }
 }
 
 fn hosts_engine(ui: &CompiledUi, owner: InternId, address: &Address<'_>) -> bool {

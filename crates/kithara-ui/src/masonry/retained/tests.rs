@@ -1688,6 +1688,10 @@ fn hosted_module_retains_its_engine_owned_knob_outside_the_control() {
         root.take_actions().is_empty(),
         "arming a relative knob must not flatten it into activation"
     );
+    let mut foreign = pointer_info();
+    foreign.pointer_id = PointerId::new(2);
+    root.handle_pointer_event(PointerEvent::Cancel(foreign))
+        .expect("foreign cancellation must preserve the captured knob");
     assert_eq!(
         root.handle_pointer_event(pointer_move(150.0, 43.0))
             .unwrap_or_else(|error| panic!("captured engine move must remain typed: {error}")),

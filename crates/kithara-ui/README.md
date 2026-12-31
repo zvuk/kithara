@@ -16,6 +16,11 @@
 
 RON layouts compile to `CompiledUi`.
 
+- Key `ModuleDoc.interactions` by module-relative path. `Curved` adds a fader mask,
+  vertical or angular motion and an optional detent.
+- `Press` sends timed `UiEvent::Press` events. Only single and double activations
+  write commands. Set the double binding and window together. Use
+  `Ui::next_press_deadline` and `frame_with_input`.
 - An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
   `layer_opacity`. Visible keys must be unique per stage. Tracks paint in
   list order. Clips use parent coordinates. Groups apply opacity once.
@@ -26,9 +31,8 @@ RON layouts compile to `CompiledUi`.
   duration, the target appears at once. Advance time. End each frame with
   `Presentation::try_complete_frame` or `Ui::complete_frame`.
   Arm the earliest deadline. Wait for events when idle.
-- Register TrueType/OpenType fonts with `fonts: {Sans: ["sans.ttf"]}`.
-  Paths are relative to the skin. One variable font can supply all weights.
-  Each skin measures and paints with its own fonts.
+- Set `fonts: {Sans: ["sans.ttf"]}` relative to the skin. Each skin uses its
+  fonts for layout and paint. A variable font can supply all weights.
 - A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
   Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
@@ -39,9 +43,8 @@ RON layouts compile to `CompiledUi`.
   node path. Set `axis`, ordered `keys` and `SnapMode::Item` or `Page`.
   Apply `UiEvent::Scroll` selections only on `Release` or `Rest` with
   `changed: true`. Each aligned viewport can own one contact.
-- Iced and the optional `masonry` host share `render::document` and layout.
-  Masonry adds retained widgets, custom content, typed actions, pointer
-  capture and native popover and window layers.
+- Iced and Masonry share `render::document` and layout. Masonry adds retained
+  widgets, typed actions, pointer capture and native layers.
 - `MasonryHost::with_custom` supplies pointer id, button and click count.
   Hit tests use local paint space. A singular pose cancels capture.
   Ordinary Masonry input has one capture.
@@ -121,9 +124,8 @@ Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.
 
-Iced uses native vertex-colour meshes for linear interpolation, coincident
-stops and premultiplied opacity. It caches prepared geometry to avoid
-retessellation.
+Iced caches meshes for linear interpolation, coincident stops and
+premultiplied opacity.
 
 Use `region::Editor::bind` to switch sources and `replace` for updates.
 

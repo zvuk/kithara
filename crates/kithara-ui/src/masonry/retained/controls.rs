@@ -75,6 +75,10 @@ pub(crate) trait MasonryControl: std::any::Any {
         false
     }
 
+    fn hit_test(&self, _hit: Hit) -> bool {
+        true
+    }
+
     fn inherit(&mut self, _old: &mut dyn std::any::Any) -> bool {
         false
     }
@@ -454,11 +458,7 @@ impl Retained for Crossfader {
     }
 }
 
-impl Retained for Fader {
-    fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
-        set_scalar(&mut data.value, value)
-    }
-}
+impl Retained for Fader {}
 
 impl Retained for Meter {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {

@@ -16,6 +16,20 @@ impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
+    pub(crate) fn advance_input(&mut self, elapsed: Duration) {
+        self.unframed = self.unframed.saturating_add(elapsed);
+        self.clock.elapsed = self.clock.elapsed.saturating_add(elapsed);
+        self.press_batch(false);
+        self.advance_scroll(elapsed);
+        self.settle();
+    }
+
+    fn advance_scroll(&mut self, elapsed: Duration) {
+        if let Err(error) = self.root.scroll_frame(elapsed, false) {
+            tracing::error!(%error, "scroll frame");
+        }
+    }
+
     /// Tells the document that its window lost the focus.
     pub fn blur(&mut self) {
         self.text(TextEvent::WindowFocusChange(false));
@@ -62,29 +76,40 @@ where
         I: IntoIterator<Item = Input<'event>>,
     {
         self.clock = self.clock.advance(elapsed);
+        let frame_elapsed = std::mem::take(&mut self.unframed).saturating_add(elapsed);
         self.presentation.advance(self.clock.elapsed);
+        self.press_batch(false);
         self.app.tick();
         self.refresh();
-        if let Err(error) = self.root.scroll_frame(elapsed, false) {
-            tracing::error!(%error, "scroll frame");
-        }
+        self.advance_scroll(elapsed);
         for input in inputs {
-            self.input(input);
+            self.handle_input(input);
         }
         if let Err(error) = self.root.scroll_frame(Duration::ZERO, true).and_then(|()| {
             self.root
-                .forward_window_event(WindowEvent::AnimFrame(elapsed))
+                .forward_window_event(WindowEvent::AnimFrame(frame_elapsed))
         }) {
             tracing::error!(%error, "masonry frame");
         }
+        self.press_batch(true);
         self.settle();
     }
 
     /// Feeds one neutral input event in. Whatever the document publishes in
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
+        self.press_batch(false);
+        let handled = self.handle_input(input);
+        self.press_batch(true);
+        handled
+    }
+
+    fn handle_input(&mut self, input: Input<'_>) -> Handled {
         if self.root.suspended() {
             return Handled::No;
+        }
+        if matches!(input,Input::Pointer(p) if p==PointerInput::cancel_every()) {
+            self.root.retire_presses();
         }
         if self.root.take_pointer_reset() {
             self.pointers.retire();
@@ -178,6 +203,12 @@ where
             })
     }
 
+    fn press_batch(&mut self, inclusive: bool) {
+        while self.root.fire_due(self.clock.elapsed, inclusive) {
+            self.settle();
+        }
+    }
+
     pub(super) fn retire_layers(&mut self) {
         let lead = &mut self.pointers.lead;
         if self.presentation.release_retired(lead).is_some() {
@@ -234,6 +265,9 @@ where
             /// A host that owns a window applies it; a host without one can
             /// drop it, but takes it either way so the queue stays bounded.
             pub fn take_cursor(&mut self) -> Option<CursorIcon>;
+            /// Earliest pending gesture in elapsed UI time.
+            #[must_use]
+            pub fn next_press_deadline(&self)->Option<Duration>;
         }
     }
 }

@@ -128,6 +128,7 @@ pub(crate) enum Descriptor {
     Activation {
         path: String,
         press: Press,
+        policy: Option<crate::module::BoundPress>,
     },
     Crossing {
         path: String,
@@ -434,6 +435,7 @@ impl Descriptor {
         Self::Activation {
             path,
             press: Press::Activate(presses),
+            policy: None,
         }
     }
 
@@ -454,6 +456,7 @@ impl Descriptor {
         Self::Activation {
             path,
             press: Press::Select { owner, index },
+            policy: None,
         }
     }
 
@@ -465,6 +468,7 @@ impl Descriptor {
         Self::Activation {
             path,
             press: Press::Texts(texts),
+            policy: None,
         }
     }
 
@@ -503,6 +507,8 @@ pub(crate) struct Target<'a> {
     pub(crate) hit: Hit,
     pub(crate) index: Option<usize>,
     pub(crate) native: bool,
+    /// Ask the posed leaf to pick the point before routing to lower layers.
+    pub(crate) delegated: bool,
     pub(crate) blocks: bool,
     pub(crate) parent: Option<&'a str>,
 }
@@ -513,6 +519,7 @@ impl<'a> Target<'a> {
             path,
             hit,
             native: false,
+            delegated: false,
             blocks: false,
             parent: None,
             index: None,

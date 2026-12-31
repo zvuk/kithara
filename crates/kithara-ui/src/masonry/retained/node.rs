@@ -475,10 +475,10 @@ pub(crate) fn admits_pointer(node: &Node, ctx: &QueryCtx<'_>, pos: Point) -> boo
         return false;
     }
     let hit = local_hit(ctx, pos);
-    if let NodeLayout::Leaf(Leaf::Custom { widget, .. }) = &node.layout
-        && !widget.hit_test(hit)
-    {
-        return false;
+    match &node.layout {
+        NodeLayout::Leaf(Leaf::Custom { widget, .. }) if !widget.hit_test(hit) => return false,
+        NodeLayout::Leaf(Leaf::Control(control)) if !control.hit_test(hit) => return false,
+        _ => {}
     }
     let Some(at) = hit.at() else {
         return false;

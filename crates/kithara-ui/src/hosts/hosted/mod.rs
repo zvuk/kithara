@@ -1,3 +1,4 @@
+mod interaction;
 mod knob;
 mod plan;
 #[cfg(feature = "masonry")]

@@ -27,7 +27,7 @@ use kithara_ui::{
 use masonry::{
     accesskit::Role,
     app::{RenderRootOptions, WindowSizePolicy},
-    core::WindowEvent,
+    core::{TextEvent, WindowEvent},
     dpi::{PhysicalPosition, PhysicalSize},
     theme::default_property_set,
     ui_events::pointer::{
@@ -913,6 +913,79 @@ fn press_south(root: &mut MasonryRoot<Published>) {
         .expect("the lower sector accepts a pointer press");
 }
 
+#[kithara::test]
+#[case::focus(false)]
+#[case::resize(true)]
+fn direct_root_flushes_cancel_before_the_next_press(#[case] resize: bool) {
+    use kithara_ui::interact::PressKind::{Cancel, Down};
+    let mut f = Fixture::new();
+    f.root(r#"Column(gap:0.,pad:0.,children:[Pressable(id:"top",press:Command(id:"switch"),child:Spacer(id:"a",size:Some((w:Fill,h:Fixed(32.))))),Pressable(id:"go",press:Command(id:"switch"),child:Spacer(id:"b",size:Some((w:Fill,h:Fixed(32.))))) ]),interactions:{"go":Press(hold_ms:500,tolerance:8.)}"#);
+    let doc = f.compile(ArtBackend::Vello).expect("two press targets");
+    let mut root = f.retained(&doc);
+    press_south(&mut root);
+    if resize {
+        root.handle_window_event(WindowEvent::Resize(PhysicalSize::new(65, 64)))
+            .expect("resize");
+    } else {
+        for focused in [false, true] {
+            root.handle_text_event(TextEvent::WindowFocusChange(focused))
+                .expect("window focus");
+        }
+    }
+    let mut top = south_button();
+    top.state.position.y = 8.;
+    root.handle_pointer_event(PointerEvent::Down(top))
+        .expect("top press");
+    let events = root.take_actions();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!(matches!(&events[0], Published::Host(UiEvent::Press{event:e,..}) if e.kind == Down));
+    assert!(matches!(&events[1], Published::Host(UiEvent::Press{event:e,..}) if e.kind == Cancel));
+    assert!(matches!(&events[2], Published::Gesture{path,..} if path == "demo/top"));
+}
+
+#[kithara::test]
+fn direct_root_advances_stationary_presses() {
+    use kithara_ui::interact::PressKind::{Activate, Cancel, LongPress, Repeat};
+    let stages = "stages:[(start_ms:300,interval_ms:100)]";
+    let art = r#"label:"Hold",art:(normal:Outline("ring")),disabled:Model(id:"active"),"#;
+    let double = r#"double:Command(id:"switch"),"#;
+    for (policy, extra, release, disable, expected) in [
+        ("hold_ms:500", "", false, None, &[LongPress][..]),
+        ("hold_ms:500", art, false, Some(500), &[Cancel]),
+        ("hold_ms:500", art, false, Some(501), &[LongPress, Cancel]),
+        (stages, "", false, None, &[Repeat; 4]),
+        ("double_ms:250", double, true, None, &[Activate]),
+    ] {
+        let mut f = Fixture::new();
+        f.root(&format!(r#"Pressable(id:"go",press:Command(id:"switch"),{extra}child:Spacer(id:"face",size:Some((w:Fill,h:Fill)))),interactions:{{"go":Press({policy},tolerance:8.)}}"#));
+        let doc = f.compile(ArtBackend::Vello).expect("valid timed control");
+        let mut root = f.retained(&doc);
+        press_south(&mut root);
+        if release {
+            root.handle_pointer_event(PointerEvent::Up(south_button()))
+                .expect("release the first tap");
+        }
+        let _ = root.take_actions();
+        assert!(root.next_press_deadline().is_some());
+        let elapsed = Duration::from_millis(disable.unwrap_or(660));
+        f.panel.active = disable.is_some();
+        if release {
+            assert!(!root.fire_due(Duration::from_millis(250), false));
+        } else {
+            let mut ctx = f.ctx(&doc);
+            ctx.clock = Clock::new(1, elapsed);
+            root.refresh(ctx);
+        }
+        root.handle_window_event(WindowEvent::AnimFrame(elapsed))
+            .expect("advance stationary deadlines");
+        let events = root.take_actions().into_iter().filter_map(|e| match e {
+            Published::Host(UiEvent::Press { event, .. }) => Some(event.kind),
+            _ => None,
+        });
+        assert_eq!(events.collect::<Vec<_>>(), expected);
+    }
+}
+
 #[kithara::test(timeout(Long))]
 fn a_pressed_segment_repaints_by_key_before_another_pointer_event() {
     let fixture = Fixture::sectors(false);
@@ -1326,7 +1399,7 @@ fn illustrated_pressable_keyboard_activation(#[case] button: bool) {
                     text: None,
                 })
                 .unwrap();
-                if let masonry::core::TextEvent::Keyboard(event) = &mut event {
+                if let TextEvent::Keyboard(event) = &mut event {
                     event.repeat = repeat;
                 }
                 root.handle_text_event(event).unwrap();

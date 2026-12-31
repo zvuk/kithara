@@ -1,4 +1,4 @@
-use kithara_platform::time::Instant;
+use kithara_platform::{sync::Arc, time::Instant};
 
 use super::{
     activation::ActivationComponent,
@@ -76,6 +76,13 @@ impl RetainedComponent {
         self.component_mut().cancel_pointer();
     }
 
+    #[cfg(feature = "iced")]
+    pub(crate) fn cancel_scalar(&mut self) {
+        if let Self::Scalar(scalar) = self {
+            scalar.cancel_pointer();
+        }
+    }
+
     fn component(&self) -> &dyn Component {
         match self {
             Self::Scalar(component) => component,
@@ -118,6 +125,11 @@ impl RetainedComponent {
                 (Self::Route(component), Descriptor::Route { owner, .. }) => {
                     component.turns(owner.as_ref())
                 }
+                (_, Descriptor::Activation { policy, .. }) => match (self.timed(), policy) {
+                    (Some(t), Some(next)) => Arc::ptr_eq(&t.policy, next),
+                    (None, None) => true,
+                    _ => false,
+                },
                 _ => true,
             }
     }
@@ -140,7 +152,9 @@ impl RetainedComponent {
             Input::Pointer(pointer)
                 if pointer.phase == PointerPhase::Cancel
                     || (pointer.phase == PointerPhase::DoubleClick && !pointer.is_other_button())
-        ) {
+        ) && !matches!(self, Self::Scalar(_))
+            && self.timed().is_none()
+        {
             self.cancel_pointer();
         }
         let ownership = match (had_pointer, self.captures_pointer()) {
@@ -160,7 +174,7 @@ impl RetainedComponent {
 
     pub(in crate::engine) fn holds_selection(&self) -> bool {
         match self {
-            Self::Activation(component) => component.captures_pointer(),
+            Self::Activation(c) => c.timed.is_none() && c.captures_pointer(),
             Self::Route(component) => component.holds_selection(),
             _ => false,
         }
@@ -257,6 +271,20 @@ impl RetainedComponent {
         }
     }
 
+    pub(crate) fn timed(&self) -> Option<&super::activation::Timed> {
+        match self {
+            Self::Activation(c) => c.timed.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn timed_mut(&mut self) -> Option<(&str, &mut super::activation::Timed)> {
+        match self {
+            Self::Activation(c) => Some((&c.path, c.timed.as_deref_mut()?)),
+            _ => None,
+        }
+    }
+
     delegate::delegate! {
         to self {
             #[expr($.path())]
@@ -281,9 +309,11 @@ impl RetainedComponent {
 impl From<Descriptor> for RetainedComponent {
     fn from(descriptor: Descriptor) -> Self {
         match descriptor {
-            Descriptor::Activation { path, press } => {
-                Self::Activation(ActivationComponent::new(path, press))
-            }
+            Descriptor::Activation {
+                path,
+                press,
+                policy,
+            } => Self::Activation(ActivationComponent::new(path, press).with_policy(policy)),
             Descriptor::Crossing { path } => Self::Crossing(CrossingComponent::new(path)),
             Descriptor::Segmented { path, item_count } => {
                 Self::Segmented(SegmentedComponent::new(path, item_count))

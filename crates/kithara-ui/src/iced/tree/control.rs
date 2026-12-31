@@ -49,7 +49,10 @@ pub(super) fn render_control<'a>(
     let cx = Cx {
         stretch: placed.stretch
             && matches!(spec, ControlSpec::Text { .. } | ControlSpec::Scalar { .. }),
-        owner: placed.owner,
+        owner: ctx
+            .ui
+            .curve(route)
+            .map_or(placed.owner, |_| InputOwner::Leaf),
         takes_focus: spec.takes_focus(),
         transform: placed.transform,
         path: route,
@@ -152,6 +155,7 @@ impl HostedControl {
             HostedControlPlan::Fader {
                 style,
                 labelled,
+                curve: None,
                 metrics,
                 ..
             } => rail_bounds(bounds, *style, *labelled, *metrics),
