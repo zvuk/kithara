@@ -155,8 +155,6 @@ fn malformed_skin_hex_has_typed_error() {
     ));
 }
 
-/// Rail geometry that cannot be drawn is refused by name, in the skin and in
-/// an override alike, rather than replaced by a default.
 #[kithara::test]
 #[case::zero_step("tick_step: 0.0", "scroll.rack.tick_step")]
 #[case::endless_tick("tick_width: inf", "scroll.rack.tick_width")]
@@ -183,7 +181,6 @@ fn rack_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] fie
     );
 }
 
-/// A plain bar has the same rule.
 #[kithara::test]
 #[case::unknown_width("width: NaN", "scroll.width")]
 #[case::negative_inset("inset: -1.0", "scroll.inset")]
@@ -192,7 +189,6 @@ fn bar_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] fiel
     refuse("scroll", line, field);
 }
 
-/// A signed dial keeps `0 < detent < floor < 1`, and one step leaves the detent.
 #[kithara::test]
 #[case::no_detent("detent: 0.0", "bipolar_knob.detent")]
 #[case::unknown_detent("detent: NaN", "bipolar_knob.detent")]
@@ -222,7 +218,6 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
     refuse("bipolar_knob", line, field);
 }
 
-/// The shared dial gives a signed dial its arc, its body and its fine drag.
 #[kithara::test]
 #[case::unknown_fine_drag("fine_drag: NaN", "knob.fine_drag")]
 #[case::body_past_the_arc("body_ratio: 2.0", "knob.body_ratio")]
@@ -239,7 +234,6 @@ fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
     refuse("knob", line, field);
 }
 
-/// A theme sets the font of every text, so the texts are not compared.
 #[kithara::test]
 fn every_shipped_skin_inherits_the_signed_dial() {
     let [dark, themes @ ..] = builtin::skins() else {
@@ -258,7 +252,6 @@ fn every_shipped_skin_inherits_the_signed_dial() {
     }
 }
 
-/// The skin and an override both refuse this line of a section.
 fn refuse(section: &str, line: &str, field: &str) {
     for text in [
         format!(r#"(schema: "kithara.skin", version: 1, id: "bad", {section}: ({line}))"#),
@@ -278,7 +271,6 @@ fn refuse(section: &str, line: &str, field: &str) {
     }
 }
 
-/// Resolution refuses the geometry of a document built in code as well.
 #[kithara::test]
 fn resolution_refuses_rack_geometry_built_in_code() {
     let mut document = builtin::skin_doc().clone();

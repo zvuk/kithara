@@ -77,7 +77,6 @@ pub(super) enum Act {
     Wheel,
     Shift(bool),
     Key(Key<'static>, Named, Code),
-    /// The digit that resets a dial with a centre.
     Zero,
     Disable,
     Enable,
@@ -85,9 +84,7 @@ pub(super) enum Act {
     RightUp,
     MiddleDown,
     MiddleUp,
-    /// The second click of a pair, by the secondary button.
     RightAgain,
-    /// A click of a button that Masonry cannot name.
     Unnamed,
     Hide,
     Touch,

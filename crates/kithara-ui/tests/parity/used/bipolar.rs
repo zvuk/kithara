@@ -28,7 +28,6 @@ use super::{
 };
 use crate::immediate::Immediate;
 
-/// What each host writes for one signed dial, in each module.
 fn assert_wrote(fields: &str, start: f64, acts: &[Act], expected: &[Option<f64>]) {
     for module in MODULES {
         let resolver = documents(
@@ -67,7 +66,6 @@ fn assert_wrote(fields: &str, start: f64, acts: &[Act], expected: &[Option<f64>]
 
 const PRESS: &str = r#"press: Command(id: "fixture.show1")"#;
 
-/// 280 points carry the dial from one end to the other.
 #[kithara::test]
 fn a_hand_crosses_the_centre_through_an_exact_zero() {
     assert_wrote(
@@ -108,7 +106,6 @@ fn keys_and_the_wheel_step_out_of_the_centre_and_stop_in_it() {
     );
 }
 
-/// A disabled dial, and a dial whose owner reports no position on the travel.
 #[kithara::test]
 fn a_dial_with_nothing_to_turn_writes_nothing() {
     let acts = [
@@ -123,7 +120,6 @@ fn a_dial_with_nothing_to_turn_writes_nothing() {
     assert_wrote(&disabled, 0.5, &[&[Act::Disable], &acts[..]].concat(), &[]);
 }
 
-/// The dial that takes the place of a focused one waits for its own press.
 #[kithara::test]
 fn a_dial_of_another_endpoint_does_not_inherit_the_keys() {
     const DIAL_NODE: &str = r#"BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
@@ -144,9 +140,6 @@ fn a_dial_of_another_endpoint_does_not_inherit_the_keys() {
     }
 }
 
-/// One press holds the dial until its button lifts or the window loses the
-/// focus. A reset ends the turn too, and its value stays. The primary and the
-/// secondary button give the dial the keys.
 #[kithara::test]
 #[case::second_press(&[Act::Press, TURN, Act::Press, TURN, Act::Blur, TURN, Act::Release], &TURNED)]
 #[case::second_press_beside(
@@ -203,8 +196,6 @@ const LIST: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
             Spacer(id: "tail", size: Some((w: Fill, h: Fixed(400.0)))),
         ]))"#;
 
-/// A finger that the system takes away gives the position back, and the window
-/// around the dial stands where it stood.
 #[kithara::test]
 fn a_cancelled_finger_restores_the_dial_inside_a_scroll() {
     let write = |value| UiEvent::Write {
