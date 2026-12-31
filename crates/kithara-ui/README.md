@@ -115,10 +115,11 @@ Use `Skin::resolve_for_layout` to validate the first layout and skin together.
 It reports the control path, state and backend for invalid control images.
 Standalone `Skin::resolve` checks all declarations without layout context.
 
-Set `UiConfig.art_backend` before compilation. Use WGPU for keys.
-With keys and no presentation, `try_render` returns
-`AdmissionError::Image(Unsupported::Group)`. Plan or device group refusal
-returns `AdmissionError::Plan(TransitionError::Unsupported)`.
+Set `UiConfig.art_backend` before compilation. Use WGPU for keyed layers.
+For keyed layers without a presentation, `try_render` returns
+`AdmissionError::Image(Unsupported::Group)`. If the plan or device rejects
+a group, the error is `AdmissionError::Plan(TransitionError::Unsupported)`.
+
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.

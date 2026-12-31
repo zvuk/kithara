@@ -31,8 +31,8 @@ impl LayerKey {
 
     pub(super) fn unsupported(self, operation: &'static str) -> TransitionError {
         TransitionError::Unsupported {
-            key: self,
             operation,
+            key: self,
         }
     }
 }
