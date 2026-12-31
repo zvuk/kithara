@@ -68,6 +68,10 @@ impl ItemDrag {
                 self.active = true;
                 Outcome::observed(DragEvent::Started)
             }
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
+                *self = Self::default();
+                Outcome::IGNORED
+            }
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Up => {
                 let dragging = mem::take(self).active;
                 if dragging {
