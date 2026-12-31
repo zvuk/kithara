@@ -11,20 +11,21 @@ use std::{
 };
 
 use kithara::analysis::BeatGridModel;
+use kithara_test_fixtures::{analysis_beat_fixtures::pop_controls, assets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 #[path = "pop_mixing/audit.rs"]
 mod audit;
+#[path = "pop_mixing/backbeat.rs"]
+mod backbeat;
 #[path = "pop_mixing/capture.rs"]
 mod capture;
 #[path = "pop_mixing/catalog.rs"]
 mod catalog;
 #[path = "pop_mixing/compare.rs"]
 mod compare;
-#[path = "pop_mixing/controls.rs"]
-mod controls;
 #[path = "pop_mixing/phase.rs"]
 mod phase;
 #[path = "pop_mixing/run.rs"]
@@ -161,6 +162,7 @@ fn validate(manifest: &Manifest) -> Value {
 fn analyze(path: &Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_kithara-analyze"))
         .args([
+            "--symphonia",
             "--jobs",
             "1",
             "--artifacts",
@@ -391,20 +393,17 @@ async fn private_baseline() {
 }
 
 #[kithara::test(native, flash(false), timeout(Heavy))]
-fn public_controls() {
-    let root = tempfile::tempdir().expect("controls directory");
-    for (class, bpm) in CLASSES.into_iter().zip([80, 120, 150, 100, 125]) {
-        let path = root.path().join(format!("{class}.wav"));
-        let wav = controls::wav(class, bpm);
-        fs::write(&path, &wav).expect("control");
+fn pop_mixing_matrix_public_controls() {
+    for (class, bpm, wav) in pop_controls() {
+        let path = wav.path().expect("cached WAV");
         let record = analyze(&path);
         assert!(matches!(
             record["status"].as_str(),
             Some("complete" | "incomplete")
         ));
-        let (rate, frames) = controls::pcm_extent(&wav);
-        assert_eq!(record["source"]["sample_rate"], rate);
-        assert_eq!(record["source"]["extent_frames"], frames);
+        assert_eq!(record["decoder_backend"], "symphonia");
+        assert_eq!(record["source"]["sample_rate"], 44_100);
+        assert_eq!(record["source"]["extent_frames"], 64 * 60 * 44_100 / bpm);
         assert!(record["grid_support"]["clean_spans"].is_array());
         let period = 60.0 / f64::from(bpm);
         let active = if class == "kickless" { 16..48 } else { 0..64 };
@@ -502,12 +501,10 @@ fn control_grid(bpm: u32) -> BeatGridModel {
 }
 
 #[kithara::test(native, tokio, multi_thread, flash(false), timeout(Heavy))]
-async fn asymmetric_queue_controls() {
+async fn pop_mixing_matrix_asymmetric_queue_controls() {
     let root = tempfile::tempdir().expect("asymmetric controls");
-    let slow = root.path().join("slow.wav");
-    let fast = root.path().join("fast.wav");
-    fs::write(&slow, controls::wav("dance", 80)).expect("80 BPM");
-    fs::write(&fast, controls::wav("halftime", 150)).expect("150 BPM");
+    let slow = assets::pop_wav_dance_80().path().expect("80 BPM");
+    let fast = assets::pop_wav_halftime_150().path().expect("150 BPM");
     let first = control_grid(80);
     let second = control_grid(150);
     for manual in [true, false] {
@@ -547,10 +544,9 @@ async fn asymmetric_queue_controls() {
 }
 
 #[kithara::test(native, tokio, multi_thread, flash(false), timeout(Heavy))]
-async fn unity_capture_keeps_sampled_positions_out_of_skip_metrics() {
+async fn pop_mixing_matrix_unity_capture_keeps_sampled_positions_out_of_skip_metrics() {
     let root = tempfile::tempdir().expect("unity controls");
-    let path = root.path().join("unity.wav");
-    fs::write(&path, controls::wav("dance", 120)).expect("120 BPM");
+    let path = assets::pop_wav_dance_120().path().expect("120 BPM");
     let grid = control_grid(120);
     let observed = capture::capture([&path, &path], [&grid, &grid], true, root.path()).await;
     assert_eq!(observed["status"], "captured", "{observed}");

@@ -264,6 +264,7 @@ mod tests {
         render::{LaneFrame, bridge::SlotMark},
         signal::{AudioChunkInfo, SegmentId, SessionFrame},
     };
+    use kithara_test_fixtures::assets;
 
     use super::{
         Duration, NonZeroU32, Notes, Percussion, RATE, SlotSnapshot, SourceSpan, Trace, Value, fs,
@@ -315,18 +316,11 @@ mod tests {
     fn isolated_pcm_and_consumed_mapping_determine_the_verdict() {
         let dir = tempfile::tempdir().expect("phase controls");
         let root = dir.path();
-        let pcm = crate::controls::backbeats();
-        let bytes = |scale: f32| {
-            pcm.iter()
-                .flatten()
-                .flat_map(|sample| (sample * scale).to_le_bytes())
-                .collect::<Vec<_>>()
-        };
         let solo = root.join("replay");
-        fs::write(&solo, bytes(1.0)).expect("solo PCM");
+        fs::write(&solo, assets::pop_backbeat_solo().bytes()).expect("solo PCM");
         let mut host = json!({
             "start_frames":[0,0],"outgoing_end_frame":384000,
-            "limiter_reduction_db":0.0, "pcm_sha256":store(root, &bytes(2.0), "f32le")
+            "limiter_reduction_db":0.0, "pcm_sha256":store(root, assets::pop_backbeat_master().bytes(), "f32le")
         });
         let notes = [0, 1].map(|_| Notes {
             provenance: "synthetic backbeat".into(),
@@ -343,7 +337,7 @@ mod tests {
         late["phase"]["muted_since"] = json!(1);
         assert_eq!(score(&late)["status"], "indeterminate");
         let mut silent = host.clone();
-        silent["pcm_sha256"] = json!(store(root, &bytes(0.0), "f32le"));
+        silent["pcm_sha256"] = json!(store(root, assets::pop_backbeat_silent().bytes(), "f32le"));
         assert_eq!(score(&silent)["status"], "indeterminate");
         host["phase"] = save(root, &[trace(), Trace::default()], &solo, &host, 0);
         assert_eq!(score(&host)["status"], "indeterminate");

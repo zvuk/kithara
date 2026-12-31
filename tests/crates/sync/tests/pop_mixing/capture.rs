@@ -128,12 +128,24 @@ fn failure(stage: &str) -> Value {
 }
 
 fn queue_error(error: QueueError) -> Value {
-    match error {
-        QueueError::NotReady(_) => json!({"status":"refused", "kind":"QueueError::NotReady"}),
-        QueueError::Play(error) => {
-            json!({"status":"refused", "kind":"QueueError::Play", "detail":error.to_string()})
-        }
-        _ => failure("queue"),
+    let kind = match error {
+        QueueError::NotReady(_) => "QueueError::NotReady",
+        QueueError::Play(_) => "QueueError::Play",
+        _ => "QueueError",
+    };
+    json!({"status":"failed","stage":"queue","kind":kind,"detail":error.to_string()})
+}
+
+#[kithara::test]
+fn queue_errors_are_capture_failures() {
+    for error in [
+        QueueError::NotReady(TrackId::allocate()),
+        QueueError::Play(kithara::play::PlayError::NotReady),
+        QueueError::NoRuntime,
+    ] {
+        let report = queue_error(error);
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["stage"], "queue");
     }
 }
 
@@ -305,7 +317,9 @@ async fn observe_voices(
             continue;
         };
         if track.sync == SyncStatus::Unsyncable {
-            return Err(json!({"status":"refused","kind":"SyncStatus::Unsyncable","side":i}));
+            return Err(
+                json!({"status":"failed","stage":"sync","kind":"SyncStatus::Unsyncable","side":i}),
+            );
         }
         if boundary(&slot).is_some() {
             if !track.track.speed.is_finite() || track.track.speed <= 0.0 {

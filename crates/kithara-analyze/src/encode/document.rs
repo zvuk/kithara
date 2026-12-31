@@ -3,25 +3,27 @@ use std::{
     ops::Range,
 };
 
-use kithara::analysis::{
-    AnalysisOutcome, BeatGridModel, BeatSnapshot, BeatState, Mode, RawBeatGrid, TrackAnalysis,
+use kithara::{
+    analysis::{
+        AnalysisOutcome, BeatGridModel, BeatSnapshot, BeatState, Mode, RawBeatGrid, TrackAnalysis,
+    },
+    decode::DecoderBackend,
 };
 use serde::Serialize;
 
-use crate::{
-    RunError,
-    analysis::{Engine, OpenError},
-    input::Track,
-};
+use crate::{RunError, analysis::OpenError, input::Track};
 
 pub(crate) fn json(
     track: &Track,
     result: &Result<AnalysisOutcome, OpenError>,
+    backend: DecoderBackend,
 ) -> Result<Vec<u8>, RunError> {
     match result {
-        Ok(AnalysisOutcome::Complete(progress)) => settled(track, progress.analysis(), "complete"),
+        Ok(AnalysisOutcome::Complete(progress)) => {
+            settled(track, progress.analysis(), "complete", backend)
+        }
         Ok(AnalysisOutcome::Incomplete(progress)) => {
-            settled(track, progress.analysis(), "incomplete")
+            settled(track, progress.analysis(), "incomplete", backend)
         }
         Ok(AnalysisOutcome::Failed { error, .. }) => {
             failure(track, "failed", Some(error.to_string()))
@@ -49,6 +51,7 @@ fn settled(
     track: &Track,
     analysis: &TrackAnalysis,
     status: &'static str,
+    backend: DecoderBackend,
 ) -> Result<Vec<u8>, RunError> {
     let fingerprint = analysis.fingerprint();
     let support = analysis.grid_support();
@@ -67,7 +70,7 @@ fn settled(
         id: &track.id,
         src: &track.src,
         tool_version: env!("CARGO_PKG_VERSION"),
-        decoder_backend: Engine::decoder_backend().to_string(),
+        decoder_backend: backend.to_string(),
         missing: analysis.missing().iter().map(range_pair).collect(),
         fingerprint: Fingerprint {
             waveform: fingerprint.waveform(),

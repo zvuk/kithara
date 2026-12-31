@@ -73,7 +73,7 @@ impl Batch {
         let sink = Sink::try_new(self.args.out.clone(), writer)?;
         let jobs = analysis::jobs(&self.args)?;
         let (output, records) = mpsc::channel(jobs.get());
-        let writer = task::spawn(sink.consume(records, format));
+        let writer = task::spawn(sink.consume(records, format, self.args.decoder_backend()));
         let analyzed = self.analyze(jobs, cancel.clone(), output).await;
         let (success, writer) = writer.await??;
         analyzed?;

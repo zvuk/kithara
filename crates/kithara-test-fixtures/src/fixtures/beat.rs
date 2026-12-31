@@ -169,3 +169,28 @@ pub fn fused_seam() -> Vec<f32> {
 pub fn fused_seam_stereo() -> Vec<f32> {
     samples(&assets::beat_input_fused_seam_stereo())
 }
+
+#[cfg(feature = "rhythm")]
+#[kithara::fixture]
+#[must_use]
+pub fn pop_backbeats() -> Vec<[f32; 2]> {
+    let pcm = samples(&assets::pop_backbeat_solo());
+    let (frames, remainder) = pcm.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    frames.to_vec()
+}
+
+#[cfg(feature = "rhythm")]
+#[kithara::fixture]
+#[must_use]
+pub fn pop_controls() -> [(&'static str, u32, crate::asset::Asset); 5] {
+    const TEMPOS: [u32; 5] = [80, 120, 150, 100, 125];
+    let [dance, backbeat, halftime, kickless, syncopated] = TEMPOS;
+    [
+        ("dance", dance, assets::pop_wav_dance_80()),
+        ("backbeat", backbeat, assets::pop_wav_backbeat_120()),
+        ("halftime", halftime, assets::pop_wav_halftime_150()),
+        ("kickless", kickless, assets::pop_wav_kickless_100()),
+        ("syncopated", syncopated, assets::pop_wav_syncopated_125()),
+    ]
+}

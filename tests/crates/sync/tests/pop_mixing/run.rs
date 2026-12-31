@@ -227,7 +227,7 @@ fn check_report(root: &Path, report: &Value, members: &[&Track]) {
             } else {
                 assert!(matches!(
                     row["host"]["status"].as_str(),
-                    Some("captured" | "failed" | "refused")
+                    Some("captured" | "failed")
                 ));
                 if row["host"]["status"] == "captured" {
                     for index in [a, b] {

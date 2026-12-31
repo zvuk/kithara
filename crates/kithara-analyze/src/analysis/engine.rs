@@ -28,6 +28,7 @@ use crate::{
 pub(crate) struct OpenError(String);
 
 pub(crate) struct Engine {
+    backend: DecoderBackend,
     worker: AnalysisWorker,
     store: AssetStore<AnalyzePools>,
     cancel: CancelToken,
@@ -36,16 +37,6 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
-    #[cfg(feature = "symphonia")]
-    pub(crate) fn decoder_backend() -> DecoderBackend {
-        DecoderBackend::Symphonia
-    }
-
-    #[cfg(not(feature = "symphonia"))]
-    pub(crate) fn decoder_backend() -> DecoderBackend {
-        DecoderBackend::default()
-    }
-
     pub(crate) async fn analyze(&self, track: &Track) -> Result<AnalysisOutcome, OpenError> {
         let resource = select! {
             biased;
@@ -77,7 +68,7 @@ impl Engine {
         let config = ResourceConfig::<AnalyzePools>::for_src(src)
             .decoder(
                 AudioDecoderConfig::builder()
-                    .backend(Self::decoder_backend())
+                    .backend(self.backend)
                     .gapless_mode(GaplessMode::Disabled)
                     .build(),
             )
@@ -128,6 +119,7 @@ impl Engine {
                 .build(),
         );
         Ok(Self {
+            backend: args.decoder_backend(),
             worker,
             store,
             cancel,

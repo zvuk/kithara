@@ -1,24 +1,29 @@
 # Pop mixing matrix
 
-The native `pop_mixing_matrix` test target runs public WAV controls. It prints
-`not run` for the private matrix when `KITHARA_POP_ROOT` is absent. A green
-test without private inputs gives no commercial acceptance evidence.
-
-Run the registered analyzer target with the pinned model and decoder.
+Run the public rhythm and phase controls in the native sync suite.
 
 ```sh
-just test run --flash=off --net-backend=none --no-default-features --features beat-nn-full,symphonia --narrow='binary_id(=kithara-analyze::pop_mixing_matrix)' --success-output immediate
+just test run -p kithara-sync-tests --test sync -E 'test(pop_mixing_matrix)'
 ```
 
-For each private step, append one filter to this command.
+Run the analyzer and offline Host controls with the pinned model and decoder.
+The audit reports `not run` when `KITHARA_POP_ROOT` is absent.
+A public run gives no commercial acceptance evidence.
 
-| Step | Filter |
+```sh
+just test run --flash=off --net-backend=none -p kithara-analyze --test pop_mixing_matrix --no-default-features --features beat-nn-full,symphonia --success-output immediate
+```
+
+For each private step, append one row of arguments to the analyzer command.
+Only the audit runs by default. The other four steps require ignored-test selection.
+
+| Step | Arguments |
 | --- | --- |
 | Reconcile the corpus | `--profile stress -E 'test(=private_audit)'` |
-| Measure one split | `--profile stress -E 'test(=private_baseline)'` |
-| Score one split | `--profile stress -E 'test(=independent_receipts)'` |
-| Compare two runs | `--profile stress -E 'test(=private_comparison)'` |
-| Stage local manifests | `--profile stress -E 'test(=private_catalog)'` |
+| Measure one split | `--profile stress --run-ignored=only -E 'test(=private_baseline)'` |
+| Score one split | `--profile stress --run-ignored=only -E 'test(=independent_receipts)'` |
+| Compare two runs | `--profile stress --run-ignored=only -E 'test(=private_comparison)'` |
+| Stage local manifests | `--profile stress --run-ignored=only -E 'test(=private_catalog)'` |
 
 ## Private audit
 
@@ -78,7 +83,7 @@ run name with `KITHARA_POP_REPORT`. The runner creates
 Compare runs only with identical corpus digests and splits.
 
 Use the same analyzer binary for both splits of a run.
-Each invocation processes one file with `--jobs 1 --artifacts waveform,beat,key --format json`.
+Each invocation processes one file with `--symphonia --jobs 1 --artifacts waveform,beat,key --format json`.
 This keeps the process exit code with its own track.
 The report records the analyzer digest, version, backend, features,
 `beat_this_full_v1` tag and artifact fingerprints.
@@ -104,6 +109,9 @@ check decoded rates and frame counts against the input files.
 The Host uses 120 BPM and a ten-second crossfade.
 The report records the queue advance reason and the consumed source marks
 relative to the media origin. It samples speed and overlap every 512 frames.
+
+Queue errors and unsyncable tracks record a failed capture.
+Neither outcome proves a transition refusal.
 
 The first and last consumed marks describe block boundaries.
 They cannot measure skipped audio at the exact start or terminal frame.

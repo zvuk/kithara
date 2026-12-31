@@ -6,7 +6,7 @@ use std::{
 };
 
 use clap::{Error, Parser, ValueEnum, error::ErrorKind};
-use kithara::play::ResourceSrc;
+use kithara::{decode::DecoderBackend, play::ResourceSrc};
 use serde::Deserialize;
 
 /// Command-line options for one batch.
@@ -14,6 +14,9 @@ use serde::Deserialize;
 #[command(version, about)]
 #[non_exhaustive]
 pub struct Args {
+    #[cfg(feature = "symphonia")]
+    #[arg(long, help = "Select Symphonia for this batch")]
+    symphonia: bool,
     /// Native waveform columns folded into each bucket.
     #[arg(long, default_value = "1")]
     pub(crate) waveform_fold: NonZeroU32,
@@ -37,6 +40,22 @@ pub struct Args {
     /// Local paths, HTTP(S) URLs, or '-' for NDJSON on stdin.
     #[arg(required = true)]
     sources: Vec<String>,
+}
+
+impl Args {
+    #[cfg(feature = "symphonia")]
+    pub(crate) fn decoder_backend(&self) -> DecoderBackend {
+        if self.symphonia {
+            DecoderBackend::Symphonia
+        } else {
+            DecoderBackend::default()
+        }
+    }
+
+    #[cfg(not(feature = "symphonia"))]
+    pub(crate) fn decoder_backend(&self) -> DecoderBackend {
+        DecoderBackend::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]

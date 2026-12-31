@@ -11,6 +11,7 @@ use kithara::{
         BeatArtifact, BeatGridModel, BeatSnapshot, BeatState, Bucket, KeyEstimate, Mode,
         MusicalKey, PitchClass, RangeSet, RawBeatGrid, TrackAnalysis, Waveform,
     },
+    decode::DecoderBackend,
     platform::{CancelScope, time::Duration},
 };
 use kithara_test_fixtures::assets;
@@ -88,17 +89,21 @@ fn full_record_preserves_every_artifact_and_confidence() {
     let progress = publication();
     let raw = RawBeatGrid::from(BeatGridModel::try_from(progress.analysis()).expect("grid"));
     let record: Value = serde_json::from_slice(
-        &encode(&track(), &Ok(AnalysisOutcome::Complete(progress))).expect("encode"),
+        &encode(
+            &track(),
+            &Ok(AnalysisOutcome::Complete(progress)),
+            DecoderBackend::default(),
+        )
+        .expect("encode"),
     )
     .expect("json");
     assert_eq!(record["id"], "t1");
     assert_eq!(record["status"], "complete");
     assert_eq!(record["missing"], json!([]));
     assert_eq!(record["tool_version"], env!("CARGO_PKG_VERSION"));
-    assert!(
-        record["decoder_backend"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty())
+    assert_eq!(
+        record["decoder_backend"],
+        DecoderBackend::default().to_string()
     );
     assert_eq!(
         record["source"],
@@ -165,7 +170,12 @@ fn measured_support_preserves_raw_frames_and_zero_drift() {
         ))
         .build();
     let progress = AnalysisProgress::try_from(analysis).expect("settled");
-    let bytes = encode(&track(), &Ok(AnalysisOutcome::Complete(progress))).expect("encode");
+    let bytes = encode(
+        &track(),
+        &Ok(AnalysisOutcome::Complete(progress)),
+        DecoderBackend::default(),
+    )
+    .expect("encode");
     let record: Value = serde_json::from_slice(&bytes).expect("record");
     assert_eq!(record["source"]["media_origin_s"], 1.0);
     assert_eq!(
@@ -192,8 +202,10 @@ fn failures_and_cancellations_never_export_the_last_publication() {
         ),
     ];
     for (outcome, status) in cases {
-        let record: Value =
-            serde_json::from_slice(&encode(&track(), &Ok(outcome)).expect("encode")).expect("json");
+        let record: Value = serde_json::from_slice(
+            &encode(&track(), &Ok(outcome), DecoderBackend::default()).expect("encode"),
+        )
+        .expect("json");
         assert_eq!(record["status"], status);
         assert_eq!(
             record.as_object().expect("object").len(),
@@ -220,7 +232,12 @@ fn incomplete_record_keeps_gaps_and_an_unmapped_origin() {
         .build();
     let progress = AnalysisProgress::try_from(analysis).expect("settled");
     let record: Value = serde_json::from_slice(
-        &encode(&track(), &Ok(AnalysisOutcome::Incomplete(progress))).expect("encode"),
+        &encode(
+            &track(),
+            &Ok(AnalysisOutcome::Incomplete(progress)),
+            DecoderBackend::default(),
+        )
+        .expect("encode"),
     )
     .expect("json");
     assert_eq!(record["status"], "incomplete");
@@ -249,8 +266,10 @@ fn an_incomplete_binary_record_reads_back_with_the_json_missing_ranges() {
     let outcome = Ok(AnalysisOutcome::Incomplete(
         AnalysisProgress::try_from(analysis).expect("settled"),
     ));
-    let record: Value =
-        serde_json::from_slice(&encode(&track(), &outcome).expect("json")).expect("record");
+    let record: Value = serde_json::from_slice(
+        &encode(&track(), &outcome, DecoderBackend::default()).expect("json"),
+    )
+    .expect("record");
     let bytes = binary(&track(), &outcome)
         .expect("encode")
         .expect("a settled pass has a document");
@@ -297,8 +316,10 @@ async fn silence_has_a_null_key_and_the_key_fingerprint() {
     let engine = Engine::try_new(&batch.args, jobs(&batch.args).expect("jobs"), scope.token())
         .expect("engine");
     let result = engine.analyze(&batch.tracks[0]).await;
-    let record: Value =
-        serde_json::from_slice(&encode(&batch.tracks[0], &result).expect("encode")).expect("json");
+    let record: Value = serde_json::from_slice(
+        &encode(&batch.tracks[0], &result, batch.args.decoder_backend()).expect("encode"),
+    )
+    .expect("json");
     assert_eq!(record["status"], "complete");
     let source = &record["source"];
     let frames = source["extent_frames"].as_u64().expect("decoded frames");

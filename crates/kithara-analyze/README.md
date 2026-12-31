@@ -61,6 +61,9 @@ without no-replace rename, publication uses a hard link and removes the
 temporary name. Cleanup errors can leave an extra temporary hard link to the
 completed file.
 
+The decoder uses the platform default. With the `symphonia` feature enabled,
+pass `--symphonia` to select Symphonia for one batch.
+
 ### Pop mixing baseline
 
 The [pop mixing guide](../kithara-analyze/docs/pop-mixing.md) describes the public
