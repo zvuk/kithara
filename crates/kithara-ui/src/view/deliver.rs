@@ -26,7 +26,7 @@ impl ViewWrites {
         let (path, action) = match published {
             Published::Gesture { path, action } => (path, action),
             Published::Host(event) => return Some(event),
-            Published::Carry { .. } => return None,
+            Published::Carry { .. } | Published::Presented(_) => return None,
         };
         match self.target(&path, action.gesture())? {
             Target::View(state, write) => {

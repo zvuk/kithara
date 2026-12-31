@@ -65,6 +65,8 @@ pub(super) fn module_host<'a>(
     })
 }
 
+pub(in crate::iced) struct Retire(pub Option<PointerId>);
+
 pub(super) fn blur_tree(tree: &mut Tree) {
     blur(tree, None);
 }
@@ -557,22 +559,27 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         operation: &mut dyn Operation,
     ) {
         let bounds = layout.bounds();
-        operation.custom(None, bounds, &mut tree.state.downcast_mut::<State>().zone);
+        let state = tree.state.downcast_mut::<State>();
+        operation.custom(None, bounds, &mut state.zone);
         let Some(probe) = Pick::request(operation, bounds) else {
-            if let Some(holder) = tree.state.downcast_ref::<State>().holder {
-                operation.custom(None, bounds, &mut Capture(holder));
+            if let Some(holder) = state.holder {
+                let mut retire = Retire(None);
+                operation.custom(None, bounds, &mut retire);
+                if retire.0 == Some(holder) {
+                    state.engine.retain_visible_input(&[]);
+                    state.holder = None;
+                    mark_windows(&mut tree.children[0], &[]);
+                } else {
+                    operation.custom(None, bounds, &mut Capture(holder));
+                }
             }
             self.child
                 .as_widget_mut()
                 .operate(&mut tree.children[0], layout, renderer, operation);
             return;
         };
-        if self
-            .layout
-            .picker_snapshots(&tree.state.downcast_ref::<State>().engine)
-            .iter()
-            .any(|(_, snapshot)| snapshot.open)
-        {
+        let snapshots = self.layout.picker_snapshots(&state.engine);
+        if snapshots.iter().any(|(_, snapshot)| snapshot.open) {
             Pick::report(operation, bounds, Picked::surface(PressKind::Blocked));
             return;
         }
@@ -586,7 +593,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             &self.layout,
             layout,
             probe.cursor(),
-            &tree.state.downcast_ref::<State>().engine,
+            &state.engine,
             found,
             &misses,
         );
@@ -920,6 +927,10 @@ pub(crate) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Pu
     if local.is_event_captured() {
         into.capture_event();
     }
+    absorb_effects(into, local);
+}
+
+pub(super) fn absorb_effects(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
     if local.is_layout_invalid() {
         into.invalidate_layout();
     }

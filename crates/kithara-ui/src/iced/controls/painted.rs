@@ -48,7 +48,7 @@ use crate::{
         CursorShape, Hit, Hover, Input, Outcome, PointerInput, iced as iced_interact,
         recognizers::{Crossing, Scalar, ScalarState, Span as SpanRecognizer, SpanState, click},
     },
-    render::{Published, Skin},
+    render::{Published, Skin, presentation::Recording},
     shaping::{TextContext, TextResources},
 };
 
@@ -60,6 +60,7 @@ pub(crate) struct Paint<'skin, Painter>
 where
     Painter: PainterLength,
 {
+    recording: Option<Recording>,
     text_resources: &'skin TextResources,
     data: Painter::Data,
     pools: Option<DrawBuffers>,
@@ -141,6 +142,17 @@ where
     painter: RefCell<Option<Painter>>,
     scale: Cell<f32>,
     text: RefCell<Option<TextContext>>,
+}
+
+pub(crate) fn record<Key: PartialEq, Painter>(
+    state: &PaintState<Key, Painter>,
+    recording: &Recording,
+    bounds: Rectangle,
+    transform: Transform,
+) {
+    state
+        .marks
+        .drawn(|_, list| recording.keep_transformed(bounds.into(), list, transform));
 }
 
 impl<Key, Painter> Default for PaintState<Key, Painter>
@@ -288,6 +300,10 @@ where
         builder.finish()
     }
 
+    fn cursor(&self, cursor: Cursor) -> Cursor {
+        self.recording.as_ref().map_or(cursor, |r| r.cursor(cursor))
+    }
+
     pub(crate) fn draw_list(
         &self,
         state: &ControlState<Painter>,
@@ -379,7 +395,11 @@ where
                 Visual::Whole(visual) => self.draw_list(state, local, visual),
             },
         );
-        self.replay_into(state, renderer, bounds);
+        if let Some(recording) = &self.recording {
+            record(state, recording, bounds, self.transform);
+        } else {
+            self.replay_into(state, renderer, bounds);
+        }
     }
 
     pub(crate) fn pooled(
@@ -393,6 +413,7 @@ where
             painter,
             pools: Some(pools.clone()),
             stretch: false,
+            recording: None,
             text_resources: skin.text_resources.as_ref(),
             transform: Transform::IDENTITY,
         }
@@ -409,6 +430,11 @@ where
     #[must_use]
     pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
         self.stretch = stretch;
+        self
+    }
+
+    pub(crate) fn recording(mut self, recording: Option<Recording>) -> Self {
+        self.recording = recording;
         self
     }
 
@@ -472,6 +498,7 @@ where
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let cursor = self.cursor(cursor);
         self.paint_visual_into(
             tree.state.downcast_ref::<ControlState<Painter>>(),
             renderer,
@@ -681,7 +708,13 @@ where
         if matches!(event, Event::Window(window::Event::Unfocused)) {
             state.press.clear_focus();
         }
-        let input = iced_interact::input(event)?;
+        let mut input = iced_interact::input(event)?;
+        let cursor = self.paint.cursor(cursor);
+        if let Input::Pointer(p) = &mut input
+            && p.at.is_some()
+        {
+            p.at = cursor.position().map(Into::into);
+        }
         let hit = iced_interact::hit(bounds, cursor);
         let mut repaint = false;
         if Painter::READS_POINTER && !matches!(&self.recognize, Recognize::Index { .. }) {
@@ -736,21 +769,20 @@ where
         Element::new(self)
     }
 
-    /// Mounts the gesture described by a control, returning the untouched
-    /// painter when the control does not own input.
     pub(crate) fn with_grip(
         path: &str,
         paint: Paint<'skin, Painter>,
         grip: Grip,
         index_event: Option<IndexEvent<Painter::Data>>,
-    ) -> Result<Self, Paint<'skin, Painter>> {
+    ) -> Element<'skin, Published> {
         match grip {
-            Grip::None => Err(paint),
-            Grip::Press => Ok(Self::press(path, paint)),
-            Grip::Drag(drag) => Ok(Self::drag(path, paint, drag)),
-            Grip::Index { count } => Ok(Self::index(path, paint, count, index_event)),
-            Grip::Span(span) => Ok(Self::span(path, paint, span)),
+            Grip::None => return paint.view(),
+            Grip::Press => Self::press(path, paint),
+            Grip::Drag(drag) => Self::drag(path, paint, drag),
+            Grip::Index { count } => Self::index(path, paint, count, index_event),
+            Grip::Span(span) => Self::span(path, paint, span),
         }
+        .view()
     }
 }
 
@@ -760,7 +792,9 @@ where
     Painter::Data: 'static,
 {
     fn diff(&self, tree: &mut Tree) {
-        if tree.state.downcast_ref::<GestureState<Painter>>().path != self.path {
+        let recording = &self.paint.recording;
+        let blocked = recording.as_ref().is_some_and(Recording::blocked);
+        if blocked || tree.state.downcast_ref::<GestureState<Painter>>().path != self.path {
             tree.state = self.state();
         }
     }
@@ -804,8 +838,12 @@ where
         _renderer: &Renderer,
     ) -> Interaction {
         let state = tree.state.downcast_ref::<GestureState<Painter>>();
+        let cursor = self.paint.cursor(cursor);
         let hit = iced_interact::hit(layout.bounds(), cursor);
-        if Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled) {
+        let recording = &self.paint.recording;
+        if recording.as_ref().is_some_and(Recording::excluded)
+            || Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled)
+        {
             return Interaction::None;
         }
         match &self.recognize {
@@ -823,15 +861,28 @@ where
 
     fn operate(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         layout: Layout<'_>,
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         let bounds = layout.bounds();
-        let Some(probe) = Pick::request(operation, bounds) else {
+        let Some(mut probe) = Pick::request(operation, bounds) else {
+            if self.paint.recording.is_some() {
+                let mut retire = crate::iced::tree::Retire(None);
+                operation.custom(None, bounds, &mut retire);
+                if retire.0.is_some() {
+                    tree.state = self.state();
+                }
+            }
             return;
         };
+        if let Some(r) = &self.paint.recording {
+            if r.excluded() {
+                return;
+            }
+            probe.pointer.at = r.point();
+        }
         if self.accepts_press(probe.pointer, bounds) {
             let kind = if matches!(&self.recognize, Recognize::Press) {
                 PressKind::Activation
@@ -873,6 +924,21 @@ where
             && let Some(scale) = finite_scale(*scale)
         {
             state.paint.scale.set(scale);
+        }
+        if self.paint.recording.as_ref().is_some_and(|r| {
+            r.blocked() || (r.excluded() && matches!(event, Event::Mouse(_) | Event::Touch(_)))
+        }) && !matches!(event, Event::Window(_))
+        {
+            if matches!(event, Event::Mouse(iced::mouse::Event::CursorMoved { .. }))
+                && let Some(input) = iced_interact::input(event)
+                && state.follow(
+                    input,
+                    &iced_interact::hit(layout.bounds(), Cursor::Unavailable),
+                )
+            {
+                shell.request_redraw();
+            }
+            return;
         }
         let Some(action) = self.on_input(state, event, layout.bounds(), cursor) else {
             return;

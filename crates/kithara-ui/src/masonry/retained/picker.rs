@@ -36,7 +36,7 @@ use crate::{
         paint::tree::Drawn as TreeDrawn,
         widgets::draw_rect,
     },
-    render::{Published, document::Ctx},
+    render::{Published, document::Ctx, presentation::Recording},
 };
 
 #[derive(Clone, Copy)]
@@ -63,6 +63,8 @@ type DrawnMenu = (Rect, Affine, Option<usize>);
 /// The box is a carrier, not a source of truth. The tree owns node
 /// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
+    pub(crate) recording: Option<Recording>,
+    blocked: Cell<bool>,
     pub(crate) parent: Option<String>,
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     /// The box of the widget that draws this control. It matches the engine
@@ -80,6 +82,8 @@ impl EngineTarget {
             plan,
             stood,
             parent: None,
+            recording: None,
+            blocked: Cell::new(false),
         }
     }
 
@@ -363,6 +367,7 @@ impl HostedEngine {
             .iter()
             .filter(|target| target.within.shown())
             .map(|target| &target.item)
+            .filter(|target| !target.recording.as_ref().is_some_and(Recording::blocked))
             .filter(|target| {
                 target.stood.area.get() != MasonryRect::ZERO
                     || matches!(
@@ -419,6 +424,10 @@ impl HostedEngine {
         let mut turned = false;
         for target in self.targets.iter().filter(|target| target.within.shown()) {
             turned |= target.item.plan.reread(ctx);
+            if let Some(recording) = &target.item.recording {
+                let blocked = recording.blocked();
+                turned |= target.item.blocked.replace(blocked) != blocked;
+            }
         }
         if turned {
             self.stand(true);
@@ -561,6 +570,9 @@ impl HostedEngine {
                 menu = Some((target, look));
                 continue;
             }
+            if point.is_some() && target.recording.as_ref().is_some_and(Recording::excluded) {
+                continue;
+            }
             let start = targets.len();
             target.plan.append_targets(
                 target_bounds(target),
@@ -603,6 +615,28 @@ pub(crate) fn crossing_node(engine: &HostedEngine) -> Option<WidgetId> {
         .map(|target| target.stood.node)
 }
 
+pub(in crate::masonry) fn inherit_capture(next: &HostedEngine, old: &HostedEngine) -> bool {
+    let Some(held) = old
+        .mounted()
+        .find(|t| old.engine.borrow().captures(t.plan.path()))
+    else {
+        return false;
+    };
+    let same = |t: &EngineTarget| {
+        Recording::same_owner(held.recording.as_ref(), t.recording.as_ref())
+            && t.plan.path() == held.plan.path()
+            && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
+            && t.stood.shown() == held.stood.shown()
+    };
+    if !next.mounted().any(same) {
+        return false;
+    }
+    next.engine.swap(&old.engine);
+    let plans = descriptors(next.mounted());
+    next.engine.borrow_mut().reconcile(plans);
+    true
+}
+
 fn target_point(
     target: &EngineTarget,
     engine: &Engine,
@@ -611,6 +645,7 @@ fn target_point(
     parent: Option<&str>,
     crossing: Option<WidgetId>,
 ) -> Option<Pt> {
+    let selected = target.recording.as_ref().and_then(Recording::point);
     point
         .filter(|_| {
             picked == Some(target.stood.node)
@@ -619,6 +654,7 @@ fn target_point(
                 || (matches!(target.plan, HostedControlPlan::Crossing { .. })
                     && crossing == Some(target.stood.node))
         })
+        .map(|at| selected.unwrap_or(at))
         .and_then(|at| target.stood.point(at))
 }
 

@@ -25,7 +25,7 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    pub(in crate::masonry) fn cancel_for_layout(&mut self) {
+    pub(crate) fn cancel_for_layout(&mut self) {
         if let Err(error) = self.cancel_owner() {
             tracing::error!(%error, "contact cancellation");
         }
@@ -180,6 +180,9 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     }
 
     fn replaces_contact(&self, ctx: Ctx<'_, '_>, owner: WidgetId) -> bool {
+        if self.read_widget(owner, |node: &Node| Some(node.blocked())) == Some(true) {
+            return true;
+        }
         let covers = |id| {
             self.root
                 .get_widget(id)
@@ -187,7 +190,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         };
         self.blocks.iter().any(|block| {
             block.within.shown()
-                && covers(block.item.flow)
+                && covers(block.item.root)
                 && block.item.state.is_hidden() != hidden(&block.item, ctx)
         }) || self.watched.iter().any(|entry| {
             let Watched::Spot { id, binding } = &entry.item else {
@@ -250,7 +253,19 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// # Errors
     /// Returns the invalid transform field before applying any changes.
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
-        let poses = placements(ctx)?;
+        self.refresh_placed(ctx, &placements(ctx)?);
+        Ok(())
+    }
+
+    pub(crate) fn refresh_placed(&mut self, ctx: Ctx<'_, '_>, poses: &Placements) {
+        if let Some(presentation) = ctx.presentation {
+            presentation.sync_input();
+            if self.root.focused_widget().is_some_and(|id| {
+                self.read_widget(id, |node: &Node| Some(node.blocked())) == Some(true)
+            }) {
+                self.root.focus_on(None);
+            }
+        }
         if self
             .contact_owner()
             .is_some_and(|owner| self.replaces_contact(ctx, owner))
@@ -261,7 +276,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         let scrolled = self.refresh_scrolls(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
-        let placed = !poses.is_empty() && self.place_objects(ctx, &poses);
+        let placed = !poses.is_empty() && self.place_objects(ctx, poses);
         let surfaces = self.open_surfaces(ctx);
         self.sync_outlines();
         let carried = self.carry_ghost();
@@ -271,7 +286,6 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
             self.sync_boxes();
             self.sync_menus();
         }
-        Ok(())
     }
 }
 

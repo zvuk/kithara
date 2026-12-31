@@ -54,6 +54,11 @@ impl<'a, 'r> IcedHost<'a, 'r> {
 impl<'a> DocumentHost for IcedHost<'a, '_> {
     type Output = Element<'a, Published>;
 
+    fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
+        let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
+        Some((p.slot(count), crate::iced::layer::layer(&p, self.skin)))
+    }
+
     fn control(
         &mut self,
         path: InternId,
@@ -146,6 +151,27 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         apply_size(Rendered::leading(surface), group.size())
     }
 
+    fn hit_region(
+        &mut self,
+        child: Self::Output,
+        _: InternId,
+        pose: Transform,
+        region: Option<&crate::module::HitRegion>,
+        decorative: bool,
+    ) -> Self::Output {
+        if let Some(p) = self.ctx.presentation
+            && (decorative || region.is_some())
+        {
+            return Element::new(crate::iced::layer::Masked {
+                child,
+                presentation: p.clone(),
+                pose,
+                region: region.filter(|_| !decorative).cloned(),
+            });
+        }
+        child
+    }
+
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
         host::host(child, node, self.ctx, self.skin)
     }
@@ -159,11 +185,14 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Option<Self::Output> {
         let route = self.ctx.ui.route(path);
-        let skin = self.skin.at(self.ctx.ui.resolve(path));
+        let path = self.ctx.ui.resolve(path);
+        let skin = self.skin.at(path);
         let painter = Illustrated::new(skin, spec, size);
         let (grip, event) = Illustrated::input(&frame);
-        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
-        Some(Gesture::with_grip(route, paint, grip, event).map_or_else(Paint::view, Gesture::view))
+        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
+            .recording(self.ctx.presentation.and_then(|p| p.recording(path)))
+            .posed(transform);
+        Some(Gesture::with_grip(route, paint, grip, event))
     }
 
     fn measured(&mut self, plan: MeasuredPlan, branches: Vec<Self::Output>) -> Self::Output {

@@ -213,7 +213,7 @@ impl NodeControl for Text<'_> {
 /// skin's indicator style for drawing the bar.
 pub(crate) struct Viewport {
     bar: Bar,
-    view: Rc<RefCell<Window>>,
+    pub(in crate::masonry) view: Rc<RefCell<Window>>,
 }
 
 impl Viewport {

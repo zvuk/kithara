@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     AdaptiveStep, BindingRef, ButtonStyle, ChipStyle, ColorSource, CrossfaderSide, Deck,
     DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle, HintSource, HitRegion, IconName,
-    Include, KnobOrigin, KnobStyle, Magnet, Measure, MeasureAxis, Motion, PopoverAlign, PopoverAt,
-    PopoverDismiss, Pose, PressButton, RowSide, ScalarFormat, Segment, StateArt, TabSide,
-    TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
+    Include, KnobOrigin, KnobStyle, LayerClip, Magnet, Measure, MeasureAxis, Motion, PopoverAlign,
+    PopoverAt, PopoverDismiss, Pose, PressButton, RowSide, ScalarFormat, Segment, StateArt,
+    TabSide, TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
     WindowControlsStyle, node_parts,
 };
 use crate::{
@@ -211,8 +211,15 @@ pub enum ControlNode {
         child: Box<Self>,
     },
     /// Poses its child in local space without changing its layout.
+    /// A keyed stage child can set a parent clip and group opacity.
     Object {
         id: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer_clip: Option<LayerClip>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer_opacity: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hit_region: Option<Box<HitRegion>>,
         #[serde(default)]
@@ -222,16 +229,10 @@ pub enum ControlNode {
         /// The pose at the far end of the track, if the object travels.
         #[serde(default)]
         to: Option<Pose>,
-        /// The scalar that says how far along the track the object is, `0.0`
-        /// at `transform` and `1.0` at `to`. One endpoint drives the whole
-        /// pose, which is the same scalar a sprite picks its frame by and a
-        /// Lottie reads its progress from.
+        /// One scalar drives the pose from `transform` at `0.0` to `to` at `1.0`.
         #[serde(default)]
         phase: Option<BindingRef>,
-        /// A duration, a curve, and a repeat, run off a clock endpoint. Use this
-        /// for an object whose document knows how it moves rather than being told
-        /// where it is. This resolves to the same scalar `phase` carries, so an
-        /// object declaring both is refused rather than ranked.
+        /// The clock drives the duration, curve, and repeat. Omit `phase` when set.
         #[serde(default)]
         motion: Option<Motion<BindingRef>>,
         child: Box<Self>,
@@ -261,11 +262,8 @@ pub enum ControlNode {
         child: Box<Self>,
     },
     /// Gives every child the whole box, in document order.
-    ///
-    /// Where a row or column decides *where* a child goes, this decides
-    /// nothing. Each child is offered the same box. An `Object` around the
-    /// child says where inside that box it lands. Free placement is the two
-    /// together, which is why neither of them needs to know about the other.
+    /// An `Object` positions its child. Paint tracks in list order.
+    /// `Stage(id:"deck", children:[Object(id:"card", layer:Some("art"), child:Text(id:"label"))])`.
     Stage {
         id: NodeId,
         #[serde(default)]

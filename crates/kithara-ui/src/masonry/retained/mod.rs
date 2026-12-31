@@ -12,6 +12,7 @@ mod tests;
 
 pub use built::MasonryNode;
 pub(crate) use controls::{MasonryControl, Painted};
+pub(crate) use picker::at as pointer_at;
 
 pub(crate) use super::widgets::mount;
 use super::widgets::{built, painted, projected, shader, spot, vis};

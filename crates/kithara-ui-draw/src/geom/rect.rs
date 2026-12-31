@@ -3,7 +3,7 @@ use num_traits::ToPrimitive;
 use super::Pt;
 
 /// A toolkit-neutral rectangle in logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "iced", derive(kithara_derive::Mirror))]
 #[cfg_attr(feature = "iced", mirror(from = iced::Rectangle))]
 pub struct Rect {

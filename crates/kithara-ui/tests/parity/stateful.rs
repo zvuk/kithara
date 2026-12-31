@@ -1055,7 +1055,9 @@ fn iced_refuses_a_vello_only_revision_before_mount() {
     assert!(ui.app().active);
     assert!(matches!(
         tree::try_render(&compiled.root, fixture.ctx(&compiled), &fixture.panel.skin),
-        Err(Unsupported::RadialGradient)
+        Err(kithara_ui::render::presentation::AdmissionError::Image(
+            Unsupported::RadialGradient
+        ))
     ));
     assert_eq!(ui.show(&compiled), Err(Unsupported::RadialGradient));
     assert!(std::ptr::eq(ui.ui(), &compatible));

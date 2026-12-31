@@ -132,6 +132,17 @@ impl<'a> Rig<'a> {
     }
 }
 
+#[kithara::test]
+fn an_initial_error_reports_once_across_rebuilds() {
+    let error = || super::frame_root(Space::new().into(), builtin::skin(), None, true);
+    let mut rig = Rig::new(error(), 100.);
+    let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let messages = rig.event(&redraw);
+    assert!(matches!(messages.as_slice(), [Published::Presented(false)]));
+    rig.replace(error());
+    assert!(rig.event(&redraw).is_empty());
+}
+
 fn write(key: &str) -> Published {
     pair_write(key, 0.5, 0.5)
 }
