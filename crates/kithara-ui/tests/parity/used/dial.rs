@@ -109,7 +109,10 @@ impl Reads for Desk {
         match endpoint {
             "ui.preset" => Some(ReadValue::Text(builtin::MICRO_PRESET)),
             "fixture.range" => Some(ReadValue::Range(ScalarRange { min: 0.2, max: 0.8 })),
-            "fixture.span" => Some(ReadValue::Range(ScalarRange { min: 0.4, max: 0.6 })),
+            "fixture.span" => Some(ReadValue::Range(ScalarRange {
+                min: if self.gone.get() { 0.1 } else { 0.4 },
+                max: if self.gone.get() { 0.9 } else { 0.6 },
+            })),
             "fixture.point" => Some(ReadValue::Range(ScalarRange { min: 0.5, max: 0.5 })),
             "fixture.gain" => Some(ReadValue::Scalar(0.5)),
             "fixture.dial" => (!self.gone.get()).then_some(ReadValue::Scalar(self.value)),
@@ -995,20 +998,20 @@ fn identical_knob_branches_share_their_write() {
 }
 
 #[kithara::test]
-#[case::shared_top(swappable_range(), ("demo/span", "fixture.range"), (-30., 10., -24.), &[(0.2, 0.8), (0.3, 0.8)])]
-#[case::shared_bottom(swappable_range(), ("demo/b", "fixture.span"), (-10., 10., 24.), &[(0.4, 0.6), (0.5, 0.6)])]
-#[case::stretch(swappable_range(), ("demo/b", "fixture.span"), (-2., 10., 0.), &[(0.48, 0.6), (0.58, 0.6)])]
-#[case::cross(swappable_range(), ("demo/b", "fixture.span"), (2., -17., 0.), &[(0.4, 0.52), (0.4, 0.35)])]
-#[case::point(row("page", 0.0, 0.0, &SPAN.replace("fixture.range", "fixture.point")), ("demo/span", "fixture.point"), (0., 10., 0.), &[(0.5, 0.5), (0.6, 0.5)])]
-#[case::removed(swappable_range(), ("demo/span", "fixture.range"), (-30., 10., 0.), &[(0.2, 0.8)])]
+#[case::shared_top(swappable_range(), ("demo/span", "fixture.range"), (-30., 10., -24., false), &[(0.2, 0.8), (0.3, 0.8)])]
+#[case::shared_bottom(swappable_range(), ("demo/b", "fixture.span"), (-10., 10., 24., false), &[(0.4, 0.6), (0.5, 0.6)])]
+#[case::stretch(swappable_range(), ("demo/b", "fixture.span"), (-2., 10., 0., false), &[(0.48, 0.6), (0.58, 0.6)])]
+#[case::cross(swappable_range(), ("demo/b", "fixture.span"), (2., -17., 0., false), &[(0.4, 0.52), (0.4, 0.35)])]
+#[case::point(row("page", 0.0, 0.0, &SPAN.replace("fixture.range", "fixture.point")), ("demo/span", "fixture.point"), (0., 10., 0., false), &[(0.5, 0.5), (0.6, 0.5)])]
+#[case::replaced(swappable_range(), ("demo/b", "fixture.span"), (-10., 10., 0., true), &[(0.4, 0.6), (0.5, 0.9)])]
 fn two_ranges_keep_the_grabbed_row_and_show_what_the_shared_span_lacks(
     #[case] doc: MemResolver,
     #[case] at: (&str, &str),
-    #[case] drag: (f32, f32, f32),
+    #[case] drag: (f32, f32, f32, bool),
     #[case] writes: &[(f64, f64)],
 ) {
     let mut acts = vec![Travel(drag.0, 0.), Press];
-    acts.extend((writes.len() == 1).then_some(Disable));
+    acts.extend(drag.3.then_some(Hide));
     acts.extend([Travel(drag.1, drag.2), Release, LEFT]);
     for (host, events) in published(&doc, Desk::at(0.5), at.0, &acts) {
         assert_eq!(events.len(), writes.len(), "{host}: {events:?}");
