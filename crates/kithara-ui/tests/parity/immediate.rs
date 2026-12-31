@@ -286,27 +286,31 @@ impl<'a, A: App> Immediate<'a, A> {
         self.play(cursor, &commit)
     }
 
-    /// One event of a finger.
     pub(crate) fn finger_at(&mut self, finger: u64, phase: PointerPhase, at: Pt) -> bool {
-        let (id, position) = (touch::Finger(finger), Point::new(at.x, at.y));
-        let event = match phase {
+        self.play(at.into(), &Self::finger(finger, phase, at))
+    }
+
+    fn finger(finger: u64, phase: PointerPhase, at: Pt) -> Event {
+        let (id, position) = (touch::Finger(finger), at.into());
+        Event::Touch(match phase {
             PointerPhase::Down => touch::Event::FingerPressed { id, position },
             PointerPhase::Move => touch::Event::FingerMoved { id, position },
             PointerPhase::Up => touch::Event::FingerLifted { id, position },
             _ => touch::Event::FingerLost { id, position },
-        };
-        self.play(position, &Event::Touch(event))
+        })
     }
 
     pub(crate) fn fingers_pressed(&mut self, first: (u64, Pt), second: (u64, Pt)) -> bool {
-        let press = |(finger, at): (u64, Pt)| {
-            Event::Touch(touch::Event::FingerPressed {
-                id: touch::Finger(finger),
-                position: Point::new(at.x, at.y),
-            })
-        };
-        let cursor = Point::new(second.1.x, second.1.y);
-        let (published, captured) = self.deliver(cursor, &[press(first), press(second)]);
+        self.fingers_before_redraw([first, second].map(|(id, at)| (id, PointerPhase::Down, at)))
+    }
+
+    pub(crate) fn fingers_before_redraw<const N: usize>(
+        &mut self,
+        fingers: [(u64, PointerPhase, Pt); N],
+    ) -> bool {
+        let cursor = fingers.last().expect("a touch frame has an event").2.into();
+        let events = fingers.map(|(id, phase, at)| Self::finger(id, phase, at));
+        let (published, captured) = self.deliver(cursor, &events);
         for event in published {
             self.settle(event);
         }

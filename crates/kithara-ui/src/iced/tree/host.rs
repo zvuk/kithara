@@ -665,9 +665,12 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         note_holder(state, input);
         if holder != state.holder {
             self.sync_capture(&mut tree.children[0], layout, state);
+            shell.request_redraw();
         }
-        if state.engine.focused_path().is_some()
-            && focus_before.as_deref() != state.engine.focused_path()
+        if state
+            .engine
+            .focused_path()
+            .is_some_and(|path| focus_before.as_deref() != Some(path))
         {
             let mut unfocus = focusable::unfocus();
             self.child.as_widget_mut().operate(

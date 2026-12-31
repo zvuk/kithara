@@ -1,8 +1,12 @@
 use std::cell::Cell;
 
-use iced::mouse::{
-    Button::Right,
-    Event::{ButtonPressed, ButtonReleased},
+use iced::{
+    mouse::{
+        Button::Right,
+        Event::{ButtonPressed, ButtonReleased},
+    },
+    time::Instant,
+    window::Event::RedrawRequested,
 };
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
@@ -17,7 +21,7 @@ use kithara_ui::{
 use super::{
     dial::{
         Act, CLICK, DIAL, Desk, END, ENTER, HOME, LEFT, MODULES, SPACE, UP, WIDE, adaptive,
-        documents, published, retained, write,
+        documents, published, retained, row, write,
     },
     modal::{Page, Step, WINDOW, both, centre, compiled, laid, page, with_retained},
     press::trigger,
@@ -25,38 +29,30 @@ use super::{
 };
 use crate::immediate::Immediate;
 
-fn assert_wrote(fields: &str, start: f64, acts: &[Act], expected: &[Option<f64>]) {
-    for module in MODULES {
-        let resolver = documents(
-            module,
-            &format!(
-                r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 30.0, children: [
-                    BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
-                        write: Parameter(id: "fixture.dial"), {fields}),
-                ])"#
+fn assert_edits(host: &str, events: &[UiEvent], expected: &[Option<f64>]) {
+    assert_eq!(events.len(), expected.len(), "{host}: {events:?}");
+    for (event, amount) in events.iter().zip(expected) {
+        let same = match amount {
+            None => *event == trigger("fixture.show1"),
+            Some(target) => matches!(event,
+                UiEvent::Write { key, value: WriteValue::Scalar(value) }
+                if key == "fixture.dial" && (value - target).abs() < 1.0e-5
+                    && (*target != 0.0 || *value == 0.0)
             ),
-        );
+        };
+        assert!(same, "{host}: {event:?} instead of {amount:?}");
+    }
+}
+
+fn assert_wrote(fields: &str, start: f64, acts: &[Act], expected: &[Option<f64>]) {
+    let node = format!(
+        r#"BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+            write: Parameter(id: "fixture.dial"), {fields})"#
+    );
+    for module in MODULES {
+        let resolver = row(module, 0.0, 30.0, &node);
         for (host, events) in published(&resolver, Desk::at(start), DIAL, acts) {
-            let same = events.len() == expected.len()
-                && events
-                    .iter()
-                    .zip(expected)
-                    .all(|(event, expected)| match (event, expected) {
-                        (
-                            UiEvent::Write {
-                                key,
-                                value: WriteValue::Scalar(value),
-                            },
-                            Some(expected),
-                        ) => {
-                            key == "fixture.dial"
-                                && (*expected == 0.0 || (value - expected).abs() < 1.0e-5)
-                                && (*expected != 0.0 || *value == 0.0)
-                        }
-                        (event, None) => *event == trigger("fixture.show1"),
-                        _ => false,
-                    });
-            assert!(same, "{host}: {events:?} instead of {expected:?}");
+            assert_edits(host, &events, expected);
         }
     }
 }
@@ -120,16 +116,6 @@ fn a_dial_with_nothing_to_turn_writes_nothing() {
 const DIAL_NODE: &str = r#"BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
         write: Parameter(id: "fixture.dial"))"#;
 
-fn assert_one_turn(events: &[UiEvent]) {
-    assert!(
-        matches!(events,
-            [UiEvent::Write { key, value: WriteValue::Scalar(value) }]
-            if key == "fixture.dial" && (value - 0.6).abs() < 1.0e-5
-        ),
-        "{events:?}"
-    );
-}
-
 #[kithara::test]
 fn removing_or_rebinding_a_dial_ends_the_turn_without_a_write() {
     let optional = format!(
@@ -138,12 +124,12 @@ fn removing_or_rebinding_a_dial_ends_the_turn_without_a_write() {
     let other = DIAL_NODE.replace("fixture.dial", "fixture.gain");
     for module in MODULES {
         for (resolver, change) in [
-            (documents(module, &optional), Act::Disable),
+            (row(module, 0.0, 30.0, &optional), Act::Disable),
             (adaptive(module, DIAL_NODE, &other), WIDE),
         ] {
             let acts = [Act::Press, TURN, change, TURN, Act::Release, Act::Blur];
-            for (_, events) in published(&resolver, Desk::at(0.5), DIAL, &acts) {
-                assert_one_turn(&events);
+            for (host, events) in published(&resolver, Desk::at(0.5), DIAL, &acts) {
+                assert_edits(host, &events, &[Some(0.6)]);
             }
         }
     }
@@ -177,7 +163,7 @@ fn switching_tabs_cannot_write_the_old_value_to_the_new_dial() {
             ui.stand("shown", "two")
                 .expect("the fixture declares both tabs");
             point(ui, MOUSE, None, PointerPhase::Up, at);
-            assert_one_turn(&ui.app().published);
+            assert_edits("retained", &ui.app().published, &[Some(0.6)]);
         },
     );
 }
@@ -367,14 +353,9 @@ fn a_scroll_leaves_the_other_button_free_to_lift(#[case] rebound: bool) {
                 ui.app().rebound.set(true);
                 ui.frame(Duration::ZERO);
             }
-            for (id, button, phase, at) in [
-                (MOUSE, secondary, PointerPhase::Up, surface),
-                (MOUSE, primary, PointerPhase::Up, surface),
-                (PointerId::finger(1), None, PointerPhase::Down, finger),
-            ] {
-                point(ui, id, button, phase, at);
-            }
-
+            point(ui, MOUSE, secondary, PointerPhase::Up, surface);
+            point(ui, MOUSE, primary, PointerPhase::Up, surface);
+            point(ui, PointerId::finger(1), None, PointerPhase::Down, finger);
             assert_eq!(ui.app().page.published, expected, "{module} retained");
             (dial, surface, finger)
         });
@@ -384,11 +365,7 @@ fn a_scroll_leaves_the_other_button_free_to_lift(#[case] rebound: bool) {
         host.play(dial.into(), &iced::Event::Mouse(ButtonPressed(Right)));
         host.release_at(dial);
         host.finger_at(2, PointerPhase::Down, finger);
-        assert_eq!(
-            host.app().page.published,
-            expected[..1],
-            "{module} immediate"
-        );
+        assert_eq!(host.app().page.published, expected[..1], "{module}");
         host.press_at(surface);
         host.app().rebound.set(rebound);
         let secondary_taken = host.play(surface.into(), &iced::Event::Mouse(ButtonReleased(Right)));
@@ -421,7 +398,10 @@ fn routing_page(slot: Option<&str>) -> Page {
 }
 
 #[kithara::test]
-fn a_held_dial_stops_its_coast_and_blocks_a_second_pan() {
+#[case::stationary(false)]
+#[case::turned(true)]
+fn a_held_dial_stops_its_coast_and_blocks_a_second_pan(#[case] turn: bool) {
+    let elapsed = Duration::from_secs(1);
     for module in MODULES {
         let resolver = page(module, LIST, false);
         let document = compiled(&resolver);
@@ -430,37 +410,62 @@ fn a_held_dial_stops_its_coast_and_blocks_a_second_pan() {
             let dial = centre(laid(ui, DIAL));
             let tail = pt(dial.x, laid(ui, "demo/tail").y + 6.0);
             let pan = pt(tail.x, tail.y - 12.0);
-            let turn = pt(dial.x, dial.y + 35.0);
+            for (phase, at) in [(PointerPhase::Down, tail), (PointerPhase::Move, pan)] {
+                point(ui, PointerId::finger(1), None, phase, at);
+                host.finger_at(1, phase, at);
+            }
+            point(ui, PointerId::finger(1), None, PointerPhase::Up, pan);
+            host.fingers_before_redraw([(1, PointerPhase::Up, pan)]);
+            let starts = [&ui.app().published, &host.app().published].map(|events| {
+                let phases = events.iter().map(|event| match event {
+                    UiEvent::Scroll { path, phase, .. } if path == "demo/list" => Some(*phase),
+                    _ => None,
+                });
+                let expected = [ScrollPhase::Motion, ScrollPhase::Release { changed: false }];
+                assert!(phases.eq(expected.map(Some)), "{module}: {events:?}");
+                events.len()
+            });
             for (id, phase, at) in [
-                (1, PointerPhase::Down, tail),
-                (1, PointerPhase::Move, pan),
-                (1, PointerPhase::Up, pan),
                 (2, PointerPhase::Down, dial),
                 (3, PointerPhase::Down, tail),
                 (3, PointerPhase::Move, pan),
                 (3, PointerPhase::Up, pan),
-                (2, PointerPhase::Move, turn),
-                (2, PointerPhase::Up, turn),
             ] {
-                if id == 2 && phase == PointerPhase::Move {
-                    let now = iced::time::Instant::now();
-                    let elapsed = Duration::from_secs(1);
-                    ui.frame(elapsed);
-                    for frame in [now, now + elapsed] {
-                        host.window_at(dial, iced::window::Event::RedrawRequested(frame));
-                    }
-                }
                 point(ui, PointerId::finger(id), None, phase, at);
                 host.finger_at(id, phase, at);
             }
+            ui.frame(elapsed);
+            let now = Instant::now();
+            for frame in [now, now + elapsed] {
+                host.window_at(dial, RedrawRequested(frame));
+            }
+            let mut end = dial;
+            if turn {
+                end.y += 35.0;
+                point(ui, PointerId::finger(2), None, PointerPhase::Move, end);
+                host.finger_at(2, PointerPhase::Move, end);
+            }
+            let frames = host.frames();
+            point(ui, PointerId::finger(2), None, PointerPhase::Up, end);
+            host.finger_at(2, PointerPhase::Up, end);
+            assert!(host.frames() > frames, "{module} did not redraw on release");
+            let edits = [
+                trigger("fixture.pick"),
+                write("fixture.dial", WriteValue::Scalar(0.25)),
+            ];
+            for (events, start) in [&ui.app().published, &host.app().published]
+                .into_iter()
+                .zip(starts)
+            {
+                assert_eq!(&events[start..], &edits[..=usize::from(turn)], "{module}");
+            }
+            ui.frame(elapsed);
+            host.window_at(end, RedrawRequested(Instant::now() + elapsed));
             for events in [&ui.app().published, &host.app().published] {
                 assert!(
-                    matches!(events.as_slice(), [
-                        UiEvent::Scroll {phase: ScrollPhase::Motion, ..},
-                        UiEvent::Scroll {phase: ScrollPhase::Release { .. }, ..},
-                        pick, edit
-                    ] if *pick == trigger("fixture.pick") && *edit == write("fixture.dial", WriteValue::Scalar(0.25))
-                    ),
+                    matches!(events.last(), Some(UiEvent::Scroll {
+                        phase: ScrollPhase::Rest { changed: false }, position, ..
+                    }) if position.key == 7),
                     "{module}: {events:?}"
                 );
             }
@@ -565,40 +570,28 @@ const COLUMNS: &str = r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, child
 ])"#;
 
 fn assert_routing_columns(events: &[UiEvent], module: &str, mouse_first: bool) {
-    let mut others = events
-        .iter()
-        .filter(|event| !matches!(event, UiEvent::Scroll { .. }));
-    assert_eq!(
-        others.next(),
-        Some(&trigger("fixture.pick")),
-        "{module} {mouse_first}"
-    );
+    let mut edits = Vec::new();
+    let mut releases = Vec::new();
+    for event in events {
+        if let UiEvent::Scroll {
+            path,
+            phase,
+            position,
+        } = event
+        {
+            assert_eq!(path, "demo/b", "{module} {mouse_first}");
+            if let ScrollPhase::Release { changed: true } = phase {
+                releases.push(position.key);
+            }
+        } else {
+            edits.push(event);
+        }
+    }
+    assert_eq!(releases, [9], "{module} {mouse_first}: {events:?}");
     assert!(
-        matches!(others.next(), Some(UiEvent::Write { key, .. }) if key == "fixture.dial"),
+        matches!(edits.as_slice(), [pick, UiEvent::Write { key, .. }]
+            if **pick == trigger("fixture.pick") && key == "fixture.dial"),
         "{module} {mouse_first}: {events:?}"
-    );
-    assert_eq!(others.next(), None, "{module} {mouse_first}");
-    let releases: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            UiEvent::Scroll {
-                path,
-                phase: ScrollPhase::Release { changed: true },
-                position,
-            } => Some((path.as_str(), position.key)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        releases,
-        [("demo/b", 9)],
-        "{module} mouse_first={mouse_first}: {events:?}"
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, UiEvent::Scroll { path, .. } if path == "demo/a")),
-        "{module} mouse_first={mouse_first}: {events:?}"
     );
 }
 
@@ -685,17 +678,10 @@ fn assert_capture_kept(
         "{module} {name} lost the drag: {events:?}"
     );
     assert_ne!(before, after, "{module} {name} stopped turning: {events:?}");
-    assert!(
-        !moved(&events[..up]),
-        "{module} {name} scrolled during capture: {events:?}"
-    );
-    assert!(
-        moved(&events[up..pan]),
-        "{module} {name} kept capture: {events:?}"
-    );
-    assert!(
-        moved(&events[pan..]),
-        "{module} {name} refused a fresh finger: {events:?}"
+    assert_eq!(
+        [&events[..up], &events[up..pan], &events[pan..]].map(moved),
+        [false, true, true],
+        "{module} {name} scroll during capture, mouse pan and finger pan: {events:?}"
     );
 }
 
@@ -713,28 +699,16 @@ fn a_pointer_that_drags_a_dial_cannot_start_a_scroll_over_free_content() {
                 let second = pt(dial.x, dial.y + 20.0);
                 let lifted = pt(free.x, free.y - 40.0);
                 let primary = Some(PointerButton::Primary);
-                for (button, phase, at) in [
-                    (primary, PointerPhase::Down, dial),
-                    (None, PointerPhase::Move, first),
-                    (primary, PointerPhase::Down, free),
-                ] {
-                    point(ui, MOUSE, button, phase, at);
-                }
+                point(ui, MOUSE, primary, PointerPhase::Down, dial);
+                point(ui, MOUSE, None, PointerPhase::Move, first);
+                point(ui, MOUSE, primary, PointerPhase::Down, free);
                 let boundary = ui.app().published.len();
-                for (button, phase, at) in [
-                    (None, PointerPhase::Move, second),
-                    (primary, PointerPhase::Up, second),
-                ] {
-                    point(ui, MOUSE, button, phase, at);
-                }
+                point(ui, MOUSE, None, PointerPhase::Move, second);
+                point(ui, MOUSE, primary, PointerPhase::Up, second);
                 let up = ui.app().published.len();
-                for (button, phase, at) in [
-                    (primary, PointerPhase::Down, free),
-                    (None, PointerPhase::Move, lifted),
-                    (primary, PointerPhase::Up, lifted),
-                ] {
-                    point(ui, MOUSE, button, phase, at);
-                }
+                point(ui, MOUSE, primary, PointerPhase::Down, free);
+                point(ui, MOUSE, None, PointerPhase::Move, lifted);
+                point(ui, MOUSE, primary, PointerPhase::Up, lifted);
                 let pan = ui.app().published.len();
                 let finger = PointerId::finger(1);
                 for (phase, at) in [(PointerPhase::Down, free), (PointerPhase::Move, lifted)] {
