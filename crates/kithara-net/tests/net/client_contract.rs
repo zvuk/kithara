@@ -299,9 +299,14 @@ async fn a_retry_policy_handle_leaves_the_original_policy(
         }
         assert_eq!(bytes, b"abcdef");
     } else {
-        let _ = derived
+        let error = derived
             .post_bytes(server.url(path), Bytes::new(), None)
-            .await;
+            .await
+            .expect_err("derived POST");
+        assert!(matches!(
+            error.cause(),
+            NetError::Status { status, .. } if status.get() == 503
+        ));
     }
     assert_eq!(
         requests.load(Ordering::SeqCst),
@@ -326,9 +331,14 @@ async fn a_retry_policy_handle_leaves_the_original_policy(
             Some(Err(NetError::RetryExhausted { max_retries: 0, .. }))
         ));
     } else {
-        let _ = client
+        let error = client
             .post_bytes(server.url(path), Bytes::new(), None)
-            .await;
+            .await
+            .expect_err("base POST");
+        assert!(matches!(
+            error.cause(),
+            NetError::Status { status, .. } if status.get() == 503
+        ));
     }
     assert_eq!(
         requests.load(Ordering::SeqCst),

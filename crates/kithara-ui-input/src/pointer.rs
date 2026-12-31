@@ -1,4 +1,5 @@
 use kithara_ui_draw::Pt;
+use smallvec::SmallVec;
 
 /// Stable identity of one pointer for the duration of its gesture.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -36,17 +37,19 @@ pub const MOUSE: PointerId = PointerId(Kind::Mouse);
 /// two pointers apart.
 #[derive(Debug, Default)]
 pub struct LeadPointer {
-    id: Option<PointerId>,
-    held: Vec<PointerButton>,
+    lead: Option<PointerId>,
+    held: SmallVec<[PointerButton; 5]>,
 }
 
 impl LeadPointer {
     /// Whether the event belongs to the leading press.
     pub fn admits(&mut self, input: PointerInput) -> bool {
-        self.held
-            .first()
-            .is_none_or(|&button| input.matches_button(button))
-            && self.routes(input)
+        if let (Some(id), Some(&button)) = (self.lead, self.held.first())
+            && !PointerInput::new(id, Some(button), PointerPhase::Down, None, 1).owns(input)
+        {
+            return false;
+        }
+        self.routes(input)
     }
 
     /// The buttons that the lead holds down.
@@ -55,31 +58,31 @@ impl LeadPointer {
         &self.held
     }
 
-    /// Whether the document hears this pointer.
+    /// Route all buttons of the leading pointer until the last release.
     pub fn routes(&mut self, input: PointerInput) -> bool {
         if self
-            .id
+            .lead
             .is_some_and(|lead| input.id != lead && input.id != PointerId::EVERY)
         {
             return false;
         }
         let button = input.button.unwrap_or(PointerButton::Primary);
         match input.phase {
-            PointerPhase::Down => {
-                self.id = Some(input.id);
-                if !self.held.contains(&button) {
-                    self.held.push(button);
-                }
+            PointerPhase::Down if !self.held.contains(&button) => {
+                self.lead = Some(input.id);
+                self.held.push(button);
             }
             PointerPhase::Up | PointerPhase::DoubleClick => {
                 self.held.retain(|held| *held != button);
-                self.id = self.id.filter(|_| !self.held.is_empty());
+                if self.held.is_empty() {
+                    self.lead = None;
+                }
             }
-            PointerPhase::Cancel => *self = Self::default(),
-            PointerPhase::Move
-            | PointerPhase::Leave
-            | PointerPhase::LongPress
-            | PointerPhase::MoveLongPress => {}
+            PointerPhase::Cancel => {
+                self.held.clear();
+                self.lead = None;
+            }
+            _ => {}
         }
         true
     }
@@ -174,19 +177,16 @@ impl PointerInput {
         !matches!(self.button, Some(PointerButton::Primary) | None)
     }
 
-    fn matches_button(self, button: PointerButton) -> bool {
-        !matches!(
-            self.phase,
-            PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
-        ) || self.button.unwrap_or(PointerButton::Primary) == button
-    }
 
     /// Whether a press owns this event. Motion has no button.
     #[must_use]
     pub fn owns(self, event: Self) -> bool {
         event.id == PointerId::EVERY
             || (event.id == self.id
-                && event.matches_button(self.button.unwrap_or(PointerButton::Primary)))
+                && (!matches!(
+                    event.phase,
+                    PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+                ) || PointerButton::matches(self.button, event.button)))
     }
 
     /// Whether this event presses the primary button. A host that reports no
@@ -195,6 +195,21 @@ impl PointerInput {
     pub const fn presses_primary(&self) -> bool {
         matches!(self.phase, PointerPhase::Down)
             && matches!(self.button, Some(PointerButton::Primary) | None)
+    }
+
+    /// Whether this event ends the given press.
+    #[must_use]
+    pub fn releases(&self, button: Option<PointerButton>) -> bool {
+        matches!(self.phase, PointerPhase::Up | PointerPhase::DoubleClick)
+            && PointerButton::matches(self.button, button)
+    }
+}
+
+impl PointerButton {
+    /// Compare buttons from hosts that can omit the primary button.
+    #[must_use]
+    pub fn matches(left: Option<Self>, right: Option<Self>) -> bool {
+        left.unwrap_or(Self::Primary) == right.unwrap_or(Self::Primary)
     }
 }
 

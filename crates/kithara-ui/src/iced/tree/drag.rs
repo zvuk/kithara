@@ -67,6 +67,7 @@ impl Root {
         event: &Event,
         cursor: Cursor,
         independent: bool,
+        shell: &mut Shell<'_, Published>,
     ) -> Option<(Cursor, Option<Event>)> {
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -74,7 +75,6 @@ impl Root {
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 self.modifiers = Modifiers::default();
-                self.session = DragSession::default();
             }
             _ => {}
         }
@@ -96,17 +96,13 @@ impl Root {
         } else {
             self.lead.routes(pointer) || independent
         };
-        allowed.then_some((at, before))
-    }
-
-    fn retire(&mut self, retired: Retired) {
-        for (id, action) in retired {
-            self.lead.admits(PointerInput {
-                id,
-                ..PointerInput::cancel_every()
-            });
-            self.pending.extend(action);
+        if allowed && !independent && pointer.phase == PointerPhase::Cancel && self.session.cancel()
+        {
+            self.ghost.carry(None);
+            shell.invalidate_layout();
+            shell.request_redraw();
         }
+        allowed.then_some((at, before))
     }
 
     fn flush(&mut self, shell: &mut Shell<'_, Published>) {
@@ -163,6 +159,16 @@ impl Root {
         self.ghost.carry(self.session.label());
         shell.request_redraw();
     }
+
+    fn retire(&mut self, retired: Retired) {
+        for (id, action) in retired {
+            self.lead.admits(PointerInput {
+                id,
+                ..PointerInput::cancel_every()
+            });
+            self.pending.extend(action);
+        }
+    }
 }
 
 struct DragOverlay<'a> {
@@ -202,7 +208,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         shell: &mut Shell<'_, Published>,
     ) {
         self.root.flush(shell);
-        let Some((cursor, before)) = self.root.dispatch(event, cursor, false) else {
+        let Some((cursor, before)) = self.root.dispatch(event, cursor, false, shell) else {
             shell.capture_event();
             return;
         };
@@ -360,7 +366,8 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
         root.retire(release.0);
         if opened {
-            root.session = DragSession::default();
+            root.session.cancel();
+            root.ghost.carry(None);
             root.lead.admits(PointerInput::cancel_every());
             super::host::blur_tree(&mut children[0]);
             self.child.as_widget_mut().update(
@@ -496,7 +503,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                 preserve_focus,
             } => (independent, preserve_focus),
         };
-        let Some((cursor, before)) = root.dispatch(event, cursor, independent) else {
+        let Some((cursor, before)) = root.dispatch(event, cursor, independent, shell) else {
             shell.capture_event();
             return;
         };

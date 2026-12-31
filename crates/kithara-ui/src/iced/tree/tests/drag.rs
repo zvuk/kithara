@@ -64,10 +64,46 @@ impl<'a> Rig<'a> {
         rig
     }
 
+    fn edit(&mut self, id: u64, phase: PointerPhase, x: f32, expected: &str) {
+        let messages = self.touch(id, phase, x);
+        assert!(
+            matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)
+        );
+    }
+
+    fn event(&mut self, event: &Event) -> Vec<Published> {
+        self.send(event, Cursor::Unavailable)
+    }
+
     fn layout(&mut self, width: f32) {
         let limits = Limits::new(Size::ZERO, Size::new(width, 100.0));
         let widget = self.element.as_widget_mut();
         self.node = widget.layout(&mut self.tree, &self.renderer, &limits);
+    }
+
+    fn pixels(&mut self, width: u32) -> Vec<u8> {
+        self.element.as_widget().draw(
+            &self.tree,
+            &mut self.renderer,
+            &Theme::Dark,
+            &Style::default(),
+            Layout::new(&self.node),
+            Cursor::Unavailable,
+            &self.node.bounds(),
+        );
+        self.renderer
+            .screenshot(Size::new(width, 100), 1.0, Color::WHITE)
+    }
+
+    fn readings(&mut self) -> Vec<AxisValue> {
+        let mut readings = Readings::default();
+        self.element.as_widget_mut().operate(
+            &mut self.tree,
+            Layout::new(&self.node),
+            &self.renderer,
+            &mut readings,
+        );
+        readings.0
     }
 
     fn replace(&mut self, element: Element<'a, Published>) {
@@ -91,44 +127,8 @@ impl<'a> Rig<'a> {
         messages
     }
 
-    fn event(&mut self, event: &Event) -> Vec<Published> {
-        self.send(event, Cursor::Unavailable)
-    }
-
     fn touch(&mut self, id: u64, phase: PointerPhase, x: f32) -> Vec<Published> {
         self.event(&touch(id, phase, Point::new(x, 50.0)))
-    }
-
-    fn edit(&mut self, id: u64, phase: PointerPhase, x: f32, expected: &str) {
-        let messages = self.touch(id, phase, x);
-        assert!(
-            matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)
-        );
-    }
-
-    fn readings(&mut self) -> Vec<AxisValue> {
-        let mut readings = Readings::default();
-        self.element.as_widget_mut().operate(
-            &mut self.tree,
-            Layout::new(&self.node),
-            &self.renderer,
-            &mut readings,
-        );
-        readings.0
-    }
-
-    fn pixels(&mut self, width: u32) -> Vec<u8> {
-        self.element.as_widget().draw(
-            &self.tree,
-            &mut self.renderer,
-            &Theme::Dark,
-            &Style::default(),
-            Layout::new(&self.node),
-            Cursor::Unavailable,
-            &self.node.bounds(),
-        );
-        self.renderer
-            .screenshot(Size::new(width, 100), 1.0, Color::WHITE)
     }
 }
 
@@ -338,7 +338,15 @@ fn a_foreign_press_preserves_escape_focus_and_an_unrelated_lead() {
     assert_eq!(rig.event(&key(Named::Escape)), [write("cancel")]);
     let root = rig.tree.state.downcast_mut::<Root>();
     let extra = touch(4, Down, Point::new(260.0, 50.0));
-    assert!(root.dispatch(&extra, Cursor::Unavailable, false).is_none());
+    assert!(
+        root.dispatch(
+            &extra,
+            Cursor::Unavailable,
+            false,
+            &mut Shell::new(&mut Vec::new())
+        )
+        .is_none()
+    );
     for id in [2, 3, 1] {
         assert!(rig.touch(id, Up, 50.0).is_empty());
     }

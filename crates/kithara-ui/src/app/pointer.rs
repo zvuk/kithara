@@ -40,15 +40,13 @@ impl Pointers {
         }
         let at = self.locate(input, scale);
         let pointer = pointer_info(masonry_pointer_id(input.id));
-        let state = || {
-            let mut buttons = PointerButtons::new();
-            for held in self.lead.held() {
-                if let Some(button) = pointer_button(Some(*held)) {
-                    buttons.insert(button);
-                }
-            }
-            pointer_state(at, buttons, scale, input.clicks)
-        };
+        let buttons = self
+            .lead
+            .held()
+            .iter()
+            .filter_map(|held| pointer_button(Some(*held)))
+            .fold(PointerButtons::new(), |buttons, native| buttons | native);
+        let state = || pointer_state(at, buttons, scale, input.clicks);
         match input.phase {
             PointerPhase::Down => Some(PointerEvent::Down(PointerButtonEvent {
                 button,
@@ -148,5 +146,33 @@ fn pointer_state(
         count: clicks.max(1),
         scale_factor: scale,
         ..PointerState::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn native_events_report_the_remaining_buttons() {
+        let mut pointers = Pointers::default();
+        let primary = PointerButtons::from(MasonryPointerButton::Primary);
+        let both = primary | MasonryPointerButton::Secondary;
+        for (phase, button, expected) in [
+            (PointerPhase::Down, None, primary),
+            (PointerPhase::Down, Some(PointerButton::Secondary), both),
+            (PointerPhase::Up, Some(PointerButton::Secondary), primary),
+            (PointerPhase::DoubleClick, None, PointerButtons::new()),
+        ] {
+            let input = PointerInput::new(MOUSE, button, phase, None, 1);
+            let Some(PointerEvent::Down(event) | PointerEvent::Up(event)) =
+                pointers.event(input, 1.0)
+            else {
+                panic!("a mouse button change must reach the document")
+            };
+            assert_eq!(event.state.buttons, expected);
+        }
     }
 }

@@ -125,6 +125,15 @@ struct CustomState {
 }
 
 impl CustomState {
+    fn new(custom: &Custom<'_>) -> Self {
+        let mut state = Self::vacant(custom.route, custom.slot_path, custom.kind);
+        *state.widget.get_mut() = custom.kinds.and_then(|kinds| kinds.make(custom.kind));
+        if state.widget.get_mut().is_none() {
+            tracing::error!(kind = custom.kind, "no registered widget for this kind");
+        }
+        state
+    }
+
     fn cancel(&mut self, retired: &mut Retired) {
         if let Some(press) = self.holds.take() {
             self.focused = false;
@@ -138,15 +147,6 @@ impl CustomState {
             });
             retired.push((press.id, action));
         }
-    }
-
-    fn new(custom: &Custom<'_>) -> Self {
-        let mut state = Self::vacant(custom.route, custom.slot_path, custom.kind);
-        *state.widget.get_mut() = custom.kinds.and_then(|kinds| kinds.make(custom.kind));
-        if state.widget.get_mut().is_none() {
-            tracing::error!(kind = custom.kind, "no registered widget for this kind");
-        }
-        state
     }
 
     fn redraw(&mut self, now: IcedInstant, shell: &mut Shell<'_, Published>) {
@@ -405,6 +405,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             .as_ref()
             .and_then(|widget| widget.axes())
         else {
+            operation.focusable(None, posed, state);
             operation.custom(None, posed, &mut state.holds);
             return;
         };

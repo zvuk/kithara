@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use num_traits::cast::AsPrimitive;
+use num_traits::{Float, cast::AsPrimitive};
 
 use crate::render::{WaveBands, WaveBucket, Zoom};
 
@@ -50,15 +50,159 @@ pub(crate) fn bar_grid(
     })
 }
 
-pub(crate) fn bar_bucket_range(bar: i64, norm_width: f32, bucket_count: usize) -> Range<usize> {
+pub(super) struct WindowGrid {
+    pub(super) first: i64,
+    pub(super) last: i64,
+    start: f64,
+    count: f64,
+    extent: [f64; 2],
+    viewport: [f64; 2],
+    width: f32,
+    step: f32,
+    anchored: bool,
+}
+
+impl WindowGrid {
+    pub(super) fn new(width: f32, step: f32, extent: [f64; 2], viewport: [f64; 2]) -> Option<Self> {
+        let span = extent[1] - extent[0];
+        let view = viewport[1] - viewport[0];
+        let count = f64::from(width) / f64::from(step);
+        if width <= 0.
+            || step <= 0.
+            || !span.is_finite()
+            || span <= 0.
+            || !view.is_finite()
+            || view <= 0.
+            || !count.is_finite()
+            || count >= AsPrimitive::<f64>::as_(i64::MAX)
+        {
+            return None;
+        }
+        let norm = (view / span) * f64::from(step) / f64::from(width);
+        let offset = viewport[0] - extent[0];
+        let rel = if offset.is_finite() {
+            offset / view
+        } else {
+            viewport[0] / view - extent[0] / view
+        };
+        let start = rel * count;
+        let anchored = norm > 0. && norm.is_finite() && start.abs() + count < 2_f64.powi(45);
+        let start = if anchored { start } else { 0. };
+        Some(Self {
+            first: start.floor().as_(),
+            last: (start + count).ceil().as_(),
+            start,
+            count,
+            extent,
+            viewport,
+            width,
+            step,
+            anchored,
+        })
+    }
+
+    pub(super) fn bar_x(&self, bar: i64, step: f32) -> f32 {
+        ((AsPrimitive::<f64>::as_(bar) - self.start) * f64::from(step)).as_()
+    }
+
+    pub(super) fn bucket_range(&self, bar: i64, n: usize) -> Range<usize> {
+        let Self {
+            extent,
+            viewport,
+            width,
+            step,
+            anchored,
+            ..
+        } = *self;
+        let anchor = if anchored { extent[0] } else { viewport[0] };
+        let span = extent[1] - extent[0];
+        let view = viewport[1] - viewport[0];
+        let cmp_boundary = |edge: i64, k: usize| {
+            let (mut pos, mut neg) = ([0; 42], [0; 42]);
+            let factor = edge.unsigned_abs();
+            for (plus, c, f, scale, value) in [
+                (true, n, 1, width, anchor),
+                (edge >= 0, n, factor, step, viewport[1]),
+                (edge < 0, n, factor, step, viewport[0]),
+                (false, n - k, 1, width, extent[0]),
+                (false, k, 1, width, extent[1]),
+            ] {
+                add_term(&mut pos, &mut neg, plus, c.as_(), f, scale, value);
+            }
+            pos.iter().rev().cmp(neg.iter().rev())
+        };
+        if n == 0 || cmp_boundary(bar + 1, 0).is_le() || cmp_boundary(bar, n).is_ge() {
+            return 0..0;
+        }
+        let exact_bucket = |edge: i64| {
+            let dt = AsPrimitive::<f64>::as_(edge) / self.count * view;
+            let pos = ((anchor - extent[0]) + dt) / span;
+            let nf: f64 = n.as_();
+            let pos = if pos.is_finite() { pos } else { 0. };
+            let mut k = AsPrimitive::<usize>::as_((pos.clamp(0., 1.) * nf).floor()).min(n - 1);
+            while k > 0 && cmp_boundary(edge, k).is_lt() {
+                k -= 1;
+            }
+            while k + 1 < n && cmp_boundary(edge, k + 1).is_ge() {
+                k += 1;
+            }
+            k
+        };
+        let start = exact_bucket(bar);
+        let past = cmp_boundary(bar + 1, n).is_ge();
+        let hi = if past { n } else { exact_bucket(bar + 1) };
+        start..hi.max(start + 1).min(n)
+    }
+}
+
+fn add_u128(acc: &mut [u64; 42], mut idx: usize, mut val: u128) {
+    while val != 0 {
+        val += u128::from(acc[idx]);
+        acc[idx] = val.as_();
+        val >>= 64;
+        idx += 1;
+    }
+}
+
+fn add_term(
+    pos: &mut [u64; 42],
+    neg: &mut [u64; 42],
+    positive: bool,
+    coeff: u128,
+    factor: u64,
+    scale: f32,
+    value: f64,
+) {
+    if coeff == 0 || factor == 0 || scale == 0. || value == 0. {
+        return;
+    }
+    let (sm, se, ss) = scale.integer_decode();
+    let (vm, ve, vs) = value.integer_decode();
+    let bit = usize::try_from(i32::from(se) + i32::from(ve) + 1223).unwrap_or(0);
+    let (word, shift) = (bit / 64, bit % 64);
+    let a = coeff * u128::from(factor);
+    let b = u128::from(sm) * u128::from(vm);
+    let (lo, hi) = a.carrying_mul_add(b, 0, 0);
+    let same = (ss > 0) == (vs > 0);
+    let acc = if positive == same { pos } else { neg };
+    for (i, limb) in [lo, lo >> 64, hi, hi >> 64].into_iter().enumerate() {
+        add_u128(acc, word + i, (limb & u128::from(u64::MAX)) << shift);
+    }
+}
+
+pub(crate) fn bar_bucket_range(
+    bar: i64,
+    norm_width: impl Into<f64>,
+    bucket_count: usize,
+) -> Range<usize> {
+    let norm_width = norm_width.into();
     if bar < 0 || bucket_count == 0 || norm_width <= 0.0 {
         return 0..0;
     }
     let bucket_count_f: f64 = bucket_count.as_();
     let bar_f: f64 = bar.as_();
-    let norm_width_f = f64::from(norm_width);
-    let lo = (bar_f * norm_width_f * bucket_count_f).floor();
-    let hi = ((bar_f + 1.0) * norm_width_f * bucket_count_f).floor();
+    let lo = (bar_f * norm_width * bucket_count_f).floor();
+    let hi = ((bar_f + 1.0) * norm_width * bucket_count_f).floor();
     let hi = hi.max(lo + 1.0);
     let start = lo.clamp(0.0, bucket_count_f);
     let end = hi.clamp(0.0, bucket_count_f);
@@ -238,6 +382,12 @@ mod tests {
         assert_near(narrow.end, f32::from(Zoom::MIN) / 2.0);
         assert_near(wide.start, 1.0 - f32::from(Zoom::MAX) / 2.0);
         assert_near(wide.end, 1.0 + f32::from(Zoom::MAX) / 2.0);
+    }
+
+    #[kithara::test]
+    fn deck_bar_seven_starts_at_bucket_ten() {
+        let grid = bar_grid(210., 3., 0.1, &(0.0..0.1)).unwrap();
+        assert_eq!(bar_bucket_range(7, grid.norm_width, 1000).start, 10);
     }
 
     #[kithara::test]

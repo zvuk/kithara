@@ -422,6 +422,8 @@ impl<'a> PublishMode<'a> {
                 "crates-io",
                 "--config",
                 "cache.auto-clean-frequency=\"never\"",
+                "--config",
+                "profile.dev.debug=0",
                 "--target-dir",
                 target_dir,
             ]),
@@ -765,6 +767,10 @@ mod tests {
         );
         assert!(
             args.windows(2)
+                .any(|pair| pair == ["--config", "profile.dev.debug=0"])
+        );
+        assert!(
+            args.windows(2)
                 .any(|pair| pair == ["--target-dir", "verification"])
         );
         assert!(!args.contains(&"--no-verify"));
@@ -834,6 +840,11 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["-p", "one-crate"]));
         assert!(!args.contains(&"--workspace"));
         assert!(!args.contains(&"--dry-run"));
+        assert!(
+            !args
+                .windows(2)
+                .any(|pair| pair == ["--config", "profile.dev.debug=0"])
+        );
         assert!(args.contains(&"--no-verify"));
     }
 
