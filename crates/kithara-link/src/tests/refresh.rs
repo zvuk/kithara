@@ -1,8 +1,8 @@
 use kithara_command::{Rejection, Seq, When};
-use kithara_host::{HostOwner, ResolvedLaunch, api::Tempo, resolve_launch};
+use kithara_host::{HostOwner, ResolvedLaunch, api::Tempo};
 use kithara_play::{
-    Bound, HostedDeck, PlayError, Player, Position, Settled, Track, TrackClock, TrackCommand,
-    TrackReceipt, TrackStatus,
+    Bound, HostedDeck, PlayError, Player, Settled, Track, TrackClock, TrackCommand, TrackReceipt,
+    TrackStatus,
 };
 use kithara_render::bridge::{DeckEvent, Slot};
 use kithara_signal::{FrameCount, SessionFrame};
@@ -430,169 +430,126 @@ fn output_demand_is_forwarded_through_link_decorators() {
     assert!(HostedDeck::wants_output(&hosted));
 }
 
+fn stepped(anchor: i64, beats_per_minute: f64) -> TempoTrajectory {
+    let mut host = trajectory(120.0, 4);
+    host.push(
+        SessionFrame::new(anchor),
+        Tempo::new(beats_per_minute).expect("invariant: the fixture tempo is a positive rate"),
+    )
+    .expect("invariant: the step frame is free after the anchor");
+    host
+}
+
+fn phase(host: &TempoTrajectory, source: &SourceGrid, cue: Position, period: f64) -> f64 {
+    let rate = f64::from(host.sample_rate().get());
+    source
+        .beat_at_frame(cue.as_secs_f64() * rate)
+        .expect("invariant: the cue lies on the answered grid")
+        .rem_euclid(period)
+}
+
+fn launched(host: &TempoTrajectory, origin: f64, period: f64, start: SessionFrame) -> SessionFrame {
+    match kithara_host::resolve_launch(
+        host,
+        origin,
+        Some(period),
+        start..SessionFrame::new(i64::MAX),
+    ) {
+        Ok(ResolvedLaunch { frame, .. }) => frame,
+        Err(reject) => panic!("the window admits a launch: {reject}"),
+    }
+}
+
 #[kithara::test]
 fn launch_matches_link_entry() {
-    fn shared_period(host_bars: u16, meter_bars: Option<u16>) -> f64 {
-        let mut period = host_bars;
-        let mut remainder = meter_bars.unwrap_or(1);
-        while remainder != 0 {
-            (period, remainder) = (remainder, period % remainder);
+    let plain = || source_grid(&grid(24_000, 0, None, 480_000));
+    let metered = || source_grid(&grid(24_000, 0, Some((4, 0)), 480_000));
+    let cases = [
+        (
+            trajectory(120.0, 4),
+            plain(),
+            30_000,
+            4.0,
+            false,
+            48_000,
+            Some(54_000),
+        ),
+        (
+            stepped(36_000, 150.0),
+            plain(),
+            48_000,
+            4.0,
+            false,
+            36_000,
+            Some(45_648),
+        ),
+        (
+            stepped(47_400, 150.0),
+            plain(),
+            48_000,
+            4.0,
+            false,
+            45_000,
+            None,
+        ),
+        (
+            stepped(36_000, 90.0),
+            plain(),
+            48_000,
+            4.0,
+            false,
+            36_000,
+            Some(51_920),
+        ),
+        (
+            stepped(36_000, 90.0),
+            plain(),
+            48_000,
+            4.0,
+            false,
+            24_000,
+            Some(24_000),
+        ),
+        (
+            stepped(36_000, 150.0),
+            metered(),
+            48_000,
+            4.0,
+            false,
+            36_000,
+            Some(45_648),
+        ),
+        (
+            trajectory(120.0, 4),
+            plain(),
+            30_000,
+            4.0,
+            true,
+            30_000,
+            Some(30_000),
+        ),
+    ];
+    for (host, source, cue, period, before_cue, start, expected) in cases {
+        let (cue, start) = (position(cue), SessionFrame::new(start));
+        let cue_phase = phase(&host, &source, cue, period);
+        let origin = if before_cue {
+            cue_phase - period
+        } else {
+            cue_phase
+        };
+        let frame = launched(&host, origin, period, start);
+        let linked = entry(&host, &source, cue, Bound::AtOrAfter(start));
+        match expected {
+            Some(expected) => {
+                let expected = SessionFrame::new(expected);
+                assert_eq!(linked, Some(expected));
+                assert_eq!(frame, expected);
+            }
+            None => {
+                assert_eq!(linked, Some(frame));
+                let bpm = host.tempo_at(frame).beats_per_minute();
+                assert!((120.0..150.0).contains(&bpm));
+            }
         }
-        f64::from(period)
     }
-
-    fn phase(host: &TempoTrajectory, source: &SourceGrid, cue: Position, period: f64) -> f64 {
-        let rate = f64::from(host.sample_rate().get());
-        let beat = source
-            .beat_at_frame(cue.as_secs_f64() * rate)
-            .expect("invariant: the cue lies on the answered grid");
-        beat.rem_euclid(period)
-    }
-
-    fn launched(
-        host: &TempoTrajectory,
-        origin: f64,
-        period: f64,
-        start: SessionFrame,
-    ) -> SessionFrame {
-        match kithara_host::resolve_launch(
-            host,
-            origin,
-            Some(period),
-            start..SessionFrame::new(i64::MAX),
-        ) {
-            Ok(ResolvedLaunch { frame, .. }) => frame,
-            Err(reject) => panic!("the window admits a launch: {reject}"),
-        }
-    }
-
-    let constant = trajectory(120.0, 4);
-    let source = source_grid(&grid(24_000, 0, None, 480_000));
-    let period = shared_period(4, None);
-    let cue = position(30_000);
-    let origin = phase(&constant, &source, cue, period);
-    assert_eq!(
-        entry(
-            &constant,
-            &source,
-            cue,
-            Bound::AtOrAfter(SessionFrame::new(48_000))
-        ),
-        Some(SessionFrame::new(54_000))
-    );
-    assert_eq!(
-        launched(&constant, origin, period, SessionFrame::new(48_000)),
-        SessionFrame::new(54_000)
-    );
-
-    let mut stepped = trajectory(120.0, 4);
-    stepped
-        .push(
-            SessionFrame::new(36_000),
-            Tempo::new(150.0).expect("invariant: the fixture tempo is a positive rate"),
-        )
-        .expect("invariant: the step frame is free after the anchor");
-    let cue = position(48_000);
-    let origin = phase(&stepped, &source, cue, period);
-    assert_eq!(
-        entry(
-            &stepped,
-            &source,
-            cue,
-            Bound::AtOrAfter(SessionFrame::new(36_000))
-        ),
-        Some(SessionFrame::new(45_648))
-    );
-    assert_eq!(
-        launched(&stepped, origin, period, SessionFrame::new(36_000)),
-        SessionFrame::new(45_648)
-    );
-
-    let mut ramped = trajectory(120.0, 4);
-    ramped
-        .push(
-            SessionFrame::new(47_400),
-            Tempo::new(150.0).expect("invariant: the fixture tempo is a positive rate"),
-        )
-        .expect("invariant: the step frame is free after the anchor");
-    let origin = phase(&ramped, &source, cue, period);
-    let mid_ramp = launched(&ramped, origin, period, SessionFrame::new(45_000));
-    assert_eq!(
-        Some(mid_ramp),
-        entry(
-            &ramped,
-            &source,
-            cue,
-            Bound::AtOrAfter(SessionFrame::new(45_000))
-        )
-    );
-    let tempo = ramped.tempo_at(mid_ramp).beats_per_minute();
-    assert!((120.0..150.0).contains(&tempo));
-
-    let mut slowed = trajectory(120.0, 4);
-    slowed
-        .push(
-            SessionFrame::new(36_000),
-            Tempo::new(90.0).expect("invariant: the fixture tempo is a positive rate"),
-        )
-        .expect("invariant: the step frame is free after the anchor");
-    let origin = phase(&slowed, &source, cue, period);
-    assert_eq!(
-        entry(
-            &slowed,
-            &source,
-            cue,
-            Bound::AtOrAfter(SessionFrame::new(36_000))
-        ),
-        Some(SessionFrame::new(51_920))
-    );
-    assert_eq!(
-        launched(&slowed, origin, period, SessionFrame::new(36_000)),
-        SessionFrame::new(51_920)
-    );
-    assert_eq!(
-        entry(
-            &slowed,
-            &source,
-            cue,
-            Bound::AtOrAfter(SessionFrame::new(24_000))
-        ),
-        Some(SessionFrame::new(24_000))
-    );
-    assert_eq!(
-        launched(&slowed, origin, period, SessionFrame::new(24_000)),
-        SessionFrame::new(24_000)
-    );
-
-    let metered_source = source_grid(&grid(24_000, 0, Some((4, 0)), 480_000));
-    let bar_period = shared_period(4, Some(4));
-    let origin = phase(&stepped, &metered_source, cue, bar_period);
-    assert_eq!(
-        entry(
-            &stepped,
-            &metered_source,
-            cue,
-            Bound::AtOrAfter(SessionFrame::new(36_000))
-        ),
-        Some(SessionFrame::new(45_648))
-    );
-    assert_eq!(
-        launched(&stepped, origin, bar_period, SessionFrame::new(36_000)),
-        SessionFrame::new(45_648)
-    );
-
-    let origin = phase(&constant, &source, position(30_000), period) - period;
-    assert_eq!(
-        entry(
-            &constant,
-            &source,
-            position(30_000),
-            Bound::AtOrAfter(SessionFrame::new(30_000))
-        ),
-        Some(SessionFrame::new(30_000))
-    );
-    assert_eq!(
-        launched(&constant, origin, period, SessionFrame::new(30_000)),
-        SessionFrame::new(30_000)
-    );
 }
