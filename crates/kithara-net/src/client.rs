@@ -34,12 +34,29 @@ use crate::{
 pub(crate) struct FreshSession;
 
 async fn error_body(resp: Response<HttpBody>, inactivity: Duration) -> String {
-    let body = timeout(inactivity, body_bytes(resp, inactivity))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    truncate_error_body(String::from_utf8_lossy(&body).into_owned(), "\u{2026}")
+    const SAMPLE_BYTES: usize = 1024;
+    timeout(inactivity, async move {
+        let mut stream = resp.into_body().take(SAMPLE_BYTES);
+        let mut sample = BytesMut::with_capacity(SAMPLE_BYTES);
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else {
+                return String::new();
+            };
+            let remaining = SAMPLE_BYTES - sample.len();
+            sample.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+            if sample.len() == SAMPLE_BYTES {
+                break;
+            }
+        }
+        let suffix = if sample.len() == SAMPLE_BYTES {
+            "\u{2026} (sample only) "
+        } else {
+            "\u{2026}"
+        };
+        truncate_error_body(String::from_utf8_lossy(&sample).into_owned(), suffix)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 async fn body_bytes(resp: Response<HttpBody>, inactivity: Duration) -> Result<Bytes, NetError> {
@@ -54,7 +71,8 @@ async fn body_bytes(resp: Response<HttpBody>, inactivity: Duration) -> Result<By
     Ok(buf.freeze())
 }
 
-fn reject_undecoded_content_encoding(resp: &Response<HttpBody>, url: &Url) -> Result<(), NetError> {
+fn normalize_content_encoding(resp: &mut Response<HttpBody>, url: &Url) -> Result<(), NetError> {
+    let mut decoded = false;
     for value in resp.headers().get_all("content-encoding") {
         let value = value.to_str().map_err(|error| {
             NetError::Decode(format!(
@@ -66,10 +84,18 @@ fn reject_undecoded_content_encoding(resp: &Response<HttpBody>, url: &Url) -> Re
             .map(str::trim)
             .any(|coding| !coding.eq_ignore_ascii_case("identity"))
         {
-            return Err(NetError::Decode(format!(
-                "response body for {url} retained content-encoding: {value}"
-            )));
+            if consts::ENCODING_HEADER_TRACKS_BODY || resp.status() == StatusCode::PARTIAL_CONTENT {
+                return Err(NetError::Decode(format!(
+                    "response body for {url} retained content-encoding: {value}"
+                )));
+            }
+            decoded = true;
+            break;
         }
+    }
+    if decoded {
+        resp.headers_mut().remove("content-length");
+        resp.headers_mut().remove("content-encoding");
     }
     Ok(())
 }
@@ -159,10 +185,16 @@ impl RawHttp {
     }
 
     fn response_to_stream(
-        resp: Response<HttpBody>,
+        mut resp: Response<HttpBody>,
         range: Option<RangeSpec>,
         url: &Url,
     ) -> Result<ByteStream, NetError> {
+        if !consts::ENCODING_HEADER_TRACKS_BODY
+            && resp.status() == StatusCode::OK
+            && !resp.headers().contains_key("content-encoding")
+        {
+            resp.headers_mut().remove("content-length");
+        }
         let headers = extract_headers(&resp);
         let response = ResponseRange::describe(resp.status(), range, &headers, url)?;
         Ok(ByteStream {
@@ -181,7 +213,7 @@ impl RawHttp {
         observer: Option<&Observer>,
     ) -> Result<Response<HttpBody>, NetError> {
         let started = Instant::now();
-        let resp = self.send_idle_bounded(req).await?;
+        let mut resp = self.send_idle_bounded(req).await?;
         let status = resp.status();
         if let Some(observer) = observer {
             observer.0.first_byte(
@@ -203,9 +235,7 @@ impl RawHttp {
             return Err(status_error(url, status.as_u16(), body, retry_after_secs));
         }
 
-        if consts::ENCODING_HEADER_TRACKS_BODY {
-            reject_undecoded_content_encoding(&resp, &url)?;
-        }
+        normalize_content_encoding(&mut resp, &url)?;
 
         Ok(resp)
     }
@@ -439,5 +469,37 @@ impl RawNet for RawHttp {
             .raw_body(url.clone(), None, headers.clone(), fresh_session, observer)
             .await?;
         Ok(self.wrap_resumable(first, url, headers, observer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Poll;
+
+    use bytes::Bytes;
+    use futures::stream;
+    use http::Response;
+    use kithara_platform::time::Duration;
+    use kithara_test_utils::kithara;
+
+    use super::error_body;
+    use crate::HttpBody;
+
+    #[kithara::test(tokio)]
+    async fn status_diagnostics_stop_before_the_next_body_poll() {
+        let mut chunks = [
+            Bytes::from_static(b"\xc3"),
+            Bytes::from_static(b"\xa9"),
+            Bytes::from(vec![b'x'; 64 * 1024]),
+        ]
+        .into_iter();
+        let body: HttpBody = Box::pin(stream::poll_fn(move |_| {
+            let chunk = chunks.next().expect("read past diagnostic sample");
+            Poll::Ready(Some(Ok(chunk)))
+        }));
+        let text = error_body(Response::new(body), Duration::from_secs(1)).await;
+        assert!(text.starts_with(&format!("\u{e9}{}", "x".repeat(199))));
+        assert!(text.contains("sample only"));
+        assert!(text.len() < 300);
     }
 }
