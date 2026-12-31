@@ -402,7 +402,7 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
             QueueCommand::Play { at: When::Next },
         ]);
         state.owner.with_deck(id, &mut |deck, out, pass| {
-            deck.tick(pass, out);
+            HostedDeck::tick(deck, pass, out);
             for command in commands.take().expect("one drain") {
                 Player::apply(deck, command, out).expect("fixture queue command");
             }
