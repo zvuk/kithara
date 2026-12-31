@@ -32,14 +32,16 @@ use crate::immediate::Immediate;
 fn assert_edits(host: &str, events: &[UiEvent], expected: &[Option<f64>]) {
     assert_eq!(events.len(), expected.len(), "{host}: {events:?}");
     for (event, amount) in events.iter().zip(expected) {
-        let same = match amount {
-            None => *event == trigger("fixture.show1"),
-            Some(target) => matches!(event,
-                UiEvent::Write { key, value: WriteValue::Scalar(value) }
-                if key == "fixture.dial" && (value - target).abs() < 1.0e-5
-                    && (*target != 0.0 || *value == 0.0)
-            ),
-        };
+        let same = amount.as_ref().map_or_else(
+            || *event == trigger("fixture.show1"),
+            |target| {
+                matches!(event,
+                    UiEvent::Write { key, value: WriteValue::Scalar(value) }
+                    if key == "fixture.dial" && (value - target).abs() < 1.0e-5
+                        && (*target != 0.0 || *value == 0.0)
+                )
+            },
+        );
         assert!(same, "{host}: {event:?} instead of {amount:?}");
     }
 }
