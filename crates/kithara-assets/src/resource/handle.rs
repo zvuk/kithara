@@ -9,7 +9,9 @@ use std::{
 use kithara_platform::CancelToken;
 use kithara_storage::{ResourceStatus, StorageResource, StorageResult, WaitOutcome};
 
-use super::{RawWriteHandle, ReadSide, WriteAdmission, WriteSide, admission::admitted};
+use super::{
+    DiscardCoverage, RawWriteHandle, ReadSide, WriteAdmission, WriteSide, admission::admitted,
+};
 use crate::index::WriteChange;
 
 /// Base-layer writer over a `kithara_storage::StorageResource`.
@@ -55,6 +57,12 @@ impl BaseReader {
             read_only: false,
             admission: None,
         }
+    }
+}
+
+impl DiscardCoverage for BaseWriter {
+    fn discard_coverage(&self) {
+        self.inner.discard_coverage();
     }
 }
 

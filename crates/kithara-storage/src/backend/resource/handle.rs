@@ -125,6 +125,8 @@ impl<D: DriverIo> Resource<Active, D> {
             /// Readers remain waiting until that replacement supplies bytes.
             #[call(abandon_inner)]
             pub fn abandon(&self);
+            #[call(discard_coverage_inner)]
+            pub(crate) fn discard_coverage(&self);
             #[call(fail_inner)]
             pub fn fail(self, reason: String);
             #[call(fail_inner)]

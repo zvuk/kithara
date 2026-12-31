@@ -182,7 +182,7 @@ where
             .as_ref()
             .is_some_and(|claim| claim.belongs_to(&self.entry));
         if was_writer {
-            state.writer_claim = None;
+            state.release_writer();
         }
         if matches!(&state.phase, SessionPhase::CleanupFailed(_)) {
             return;

@@ -68,7 +68,7 @@ impl<S> Drop for WriterHandle<S> {
         }
         let mut state = session.slot.state.lock();
         if state.is_current_writer(&self.identity.claim) {
-            state.writer_claim = None;
+            state.release_writer();
             let wakers = state.peer_wakers();
             drop(state);
             drop(occupied);

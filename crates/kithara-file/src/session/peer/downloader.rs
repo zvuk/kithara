@@ -706,8 +706,20 @@ mod tests {
         }
 
         pub(super) fn replay_full_body(inner: &Arc<TestInner>, peer: &TestPeer) {
+            use kithara_stream::{ReadOutcome, Source, SourcePhase};
+
             const FULL_LEN: u64 = 4;
 
+            let mut source =
+                FileSource::with_inner(Arc::clone(inner), Arc::clone(&inner.source.coord));
+            let reader = &inner.asset.reader;
+            let mut bytes = *b"....";
+            assert_eq!(reader.next_gap(0, FULL_LEN), Some(0..FULL_LEN));
+            assert_eq!(reader.read_at(0, &mut bytes).expect("revoked bytes"), 0);
+            assert!(matches!(
+                source.read_at(0, &mut bytes),
+                Ok(ReadOutcome::Pending(_))
+            ));
             let lease = inner.resource_lease.as_ref().expect("remote lease");
             let PeerAction::Fetch(plan) = peer.next_action(inner, lease) else {
                 panic!("unverified bytes require a new full body");
@@ -720,6 +732,23 @@ mod tests {
             fetch.take_on_response().expect("headers")(&headers);
             let mut write = fetch.take_writer().expect("writer");
             write(b"a").expect("first byte");
+            assert_eq!(source.phase_at(1..FULL_LEN), SourcePhase::Waiting);
+            assert_eq!(
+                reader.read_at(0, &mut bytes).expect("replacement prefix"),
+                1
+            );
+            assert_eq!(bytes, *b"a...");
+            bytes.fill(b'.');
+            let ReadOutcome::Bytes(count) = source.read_at(0, &mut bytes).expect("follower read")
+            else {
+                panic!("replacement prefix must be readable");
+            };
+            assert_eq!(count.get(), 1);
+            assert_eq!(bytes, *b"a...");
+            assert!(matches!(
+                source.read_at(1, &mut bytes),
+                Ok(ReadOutcome::Pending(_))
+            ));
             assert!(peer.park_on_running_fetch(inner));
             assert!(!fetch.cancel().expect("cancel token").is_cancelled());
             write(b"bcd").expect("remaining bytes");
@@ -1848,10 +1877,20 @@ mod tests {
             }
         }
 
+        #[derive(Clone, Copy, Debug)]
+        enum Handoff {
+            SourceDrop,
+            PeerDrop,
+            Leave,
+            Cancel,
+        }
+
         #[kithara::test(native, browser)]
-        #[case::source_drops(true)]
-        #[case::fetch_cancelled(false)]
-        fn a_follower_cannot_commit_a_backfill_before_eof(#[case] source_drops: bool) {
+        #[case::source_drops(Handoff::SourceDrop)]
+        #[case::peer_drops(Handoff::PeerDrop)]
+        #[case::writer_leaves(Handoff::Leave)]
+        #[case::fetch_cancelled(Handoff::Cancel)]
+        fn a_follower_reads_only_the_replacement_after_handoff(#[case] handoff: Handoff) {
             const PREFIX_LEN: u64 = 3;
 
             let (store, key, first, peer) = session_with_tail();
@@ -1869,20 +1908,23 @@ mod tests {
             fetch.take_on_response().expect("headers")(&headers);
             fetch.take_writer().expect("body")(b"old").expect("prefix");
             assert!(follower.asset.reader.contains_range(0..4));
-            if source_drops {
-                drop(first);
-                assert!(peer.inner.upgrade().is_none());
-            } else {
-                fetch.take_on_complete().expect("completion")(
+            assert!(store.contains_range(&key, 0..4));
+            match handoff {
+                Handoff::SourceDrop => drop(first),
+                Handoff::PeerDrop => drop(peer),
+                Handoff::Leave => peer.drop_writer(),
+                Handoff::Cancel => fetch.take_on_complete().expect("completion")(
                     0,
                     Some(&headers),
                     Some(&NetError::Cancelled),
-                );
+                ),
             }
+            assert!(!store.contains_range(&key, 0..1));
+            assert!(!store.contains_range(&key, 3..4));
             assert_eq!(store.final_len(&key), None);
             replay_full_body(&follower, &successor);
-            if source_drops {
-                fetch.take_on_complete().expect("late EOF")(PREFIX_LEN, Some(&headers), None);
+            if let Some(complete) = fetch.take_on_complete() {
+                complete(PREFIX_LEN, Some(&headers), None);
             }
             assert_ready_bytes(&store, &key, b"abcd");
         }

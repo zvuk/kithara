@@ -177,6 +177,10 @@ pub trait ReadSide: Clone + Send + Sync + Debug + 'static {
     ) -> StorageResult<WaitOutcome>;
 }
 
+pub(crate) trait DiscardCoverage {
+    fn discard_coverage(&self);
+}
+
 /// Exclusive non-`Clone` writer consumed by commit or failure; it exposes no read methods.
 pub trait WriteSide: Send + Sync + Debug + 'static {
     /// The reader phase produced by [`commit`](Self::commit).

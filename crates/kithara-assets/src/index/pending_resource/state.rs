@@ -11,7 +11,7 @@ use kithara_platform::{
 use super::{PendingResourceCleanupError, RemoveResource};
 use crate::{
     index::pending::DemandEntry,
-    resource::WriteSide,
+    resource::{DiscardCoverage, WriteSide},
     store::{AssetReader, AssetWriter},
 };
 
@@ -85,6 +85,15 @@ impl<S> DemandState<S> {
             .iter()
             .filter_map(|entry| entry.take_peer_waker())
             .collect()
+    }
+
+    pub(super) fn release_writer(&mut self) {
+        if self.requires_full_write
+            && let Some(writer) = &self.writer
+        {
+            writer.discard_coverage();
+        }
+        self.writer_claim = None;
     }
 
     pub(super) fn reader_wakers(&self) -> Vec<Waker> {

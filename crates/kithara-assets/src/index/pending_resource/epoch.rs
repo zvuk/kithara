@@ -222,8 +222,8 @@ where
         self.identity.session.slot.state.lock().requires_full_write
     }
 
-    /// Release writer ownership while keeping the bytes `[0, written_offset)`
-    /// this epoch wrote, for a successor consumer.
+    /// Keep the prefix `[0, written_offset)` for the successor unless the
+    /// session requires a full write. A full write must start with no coverage.
     ///
     /// The session keeps its writer until a consumer attaches, keeping the
     /// prefix in storage and availability. A store keeps one such session at a
@@ -240,12 +240,14 @@ where
             return WriterOutcome::Stale;
         };
         state.retained = true;
-        state.writer_claim = None;
+        state.release_writer();
         let wakers = state.peer_wakers();
-        session
-            .inner
-            .availability
-            .retain_prefix(&session.key, written_offset);
+        if !state.requires_full_write {
+            session
+                .inner
+                .availability
+                .retain_prefix(&session.key, written_offset);
+        }
         drop(state);
         drop(occupied);
 
@@ -258,7 +260,7 @@ where
         let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        state.writer_claim = None;
+        state.release_writer();
         let wakers = state.peer_wakers();
         drop(state);
         drop(occupied);
