@@ -724,12 +724,7 @@ fn expand_object(
             .layer
             .map(|key| machine.interner.intern(key, &context.origin))
             .transpose()?,
-        layer_clip: track.layer_clip.map(|r| crate::geom::Rect {
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-        }),
+        layer_clip: track.layer_clip.map(Into::into),
         layer_opacity: track.layer_opacity,
         path: machine.interner.intern(&path, &context.origin)?,
         hit_region: track.hit_region.cloned().map(Box::new),

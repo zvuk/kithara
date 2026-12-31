@@ -6,7 +6,10 @@ use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
     registry::EndpointRegistry,
-    render::{Clock, Ctx, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds, tree},
+    render::{
+        Clock, Ctx, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds,
+        presentation::Presentation, tree,
+    },
     skin::SkinDoc,
     view::{Screens, ViewState},
 };
@@ -29,6 +32,7 @@ pub enum Message {
 
 pub struct Gallery {
     pub clock: Clock,
+    presentation: Presentation,
     pub kinds: CustomKinds,
     pub reads: DemoReads,
     pub step: Duration,
@@ -91,6 +95,7 @@ impl Gallery {
             ),
             window_id: Id::unique(),
             clock: Clock::default(),
+            presentation: Presentation::new(),
             step: Duration::from_millis(consts::STRESS_TICK_MS),
             reads: DemoReads::default(),
             kinds: crate::custom::kinds(),
@@ -213,6 +218,7 @@ pub fn view(state: &Gallery, _window: Id) -> Element<'_, Message> {
                 state.clock,
             )
             .with_kinds(&state.kinds)
+            .with_presentation(&state.presentation)
             .with_viewport(Some(kithara_ui::geom::Rect {
                 x: 0.0,
                 y: 0.0,

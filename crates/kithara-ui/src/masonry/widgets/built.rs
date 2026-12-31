@@ -557,7 +557,7 @@ impl<Action> MasonryNode<Action> {
             None,
             None,
         );
-        node.widget.widget.presentation = Some(presentation.handle());
+        node.widget.widget.presentation = Some(presentation.clone());
         node.widget.widget.constrain_input(None, true);
         node.registrations.watch(Watched::Composite {
             id: node.widget.id(),
@@ -699,7 +699,12 @@ impl<Action> MasonryNode<Action> {
     }
 
     pub(crate) fn record(&mut self, ctx: Ctx<'_, '_>, path: &str) {
-        self.widget.widget.recording = ctx.presentation.and_then(|p| p.recording(path));
+        if let Some(recording) = ctx.presentation.and_then(|p| p.recording(path)) {
+            self.widget.widget.recording = Some(recording);
+            self.registrations.watch(Watched::Composite {
+                id: self.widget.id(),
+            });
+        }
     }
 
     pub(crate) fn rounded(mut self, round: FrameCorners, radius: f32) -> Self {

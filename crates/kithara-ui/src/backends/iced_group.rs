@@ -32,8 +32,6 @@ use crate::{
 };
 
 mod consts {
-    pub(super) const MESH_STRIDE: u64 = 24;
-    pub(super) const GRADIENT_STRIDE: u64 = 104;
     pub(super) const UNIFORM_BINDING: u32 = 2;
     pub(super) const QUAD_VERTICES: u32 = 4;
 }
@@ -47,7 +45,6 @@ pub(crate) struct Composite {
     params: [f32; 8],
     prepared: OnceLock<(wgpu::BindGroup, Rectangle<u32>)>,
 }
-
 impl fmt::Debug for Composite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Composite")
@@ -55,7 +52,6 @@ impl fmt::Debug for Composite {
             .finish_non_exhaustive()
     }
 }
-
 impl Composite {
     pub(crate) fn new(
         list: Arc<Vec<Part>>,
@@ -118,6 +114,13 @@ fn supported(commands: &[DrawCmd], limit: u32) -> bool {
     })
 }
 
+fn buffer(device: &Device, contents: &[u8], usage: BufferUsages) -> wgpu::Buffer {
+    device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents,
+        usage,
+    })
+}
 fn scissor(local: Rectangle, offset: Rect, clip: Rectangle, scale: f32) -> Option<Rectangle<u32>> {
     (local.intersection(&(clip + iced::Vector::new(offset.x, offset.y)))? * scale).snap()
 }
@@ -152,10 +155,14 @@ pub(crate) struct Program {
     sampler: wgpu::Sampler,
     format: TextureFormat,
 }
-
 impl Pipeline for Program {
     fn new(device: &Device, _: &Queue, format: TextureFormat) -> Self {
-        let make = |source, buffers: &[wgpu::VertexBufferLayout<'_>], topology, blend| {
+        let make = |source, buffers: &[wgpu::VertexBufferLayout<'_>], blend| {
+            let topology = if buffers.is_empty() {
+                PrimitiveTopology::TriangleStrip
+            } else {
+                PrimitiveTopology::TriangleList
+            };
             let shader = device.create_shader_module(source);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("presentation"),
@@ -186,43 +193,30 @@ impl Pipeline for Program {
                 cache: None,
             })
         };
-        let pipeline = make(
-            wgpu::include_wgsl!("group.wgsl"),
-            &[],
-            PrimitiveTopology::TriangleStrip,
-            BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-        );
-        let mesh = make(
-            wgpu::include_wgsl!("mesh.wgsl"),
-            &[wgpu::VertexBufferLayout {
-                array_stride: consts::MESH_STRIDE,
-                step_mode: VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x4],
-            }],
-            PrimitiveTopology::TriangleList,
-            BlendState::ALPHA_BLENDING,
-        );
-        let gradient = make(
-            wgpu::include_wgsl!("gradient.wgsl"),
-            &[wgpu::VertexBufferLayout {
-                array_stride: consts::GRADIENT_STRIDE,
-                step_mode: VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0=>Float32x2,1=>Uint32x4,2=>Uint32x4,3=>Uint32x4,4=>Uint32x4,5=>Uint32x4,6=>Float32x4],
-            }],
-            PrimitiveTopology::TriangleList,
-            BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-        );
-        let image = make(
-            wgpu::include_wgsl!("group.wgsl"),
-            &[],
-            PrimitiveTopology::TriangleStrip,
-            BlendState::ALPHA_BLENDING,
-        );
+        let quad = |blend| make(wgpu::include_wgsl!("group.wgsl"), &[], blend);
+        let mesh = |source, attributes: &[wgpu::VertexAttribute], blend| {
+            let array_stride = attributes.iter().map(|a| a.format.size()).sum();
+            make(
+                source,
+                &[wgpu::VertexBufferLayout {
+                    array_stride,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes,
+                }],
+                blend,
+            )
+        };
+        let solid = &wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x4];
+        let ramp = &wgpu::vertex_attr_array![0=>Float32x2,1=>Uint32x4,2=>Uint32x4,3=>Uint32x4,4=>Uint32x4,5=>Uint32x4,6=>Float32x4];
+        let alpha = BlendState::ALPHA_BLENDING;
+        let fill = wgpu::include_wgsl!("mesh.wgsl");
+        let gradient = wgpu::include_wgsl!("gradient.wgsl");
+        let premultiplied = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         Self {
-            pipeline,
-            mesh,
-            gradient,
-            image,
+            pipeline: quad(premultiplied),
+            mesh: mesh(fill, solid, alpha),
+            gradient: mesh(gradient, ramp, premultiplied),
+            image: quad(alpha),
             format,
             sampler: device.create_sampler(&SamplerDescriptor {
                 mag_filter: FilterMode::Linear,
@@ -231,10 +225,8 @@ impl Pipeline for Program {
             }),
         }
     }
-
     fn trim(&mut self) {}
 }
-
 impl Program {
     fn bind(
         &self,
@@ -243,31 +235,18 @@ impl Program {
         view: &TextureView,
         params: &[f32; 8],
     ) -> wgpu::BindGroup {
-        let buffer = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("presentation"),
-            contents: cast_slice(params),
-            usage: BufferUsages::UNIFORM,
-        });
+        let buffer = buffer(device, cast_slice(params), BufferUsages::UNIFORM);
+        let binding = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("presentation"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: consts::UNIFORM_BINDING,
-                    resource: buffer.as_entire_binding(),
-                },
+                binding(0, BindingResource::TextureView(view)),
+                binding(1, BindingResource::Sampler(&self.sampler)),
+                binding(consts::UNIFORM_BINDING, buffer.as_entire_binding()),
             ],
         })
     }
-
     fn images(
         &self,
         device: &Device,
@@ -311,12 +290,8 @@ impl Program {
             );
             let (sin, cos) = image.rotation.0.sin_cos();
             let (w, h) = (local.width, local.height);
-            let (xx, xy, yx, yy) = (
-                rect.width * cos,
-                -rect.height * sin,
-                rect.width * sin,
-                rect.height * cos,
-            );
+            let (xx, yx) = (rect.width * cos, rect.width * sin);
+            let (xy, yy) = (-rect.height * sin, rect.height * cos);
             let params = [
                 xx / w,
                 xy / w,
@@ -327,19 +302,14 @@ impl Program {
                 (offset.y + rect.center_y() - (yx + yy) * 0.5) / h,
                 1.0,
             ];
-            let binding = self.bind(
-                device,
-                &self.image,
-                &texture.create_view(&TextureViewDescriptor::default()),
-                &params,
-            );
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            let binding = self.bind(device, &self.image, &view, &params);
             pass.set_pipeline(&self.image);
             pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
             pass.set_bind_group(0, &binding, &[]);
             pass.draw(0..consts::QUAD_VERTICES, 0..1);
         }
     }
-
     fn raster(
         &self,
         device: &Device,
@@ -350,13 +320,9 @@ impl Program {
         size: (u32, u32),
     ) -> TextureView {
         let (width, height) = size;
+        let desc = texture(width, height, self.format, TextureUsages::RENDER_ATTACHMENT);
         let view = device
-            .create_texture(&texture(
-                width,
-                height,
-                self.format,
-                TextureUsages::RENDER_ATTACHMENT,
-            ))
+            .create_texture(&desc)
             .create_view(&TextureViewDescriptor::default());
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -384,12 +350,8 @@ impl Program {
             let region = ink(&part.list).map_or(leaf, |bounds| union(leaf, bounds));
             for range in layer_ranges(&part.list) {
                 let mut frame = Frame::new(local);
-                ordered(
-                    &part.list.commands()[range],
-                    &mut frame,
-                    &group.resources,
-                    region,
-                );
+                let commands = &part.list.commands()[range];
+                ordered(commands, &mut frame, &group.resources, region);
                 let Geometry::Live { meshes, images, .. } = frame.into_geometry() else {
                     continue;
                 };
@@ -397,13 +359,7 @@ impl Program {
                     let Some(clip) = scissor(local, offset, mesh.clip_bounds(), scale) else {
                         continue;
                     };
-                    let buffer = |contents: &[u8], usage| {
-                        device.create_buffer_init(&BufferInitDescriptor {
-                            label: None,
-                            contents,
-                            usage,
-                        })
-                    };
+                    let upload = |bytes: &[u8]| buffer(device, bytes, BufferUsages::VERTEX);
                     let (vertices, indices) = match mesh {
                         Mesh::Solid { mut buffers, .. } => {
                             for vertex in &mut buffers.vertices {
@@ -412,14 +368,12 @@ impl Program {
                                     (vertex.position[1] + offset.y) / bounds.height;
                             }
                             pass.set_pipeline(&self.mesh);
-                            (
-                                buffer(cast_slice(&buffers.vertices), BufferUsages::VERTEX),
-                                buffers.indices,
-                            )
+                            (upload(cast_slice(&buffers.vertices)), buffers.indices)
                         }
                         Mesh::Gradient { buffers, .. } => {
                             let params = [offset.x, offset.y, bounds.width, bounds.height];
-                            let uniform = buffer(cast_slice(&params), BufferUsages::UNIFORM);
+                            let uniform =
+                                buffer(device, cast_slice(&params), BufferUsages::UNIFORM);
                             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                                 label: None,
                                 layout: &self.gradient.get_bind_group_layout(0),
@@ -430,17 +384,14 @@ impl Program {
                             });
                             pass.set_pipeline(&self.gradient);
                             pass.set_bind_group(0, &bind, &[]);
-                            (
-                                buffer(cast_slice(&buffers.vertices), BufferUsages::VERTEX),
-                                buffers.indices,
-                            )
+                            (upload(cast_slice(&buffers.vertices)), buffers.indices)
                         }
                     };
                     if indices.is_empty() {
                         continue;
                     }
                     let count = indices.len().as_();
-                    let indices = buffer(cast_slice(&indices), BufferUsages::INDEX);
+                    let indices = buffer(device, cast_slice(&indices), BufferUsages::INDEX);
                     pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
@@ -454,7 +405,6 @@ impl Program {
         view
     }
 }
-
 impl Primitive for Composite {
     type Pipeline = Program;
 
@@ -470,7 +420,6 @@ impl Primitive for Composite {
         }
         true
     }
-
     fn prepare(
         &self,
         program: &mut Program,

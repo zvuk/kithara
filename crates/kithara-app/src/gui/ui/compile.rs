@@ -9,7 +9,7 @@ use kithara::{
         error::UiDocError,
         expand::ExpandedNode,
         ids::SourceUri,
-        render::{Clock, Ctx, Published, Scope, UiEvent, Walk, tree},
+        render::{Clock, Ctx, Published, Scope, UiEvent, Walk, presentation::Presentation, tree},
         source::UiConfig,
         view::ViewState,
     },
@@ -30,6 +30,7 @@ pub(crate) struct AppUi {
     pub(in crate::gui) runtime: Handle,
     pub(in crate::gui) package: Rc<Package>,
     clock: Clock,
+    presentation: Presentation,
     dual: CompiledUi,
     single: CompiledUi,
     #[field(get, vis = "pub(in crate::gui)")]
@@ -48,6 +49,7 @@ impl AppUi {
             dual: compile_screen(&package, DeckLayout::Dual, doc, &view)?,
             cache: ViewCache::default(),
             clock: Clock::default(),
+            presentation: Presentation::new(),
             package,
             runtime,
             view,
@@ -252,6 +254,7 @@ pub(crate) fn view(state: &Kithara) -> Element<'_, Message> {
         skin.document(),
         state.ui.clock,
     )
+    .with_presentation(&state.ui.presentation)
     .with_viewport(Some(Rect {
         x: 0.0,
         y: 0.0,

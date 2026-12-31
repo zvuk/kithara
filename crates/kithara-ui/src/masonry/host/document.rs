@@ -574,11 +574,9 @@ where
         child
     }
 
-    fn composite(
-        &mut self,
-        presentation: &crate::render::presentation::Presentation,
-    ) -> Option<Self::Output> {
-        Some(MasonryNode::composite(presentation))
+    fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
+        let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
+        Some((p.slot(count), MasonryNode::composite(&p)))
     }
 
     fn control(
@@ -872,8 +870,8 @@ where
         output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
         if snap.is_some() {
             output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
-            self.state.tag_path(path, output.widget_id());
         }
+        self.state.tag_path(path, output.widget_id());
         if snap.is_some() || bar.rack() {
             output.hold_keys();
         }

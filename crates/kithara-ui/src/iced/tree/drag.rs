@@ -38,6 +38,8 @@ pub(super) struct DragRoot<'a> {
     pub(super) child: Element<'a, Published>,
     pub(super) skin: &'a Skin,
     pub(super) presentation: Option<Presentation>,
+    pub(super) ticket: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+    pub(super) automatic: bool,
 }
 
 pub(super) fn drag_root<'a>(
@@ -48,6 +50,8 @@ pub(super) fn drag_root<'a>(
         child,
         skin,
         presentation: None,
+        ticket: None,
+        automatic: false,
     })
 }
 
@@ -177,6 +181,7 @@ impl Root {
 }
 
 struct DragOverlay<'a> {
+    pending: bool,
     presentation: Option<&'a Presentation>,
     overlay: overlay::Element<'a, Published, Theme, Renderer>,
     root: &'a mut Root,
@@ -201,6 +206,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
             presentation: self.presentation,
+            pending: self.pending,
             root: &mut *self.root,
         })))
     }
@@ -214,9 +220,12 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
+        if self.pending {
+            return;
+        }
         self.root.flush(shell);
         if let Some(p) = self.presentation
-            && !DragRoot::mapped(p, event, cursor, shell, self.root, None)
+            && !DragRoot::mapped(p, event, cursor, shell, self.root)
         {
             return;
         }
@@ -243,6 +252,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
                     .operate(layout, renderer, operation);
             },
         );
+        DragRoot::claim(self.presentation, event, cursor, self.root);
     }
 
     delegate::delegate! {
@@ -311,6 +321,10 @@ impl Operation for Hover<'_> {
 }
 
 impl DragRoot<'_> {
+    fn pending(&self) -> bool {
+        self.ticket.as_ref().is_some_and(|ready| !ready.get())
+    }
+
     fn hover(&self, cursor: Cursor) -> Cursor {
         let (Some(p), Some(at)) = (&self.presentation, cursor.position()) else {
             return cursor;
@@ -325,7 +339,6 @@ impl DragRoot<'_> {
         cursor: Cursor,
         shell: &mut Shell<'_, Published>,
         root: &mut Root,
-        tree: Option<&mut Tree>,
     ) -> bool {
         if presentation.animated_frame() {
             shell.request_redraw();
@@ -337,30 +350,30 @@ impl DragRoot<'_> {
         if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
             presentation.reset_contacts();
         }
-        let Some(Input::Pointer(mut pointer)) = iced_interact::input(event) else {
-            return true;
-        };
-        if matches!(event, Event::Mouse(_)) {
-            pointer.at = cursor.position().map(Into::into);
-        }
-        match presentation.pointer(pointer) {
-            Some(false) => {}
-            Some(true) => {
-                root.lead.admits(PointerInput::cancel_every());
-                if let Some(tree) = tree {
-                    super::host::cancel_captured(tree);
+        presentation.release_retired(&mut root.lead);
+        if let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) {
+            if pointer.presses_primary() {
+                if let Some(at) = pointer.at {
+                    let _ = presentation.route(at, None);
                 }
-            }
-            None => {
-                root.lead.admits(PointerInput {
-                    id: pointer.id,
-                    ..PointerInput::cancel_every()
-                });
+            } else if presentation.pointer(pointer).is_none() {
                 shell.capture_event();
                 return false;
             }
         }
         true
+    }
+
+    fn claim(p: Option<&Presentation>, event: &Event, cursor: Cursor, root: &mut Root) -> bool {
+        if let Some(p) = p
+            && let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor)
+            && pointer.presses_primary()
+            && p.pointer(pointer) == Some(true)
+        {
+            root.lead.admits(PointerInput::cancel_every());
+            return true;
+        }
+        false
     }
 }
 
@@ -370,6 +383,16 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
     }
 
     fn diff(&self, tree: &mut Tree) {
+        if tree.children.len() > 1 {
+            *tree = tree.children.remove(1);
+        }
+        if self.pending() {
+            let widget: &dyn IcedWidget<Published, Theme, Renderer> = self;
+            let staged = Tree::new(widget);
+            let prior = std::mem::replace(tree, staged);
+            tree.children.push(prior);
+            return;
+        }
         let root = tree.state.downcast_mut::<Root>();
         root.ghost = DragGhost::new(root.session.label(), self.skin);
         root.retire(reconcile_captures(&mut tree.children[0], &self.child));
@@ -506,6 +529,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         let Tree {
             state, children, ..
         } = tree;
+        let pending = self.pending() || children.len() > 1;
         let overlay = self.child.as_widget_mut().overlay(
             &mut children[0],
             layout,
@@ -515,6 +539,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         )?;
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
+            pending,
             presentation: self.presentation.as_ref(),
             root: state.downcast_mut::<Root>(),
         })))
@@ -548,6 +573,22 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
+        if self.automatic
+            && let Some(p) = &self.presentation
+            && let Err(error) = p.try_complete_frame()
+        {
+            tracing::error!(%error, "Iced refused the frame");
+            shell.invalidate_widgets();
+            return;
+        }
+        if self.pending() {
+            shell.request_redraw();
+            return;
+        }
+        if tree.children.len() > 1 {
+            self.diff(tree);
+            shell.invalidate_layout();
+        }
         let Tree {
             state, children, ..
         } = tree;
@@ -560,14 +601,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
         root.flush(shell);
         if let Some(presentation) = &self.presentation
-            && !Self::mapped(
-                presentation,
-                event,
-                cursor,
-                shell,
-                root,
-                Some(&mut children[0]),
-            )
+            && !Self::mapped(presentation, event, cursor, shell, root)
         {
             return;
         }
@@ -627,6 +661,9 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                     .operate(tree, layout, renderer, operation);
             },
         );
+        if Self::claim(self.presentation.as_ref(), event, cursor, root) {
+            super::host::cancel_captured(child.borrow_mut().1);
+        }
         if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
             let mut lost = Vec::new();
             let (_, tree) = &mut *child.borrow_mut();

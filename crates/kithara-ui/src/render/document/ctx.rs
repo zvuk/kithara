@@ -5,17 +5,22 @@ use super::Band;
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Pt, Rect},
-    expand::{Binding, BindingKind, BlockSpec, ColorSpec, ExpandedNode, HintSpec},
-    layout::FrameCorners,
+    expand::{Binding, BindingKind, BlockSpec, ColorSpec, HintSpec},
     module::MeasureAxis,
     registry::SECONDS,
     render::{
         ArtFrame, ControlArt, DEFAULT_ZOOM, ReadValue, Reads, ScrollSnap, custom::CustomKinds,
     },
-    size::{Snapshot, compiled_node_size_with_hidden, compute_size, floats, is_hidden},
+    size::{Snapshot, compiled_node_size_with_hidden, is_hidden},
     skin::{ColorRole, SkinDoc},
     solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
     view::ViewState,
+};
+#[cfg(any(feature = "iced", feature = "masonry"))]
+use crate::{
+    expand::ExpandedNode,
+    layout::FrameCorners,
+    size::{compute_size, floats},
 };
 
 /// The host's reading of time for one frame.
@@ -79,6 +84,8 @@ pub struct Ctx<'a: 'r, 'r> {
     /// the same set was declared to `UiConfig`.
     #[field(with, option_set_some, vis = "pub")]
     pub kinds: Option<&'a CustomKinds>,
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    #[field(with, option_set_some, vis = "pub")]
     pub(crate) presentation: Option<&'r crate::render::presentation::Presentation>,
     view: &'r ViewState,
     reads: &'r dyn Reads,
@@ -89,20 +96,6 @@ pub struct Ctx<'a: 'r, 'r> {
 }
 
 impl<'a, 'r> Ctx<'a, 'r> {
-    #[cfg(feature = "iced")]
-    pub(crate) fn presenting<'frame>(
-        self,
-        presentation: &'frame crate::render::presentation::Presentation,
-    ) -> Ctx<'a, 'frame>
-    where
-        'r: 'frame,
-    {
-        Ctx {
-            presentation: Some(presentation),
-            ..self
-        }
-    }
-
     pub(crate) fn art_at(self, path: &str, occurrence: usize) -> Option<ArtFrame> {
         let controls = self.ui.art.controls.get(path)?;
         let control = controls.get(occurrence)?.as_ref()?;
@@ -150,6 +143,7 @@ impl<'a, 'r> Ctx<'a, 'r> {
             clock,
             view,
             reads,
+            #[cfg(any(feature = "iced", feature = "masonry"))]
             presentation: None,
             kinds: None,
             viewport: None,
@@ -273,13 +267,15 @@ impl<'a, 'r> Ctx<'a, 'r> {
         modules
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry"))]
     pub(crate) fn flow_rooms<'n>(
         self,
         node: &'n ExpandedNode,
         room: Rect,
     ) -> Option<Vec<(&'n ExpandedNode, Rect)>> {
         let (group, children) = super::facade::flow(node, FrameCorners::EMPTY, self);
-        let measured = group.measure.map(|axis| extent(axis, room));
+        let measured = group.measure.map(|a| extent(a, room));
+        let (axis, x, y) = (group.axis, group.padding_x, group.padding_y);
         if measured.is_some_and(|n| n <= 0.0) {
             return None;
         }
@@ -304,15 +300,14 @@ impl<'a, 'r> Ctx<'a, 'r> {
             .iter()
             .zip(&sizes)
             .map(|(n, size)| {
-                let (min, max) = super::facade::main_bounds(n, group.axis, self.skin, &self);
+                let (min, max) = super::facade::main_bounds(n, axis, self.skin, &self);
                 Item::new(solve::declared(*size), min, max)
             })
             .collect();
-        let (x, y) = (group.padding_x, group.padding_y);
         let layout = solve::resolve(
             Input {
                 limits: &Limits::new(Size::ZERO, Size::new(room.w, room.h)),
-                axis: group.axis,
+                axis,
                 align_items: Alignment::Start,
                 width: Length::Fill,
                 height: Length::Fill,
@@ -327,34 +322,33 @@ impl<'a, 'r> Ctx<'a, 'r> {
             },
             &mut Boxes(&sizes),
         );
-        output.extend(cells.into_iter().zip(layout.items).map(|(n, item)| {
-            (
-                n,
-                Rect {
-                    w: item.size.width,
-                    h: item.size.height,
-                    ..room
-                },
-            )
-        }));
+        for (node, item) in cells.into_iter().zip(layout.items) {
+            let (w, h) = (item.size.width, item.size.height);
+            output.push((node, Rect { w, h, ..room }));
+        }
         Some(output)
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn stage_room(self) -> Rect {
+        let (w, h) = self.ui.viewport.map(|v| v.design_size).unwrap_or_default();
+        self.viewport.unwrap_or(Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        })
+    }
+
+    #[cfg(any(feature = "iced", feature = "masonry"))]
     pub(crate) fn visible_modules<'n>(
         self,
         node: &'n CompiledNode,
     ) -> Option<Vec<(&'n CompiledNode, Rect)>> {
         let mut modules: Vec<(&CompiledNode, Rect)> = Vec::new();
-        let (w, h) = self.ui.viewport.map(|v| v.design_size).unwrap_or_default();
-        let viewport = self.viewport.unwrap_or(Rect {
-            x: 0.0,
-            y: 0.0,
-            w,
-            h,
-        });
         walk(
             node,
-            viewport,
+            self.stage_room(),
             self.with_viewport(None),
             &mut |node, rect| modules.push((node, rect)),
         )?;
@@ -480,7 +474,7 @@ fn takes_drops(node: &CompiledNode, ui: &CompiledUi, name: &str) -> bool {
     }
 }
 
-fn extent(axis: MeasureAxis, rect: Rect) -> f32 {
+pub(crate) fn extent(axis: MeasureAxis, rect: Rect) -> f32 {
     match axis {
         MeasureAxis::Width => rect.w,
         MeasureAxis::Height => rect.h,
@@ -505,6 +499,7 @@ fn walk<'n>(
             if extent(*axis, rect) <= 0.0 {
                 return None;
             }
+            out(node, rect);
             let branch = steps
                 .iter()
                 .rev()

@@ -23,7 +23,6 @@ impl LayerKey {
         }
         Ok(Self(name))
     }
-
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -138,7 +137,6 @@ pub enum AdmissionError {
     #[error("{reason}")]
     Mount { reason: String },
 }
-
 impl Rejected {
     pub(crate) fn new(rule: Option<&Transition>, cause: impl Into<AdmissionError>) -> Self {
         Self {

@@ -2,7 +2,6 @@ use iced::{
     Color, Event, Point, Size, Theme,
     advanced::{clipboard, mouse::Cursor},
     mouse,
-    theme::Palette,
 };
 use iced_runtime::{UserInterface, user_interface::Cache};
 use kithara_platform::time::Duration;
@@ -43,6 +42,14 @@ fn document(name: &str, resolver: &MemResolver, endpoints: &MapEndpoints) -> Com
     .unwrap()
 }
 
+fn geometry(scale: u16) -> Geometry {
+    Geometry {
+        width: 128 * u32::from(scale),
+        height: 64 * u32::from(scale),
+        scale: scale.into(),
+    }
+}
+
 fn left(pixels: &[u8], scale: usize) -> usize {
     pixels
         .as_chunks::<4>()
@@ -65,17 +72,13 @@ fn shared_glyphs_follow_the_same_clock_on_both_hosts() {
     let presentation = Presentation::new();
     let mut camera = Photographer::new().unwrap();
     let mut raster = Offscreen::new(128, 64).unwrap();
-    let theme = Theme::custom(
-        "Clear",
-        Palette {
-            background: Color::TRANSPARENT,
-            ..Theme::Dark.palette()
-        },
-    );
+    let mut palette = Theme::Dark.palette();
+    palette.background = Color::TRANSPARENT;
+    let theme = Theme::custom("Clear", palette);
     let mut start = None;
     for (page, offset) in [(0, 0), (1, 0), (1, 10), (1, 20), (1, 30), (1, 40)] {
         let scale = if offset >= 20 { 2_u16 } else { 1 };
-        let (width, height) = (128 * u32::from(scale), 64 * u32::from(scale));
+        let Geometry { width, height, .. } = geometry(scale);
         if offset == 20 {
             ui.try_resize((width, height), scale.into()).unwrap();
             raster = Offscreen::new(width, height).unwrap();
@@ -96,17 +99,7 @@ fn shared_glyphs_follow_the_same_clock_on_both_hosts() {
         let ctx = Ctx::new(doc, app, &view::EMPTY, skin.document(), ui.clock());
         let element =
             tree::try_present(&doc.root, ctx, skin, &presentation, app.transition()).unwrap();
-        let photo = camera
-            .shoot(
-                element,
-                &theme,
-                Geometry {
-                    width,
-                    height,
-                    scale: scale.into(),
-                },
-            )
-            .unwrap();
+        let photo = camera.shoot(element, &theme, geometry(scale)).unwrap();
         let current = [left(&pixels, scale.into()), left(&photo, scale.into())];
         let initial = start.get_or_insert(current);
         for (x, base) in current.into_iter().zip(*initial) {
@@ -125,20 +118,7 @@ fn shared_glyphs_follow_the_same_clock_on_both_hosts() {
 
 #[kithara::test(timeout(Long))]
 fn a_moving_button_only_activates_at_its_displayed_position() {
-    let mut resolver = fixture::documents();
-    for (page, x) in [("first", 0), ("second", 40)] {
-        let other = if page == "first" {
-            r#",Object(id:"other",layer:Some("next"),transform:(position:(80.0,0.0)),
-        child:Button(id:"next",label:"Next",write:Command(id:"fixture.next"),size:(w:Fixed(32.0),h:Fixed(48.0))))"#
-        } else {
-            ""
-        };
-        resolver.insert(&format!("{page}.module.ron"),&format!(r#"(schema:"kithara.module",version:1,id:"buttons",chrome:Plain,
-            root:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
-            Object(id:"card",layer:Some("art"),transform:(position:({x}.0,0.0)),
-            child:Button(id:"fire",label:"Go",write:Command(id:"fixture.fire"),size:(w:Fixed(64.0),h:Fixed(48.0)))){other}]))"#));
-    }
-    let endpoints = fixture::endpoints();
+    let (resolver, endpoints) = fixture::buttons();
     let mut ui = fixture::mount(&resolver, &endpoints);
     let docs = ["first.ron", "second.ron"].map(|name| document(name, &resolver, &endpoints));
     let presentation = Presentation::new();
@@ -158,17 +138,7 @@ fn a_moving_button_only_activates_at_its_displayed_position() {
             tree::try_present(&doc.root, ctx, skin, &presentation, app.transition())
                 .expect("valid stage")
         };
-        camera
-            .shoot(
-                build(),
-                &Theme::Dark,
-                Geometry {
-                    width: 128,
-                    height: 64,
-                    scale: 1.,
-                },
-            )
-            .unwrap();
+        camera.shoot(build(), &Theme::Dark, geometry(1)).unwrap();
         presentation.try_complete_frame().unwrap();
         let mut interface =
             UserInterface::build(build(), Size::new(128., 64.), cache, &mut renderer);
@@ -195,10 +165,8 @@ fn a_moving_button_only_activates_at_its_displayed_position() {
             );
             assert_eq!(published.len(), count, "Iced at {x}");
             if page == 0 {
-                let expected = if count == 1 { "demo/fire" } else { "demo/next" };
-                assert!(
-                    matches!(published.last(),Some(Published::Gesture{path,..}) if path==expected)
-                );
+                let name = ["demo/fire", "demo/next"][count - 1];
+                assert!(matches!(published.last(),Some(Published::Gesture{path,..}) if path==name));
             }
         }
         cache = interface.into_cache();
@@ -209,11 +177,7 @@ fn a_moving_button_only_activates_at_its_displayed_position() {
             }
             assert_eq!(ui.app().actions, previous + count, "Masonry at {x}");
             if page == 0 {
-                let key = if count == 1 {
-                    "fixture.fire"
-                } else {
-                    "fixture.next"
-                };
+                let key = ["fixture.fire", "fixture.next"][count - 1];
                 assert_eq!(ui.app().last.as_deref(), Some(key));
             }
         }

@@ -1,7 +1,6 @@
 use iced::{
     Color, Length, Rectangle, Theme,
     mouse::Cursor,
-    theme::Palette,
     widget::{Shader, shader::Program},
 };
 use kithara_test_utils::kithara;
@@ -21,12 +20,7 @@ use crate::{
 
 fn picture() -> DrawList {
     let mut list = DrawListBuilder::default();
-    let ink = Rgba {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 1.0,
-    };
+    let ink = Rgba::from(Color::WHITE);
     let rect = |x, y, w, h| Rect { x, y, w, h };
     for x in [4., 20.] {
         list.fill_rect(rect(x, 4., 36., 16.), ink);
@@ -46,15 +40,10 @@ fn picture() -> DrawList {
     let skin = builtin::skin();
     let text = "MMMMMMMM";
     let run = TextContext::from(skin.text_resources.as_ref()).shape(text, skin.text.cell, None);
-    list.text(
-        &run,
-        text,
-        Transform::translate(Pt { x: 8.0, y: 36.0 }),
-        ink,
-    );
+    let origin = Transform::translate(Pt { x: 8., y: 36. });
+    list.text(&run, text, origin, ink);
     list.finish()
 }
-
 fn check(pixels: &[u8], scale: usize) {
     let width = 64 * scale;
     let alpha = |x: usize, y: usize| pixels[4 * (y * width + x) + 3];
@@ -76,53 +65,38 @@ fn vello_isolates_overlaps_and_clips_glyphs() {
     let mut local = Scene::new();
     replay(&picture(), &mut VelloBackend::new(&mut local));
     let mut group = Scene::new();
-    group.push_layer(
-        Mix::Normal,
-        0.5,
-        Affine::IDENTITY,
-        &Clip::new(0.0, 0.0, 48.0, 64.0),
-    );
+    let clip = Clip::new(0., 0., 48., 64.);
+    group.push_layer(Mix::Normal, 0.5, Affine::IDENTITY, &clip);
     group.append(&local, None);
     group.pop_layer();
     for scale in [1_u16, 2] {
         let mut scene = Scene::new();
         scene.append(&group, Some(Affine::scale(f64::from(scale))));
         let side = 64 * u32::from(scale);
-        check(
-            &raster
-                .rasterise_at(&scene, (side, side), Clear::TRANSPARENT)
-                .expect("pixels"),
-            usize::from(scale),
-        );
+        let pixels = raster
+            .rasterise_at(&scene, (side, side), Clear::TRANSPARENT)
+            .unwrap();
+        check(&pixels, scale.into());
     }
 }
 
 #[kithara::test(timeout(Long))]
 fn iced_isolates_overlaps_and_clips_glyphs() {
     let mut camera = Photographer::new().expect("camera");
-    let theme = Theme::custom(
-        "Clear",
-        Palette {
-            background: Color::TRANSPARENT,
-            ..Theme::Dark.palette()
-        },
-    );
+    let mut palette = Theme::Dark.palette();
+    palette.background = Color::TRANSPARENT;
+    let theme = Theme::custom("Clear", palette);
     for scale in [1_u16, 2] {
         let side = 64 * u32::from(scale);
         let widget = Shader::new(Picture)
             .width(Length::Fill)
             .height(Length::Fill);
-        let pixels = camera
-            .shoot(
-                widget.into(),
-                &theme,
-                Geometry {
-                    width: side,
-                    height: side,
-                    scale: scale.into(),
-                },
-            )
-            .expect("pixels");
+        let size = Geometry {
+            width: side,
+            height: side,
+            scale: scale.into(),
+        };
+        let pixels = camera.shoot(widget.into(), &theme, size).unwrap();
         check(&pixels, usize::from(scale));
     }
 }
@@ -134,24 +108,18 @@ impl Program<()> for Picture {
     type State = ();
 
     fn draw(&self, _: &(), _: Cursor, bounds: Rectangle) -> Composite {
-        Composite::new(
-            vec![crate::render::presentation::Part {
-                bounds: Rect {
-                    x: -32.,
-                    ..bounds.into()
-                },
-                list: picture().into(),
-                axes: Transform::IDENTITY,
-            }]
-            .into(),
-            builtin::skin().text_resources.clone(),
-            bounds,
-            Rectangle {
-                width: 48.,
-                ..bounds
-            },
-            Transform::translate(Pt { x: 32., y: 0. }),
-            0.5,
-        )
+        let mut part = crate::render::presentation::Part {
+            slot: 0,
+            masks: Vec::new(),
+            bounds: bounds.into(),
+            list: picture().into(),
+            axes: Transform::IDENTITY,
+        };
+        part.bounds.x = -32.;
+        let text = builtin::skin().text_resources.clone();
+        let mut clip = bounds;
+        clip.width = 48.;
+        let pose = Transform::translate(Pt { x: 32., y: 0. });
+        Composite::new(vec![part].into(), text, bounds, clip, pose, 0.5)
     }
 }

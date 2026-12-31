@@ -17,6 +17,13 @@ pub(crate) struct Uploads<Handle> {
 }
 
 impl<Handle: Clone> Uploads<Handle> {
+    pub(crate) fn trim(&mut self) {
+        self.images.retain(|_, entries| {
+            entries.retain(|entry| entry.pixels.strong_count() > 0);
+            !entries.is_empty()
+        });
+    }
+
     pub(crate) fn get(
         &mut self,
         image: &Image,
@@ -32,10 +39,7 @@ impl<Handle: Clone> Uploads<Handle> {
         }) {
             return Some(entry.handle.clone());
         }
-        self.images.retain(|_, entries| {
-            entries.retain(|entry| entry.pixels.strong_count() > 0);
-            !entries.is_empty()
-        });
+        self.trim();
         let handle = build(rgba);
         self.images
             .entry(image.id().clone())
@@ -46,5 +50,21 @@ impl<Handle: Clone> Uploads<Handle> {
                 handle: handle.clone(),
             });
         Some(handle)
+    }
+}
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) fn trim(backend: crate::render::ArtBackend) {
+    match backend {
+        #[cfg(feature = "iced")]
+        crate::render::ArtBackend::Iced => {
+            super::iced_canvas::UPLOADED.with_borrow_mut(|c| c.trim())
+        }
+        #[cfg(feature = "vello")]
+        crate::render::ArtBackend::Vello => {
+            super::vello::backend::UPLOADED.with_borrow_mut(|c| c.trim())
+        }
+        #[cfg(not(all(feature = "iced", feature = "vello")))]
+        _ => {}
     }
 }

@@ -64,10 +64,7 @@ pub trait Host {
     }
 
     /// Inserts the isolated paint pass at the last participating slot.
-    fn composite(
-        &mut self,
-        _presentation: &crate::render::presentation::Presentation,
-    ) -> Option<Self::Output> {
+    fn composite(&mut self, _id: InternId, _count: usize) -> Option<(usize, Self::Output)> {
         None
     }
 

@@ -239,12 +239,12 @@ impl HostedEngine {
     pub(in crate::masonry) fn inherit_capture(&self, old: &Self) -> bool {
         let Some(held) = old
             .mounted()
-            .find(|t| t.recording.is_none() && old.engine.borrow().captures(t.plan.path()))
+            .find(|t| old.engine.borrow().captures(t.plan.path()))
         else {
             return false;
         };
         let same = |t: &EngineTarget| {
-            t.recording.is_none()
+            Recording::same_owner(held.recording.as_ref(), t.recording.as_ref())
                 && t.plan.path() == held.plan.path()
                 && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
                 && t.stood.shown() == held.stood.shown()

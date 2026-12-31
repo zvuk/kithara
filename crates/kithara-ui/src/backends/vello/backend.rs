@@ -52,11 +52,12 @@ impl<'scene> VelloBackend<'scene> {
     }
 }
 
+thread_local! {
+    pub(crate) static UPLOADED: RefCell<Uploads<ImageData>> = RefCell::default();
+}
+
 /// Retains the Vello upload identity while the neutral pixel allocation lives.
 fn image_data(image: &Image) -> Option<ImageData> {
-    thread_local! {
-        static UPLOADED: RefCell<Uploads<ImageData>> = RefCell::default();
-    }
     UPLOADED.with_borrow_mut(|uploaded| {
         uploaded.get(image, |rgba| ImageData {
             alpha_type: ImageAlphaType::Alpha,

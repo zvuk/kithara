@@ -29,6 +29,17 @@ impl MasonryState {
             .collect();
     }
 
+    pub(in crate::masonry) fn replacement_id(
+        &self,
+        id: WidgetId,
+        next: &Self,
+        root: &RenderRoot,
+    ) -> Option<WidgetId> {
+        let paths = self.paths.borrow();
+        let (path, _) = paths.iter().find(|(_, ids)| ids.contains(&id))?;
+        next.visible_widget_id(root, path)
+    }
+
     pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
         self.paths
             .borrow_mut()

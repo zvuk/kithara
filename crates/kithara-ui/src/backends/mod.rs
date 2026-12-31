@@ -21,7 +21,7 @@ mod offscreen;
 ))]
 mod readback;
 #[cfg(any(feature = "iced", feature = "vello"))]
-mod uploads;
+pub(crate) mod uploads;
 #[cfg(feature = "vello")]
 mod vello;
 

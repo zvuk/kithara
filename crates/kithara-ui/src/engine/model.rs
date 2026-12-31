@@ -374,6 +374,8 @@ pub(crate) enum EngineEvent {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Target<'a> {
+    #[cfg(feature = "iced")]
+    pub(crate) claimed: Option<&'a std::cell::Cell<bool>>,
     pub(crate) path: &'a str,
     pub(crate) hit: Hit,
     pub(crate) index: Option<usize>,
@@ -388,6 +390,8 @@ impl<'a> Target<'a> {
             path,
             hit,
             native: false,
+            #[cfg(feature = "iced")]
+            claimed: None,
             blocks: false,
             parent: None,
             index: None,

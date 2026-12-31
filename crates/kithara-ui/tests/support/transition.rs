@@ -21,33 +21,26 @@ pub(super) struct Pages {
     pub(super) actions: usize,
     pub(super) last: Option<String>,
     pub(super) selected: Cell<usize>,
-    skin: Skin,
     rule: Transition,
 }
-
 impl Reads for Pages {
     fn get(&self, name: &str) -> Option<ReadValue<'_>> {
         (name == "fixture.hidden").then(|| ReadValue::Bool(self.hidden.get()))
     }
 }
-
 impl App for Pages {
     fn document(&self) -> &str {
         ["first.ron", "second.ron", "bad.ron"][self.selected.get()]
     }
-
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         with(self)
     }
-
     fn skin(&self) -> &Skin {
-        &self.skin
+        builtin::skin()
     }
-
     fn transition(&self) -> Option<&Transition> {
         (self.selected.get() != 0).then_some(&self.rule)
     }
-
     fn update(&mut self, event: UiEvent) {
         if let UiEvent::Write { key, .. } = event {
             self.last = Some(key);
@@ -55,7 +48,6 @@ impl App for Pages {
         self.actions += 1;
     }
 }
-
 pub(super) fn endpoints() -> MapEndpoints {
     let mut map = MapEndpoints::default();
     for (kind, key, value) in [
@@ -67,7 +59,6 @@ pub(super) fn endpoints() -> MapEndpoints {
     }
     map
 }
-
 pub(super) fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     for (name, x) in [("first", 0), ("second", 40), ("bad", 10)] {
@@ -84,24 +75,21 @@ pub(super) fn documents() -> MemResolver {
     }
     resolver
 }
-
 pub(super) fn mount<'a>(resolver: &'a MemResolver, endpoints: &'a MapEndpoints) -> Ui<'a, Pages> {
+    let timing = Timing::builder()
+        .duration(Duration::from_millis(400))
+        .build();
     let track = Track::builder()
         .key(LayerKey::try_new("art").expect("valid card key"))
         .input(InputPolicy::Destination)
         .role(Role::Shared)
-        .timing(
-            Timing::builder()
-                .duration(Duration::from_millis(400))
-                .build(),
-        )
+        .timing(timing)
         .build();
     let pages = Pages {
         hidden: Cell::new(false),
         actions: 0,
         last: None,
         selected: Cell::new(0),
-        skin: builtin::skin().clone(),
         rule: Transition::builder()
             .scope("demo/deck".to_owned())
             .revision(1)
@@ -122,4 +110,20 @@ pub(super) fn mount<'a>(resolver: &'a MemResolver, endpoints: &'a MapEndpoints) 
     ui.render().unwrap();
     ui.complete_frame();
     ui
+}
+pub(super) fn buttons() -> (MemResolver, MapEndpoints) {
+    let mut resolver = documents();
+    for (page, x) in [("first", 0), ("second", 40)] {
+        let other = if page == "first" {
+            r#",Object(id:"other",layer:Some("next"),transform:(position:(80.0,0.0)),
+        child:Button(id:"next",label:"Next",write:Command(id:"fixture.next"),size:(w:Fixed(32.0),h:Fixed(48.0))))"#
+        } else {
+            ""
+        };
+        resolver.insert(&format!("{page}.module.ron"),&format!(r#"(schema:"kithara.module",version:1,id:"buttons",chrome:Plain,
+            root:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
+            Optional(id:"panel",hidden:Model(id:"fixture.hidden"),child:Object(id:"card",layer:Some("art"),transform:(position:({x}.0,0.0)),
+            child:Button(id:"fire",label:"Go",write:Command(id:"fixture.fire"),size:(w:Fixed(64.0),h:Fixed(48.0))))){other}]))"#));
+    }
+    (resolver, endpoints())
 }

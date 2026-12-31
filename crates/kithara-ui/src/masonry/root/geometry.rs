@@ -1,6 +1,6 @@
 use masonry::{
     accesskit::ActionRequest,
-    core::{Handled, WidgetId, WindowEvent},
+    core::{Handled, PointerEvent, WidgetId, WindowEvent},
     dpi::PhysicalSize,
     kurbo::{Affine, Rect as MasonryRect, Size},
     ui_events::pointer::PointerInfo,
@@ -11,13 +11,14 @@ use crate::{
     interact::{PointerId, masonry::masonry_pointer_id},
     layout::{GeometryError, Insets},
     masonry::{
-        retained::node::Node,
+        retained::{MasonryState, node::Node, picker},
         widgets::{built::Within, mount::Design},
     },
 };
 
 pub(super) struct Contact {
     pub(super) info: PointerInfo,
+    press: PointerEvent,
     owner: WidgetId,
     map: Affine,
     size: Size,
@@ -36,7 +37,7 @@ where
         })
     }
 
-    pub(super) fn capture(&self, info: PointerInfo) -> Option<Contact> {
+    pub(super) fn capture(&self, info: PointerInfo, press: PointerEvent) -> Option<Contact> {
         let owner = self.root.pointer_capture_target().or_else(|| {
             self.engines
                 .iter()
@@ -46,6 +47,7 @@ where
         let ctx = widget.ctx();
         Some(Contact {
             info,
+            press,
             owner,
             map: ctx.window_transform(),
             size: ctx.size(),
@@ -158,36 +160,68 @@ where
         Ok(())
     }
 
-    pub(crate) fn replace_with(&mut self, mut next: Self) -> Result<(), MasonryRootError> {
+    fn handoff(
+        &mut self,
+        next: &mut Self,
+        states: (&MasonryState, &MasonryState),
+    ) -> Option<Contact> {
+        let c = self.contact.as_ref()?;
+        if self.root.pointer_capture_target().is_some() {
+            let at = picker::pressed_at(&c.press)?;
+            let id = states.0.replacement_id(c.owner, states.1, &next.root)?;
+            let widget = next.root.get_widget(id)?;
+            if widget.ctx().window_transform() != c.map
+                || widget.ctx().size() != c.size
+                || next.picked(at, next.covering_surface(Some(at))) != Some(id)
+                || !self.root.edit_widget(c.owner, |mut a| {
+                    next.root.edit_widget(id, |mut b| {
+                        b.downcast::<Node>()
+                            .widget
+                            .inherit(a.downcast::<Node>().widget)
+                    })
+                })
+            {
+                return None;
+            }
+            next.root.handle_pointer_event(c.press.clone());
+        } else if !self.engines.iter().any(|old| {
+            old.item.captures_pointer()
+                && next
+                    .engines
+                    .iter()
+                    .any(|new| new.within.shown() && new.item.inherit_capture(&old.item))
+        }) {
+            return None;
+        }
+        next.capture(c.info, c.press.clone())
+    }
+
+    pub(crate) fn replace_with(
+        &mut self,
+        mut next: Self,
+        transition: Option<(&MasonryState, &MasonryState)>,
+    ) -> Result<(), MasonryRootError> {
         next.set_insets(self.reserved, Insets::default())?;
         for index in 0..self.aligned.len() {
             let old = &self.aligned[index];
             let Some(id) = old.view.borrow().contact() else {
                 continue;
             };
-            if !next.aligned.iter().any(|new| {
-                new.path == old.path
-                    && next.scroll_active(new)
-                    && new.view.borrow_mut().inherit_contact(&old.view.borrow())
-            }) {
+            if transition.is_none()
+                || !next.aligned.iter().any(|new| {
+                    new.path == old.path
+                        && next.scroll_active(new)
+                        && new.view.borrow_mut().inherit_contact(&old.view.borrow())
+                })
+            {
                 self.scroll_pointer(crate::interact::PointerInput {
                     id,
                     ..crate::interact::PointerInput::cancel_every()
                 })?;
             }
         }
-        if let Some(contact) = &self.contact
-            && self.root.pointer_capture_target().is_none()
-            && self.engines.iter().any(|old| {
-                old.item.captures_pointer()
-                    && next
-                        .engines
-                        .iter()
-                        .any(|new| new.within.shown() && new.item.inherit_capture(&old.item))
-            })
-        {
-            next.contact = next.capture(contact.info);
-        } else {
+        next.contact = transition.and_then(|states| self.handoff(&mut next, states));
+        if next.contact.is_none() {
             self.cancel_owner()?;
         }
         next.cancelled = self.cancelled;

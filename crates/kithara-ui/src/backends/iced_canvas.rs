@@ -186,11 +186,12 @@ fn flush(
     });
 }
 
+thread_local! {
+    pub(crate) static UPLOADED: RefCell<Uploads<Handle>> = RefCell::default();
+}
+
 /// Keeps the native image identity across redraws and independent wave widgets.
 fn handle(image: &Image) -> Option<Handle> {
-    thread_local! {
-        static UPLOADED: RefCell<Uploads<Handle>> = RefCell::default();
-    }
     UPLOADED.with_borrow_mut(|uploaded| {
         uploaded.get(image, |rgba| {
             Handle::from_rgba(image.width(), image.height(), rgba.to_vec())

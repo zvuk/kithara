@@ -29,14 +29,9 @@ use crate::{
 /// Checks a candidate before the host replaces its live document.
 ///
 /// # Errors
-/// Returns the first unsupported image or a group that requires a frame owner.
+/// Returns the first unsupported image.
 pub fn admit(ui: &CompiledUi) -> Result<(), Unsupported> {
-    ui.art.assets.iced_refusal.map_or(Ok(()), Err)?;
-    if ui.keyed {
-        Err(Unsupported::Group)
-    } else {
-        Ok(())
-    }
+    ui.art.assets.iced_refusal.map_or(Ok(()), Err)
 }
 
 /// Draws the installed document or reports an initial mount failure.
@@ -58,6 +53,14 @@ pub fn try_render<'a>(
     ctx: Ctx<'a, '_>,
     skin: &'a Skin,
 ) -> Result<Element<'a, Published>, AdmissionError> {
+    if let Some(p) = ctx.presentation {
+        p.try_complete_frame().map_err(|e| e.cause)?;
+        if ctx.ui.keyed || !p.matches("") {
+            return try_present(node, ctx, skin, p, None).map_err(|e| e.cause);
+        }
+    } else if ctx.ui.keyed {
+        return Err(Unsupported::Group.into());
+    }
     admit(ctx.ui)?;
     Ok(drag_root(
         document::render(node, ctx, IcedHost::new(ctx, skin)),
@@ -185,7 +188,8 @@ pub fn try_present<'a>(
     }
     presentation.admit(node, ctx, crate::render::ArtBackend::Iced, transition)?;
     presentation.sync_input();
-    let ctx = ctx.presenting(presentation);
+    let automatic = ctx.presentation.is_some();
+    let ctx = ctx.with_presentation(presentation);
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
     if presentation.matches("") {
         return Ok(drag_root(child, skin));
@@ -193,6 +197,8 @@ pub fn try_present<'a>(
     Ok(Element::new(DragRoot {
         child,
         skin,
-        presentation: Some(presentation.handle()),
+        presentation: Some(presentation.clone()),
+        ticket: Some(presentation.ready()),
+        automatic,
     }))
 }

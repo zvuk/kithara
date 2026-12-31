@@ -42,6 +42,13 @@ use crate::{
 /// because they need direct cursor and capture ownership, which that contract
 /// does not expose.
 pub(crate) trait MasonryControl {
+    fn control_type(&self) -> std::any::TypeId
+    where
+        Self: 'static,
+    {
+        std::any::TypeId::of::<Self>()
+    }
+
     fn accepts_input(&self) -> bool;
 
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {

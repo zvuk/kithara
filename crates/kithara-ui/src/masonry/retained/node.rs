@@ -96,6 +96,7 @@ pub(crate) struct Node {
     children: Vec<WidgetPod<Self>>,
     double_click: bool,
     pub(crate) pointer_target: bool,
+    reclaim: bool,
     pub(super) leaf_holds: Option<PointerInput>,
     pub(super) radius: f32,
 }
@@ -132,6 +133,7 @@ impl Node {
             double_click: false,
             pointer: None,
             pointer_target: false,
+            reclaim: false,
             leaf_holds: None,
             engine: None,
             detent: None,
@@ -150,6 +152,24 @@ impl Node {
 
     pub(crate) fn blocked(&self) -> bool {
         self.recording.as_ref().is_some_and(Recording::blocked)
+    }
+
+    pub(in crate::masonry) fn inherit(&mut self, old: &mut Self) -> bool {
+        if !Recording::same_owner(old.recording.as_ref(), self.recording.as_ref()) {
+            return false;
+        }
+        match (&mut self.layout, &mut old.layout) {
+            (NodeLayout::Scroll(a), NodeLayout::Scroll(b)) => a.view.swap(&b.view),
+            (NodeLayout::Leaf(Leaf::Control(a)), NodeLayout::Leaf(Leaf::Control(b)))
+                if a.control_type() == b.control_type() =>
+            {
+                std::mem::swap(a, b)
+            }
+            _ => return false,
+        }
+        self.leaf_holds = old.leaf_holds.take();
+        self.reclaim = true;
+        true
     }
 
     fn bubbles_press(&self) -> bool {
@@ -718,6 +738,11 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
+        if std::mem::take(&mut self.reclaim) && matches!(event, PointerEvent::Down(_)) {
+            ctx.capture_pointer();
+            ctx.set_handled();
+            return;
+        }
         if !self.transform.is_invertible()
             || (self.blocked() && !matches!(event, PointerEvent::Cancel(_)))
         {

@@ -98,7 +98,7 @@ where
             (&ui, &built_from.1),
             root_options(size, scale),
             clock,
-            (&view, &presentation),
+            (&view, &presentation, app.transition()),
         )?;
         let screens = Screens::new(doc.screen_cache, ui);
         Ok(Self {
@@ -206,13 +206,18 @@ where
         acted
     }
 
-    fn install(&mut self, mut next: MasonryRoot<Published>) -> Result<(), RunError> {
+    fn install(
+        &mut self,
+        mut next: MasonryRoot<Published>,
+        state: &MasonryState,
+    ) -> Result<(), RunError> {
         next.handle_window_event(WindowEvent::Resize(self.size))
             .map_err(|error| RunError::Host(error.to_string()))?;
         if self.access_tree {
             next.set_access_tree(true)?;
         }
-        self.root.replace_with(next)?;
+        let transfer = self.rule().is_some().then_some((&self.state, state));
+        self.root.replace_with(next, transfer)?;
         if self.root.take_pointer_reset() {
             self.pointers.retire();
         }
@@ -249,6 +254,10 @@ where
             .is_some_and(|((scope, revision), r)| r.scope == *scope && r.revision == *revision)
     }
 
+    fn rule(&self) -> Option<&crate::render::presentation::Transition> {
+        self.app.transition().filter(|_| !self.rejected())
+    }
+
     fn bind(&mut self, ui: &CompiledUi, skin: &Skin) -> Result<(), RunError> {
         let presentation = self.presentation.replacement();
         let mut view = self.view.clone();
@@ -262,9 +271,9 @@ where
             (ui, skin),
             root_options(self.size, self.scale),
             self.clock,
-            (&view, &presentation),
+            (&view, &presentation, self.rule()),
         )?;
-        self.install(next)?;
+        self.install(next, &state)?;
         self.presentation = presentation;
         self.view = view;
         self.state = state;
@@ -379,13 +388,7 @@ where
     }
 
     fn compile(&self, source: &(String, Skin)) -> Result<CompiledUi, RunError> {
-        compile_document(
-            source,
-            &self.config,
-            &self.doc,
-            &self.view,
-            self.app.transition(),
-        )
+        compile_document(source, &self.config, &self.doc, &self.view, self.rule())
     }
 
     fn refresh_at(&mut self, resize: bool) -> Result<(), RunError> {
@@ -408,22 +411,23 @@ where
                 self.clock,
                 viewport,
             );
-            let rule = self.app.transition();
-            let candidate = (!failed
-                && (ui.keyed || rule.is_some() || !self.presentation.matches("")))
-            .then(|| self.presentation.candidate());
+            let rule = self.app.transition().filter(|_| !failed);
+            let candidate = (ui.keyed || rule.is_some() || !self.presentation.matches(""))
+                .then(|| self.presentation.candidate());
             if let Some(p) = &candidate {
-                p.admit(&ui.root, ctx, ArtBackend::Vello, rule)
+                let active = failed.then(|| p.active_rule()).flatten();
+                p.admit(&ui.root, ctx, ArtBackend::Vello, rule.or(active.as_ref()))
                     .map_err(Box::new)?;
                 if self.presentation.needs_mount(p) {
                     return Ok(true);
                 }
             }
+            ctx.presentation = Some(candidate.as_ref().unwrap_or(&self.presentation));
+            let poses = crate::masonry::poses::placements(ctx)?;
             if resize {
                 self.root.resize(self.size, self.scale)?;
             }
-            ctx.presentation = Some(candidate.as_ref().unwrap_or(&self.presentation));
-            self.root.try_refresh(ctx)?;
+            self.root.refresh_placed(ctx, &poses);
             if let Some(p) = &candidate {
                 self.presentation.commit(p);
             }
@@ -436,9 +440,6 @@ where
     }
 
     fn turn(&mut self) -> Result<(), RunError> {
-        if self.rejected() {
-            return self.refresh_at(false);
-        }
         let Some(ui) = self
             .screens
             .candidate(&self.view, || self.compile(&self.built_from))?

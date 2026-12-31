@@ -175,6 +175,7 @@ where
         }
         let info = *pointer_info(&event);
         let pressed = matches!(event, PointerEvent::Down(_));
+        let press = (pressed && self.contact.is_none()).then(|| event.clone());
         if self
             .cancelled
             .is_some_and(|lost| lost.pointer_id == info.pointer_id)
@@ -188,8 +189,8 @@ where
         }
         let result = self.dispatch_pointer(event);
         if pressed {
-            if self.contact.is_none() {
-                self.contact = self.capture(info);
+            if let Some(press) = press {
+                self.contact = self.capture(info, press);
             }
             self.arrest_scroll_coasts();
         }
@@ -240,7 +241,16 @@ where
         }
     }
 
-    fn picked(&self, at: Pt, covered: Option<usize>) -> Option<WidgetId> {
+    pub(crate) fn claim_layer(&self, at: Pt) {
+        if !self.window_owns(at.into())
+            && let Some(hit) = self.picked(at, self.covering_surface(Some(at)))
+            && let Some(rec) = self.read_widget(hit, |n: &Node| n.recording.clone())
+        {
+            rec.claimed.set(true);
+        }
+    }
+
+    pub(super) fn picked(&self, at: Pt, covered: Option<usize>) -> Option<WidgetId> {
         let point = Point::new(at.x.into(), at.y.into());
         if let Some(index) = covered {
             let surface = &self.popovers[index].item;

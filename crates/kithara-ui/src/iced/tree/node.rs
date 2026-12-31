@@ -53,11 +53,9 @@ impl<'a, 'r> IcedHost<'a, 'r> {
 impl<'a> DocumentHost for IcedHost<'a, '_> {
     type Output = Element<'a, Published>;
 
-    fn composite(
-        &mut self,
-        presentation: &crate::render::presentation::Presentation,
-    ) -> Option<Self::Output> {
-        Some(crate::iced::layer::layer(presentation, self.skin))
+    fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
+        let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
+        Some((p.slot(count), crate::iced::layer::layer(&p, self.skin)))
     }
 
     fn control(

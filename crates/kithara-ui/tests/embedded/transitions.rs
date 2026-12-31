@@ -5,28 +5,14 @@ use kithara_ui::{
     interact::{Input, PointerPhase, mouse},
     registry::MapEndpoints,
     render::presentation::{AdmissionError, TransitionError},
-    source::MemResolver,
 };
 
 #[path = "../support/transition.rs"]
 mod fixture;
 
-fn buttons() -> (MemResolver, MapEndpoints) {
-    let mut resolver = fixture::documents();
-    resolver.insert(
-        "first.module.ron",
-        r#"(schema:"kithara.module",version:1,id:"buttons",chrome:Plain,
-        root:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
-        Optional(id:"panel",hidden:Model(id:"fixture.hidden"),
-        child:Object(id:"card",layer:Some("art"),child:Button(id:"fire",label:"Go",
-        write:Command(id:"fixture.fire"),size:(w:Fixed(64.0),h:Fixed(48.0)))))]))"#,
-    );
-    (resolver, fixture::endpoints())
-}
-
 #[kithara::test(timeout(Long))]
 fn invalid_stage_preserves_the_visible_document_and_reports_once() {
-    let (resolver, endpoints) = buttons();
+    let (resolver, endpoints) = fixture::buttons();
     let mut ui = fixture::mount(&resolver, &endpoints);
     let original = ui.rect_of("demo/fire").unwrap();
     ui.app().selected.set(2);
@@ -70,7 +56,7 @@ fn the_final_sample_survives_until_display_and_then_rests() {
 
 #[kithara::test(timeout(Long))]
 fn visibility_changes_keep_the_stage_slot_and_ignore_a_late_release() {
-    let (resolver, endpoints) = buttons();
+    let (resolver, endpoints) = fixture::buttons();
     let mut ui = fixture::mount(&resolver, &endpoints);
     let at = Some(Pt { x: 6., y: 24. });
     ui.input(Input::Pointer(mouse(PointerPhase::Down, at)));

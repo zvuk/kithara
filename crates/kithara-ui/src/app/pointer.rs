@@ -19,7 +19,7 @@ use crate::interact::{
 /// The pointers over one mounted document, as the events its tree hears.
 #[derive(Default)]
 pub(super) struct Pointers {
-    lead: LeadPointer,
+    pub(super) lead: LeadPointer,
     /// Where the mouse stands. The wheel acts there.
     mouse: PhysicalPosition<f64>,
     touch: PhysicalPosition<f64>,

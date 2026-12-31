@@ -904,6 +904,9 @@ where
             shell.publish(message);
         }
         if status == Status::Captured {
+            if let Some(r) = &self.paint.recording {
+                r.claimed.set(true);
+            }
             shell.capture_event();
         }
     }

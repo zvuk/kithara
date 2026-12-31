@@ -10,41 +10,52 @@ use iced::mouse::Cursor;
 use kithara_platform::sync::Arc;
 
 use super::{Endpoint, LayerKey, LayerState, Presentation, Rejected, Transition, TransitionError};
+pub(crate) use crate::render::document::Masks;
 use crate::{
     compile::CompiledNode,
     draw::{DrawList, Pt, Rect, Transform},
-    expand::{ControlSpec, ExpandedNode, adaptive_branch},
-    module::{ChromeStyle, MeasureAxis},
-    render::{ArtBackend, Ctx, document::ObjectTrack},
+    expand::{
+        ControlSpec::{
+            ContextBar, Custom, Search, Shader, Table, TitleBar, Tree, Vis, WindowControls,
+            WindowDrag,
+        },
+        ExpandedNode, adaptive_branch,
+    },
+    module::ChromeStyle,
+    render::{
+        ArtBackend, Ctx,
+        document::{ObjectTrack, extent},
+    },
     size::{self, Snapshot, is_hidden},
 };
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Part {
+    pub(crate) slot: usize,
+    pub(crate) masks: Masks,
     pub(crate) bounds: Rect,
     pub(crate) list: Arc<DrawList>,
     pub(crate) axes: Transform,
 }
-
 impl Part {
     pub(crate) fn map(&self) -> Transform {
-        self.axes.then(Transform::translate(Pt {
-            x: self.bounds.x,
-            y: self.bounds.y,
-        }))
+        let Rect { x, y, .. } = self.bounds;
+        self.axes.then(Transform::translate(Pt { x, y }))
     }
-
     pub(crate) fn contains(&self, at: Pt) -> bool {
         self.map().unapply(at).is_some_and(|p| {
-            (0.0..self.bounds.w).contains(&p.x) && (0.0..self.bounds.h).contains(&p.y)
+            (0.0..self.bounds.w).contains(&p.x)
+                && (0.0..self.bounds.h).contains(&p.y)
+                && self.masks.iter().all(|(m, region)| {
+                    m.unapply(self.axes.apply(p))
+                        .zip(region.as_ref())
+                        .is_some_and(|(at, r)| r.contains(at))
+                })
         })
     }
-
     fn relative(mut self, mut parent: Transform) -> Option<Self> {
-        let origin = parent.unapply(Pt {
-            x: self.bounds.x,
-            y: self.bounds.y,
-        })?;
+        let Rect { x, y, .. } = self.bounds;
+        let origin = parent.unapply(Pt { x, y })?;
         (self.bounds.x, self.bounds.y) = (origin.x, origin.y);
         (parent.dx, parent.dy) = (0.0, 0.0);
         let col = |x, y| parent.unapply(Pt { x, y });
@@ -59,16 +70,17 @@ impl Part {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Recording {
     part: Rc<RefCell<Option<Part>>>,
-    blocked: Rc<Cell<bool>>,
-    selected: Rc<Cell<Option<Pt>>>,
+    pub(super) masks: Masks,
+    pub(super) blocked: Rc<Cell<bool>>,
+    pub(super) selected: Rc<Cell<Option<Pt>>>,
+    pub(crate) claimed: Rc<Cell<bool>>,
+    pub(super) owner: Option<Rc<(String, LayerKey)>>,
 }
-
 impl Recording {
-    #[cfg(test)]
-    pub(crate) fn keep(&self, bounds: Rect, list: &DrawList) {
-        self.keep_transformed(bounds, list, Transform::IDENTITY);
+    #[cfg(feature = "masonry")]
+    pub(crate) fn same_owner(a: Option<&Self>, b: Option<&Self>) -> bool {
+        a.map(|r| &r.owner) == b.map(|r| &r.owner) && !b.is_some_and(Self::blocked)
     }
-
     pub(crate) fn keep_transformed(&self, bounds: Rect, list: &DrawList, axes: Transform) {
         let mut part = self.part.borrow_mut();
         if part
@@ -76,25 +88,25 @@ impl Recording {
             .is_none_or(|old| old.bounds != bounds || old.axes != axes || *old.list != *list)
         {
             *part = Some(Part {
+                slot: 0,
+                masks: self.masks.clone(),
                 bounds,
                 axes,
                 list: Arc::new(list.clone()),
             });
         }
     }
-
     pub(crate) fn clear(&self) {
         *self.part.borrow_mut() = None;
     }
-
-    fn local(&self, parent: Transform) -> Option<Part> {
-        self.part.borrow().clone()?.relative(parent)
+    fn local(&self, parent: Transform, slot: usize) -> Option<Part> {
+        let mut part = self.part.borrow().clone()?;
+        part.slot = slot;
+        part.relative(parent)
     }
-
     pub(crate) fn excluded(&self) -> bool {
         self.selected.get().is_none()
     }
-
     #[cfg(feature = "iced")]
     pub(crate) fn cursor(&self, cursor: Cursor) -> Cursor {
         cursor
@@ -102,20 +114,11 @@ impl Recording {
             .and(self.point())
             .map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()))
     }
-
-    delegate::delegate! {
-        to self.selected {
-            #[call(set)]
-            pub(crate) fn select(&self, point:Option<Pt>);
-            #[call(get)]
-            pub(crate) fn point(&self)->Option<Pt>;
-        }
-        to self.blocked {
-            #[call(set)]
-            pub(crate) fn block(&self, blocked:bool);
-            #[call(get)]
-            pub(crate) fn blocked(&self)->bool;
-        }
+    pub(crate) fn point(&self) -> Option<Pt> {
+        self.selected.get()
+    }
+    pub(crate) fn blocked(&self) -> bool {
+        self.blocked.get()
     }
 }
 
@@ -125,14 +128,14 @@ pub(crate) struct Group {
     pub(crate) parts: Vec<(String, Recording)>,
     pub(crate) picture: Arc<Vec<Part>>,
 }
-
 impl Group {
     pub(crate) fn record(&mut self, parent: Transform) {
         if !self.parts.is_empty() {
             self.picture = Arc::new(
                 self.parts
                     .iter()
-                    .filter_map(|(_, p)| p.local(parent))
+                    .enumerate()
+                    .filter_map(|(i, (_, p))| p.local(parent, i))
                     .collect(),
             );
         }
@@ -142,6 +145,7 @@ impl Group {
 #[derive(Default)]
 pub(super) struct Stage {
     pub(super) layers: Vec<Endpoint>,
+    pub(super) slot: usize,
     pub(super) parts: HashMap<LayerKey, Vec<String>>,
     pub(super) hidden: Vec<String>,
     gap: bool,
@@ -157,21 +161,12 @@ fn content(
 ) -> Result<(), TransitionError> {
     match node {
         ExpandedNode::Control {
-            spec:
-                ControlSpec::Search
-                | ControlSpec::Table { .. }
-                | ControlSpec::Tree { .. }
-                | ControlSpec::ContextBar { .. },
+            spec: Search | Table { .. } | Tree { .. } | ContextBar { .. },
             ..
         } if backend == ArtBackend::Iced => {}
         ExpandedNode::Control {
             spec:
-                ControlSpec::Shader(_)
-                | ControlSpec::Custom { .. }
-                | ControlSpec::Vis
-                | ControlSpec::WindowDrag
-                | ControlSpec::WindowControls { .. }
-                | ControlSpec::TitleBar { .. },
+                Shader(_) | Custom { .. } | Vis | WindowDrag | WindowControls { .. } | TitleBar { .. },
             ..
         } => {}
         ExpandedNode::Control { path, .. }
@@ -230,6 +225,7 @@ fn content(
 struct Selection {
     scopes: BTreeMap<String, Stage>,
     branches: Vec<usize>,
+    scope: String,
 }
 
 fn collect(
@@ -247,17 +243,15 @@ fn collect(
         room.w = room.w.min(size.w.max().unwrap_or(room.w));
         room.h = room.h.min(size.h.max().unwrap_or(room.h));
     }
-    let extent = |axis| match axis {
-        MeasureAxis::Width => room.w,
-        MeasureAxis::Height => room.h,
-    };
     match node {
         ExpandedNode::Stage { id, children, .. } => {
-            let stage = stage_children(children, ctx, backend, room, stages)?;
             let name = ctx.ui.resolve(*id).to_owned();
+            let outer = std::mem::replace(&mut stages.scope, name.clone());
+            let stage = stage_children(children, ctx, backend, room, stages)?;
             if stages.scopes.insert(name, stage).is_some() {
                 return Err(TransitionError::InvalidScope);
             }
+            stages.scope = outer;
         }
         ExpandedNode::Object {
             layer: Some(name), ..
@@ -267,16 +261,11 @@ fn collect(
                 operation: "outside stage",
             });
         }
-        ExpandedNode::Row { .. } | ExpandedNode::Column { .. } => {
+        ExpandedNode::Row { .. } | ExpandedNode::Column { .. } | ExpandedNode::Slot { .. } => {
             for (child, room) in ctx
                 .flow_rooms(node, room)
                 .ok_or(TransitionError::MissingViewport)?
             {
-                collect(child, ctx, backend, room, stages)?;
-            }
-        }
-        ExpandedNode::Slot { children, .. } => {
-            for child in children {
                 collect(child, ctx, backend, room, stages)?;
             }
         }
@@ -299,6 +288,9 @@ fn collect(
         }
         ExpandedNode::Modal { content, open, .. } => {
             if ctx.flag(Some(open)) {
+                let mut room = ctx.stage_room();
+                room.w = (room.w - crate::MODAL_MARGIN * 2.0).max(0.0);
+                room.h = (room.h - crate::MODAL_MARGIN * 2.0).max(0.0);
                 collect(content, ctx, backend, room, stages)?;
             }
         }
@@ -309,7 +301,7 @@ fn collect(
             ..
         } => {
             let node = if let Some(axis) = measure.axis() {
-                let extent = extent(axis);
+                let extent = extent(axis, room);
                 if extent <= 0.0 {
                     return Err(TransitionError::MissingViewport);
                 }
@@ -329,7 +321,6 @@ fn collect(
     }
     Ok(())
 }
-
 impl Presentation {
     pub(crate) fn admit(
         &self,
@@ -345,6 +336,12 @@ impl Presentation {
                 .visible_modules(node)
                 .ok_or_else(|| reject(TransitionError::MissingViewport))?;
             for (module, mut room) in visible {
+                if let CompiledNode::Adaptive { axis, steps, .. } = module {
+                    stages
+                        .branches
+                        .push(steps.partition_point(|(from, _)| *from <= extent(*axis, room)));
+                    continue;
+                }
                 let CompiledNode::Module {
                     root,
                     chrome,
@@ -354,26 +351,25 @@ impl Presentation {
                 else {
                     continue;
                 };
+                let folded = ctx.get(ctx.ui.resolve(*collapsed));
                 if *chrome == ChromeStyle::Full
-                    && matches!(
-                        ctx.get(ctx.ui.resolve(*collapsed)),
-                        Some(crate::render::ReadValue::Bool(true))
-                    )
+                    && matches!(folded, Some(crate::render::ReadValue::Bool(true)))
                 {
                     continue;
                 }
-                room.h = (room.h
-                    - size::with_module_chrome(size::consts::NOTHING, *chrome, ctx.skin)
-                        .h
-                        .min())
-                .max(0.0);
-                collect(root, ctx, backend, room, &mut stages).map_err(reject)?;
+                let size = size::with_module_chrome(size::consts::NOTHING, *chrome, ctx.skin);
+                room.h = (room.h - size.h.min()).max(0.0);
+                if let Err(e) = collect(root, ctx, backend, room, &mut stages) {
+                    let mut error = reject(e);
+                    if !stages.scope.is_empty() && stages.scope != error.scope {
+                        error.scope = stages.scope;
+                        error.revision = 0;
+                    }
+                    return Err(error);
+                }
             }
         }
-        let Selection {
-            mut scopes,
-            branches,
-        } = stages;
+        let mut scopes = stages.scopes;
         scopes.retain(|name, s| {
             !s.layers.is_empty() || !s.hidden.is_empty() || rule.is_some_and(|r| r.scope == *name)
         });
@@ -388,27 +384,20 @@ impl Presentation {
                 .remove(&scope)
                 .ok_or_else(|| reject(TransitionError::InvalidScope))?
         };
-        let mut others: Vec<Rc<Self>> = Vec::with_capacity(scopes.len());
+        let mut others: Vec<Self> = Vec::new();
         for (name, stage) in scopes {
-            let p = self.static_stage(&name);
+            let p = self.peer(&name);
             p.submit(&name, stage.layers, None, ctx.clock.elapsed)
                 .map_err(|e| Rejected {
                     scope: name,
                     revision: 0,
                     cause: e.into(),
                 })?;
-            p.reconcile(stage.parts, &stage.hidden, backend);
-            others.push(Rc::new(p));
+            p.reconcile(stage.parts, &stage.hidden, backend, stage.slot);
+            others.push(p);
         }
-        self.admit_stage(ctx, &scope, stage, rule, backend, (branches, others))
+        self.admit_stage(ctx, &scope, stage, rule, backend, (stages.branches, others))
             .map_err(|e| Rejected { scope, ..reject(e) })
-    }
-
-    pub(crate) fn keyed(mut node: &ExpandedNode) -> bool {
-        while let ExpandedNode::Optional { child, .. } = node {
-            node = child;
-        }
-        matches!(node, ExpandedNode::Object { layer: Some(_), .. })
     }
 }
 
@@ -420,6 +409,7 @@ fn stage_children(
     stages: &mut Selection,
 ) -> Result<Stage, TransitionError> {
     let mut stage = Stage::default();
+    let mut count = 0;
     for node in children {
         let mut hidden = is_hidden(node, &ctx);
         let mut root = node;
@@ -427,6 +417,10 @@ fn stage_children(
             hidden |= is_hidden(child.as_ref(), &ctx);
             root = child;
         }
+        if hidden && backend == ArtBackend::Iced {
+            continue;
+        }
+        count += 1;
         if let ExpandedNode::Object {
             layer: Some(name),
             path,
@@ -442,9 +436,6 @@ fn stage_children(
         } = root
         {
             let key = LayerKey::try_new(ctx.ui.resolve(*name))?;
-            if hidden && backend == ArtBackend::Iced {
-                continue;
-            }
             let mut paths = vec![ctx.ui.resolve(*path).to_owned()];
             content(child, ctx, backend, &key, &mut paths, &mut stage.hidden)?;
             if hidden {
@@ -457,6 +448,7 @@ fn stage_children(
                     operation: "interleaved stage",
                 });
             }
+            stage.slot = count;
             stage.parts.insert(key.clone(), paths);
             stage.layers.push(Endpoint::new(
                 key,
@@ -481,5 +473,6 @@ fn stage_children(
             collect(root, ctx, backend, room, stages)?;
         }
     }
+    stages.branches.push(stage.slot);
     Ok(stage)
 }

@@ -608,6 +608,14 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             );
         }
         if captured.event && pointer_down(input) {
+            if let Some(claimed) = targets
+                .iter()
+                .rev()
+                .find(|t| t.hit.over())
+                .and_then(|t| t.claimed)
+            {
+                claimed.set(true);
+            }
             blur_tree(&mut tree.children[0]);
             shell.request_redraw();
         }

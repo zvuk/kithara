@@ -297,7 +297,8 @@ impl<B> Motion<B> {
 }
 
 /// Logical parent clip in the document.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::Mirror)]
+#[mirror(into = crate::geom::Rect,from = crate::geom::Rect)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct LayerClip {
@@ -305,4 +306,10 @@ pub struct LayerClip {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+impl LayerClip {
+    pub(crate) fn valid(self) -> bool {
+        let Self { x, y, w, h } = self;
+        w >= 0.0 && h >= 0.0 && [x, y, x + w, y + h].into_iter().all(f32::is_finite)
+    }
 }

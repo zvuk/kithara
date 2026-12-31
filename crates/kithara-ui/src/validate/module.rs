@@ -473,21 +473,7 @@ fn validate_layer(
     {
         return Err(GeometryError { field: "layer" });
     }
-    if layer_opacity.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
-        return Err(GeometryError {
-            field: "layer_opacity",
-        });
-    }
-    if layer_clip.is_some_and(|r| {
-        r.w < 0.0
-            || r.h < 0.0
-            || ![r.x, r.y, r.x + r.w, r.y + r.h]
-                .into_iter()
-                .all(f32::is_finite)
-    }) {
-        return Err(GeometryError {
-            field: "layer_clip",
-        });
-    }
-    Ok(())
+    let opacity = layer_opacity.unwrap_or(1.0);
+    GeometryError::check((0.0..=1.0).contains(&opacity), "layer_opacity")?;
+    GeometryError::check(layer_clip.is_none_or(LayerClip::valid), "layer_clip")
 }

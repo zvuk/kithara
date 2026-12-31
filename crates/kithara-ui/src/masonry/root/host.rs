@@ -288,7 +288,7 @@ where
                 continue;
             };
             self.root
-                .edit_widget(id, |mut widget| widget.ctx.request_render());
+                .edit_widget(id, |mut widget| widget.ctx.request_paint_only());
         }
         let rendered = self.root.redraw();
         self.sync()?;

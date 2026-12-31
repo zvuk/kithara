@@ -27,11 +27,7 @@ use crate::{
     interact::iced as iced_interact,
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
-    render::{
-        Published, Skin,
-        document::Ctx,
-        presentation::{Presentation, Recording},
-    },
+    render::{Published, Skin, document::Ctx, presentation::Recording},
     size::{SizeSpec, Snapshot, branch, floats, is_hidden},
     skin::ColorRole,
 };
@@ -224,7 +220,7 @@ impl HostedLayout {
     pub(super) fn new(node: &ExpandedNode, ctx: Ctx<'_, '_>, skin: &Skin) -> Self {
         let snapshot: &dyn Snapshot = &ctx;
         let lit = matches!(node, ExpandedNode::Row { active: Some(flag), active_background: Some(_), .. } if ctx.flag(Some(flag)));
-        match node {
+        let child = match node {
             ExpandedNode::Row {
                 size,
                 surface,
@@ -253,23 +249,6 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
-            ExpandedNode::Object {
-                layer: Some(_),
-                path,
-                child,
-                ..
-            } => {
-                let path = ctx.ui.resolve(*path);
-                let child = Self::new(child, ctx, skin);
-                if let Some(member) = ctx.presentation.and_then(|p| p.recording(path)) {
-                    Self::Layer {
-                        member,
-                        child: Box::new(child),
-                    }
-                } else {
-                    child
-                }
-            }
             ExpandedNode::Object { child, .. }
             | ExpandedNode::Optional { child, .. }
             | ExpandedNode::Reveal { child, .. } => Self::new(child, ctx, skin),
@@ -296,25 +275,18 @@ impl HostedLayout {
                     .collect(),
             },
             ExpandedNode::Stage { id, children, .. } => {
-                let mut layers: Vec<Self> = Vec::with_capacity(children.len());
-                let (mut slot, mut keys) = (0, 0);
-                let visible = [false, true]
+                let mut layers: Vec<_> = [false, true]
                     .into_iter()
                     .flat_map(|floating| {
                         children
                             .iter()
                             .filter(move |child| floats(child) == floating)
                     })
-                    .filter(|child| !is_hidden(*child, snapshot));
-                for child in visible {
-                    layers.push(Self::new(child, ctx, skin));
-                    if Presentation::keyed(child) {
-                        keys += 1;
-                        slot = layers.len();
-                    }
-                }
+                    .filter(|child| !is_hidden(*child, snapshot))
+                    .map(|child| Self::new(child, ctx, skin))
+                    .collect();
                 if let Some(p) = ctx.presentation.and_then(|p| p.stage(ctx.ui.resolve(*id))) {
-                    layers.insert(p.slot((slot, keys), layers.len()), Self::Control(None));
+                    layers.insert(p.slot(layers.len()), Self::Control(None));
                 }
                 Self::Stage { children: layers }
             }
@@ -374,7 +346,18 @@ impl HostedLayout {
                 rail: Bar::new(skin.at(ctx.ui.resolve(*id))).rail(),
                 child: Box::new(Self::new(child, ctx, skin)),
             },
+        };
+        if let ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. } = node
+            && let Some(member) = ctx
+                .presentation
+                .and_then(|p| p.recording(ctx.ui.resolve(*path)))
+        {
+            return Self::Layer {
+                member,
+                child: Box::new(child),
+            };
         }
+        child
     }
 
     fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
@@ -602,6 +585,10 @@ fn append_targets<'a>(
                 append_targets(child, layout, member.cursor(cursor), engine, targets, visit);
                 if member.blocked() {
                     targets.truncate(start);
+                } else {
+                    for target in &mut targets[start..] {
+                        target.claimed.get_or_insert(&member.claimed);
+                    }
                 }
             }
         }

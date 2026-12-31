@@ -11,7 +11,7 @@ use crate::{
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides, GeometryError},
     module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
-    render::{InputOwner, ReadValue, presentation::Presentation},
+    render::{InputOwner, ReadValue},
     size::{
         BlockNode, Dim, SizeSpec, Snapshot, branch as adaptive_branch,
         compiled_node_size_with_hidden, effective_size, floats, is_hidden,
@@ -197,7 +197,7 @@ struct PopoverNode<'a> {
     at: PopoverAt,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct FlowNode<'a> {
     active: Option<&'a Binding>,
     active_background: Option<&'a ColorSpec>,
@@ -374,7 +374,14 @@ pub(super) fn flow<'a>(
             *active_frame_color,
         ),
         ExpandedNode::Column { .. } => (Axis::Vertical, None, None, None),
-        _ => unreachable!("mount_flow is called only for a row or column"),
+        ExpandedNode::Slot { children, .. } => {
+            let slot = FlowNode {
+                pad: Some(0.0),
+                ..FlowNode::default()
+            };
+            return (flow_group(Axis::Vertical, slot, round, ctx), children);
+        }
+        _ => unreachable!("only rows, columns and slots use flow"),
     };
     let (ExpandedNode::Row {
         measure,
@@ -579,28 +586,19 @@ where
         }
         ExpandedNode::Stage { id, children, .. } => {
             let scene = Scene::of(children, ctx);
-            let mut mounted: Vec<StageMount<H::Output>> = Vec::with_capacity(children.len());
-            let (mut slot, mut keys) = (0, 0);
-            let visible = children
+            let mut mounted: Vec<_> = children
                 .iter()
                 .enumerate()
-                .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot));
-            for (index, child) in visible {
-                mounted.push(StageMount {
+                .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot))
+                .map(|(index, child)| StageMount {
                     block: block_of(child),
                     floats: floats(child),
                     output: mount_staged(child, &address.child(index), branch, &scene, ctx, host),
-                });
-                if Presentation::keyed(child) {
-                    keys += 1;
-                    slot = mounted.len();
-                }
-            }
-            if let Some(presentation) = ctx.presentation.and_then(|p| p.stage(ctx.ui.resolve(*id)))
-                && let Some(output) = host.composite(&presentation)
-            {
+                })
+                .collect();
+            if let Some((slot, output)) = host.composite(*id, mounted.len()) {
                 mounted.insert(
-                    presentation.slot((slot, keys), mounted.len()),
+                    slot,
                     StageMount {
                         output,
                         block: None,
@@ -800,6 +798,8 @@ fn scalar(ctx: Ctx<'_, '_>, binding: &Binding) -> Option<f32> {
     }
 }
 
+pub(crate) type Masks = Vec<(Transform, Option<crate::module::HitRegion>)>;
+
 /// The child and this object's hit region share the same composed pose.
 fn mount_object<H: Host>(
     node: &ExpandedNode,
@@ -829,11 +829,27 @@ fn mount_object<H: Host>(
         phase: phase.as_ref(),
         motion: motion.as_ref(),
     };
-    if layer.is_none() || ctx.presentation.is_none() {
+    let masks: Option<&std::cell::RefCell<Masks>> = match ctx {
+        #[cfg(any(feature = "iced", feature = "masonry"))]
+        Ctx {
+            presentation: Some(p),
+            ..
+        } => Some(&p.masks),
+        _ => None,
+    };
+    if layer.is_none() || masks.is_none() {
         branch.transform = track.resolve(ctx).matrix().then(branch.transform);
     }
     branch.decorative |= *decorative;
+    let mask = masks.filter(|_| *decorative || hit_region.is_some());
+    if let Some(p) = mask {
+        let region = hit_region.as_deref().filter(|_| !*decorative).cloned();
+        p.borrow_mut().push((branch.transform, region));
+    }
     let output = expanded(child, &address.child(0), branch, ctx, host);
+    if let Some(p) = mask {
+        p.borrow_mut().pop();
+    }
     let output = if layer.is_some() {
         host.layer(output, ctx.ui.resolve(*path))
     } else {

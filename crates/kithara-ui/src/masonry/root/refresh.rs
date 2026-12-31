@@ -161,9 +161,6 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
                 let moved = node.widget.place(transform);
                 if moved {
                     node.ctx.set_transform(affine(transform));
-                    if node.widget.recording.is_some() {
-                        node.ctx.request_paint_only();
-                    }
                 }
                 moved
             });
@@ -256,7 +253,11 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// # Errors
     /// Returns the invalid transform field before applying any changes.
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
-        let poses = placements(ctx)?;
+        self.refresh_placed(ctx, &placements(ctx)?);
+        Ok(())
+    }
+
+    pub(crate) fn refresh_placed(&mut self, ctx: Ctx<'_, '_>, poses: &Placements) {
         if let Some(presentation) = ctx.presentation {
             presentation.sync_input();
             if self.root.focused_widget().is_some_and(|id| {
@@ -275,7 +276,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         let scrolled = self.refresh_scrolls(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
-        let placed = !poses.is_empty() && self.place_objects(ctx, &poses);
+        let placed = !poses.is_empty() && self.place_objects(ctx, poses);
         let surfaces = self.open_surfaces(ctx);
         self.sync_outlines();
         let carried = self.carry_ghost();
@@ -285,7 +286,6 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
             self.sync_boxes();
             self.sync_menus();
         }
-        Ok(())
     }
 }
 

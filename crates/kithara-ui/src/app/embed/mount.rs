@@ -14,6 +14,7 @@ use super::{
 use crate::{
     compile::{CompiledUi, compile},
     masonry::retained::MasonryHost,
+    render::presentation::{Presentation, Transition},
     source::UiConfig,
 };
 
@@ -22,7 +23,7 @@ pub(super) fn compile_document(
     config: &Config<'_>,
     doc: &UiConfig,
     view: &ViewState,
-    rule: Option<&crate::render::presentation::Transition>,
+    rule: Option<&Transition>,
 ) -> Result<CompiledUi, RunError> {
     compile(
         document,
@@ -69,7 +70,7 @@ pub(super) fn mount<Application>(
     (ui, skin): (&CompiledUi, &Skin),
     options: RenderRootOptions,
     clock: Clock,
-    (view, presentation): (&ViewState, &crate::render::presentation::Presentation),
+    (view, presentation, rule): (&ViewState, &Presentation, Option<&Transition>),
 ) -> Result<MasonryRoot<Published>, RunError>
 where
     Application: App,
@@ -78,12 +79,7 @@ where
     let node = app.reads(|reads| {
         let mut ctx = frame_ctx(ui, reads, view, skin, config, clock, viewport);
         presentation
-            .admit(
-                &ui.root,
-                ctx,
-                crate::render::ArtBackend::Vello,
-                app.transition(),
-            )
+            .admit(&ui.root, ctx, crate::render::ArtBackend::Vello, rule)
             .map_err(Box::new)?;
         presentation.sync_input();
         ctx.presentation = Some(presentation);

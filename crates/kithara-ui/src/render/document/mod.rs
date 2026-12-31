@@ -11,9 +11,12 @@ mod popover;
 mod probe;
 
 pub use cell::{Band, GroupMount, Measured, SplitMount, StageMount};
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) use ctx::extent;
 pub use ctx::{Clock, Ctx};
-pub(crate) use facade::Track as ObjectTrack;
 pub use facade::render;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) use facade::{Masks, Track as ObjectTrack};
 pub use group::{Group, Lit};
 pub use host::{About, Host, Presses};
 pub use modal::Modal;

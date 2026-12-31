@@ -134,14 +134,13 @@ where
     }
 
     fn map_pointer(&mut self, pointer: PointerInput) -> bool {
+        if pointer.presses_primary()
+            && let Some(at) = pointer.at
+        {
+            let _ = self.presentation.route(at, None);
+            self.root.claim_layer(at);
+        }
         let Some(preempt) = self.presentation.pointer(pointer) else {
-            self.pointers.event(
-                PointerInput {
-                    id: pointer.id,
-                    ..PointerInput::cancel_every()
-                },
-                self.scale,
-            );
             return false;
         };
         if preempt {
@@ -204,7 +203,11 @@ where
     delegate::delegate! {
         to self.root {
             /// Acknowledge both the widget tree and the displayed layers.
-            #[expr($ | self.presentation.complete_frame())]
+            #[expr({
+                let pending = $ | self.presentation.complete_frame();
+                self.presentation.release_retired(&mut self.pointers.lead);
+                pending
+            })]
             pub fn complete_frame(&mut self) -> bool;
             /// Whether the widget holding the keyboard takes text input, so a
             /// paste the window reads belongs to it.

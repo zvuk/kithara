@@ -304,7 +304,7 @@ pub enum ControlNode {
     /// nothing. Each child is offered the same box. An `Object` around the
     /// child says where inside that box it lands. Free placement is the two
     /// together, which is why neither of them needs to know about the other.
-    /// Track order must preserve visible child order.
+    /// Paint tracks in list order.
     /// Example: `Stage(id:"deck", children:[Object(id:"card", layer:Some("art"), child:Text(id:"label"))])`.
     Stage {
         id: NodeId,

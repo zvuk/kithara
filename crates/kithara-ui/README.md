@@ -17,9 +17,9 @@
 RON layouts compile to `CompiledUi`.
 
 - An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
-  `layer_opacity`. Keys must be unique in the visible stage. Tracks preserve
-  stage order. Clips use parent coordinates. Opacity applies once per group.
-- Use one contiguous range in one stage per presentation. Set the scope to
+  `layer_opacity`. Keys must be unique in the visible stage. Paint tracks in
+  list order. Clips use parent coordinates. Opacity applies once per group.
+- Group visible keys together per stage. Set the scope to
   the full stage path. Increase the revision for each request. Tracks block
   input by default. Use `InputPolicy::Destination` for inverse hit
   testing. Read rejections with `Ui::take_transition_error`.
@@ -115,9 +115,9 @@ Use `Skin::resolve_for_layout` to validate the first layout and skin together.
 It reports the control path, state and backend for invalid control images.
 Standalone `Skin::resolve` checks all declarations without layout context.
 
-Set `UiConfig.art_backend` before compilation. `try_render` returns
-`AdmissionError::Image` for unsupported images or groups. Use WGPU and
-`try_present` for keys. Check `AdmissionError::Plan` on refusal.
+Set `UiConfig.art_backend` before compilation. For keys use WGPU with
+`try_present` or `Ctx::with_presentation`. Check `AdmissionError::Image`
+for unsupported images or groups and `AdmissionError::Plan` for invalid tracks.
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.

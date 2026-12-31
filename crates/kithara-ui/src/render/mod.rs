@@ -38,4 +38,5 @@ pub use crate::iced::{fonts, immediate::LayoutPreview, tree};
 #[cfg(feature = "masonry")]
 pub use crate::masonry::{external, retained as masonry, shader, vis};
 
+#[cfg(any(feature = "iced", feature = "masonry"))]
 pub mod presentation;
