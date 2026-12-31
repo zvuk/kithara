@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kithara_platform::sync::Arc;
 
+#[cfg(any(feature = "iced", feature = "masonry"))]
+use crate::render::ControlAction;
 use crate::{
     error::UiDocError,
     expand::{ControlSite, scoped_key},
@@ -120,6 +122,15 @@ impl ViewWrites {
     pub fn standing<'a>(&'a self, view: &'a ViewState, state: &str) -> Option<&'a str> {
         let at = self.pages.get(state)?;
         Some(view.page(state).unwrap_or(&at.initial))
+    }
+
+    /// The endpoint a gesture of `action` on the control at `path` writes to.
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn endpoint(&self, path: &str, action: &ControlAction) -> Option<&str> {
+        match self.routes.target(path, action.gesture())? {
+            Target::Endpoint(declared) => Some(declared.key.as_str()),
+            Target::View(..) => None,
+        }
     }
 }
 
@@ -347,6 +358,7 @@ impl Census {
             site.status,
             site.query,
             site.scope,
+            site.mode,
             site.zoom,
         ]
         .into_iter()

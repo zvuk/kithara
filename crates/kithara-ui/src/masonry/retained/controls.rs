@@ -26,6 +26,7 @@ use crate::{
         picture::{illustrated::Illustrated, lottie::Lottie, sprite::Sprite},
         pivot::{map::PortalMap, range::Range},
         readout::Readout,
+        route::{DualRingKnob, RouteBar, RouteData},
         tab::TabLarge,
         toggle::Binary,
         vu::{StereoMeter, VerticalVu},
@@ -521,6 +522,35 @@ impl Retained for BipolarKnob {
         if data.disabled {
             node.set_disabled();
         }
+    }
+}
+
+fn describe_route(data: &RouteData, node: &mut AccessNode) {
+    const PERCENT: f64 = 100.0;
+
+    node.set_role(Role::Slider);
+    node.set_min_numeric_value(0.0);
+    node.set_max_numeric_value(PERCENT);
+    if let Some(amount) = data.amount {
+        node.set_numeric_value((f64::from(amount) * PERCENT).round());
+    }
+    if let (Some(code), Some(amount)) = (data.code(), data.percent()) {
+        node.set_value(format!("{code} {amount}%"));
+    }
+    if data.disabled {
+        node.set_disabled();
+    }
+}
+
+impl Retained for DualRingKnob {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        describe_route(data, node);
+    }
+}
+
+impl Retained for RouteBar {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        describe_route(data, node);
     }
 }
 

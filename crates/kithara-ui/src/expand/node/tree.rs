@@ -8,10 +8,10 @@ use crate::{
     layout::FrameSides,
     module::{
         BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
-        DeckSummaryStyle, FaderStyle, GlyphStyle, HitRegion, IconName, KnobOrigin, KnobStyle,
-        MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn,
-        TableFrame, TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
-        WindowControlsStyle,
+        DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle, HitRegion, IconName,
+        KnobOrigin, KnobStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat,
+        TabSide, TableColumn, TableFrame, TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle,
+        VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
     resolve::Filled,
     shader::ShaderSpec,
@@ -341,6 +341,22 @@ pub enum ControlSpec {
         disabled: Option<Binding>,
         hint: Option<HintSpec>,
     },
+    DualRingKnob {
+        selector: DualRingSelector,
+        title: Option<InternId>,
+        mode: Binding,
+        items: Vec<InternId>,
+        off: Option<usize>,
+        disabled: Option<Binding>,
+        hint: Option<HintSpec>,
+    },
+    RouteBar {
+        mode: Binding,
+        items: Vec<InternId>,
+        off: Option<usize>,
+        disabled: Option<Binding>,
+        hint: Option<HintSpec>,
+    },
     Meter,
     VuStereo {
         style: VuStereoStyle,
@@ -524,9 +540,11 @@ impl ControlSpec {
     pub(crate) fn hint(&self) -> Option<HintSpec> {
         match self {
             Self::NavItem { hint, .. } => hint.map(HintSpec::Text),
-            Self::Knob { hint, .. } | Self::BipolarKnob { hint, .. } | Self::Text { hint, .. } => {
-                hint.clone()
-            }
+            Self::Knob { hint, .. }
+            | Self::BipolarKnob { hint, .. }
+            | Self::DualRingKnob { hint, .. }
+            | Self::RouteBar { hint, .. }
+            | Self::Text { hint, .. } => hint.clone(),
             _ => None,
         }
     }
@@ -564,6 +582,8 @@ impl ControlSpec {
             | Self::Glyph { .. }
             | Self::Knob { .. }
             | Self::BipolarKnob { .. }
+            | Self::DualRingKnob { .. }
+            | Self::RouteBar { .. }
             | Self::Lottie { .. }
             | Self::Meter
             | Self::NavItem { .. }
@@ -602,6 +622,8 @@ impl ControlSpec {
             self,
             Self::Knob { .. }
                 | Self::BipolarKnob { .. }
+                | Self::DualRingKnob { .. }
+                | Self::RouteBar { .. }
                 | Self::TabLarge {
                     side: TabSide::Left,
                     ..
@@ -710,6 +732,7 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) query: Option<&'a BindingRef>,
     pub(crate) read: Option<&'a BindingRef>,
     pub(crate) scope: Option<&'a BindingRef>,
+    pub(crate) mode: Option<&'a BindingRef>,
     pub(crate) write: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,
     pub(crate) writes: SlotWrites<'a>,
@@ -747,6 +770,7 @@ impl<'a> ControlSite<'a> {
             query: None,
             read: None,
             scope: None,
+            mode: None,
             write: None,
             zoom: None,
             writes: SlotWrites::default(),
@@ -761,6 +785,7 @@ impl<'a> ControlSite<'a> {
 pub(crate) struct SlotWrites<'a> {
     pub(crate) secondary: Option<&'a BindingRef>,
     pub(crate) double: Option<&'a BindingRef>,
+    pub(crate) mode: Option<&'a BindingRef>,
     pub(crate) press: Option<&'a BindingRef>,
     pub(crate) reset: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,

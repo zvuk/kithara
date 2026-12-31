@@ -25,7 +25,7 @@ use crate::{
     hosts::{
         hosted::{SearchPlan, knob::KnobPlan},
         model::derived,
-        picker::picker_selected_index,
+        picker::{Menu, PickerMenu, picker_selected_index},
     },
     ids::InternId,
     interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
@@ -94,7 +94,7 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         /// alone answers hit-testing; the words are what the open menu draws,
         /// and the host that raises it has no other source for them.
         items: Vec<String>,
-        item_height: f32,
+        look: Rc<PickerMenu>,
         selected: Option<usize>,
         /// Where the strip put its closed face, as an offset from the strip's
         /// own corner. Both hosts hit-test and anchor the menu against the box
@@ -356,7 +356,7 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Crossfader { path } => {
                 descriptors.push(Descriptor::crossfader(path.clone()));
             }
-            Self::Knob(plan) => descriptors.extend(plan.descriptor()),
+            Self::Knob(plan) => plan.append_descriptors(descriptors),
             Self::StereoMeter { path } => {
                 descriptors.push(Descriptor::stereo_meter(path.clone()));
             }
@@ -377,6 +377,28 @@ impl<S: HostedState> HostedControlPlan<S> {
     pub(crate) fn crossing(instance: &str) -> Self {
         Self::Crossing {
             path: drop_path(instance),
+        }
+    }
+
+    /// The list this control opens, for one that has it.
+    pub(crate) fn menu(&self) -> Option<Menu<'_>> {
+        match self {
+            Self::Picker {
+                path,
+                items,
+                look,
+                #[cfg(feature = "masonry")]
+                selected,
+                ..
+            } => Some(Menu {
+                items,
+                look,
+                path,
+                #[cfg(feature = "masonry")]
+                selected: *selected,
+            }),
+            Self::Knob(plan) => plan.menu(),
+            _ => None,
         }
     }
 
@@ -543,30 +565,6 @@ impl<S: HostedState> HostedControlPlan<S> {
                     path: path.to_owned(),
                 })
             }
-            (
-                ControlSpec::Knob {
-                    disabled, resets, ..
-                },
-                value,
-            ) => {
-                let input = KnobPlan::input(*resets, skin);
-                let bindings = (disabled.as_ref(), read);
-                Some(Self::Knob(KnobPlan::resolved(
-                    path, input, bindings, value, ctx,
-                )))
-            }
-            (
-                ControlSpec::BipolarKnob {
-                    disabled, presses, ..
-                },
-                value,
-            ) => {
-                let input = KnobPlan::signed_input(*presses, skin);
-                let bindings = (disabled.as_ref(), read);
-                Some(Self::Knob(KnobPlan::resolved(
-                    path, input, bindings, value, ctx,
-                )))
-            }
             (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
                 path: path.to_owned(),
             }),
@@ -579,7 +577,10 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Some(wave_plan(path, *style, zoom.as_ref(), scope, ctx))
             }
             (ControlSpec::Spacer, _) => None,
-            _ => Some(Self::native(path)),
+            (_, value) => Some(
+                KnobPlan::resolved(path, spec, read, value, ctx, skin)
+                    .map_or_else(|| Self::native(path), Self::Knob),
+            ),
         }
     }
 
@@ -596,6 +597,13 @@ impl<S: HostedState> HostedControlPlan<S> {
             _ => Target::new(self.path(), hit),
         }
     }
+}
+
+pub(super) fn words(items: &[InternId], ctx: Ctx<'_, '_>) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| ctx.ui.resolve(*item).to_owned())
+        .collect()
 }
 
 fn tree_plan<S: HostedState>(
@@ -636,17 +644,14 @@ fn context_bar_plan<S: HostedState>(
     let scope_value = scope.and_then(|binding| ctx.read(binding));
     let selected = picker_selected_index(scope_value.as_ref(), scope_items.len());
     let mut text = TextContext::from(skin.text_resources.as_ref());
-    let items: Vec<String> = scope_items
-        .iter()
-        .map(|item| ctx.ui.resolve(*item).to_owned())
-        .collect();
+    let items = words(scope_items, ctx);
     let face = Context::new(skin).face_of(&mut text, items.iter().map(String::as_str));
     HostedControlPlan::Picker {
         items,
         selected,
         face,
         path: path.to_owned(),
-        item_height: skin.tree.scope_item_height,
+        look: Rc::new(PickerMenu::new(skin)),
     }
 }
 

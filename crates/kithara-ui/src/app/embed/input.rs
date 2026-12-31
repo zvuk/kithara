@@ -115,6 +115,13 @@ where
             self.pointers.retire();
         }
         let handled = match input {
+            Input::Pointer(pointer) if self.pointers.picker_press(pointer) => self
+                .root
+                .handle_picker_press(pointer)
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, "picker press");
+                    Handled::Yes
+                }),
             Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
                 if pointer.id == MOUSE {
                     self.pointers.locate(pointer, self.scale);

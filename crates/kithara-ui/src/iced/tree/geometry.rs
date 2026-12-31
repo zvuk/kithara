@@ -17,14 +17,13 @@ use super::{
     host::ModuleHost,
 };
 use crate::{
-    backends::rect_rectangle,
     consts,
-    draw::Transform,
+    draw::{Rect, Transform},
     engine::{Descriptor, Engine, PickerSnapshot, Presses, Target},
     expand::{ExpandedNode, header_path},
     hosts::{
         hosted::{HostedControlPlan, Resolving},
-        picker::picker_hits,
+        picker::{Menu, raise_menu},
         scroll::Bar,
         solve,
     },
@@ -32,7 +31,7 @@ use crate::{
         immediate::{clipped, corner_radius, frame_overlay},
         skin::IcedSkin,
     },
-    interact::{PointerId, PointerInput, iced as iced_interact},
+    interact::{Input, PointerId, PointerInput, iced as iced_interact},
     layout::{FrameCorners, FrameSides},
     module::{ChromeStyle, HitRegion},
     render::{Published, Skin, document::Ctx},
@@ -526,41 +525,10 @@ impl HostedLayout {
         }
     }
 
-    fn append_open_picker_targets<'a>(
-        &'a self,
-        engine: &Engine,
-        cursor: Cursor,
-        targets: &mut Vec<Target<'a>>,
-    ) {
-        for (path, item_count, item_height) in self.pickers() {
-            if !engine
-                .picker_snapshot(path)
-                .is_some_and(|snapshot| snapshot.open)
-            {
-                continue;
-            }
-            let Some(position) = targets
-                .iter()
-                .position(|target| target.path == path && target.index.is_none())
-            else {
-                continue;
-            };
-            let anchor = targets.remove(position);
-            let area = anchor.hit.area();
-            targets.push(anchor);
-            for region in picker_hits(area, item_height, item_count) {
-                let hit = iced_interact::hit(rect_rectangle(region.area()), cursor);
-                targets.push(Target::item(path, hit, *region.action()));
-            }
-        }
-    }
-
-    fn append_pickers<'a>(&'a self, pickers: &mut Vec<(&'a str, usize, f32)>) {
+    fn append_menus<'a>(&'a self, menus: &mut Vec<Menu<'a>>) {
         self.for_each_layout(&mut |node| {
-            if let Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) = node
-                && let Some(picker) = control.picker()
-            {
-                pickers.push(picker);
+            if let Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) = node {
+                menus.extend(control.menu());
             }
         });
     }
@@ -608,6 +576,12 @@ impl HostedLayout {
         }
     }
 
+    pub(super) fn menus(&self) -> Vec<Menu<'_>> {
+        let mut menus = Vec::new();
+        self.append_menus(&mut menus);
+        menus
+    }
+
     pub(super) fn module(spec: ModuleHost<'_>) -> Self {
         let ModuleHost {
             instance,
@@ -627,20 +601,14 @@ impl HostedLayout {
         &'a self,
         engine: &Engine,
     ) -> Vec<(&'a str, PickerSnapshot)> {
-        self.pickers()
+        self.menus()
             .into_iter()
-            .filter_map(|(path, _, _)| {
+            .filter_map(|menu| {
                 engine
-                    .picker_snapshot(path)
-                    .map(|snapshot| (path, snapshot))
+                    .picker_snapshot(menu.path)
+                    .map(|snapshot| (menu.path, snapshot))
             })
             .collect()
-    }
-
-    pub(super) fn pickers(&self) -> Vec<(&str, usize, f32)> {
-        let mut pickers = Vec::new();
-        self.append_pickers(&mut pickers);
-        pickers
     }
 
     pub(super) fn pressable(
@@ -680,7 +648,40 @@ impl HostedLayout {
         );
         engine.reconcile(descriptors);
         engine.retain_visible_input(&targets);
-        self.append_open_picker_targets(engine, Cursor::Unavailable, &mut targets);
+        targets
+    }
+
+    pub(super) fn targets_for_input(
+        &self,
+        engine: &Engine,
+        input: Option<Input<'_>>,
+        (layout, cursor, room): (Layout<'_>, Cursor, Rect),
+    ) -> Vec<Target<'_>> {
+        match input {
+            None => Vec::new(),
+            Some(Input::Wheel(_)) => self.targets_with_engine(layout, cursor, Some(engine)),
+            Some(_) => self.targets_in(room, layout, cursor, engine),
+        }
+    }
+
+    /// Hit-test open menus in the same viewport as their overlays.
+    pub(super) fn targets_in<'a>(
+        &'a self,
+        room: Rect,
+        layout: Layout<'_>,
+        cursor: Cursor,
+        engine: &Engine,
+    ) -> Vec<Target<'a>> {
+        let mut targets = self.targets_with_engine(layout, cursor, Some(engine));
+        let open = self.menus().into_iter().filter(|menu| {
+            engine
+                .picker_snapshot(menu.path)
+                .is_some_and(|snapshot| snapshot.open)
+        });
+        let point = cursor.position().map(Into::into);
+        for menu in open {
+            raise_menu(&mut targets, menu, point, Some(room));
+        }
         targets
     }
 
@@ -701,9 +702,6 @@ impl HostedLayout {
             &mut |_, _| {},
         );
         targets.retain(|t| t.delegated || !t.native || t.hit.over());
-        if let Some(engine) = engine {
-            self.append_open_picker_targets(engine, cursor, &mut targets);
-        }
         targets
     }
 }

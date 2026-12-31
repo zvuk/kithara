@@ -151,7 +151,8 @@ impl Reads for CensusReads {
             | "ui.menu.open" => Some(ReadValue::Bool(self.flag.get())),
             "deck.playback.reverse" => Some(ReadValue::Bool(!self.flag.get())),
             "deck.playback.position_normalized" => Some(ReadValue::Scalar(self.position.get())),
-            "deck.view.zoom" | "library.scope" | "player.output.volume" | "vis.preset" => {
+            "library.scope" => Some(ReadValue::Scalar(if self.flag.get() { 1.0 } else { 0.0 })),
+            "deck.view.zoom" | "player.output.volume" | "vis.preset" => {
                 Some(ReadValue::Scalar(self.scalar.get()))
             }
             "library.tree" => Some(ReadValue::Tree(&TREE_ROWS)),

@@ -7,16 +7,20 @@ use super::{
 };
 use crate::{
     draw::Transform,
-    hosts::controls::{Draws, Grip, Reading},
+    hosts::{
+        controls::{Draws, Grip, Reading},
+        picker::PickerMenu,
+    },
     iced::{
         controls::{Gesture, Paint},
         immediate::{Custom, MiniWave, Text},
         paint::PainterLength,
+        picker::{paint::PickerPaint, picker},
         shader,
         tree::Widget,
         window::WindowSurface,
     },
-    module::TextAlign,
+    module::{DualRingSelector, TextAlign},
     mount,
     mount::{
         badge::deck_tag::host::DeckTag,
@@ -27,8 +31,11 @@ use crate::{
             sprite::host::Sprite, table::host::Table, tree::host::Tree,
         },
         scalar::{
-            bipolar_knob::host::BipolarKnob, crossfader::host::Crossfader, fader::host::Fader,
+            bipolar_knob::host::BipolarKnob,
+            crossfader::host::Crossfader,
+            fader::host::Fader,
             knob::host::Knob,
+            route::host::{DualRingKnob, RouteBar},
         },
         window::title_bar::host::TitleBar,
     },
@@ -133,6 +140,27 @@ impl ViewControl for Knob<'_> {
 }
 
 impl ViewControl for BipolarKnob<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(self, cx)
+    }
+}
+
+impl ViewControl for DualRingKnob<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        let dial = painted(self, cx);
+        if self.selector != DualRingSelector::Menu {
+            return dial;
+        }
+        let ui = cx.ctx.ui;
+        let items = self.route.items.iter().map(|item| ui.resolve(*item));
+        let title = self.title.map(|title| ui.resolve(title).to_owned());
+        let menu = PickerMenu::marked(cx.skin, title);
+        let paint = PickerPaint::new(items.collect(), self.route.selected(cx.ctx), cx.skin, menu);
+        dial.map(|dial| picker(cx.path, paint, InputOwner::Engine, dial, |face| face))
+    }
+}
+
+impl ViewControl for RouteBar<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }

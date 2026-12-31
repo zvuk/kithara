@@ -222,6 +222,28 @@ macro_rules! controls {
                     .dot(*dot)
                     .maybe_label(*label)
                     .build();
+            DualRingKnob { selector } { title, mode, items, off, disabled, hint: _hint } => apply
+                $crate::mount::DualRingKnob { selector: *selector },
+                $crate::mount::scalar::route::host::DualRingKnob {
+                    route: $crate::mount::scalar::route::host::Route {
+                        disabled: disabled.as_ref(),
+                        items,
+                        mode,
+                        off: *off,
+                    },
+                    selector: *selector,
+                    title: *title,
+                };
+            RouteBar {} { mode, items, off, disabled, hint: _hint } => apply
+                $crate::mount::RouteBar,
+                $crate::mount::scalar::route::host::RouteBar {
+                    route: $crate::mount::scalar::route::host::Route {
+                        disabled: disabled.as_ref(),
+                        items,
+                        mode,
+                        off: *off,
+                    },
+                };
             Meter {} {} => painted $crate::mount::Meter;
             VuStereo { style } {} => painted
                 $crate::mount::VuStereo { style: *style },

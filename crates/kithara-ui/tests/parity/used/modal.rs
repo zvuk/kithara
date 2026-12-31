@@ -226,6 +226,7 @@ impl Reads for Page {
         match Scope::split(endpoint).0 {
             "fixture.open" => Some(ReadValue::Bool(self.open)),
             "fixture.dial" => Some(ReadValue::Scalar(0.5)),
+            "fixture.mode" => Some(ReadValue::Scalar(1.0)),
             "fixture.query" => Some(ReadValue::Text(&self.query)),
             _ => None,
         }
@@ -296,7 +297,7 @@ impl EndpointRegistry for Endpoints {
     fn endpoint(&self, category: EndpointCategory, id: &EndpointId) -> Option<&EndpointDesc> {
         match (category, id.0.as_str()) {
             (EndpointCategory::Model, "fixture.open") => Some(&self.flag),
-            (EndpointCategory::Model, "fixture.dial")
+            (EndpointCategory::Model, "fixture.dial" | "fixture.mode")
             | (EndpointCategory::Parameter, "fixture.dial") => Some(&self.scalar),
             (EndpointCategory::Command, "fixture.scope") => Some(&self.index),
             (EndpointCategory::Model | EndpointCategory::Command, "fixture.query") => {

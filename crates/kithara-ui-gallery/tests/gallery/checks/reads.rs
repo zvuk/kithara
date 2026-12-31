@@ -826,3 +826,24 @@ fn the_stress_waveform_carries_the_bucket_count_it_was_built_with() {
         assert_eq!(view.buckets.len(), usize::from(buckets));
     }
 }
+
+#[kithara::test]
+fn routing_shares_each_specimen_across_the_two_dials_and_the_bar() {
+    let mut hand = Hand::at("routing");
+    for (control, action, field, expected) in [
+        ("step-send", ControlAction::SelectIndex(2), "mode", 2.0),
+        ("menu-send", ControlAction::SetScalar(0.85), "amount", 0.85),
+        ("bar-send", ControlAction::SelectIndex(0), "mode", 0.0),
+    ] {
+        hand.gesture(&format!("routing/controls/{control}"), action);
+        assert_eq!(
+            hand.reads
+                .get(&format!("gallery.routing.{field}@specimen=send")),
+            Some(ReadValue::Scalar(expected))
+        );
+    }
+    assert_eq!(
+        hand.reads.get("gallery.routing.amount@specimen=send"),
+        Some(ReadValue::Scalar(0.85))
+    );
+}

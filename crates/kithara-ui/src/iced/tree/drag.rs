@@ -39,7 +39,7 @@ use crate::{
         table::carried,
     },
     interact::{
-        Input, LeadPointer, MOUSE, PointerButton, PointerInput, PointerPhase, PressEvent,
+        Input, LeadPointer, PointerButton, PointerInput, PointerPhase, PressEvent,
         PressKind::{Cancel, Down, Up},
         iced as iced_interact,
     },
@@ -106,24 +106,6 @@ pub(super) struct Root {
     text: RefCell<Option<TextContext>>,
 }
 
-fn document_pointer(event: &Event) -> Option<PointerInput> {
-    if let Some(Input::Pointer(pointer)) = iced_interact::input(event) {
-        return Some(pointer);
-    }
-    let (button, phase) = match event {
-        Event::Mouse(mouse::Event::ButtonPressed(button)) => (button, PointerPhase::Down),
-        Event::Mouse(mouse::Event::ButtonReleased(button)) => (button, PointerPhase::Up),
-        _ => return None,
-    };
-    let button = match button {
-        mouse::Button::Middle => PointerButton::Auxiliary,
-        mouse::Button::Back => PointerButton::Back,
-        mouse::Button::Forward => PointerButton::Forward,
-        _ => return None,
-    };
-    Some(PointerInput::new(MOUSE, Some(button), phase, None, 1))
-}
-
 impl Root {
     fn advance_clock(&mut self, event: &Event, overlay: bool) {
         if overlay && std::mem::take(&mut self.bubbling) {
@@ -159,9 +141,12 @@ impl Root {
             }
             _ => {}
         }
-        let Some(pointer) = document_pointer(event) else {
+        let Some(Input::Pointer(pointer)) = super::event::document_input(event, cursor) else {
             return Some((cursor, None));
         };
+        if matches!(pointer.button, Some(PointerButton::Other(_))) {
+            return self.lead.can_route(pointer.id).then_some((cursor, None));
+        }
         let at = if matches!(event, Event::Touch(_)) {
             pointer
                 .at

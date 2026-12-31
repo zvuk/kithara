@@ -358,6 +358,7 @@ fn finish_control(
             status: extra.status,
             query: extra.query,
             scope: extra.scope,
+            mode: extra.mode,
             zoom: extra.zoom,
             active: extra.active,
             master: extra.master,

@@ -20,12 +20,9 @@ use crate::{
     draw::{Pt, Rect},
     engine::{Engine, Target, TextInputSnapshot},
     expand::Binding,
-    hosts::{
-        hosted::{
-            HostedControlPlan, HostedState, Resolving, SearchPlan, TableFrameView, TablePlan,
-            TreePlan, append_table_frame_targets,
-        },
-        picker::picker_hits,
+    hosts::hosted::{
+        HostedControlPlan, HostedState, Resolving, SearchPlan, TableFrameView, TablePlan, TreePlan,
+        append_table_frame_targets,
     },
     interact::Hit,
     masonry::paint::tree::Drawn as TreeDrawn,
@@ -171,28 +168,10 @@ impl HostedControlPlan<MasonryHostedState> {
         targets: &mut Vec<Target<'a>>,
     ) {
         match self {
-            Self::Picker {
+            Self::Picker { path, face, .. } => targets.push(Target::new(
                 path,
-                items,
-                item_height,
-                face,
-                ..
-            } => {
-                let anchor = Context::placed(*face, bounds);
-                targets.push(Target::new(path, Hit::new(point, anchor)));
-                if engine
-                    .and_then(|engine| engine.picker_snapshot(path))
-                    .is_some_and(|snapshot| snapshot.open)
-                {
-                    targets.extend(
-                        picker_hits(anchor, *item_height, items.len())
-                            .into_iter()
-                            .map(|region| {
-                                Target::item(path, Hit::new(point, region.area()), *region.action())
-                            }),
-                    );
-                }
-            }
+                Hit::new(point, Context::placed(*face, bounds)),
+            )),
             Self::Search(plan) => targets.push(Target::new(
                 &plan.path,
                 Hit::new(
@@ -224,6 +203,7 @@ impl HostedControlPlan<MasonryHostedState> {
                 point,
                 fader_bounds(bounds, *style, *labelled, *metrics),
             ))),
+            Self::Knob(plan) => plan.append_targets(bounds, point, targets),
             _ => targets.push(self.target(Hit::new(point, bounds))),
         }
     }
@@ -1021,12 +1001,12 @@ mod tests {
     }
 
     #[kithara::test]
-    fn picker_plan_adds_typed_option_targets_only_while_open() {
+    fn an_open_picker_plan_adds_typed_option_targets() {
         let skin = builtin::skin();
         let plan = HostedControlPlan::<MasonryHostedState>::Picker {
             path: "scope".to_owned(),
             items: vec!["ZVUK".to_owned(), "LOCAL".to_owned()],
-            item_height: 18.0,
+            look: Rc::new(crate::hosts::picker::PickerMenu::new(builtin::skin())),
             selected: Some(0),
             face: Rect {
                 h: 30.0,
@@ -1059,6 +1039,8 @@ mod tests {
 
         let mut open = Vec::new();
         plan.append_targets(bounds, None, Some(&engine), &mut open);
+        let menu = plan.menu().expect("a picker has a menu");
+        crate::hosts::picker::raise_menu(&mut open, menu, None, None);
         assert_eq!(open.len(), 3);
         assert_eq!(open[1].index, Some(0));
         assert_eq!(open[2].index, Some(1));
@@ -1067,7 +1049,10 @@ mod tests {
             open[0].hit.area().y + open[0].hit.area().h,
             "the menu hangs off the bottom of the face the strip drew"
         );
-        assert_eq!(open[2].hit.area().y, open[1].hit.area().y + 18.0);
+        assert_eq!(
+            open[2].hit.area().y,
+            open[1].hit.area().y + skin.tree.scope_item_height
+        );
     }
 
     #[kithara::test]
