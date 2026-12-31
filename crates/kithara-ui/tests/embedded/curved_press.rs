@@ -72,7 +72,10 @@ fn blur_cancels_the_owner_before_a_late_release() {
     });
 }
 
-fn timed_column(art: &str, probe: impl FnOnce(&mut kithara_ui::app::Ui<'_, Board>)) {
+#[kithara::test]
+#[case::plain("")]
+#[case::illustrated(r#"label:"Pad",art:(normal:Icon(Play),pressed:Icon(Plus)),"#)]
+fn column_preserves_child_until_takeover(#[case] art: &str) {
     let root = format!(
         r#"Scroll(id:"strip",size:(w:Fill,h:Fill),child:Column(gap:0.,pad:0.,children:[
         Pressable(id:"pad",{art}press:Command(id:"fixture.fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(40.))))),
@@ -82,30 +85,19 @@ fn timed_column(art: &str, probe: impl FnOnce(&mut kithara_ui::app::Ui<'_, Board
     snap.slots.insert("demo/pad".to_owned(), 0);
     snap.threshold = 6.;
     snap.hold = Some(Duration::from_millis(500));
-    mount(skin(), &root, snap, probe);
-}
-
-#[kithara::test]
-#[case::plain("")]
-#[case::illustrated(r#"label:"Pad",art:(normal:Icon(Play),pressed:Icon(Plus)),"#)]
-fn column_preserves_child_until_takeover(#[case] art: &str) {
     for (ms, y, expected) in [
         (100, 70., &[(Down, 0), (Cancel, 100)][..]),
         (100, 76., &[(Down, 0), (Up, 100), (Activate, 100)]),
         (500, 70., &[(Down, 0), (LongPress, 500), (Up, 500)]),
     ] {
-        timed_column(art, |ui| {
+        mount(skin(), &root, snap.clone(), |ui| {
             touch(ui, 3, P::Down, 90., 80.);
             ui.frame(Duration::from_millis(ms));
             touch(ui, 3, P::Move, 90., y);
             let taken = expected[1].0 == Cancel;
-            if taken {
-                assert_eq!(ui.next_press_deadline(), None);
-            }
+            assert_eq!(ui.next_press_deadline().is_some(), expected[1].0 == Up);
             touch(ui, 3, P::Up, 90., y);
-            if taken {
-                ui.frame(Duration::from_millis(500));
-            }
+            ui.frame(Duration::from_millis(500));
             assert_eq!(trace(ui.app()), expected);
             assert_eq!(ui.next_press_deadline(), None);
             let events = &ui.app().events;

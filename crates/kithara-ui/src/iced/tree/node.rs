@@ -340,7 +340,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Self::Output {
         let route = self.ctx.ui.route(path);
-        let element = if owner == InputOwner::Engine && !self.ctx.ui.delegates_input(path, false) {
+        let element = if owner == InputOwner::Engine && !self.ctx.ui.delegates_input(path) {
             widget::mouse_area(child)
                 .interaction(Interaction::Pointer)
                 .into()

@@ -8,6 +8,7 @@ mod measure;
 mod motion;
 mod node;
 mod node_access;
+mod node_parts;
 mod style;
 
 pub use self::{
@@ -19,7 +20,8 @@ pub use self::{
     interaction::{DetentSpec, Interaction, StageSpec},
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Easing, Motion, Pose, Repeat},
-    node::{AdaptiveStep, ControlNode, CrossfaderSide, Include, Magnet, PressButton},
+    node::ControlNode,
+    node_parts::{AdaptiveStep, CrossfaderSide, Include, Magnet, PressButton},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
         KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,

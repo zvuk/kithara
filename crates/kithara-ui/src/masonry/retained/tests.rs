@@ -35,6 +35,7 @@ use super::{
     built::RootParts,
     leaf::DragProgram,
     node::{Node, mounted_text},
+    picker::pointing,
 };
 use crate::{
     atoms::bar::context::Context,
@@ -1984,6 +1985,27 @@ fn leaf_owned_knob_uses_scalar_drag_wheel_reset_and_cursor() {
         Handled::No,
     );
     assert!(root.take_actions().is_empty());
+}
+
+#[kithara::test]
+fn a_secondary_click_preserves_a_pending_primary_double_click() {
+    let mut double = false;
+    let secondary = PointerButtonEvent {
+        state: pointer_state(10.0, 50.0, true),
+        button: Some(MasonryPointerButton::Secondary),
+        pointer: pointer_info(),
+    };
+    for (event, expected) in [
+        (pointer_down_with_count(10.0, 50.0, 2), PointerPhase::Down),
+        (PointerEvent::Down(secondary.clone()), PointerPhase::Down),
+        (PointerEvent::Up(secondary), PointerPhase::Up),
+        (pointer_up(10.0, 50.0), PointerPhase::DoubleClick),
+    ] {
+        let Some((Input::Pointer(pointer), _)) = pointing(&event, &mut double, 1.0) else {
+            panic!("expected a pointer event");
+        };
+        assert_eq!(pointer.phase, expected);
+    }
 }
 
 #[kithara::test]

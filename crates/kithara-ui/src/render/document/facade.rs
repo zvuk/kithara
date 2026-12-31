@@ -10,7 +10,7 @@ use crate::{
     expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides, GeometryError},
-    module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
+    module::{ChromeStyle, MeasureAxis, PopoverAlign, PopoverAt, TextAlign},
     render::{InputOwner, ReadValue},
     size::{
         BlockNode, Dim, SizeSpec, Snapshot, branch as adaptive_branch,
@@ -627,13 +627,12 @@ where
     else {
         unreachable!("mount_pressable is called only for a pressable");
     };
-    let owner = branch.input_owner;
     let transform = branch.transform;
     if H::TRANSFORMS_PRESS_CHILD {
         branch.transform = Transform::IDENTITY;
     }
     let mut mounted = expanded(child, &address.child(0), branch, ctx, host);
-    if owner == InputOwner::Engine && ctx.ui.delegates_input(*path, false) {
+    if branch.input_owner == InputOwner::Engine && ctx.ui.delegates_input(*path) {
         mounted = host.hosted(child, mounted, branch.transform);
     }
     let presses = Presses {
@@ -644,7 +643,7 @@ where
     let output = host.pressable(
         *path,
         presses,
-        owner,
+        branch.input_owner,
         mounted,
         effective_size(node, ctx.skin, &ctx),
         transform,
@@ -753,24 +752,26 @@ fn band_of(node: &ExpandedNode) -> Band {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Track<'a> {
-    motion: Option<&'a Motion<Binding>>,
-    phase: Option<&'a Binding>,
-    to: Option<&'a Pose>,
-    from: Pose,
-}
-
-impl Track<'_> {
-    fn resolve(self, ctx: Ctx<'_, '_>) -> Pose {
-        let along = match (self.phase, self.motion) {
+impl ExpandedNode {
+    pub(crate) fn object_pose(&self, ctx: Ctx<'_, '_>) -> Transform {
+        let Self::Object {
+            pose,
+            to,
+            phase,
+            motion,
+            ..
+        } = self
+        else {
+            unreachable!("only objects have a track")
+        };
+        let along = match (phase, motion) {
             (Some(phase), None) => scalar(ctx, phase),
             (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
             (None, None) | (Some(_), Some(_)) => None,
         };
-        match (self.to, along) {
-            (Some(to), Some(along)) => self.from.between(to, along),
-            _ => self.from,
+        match (to, along) {
+            (Some(to), Some(along)) => pose.between(to, along).matrix(),
+            _ => pose.matrix(),
         }
     }
 }
@@ -794,22 +795,13 @@ fn mount_object<H: Host>(
         path,
         hit_region,
         decorative,
-        pose,
-        to,
-        phase,
-        motion,
         child,
+        ..
     } = node
     else {
         unreachable!("only objects have a track")
     };
-    let track = Track {
-        from: *pose,
-        to: to.as_ref(),
-        phase: phase.as_ref(),
-        motion: motion.as_ref(),
-    };
-    branch.transform = track.resolve(ctx).matrix().then(branch.transform);
+    branch.transform = node.object_pose(ctx).then(branch.transform);
     branch.decorative |= *decorative;
     let output = expanded(child, &address.child(0), branch, ctx, host);
     let output = host.hit_region(

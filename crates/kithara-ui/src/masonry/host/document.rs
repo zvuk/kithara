@@ -602,11 +602,15 @@ where
         let sample = read.and_then(|binding| ctx.read(binding));
         let missing = rail && read.is_some() && !matches!(sample, Some(ReadValue::Bool(_)));
         let value = missing.then_some(ReadValue::Bool(false)).or(sample);
-        let resolve = Resolving {
-            ctx,
-            skin: self.skin,
-        };
-        let plan = HostedControlPlan::resolved(route, spec, value, read, ctx.scope(read), resolve);
+        let skin = self.skin.at(path);
+        let plan = HostedControlPlan::resolved(
+            route,
+            spec,
+            value,
+            read,
+            ctx.scope(read),
+            Resolving { skin, ctx },
+        );
         let owns_pointer = pointer_owner(owner, spec);
         let custom = self.custom.remove(path);
         let custom_installed = custom.is_some();
@@ -618,7 +622,7 @@ where
             reading_path: path,
             plan: plan.as_ref(),
             read,
-            skin: self.skin.at(path),
+            skin,
         };
         let mut output = custom.map_or_else(
             || cx.mount(self, spec),
@@ -711,13 +715,11 @@ where
         let policy = self.ctx.ui.press_policy(&route);
         let plan = policy
             .map(|policy| HostedControlPlan::illustrated(&route, policy, &frame, &mut painter));
-        let leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
+        let mut leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
             .refreshing(refresh::illustrated(name.to_owned()));
-        let leaf = if plan.is_some() {
-            leaf
-        } else {
-            leaf.interactive(grip, route, Rc::clone(&self.map_event), event)
-        };
+        if plan.is_none() {
+            leaf = leaf.interactive(grip, route, Rc::clone(&self.map_event), event);
+        }
         let mut output = MasonryNode::control_leaf(leaf, declared);
         if let Some(plan) = plan {
             output.add_engine_control(plan, true);
@@ -783,7 +785,6 @@ where
         output
     }
 
-    /// Place the child at its bound point and attach the grip for writable positions.
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         let declared = child.declared();
         let mut output =

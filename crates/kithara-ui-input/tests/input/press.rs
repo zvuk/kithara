@@ -37,8 +37,7 @@ struct Trace {
 
 impl Trace {
     fn new(hold: Option<u64>, pairs: &[(u64, u64)], double: bool) -> Self {
-        let repeat = (!pairs.is_empty())
-            .then(|| stages(pairs).unwrap_or_else(|e| panic!("valid press fixture: {e:?}")));
+        let repeat = (!pairs.is_empty()).then(|| stages(pairs).expect("ordered intervals"));
         let policy = PressPolicy::new(hold.map(MS), repeat, double.then(|| MS(250)), 5.)
             .unwrap_or_else(|e| panic!("valid press fixture: {e:?}"));
         Self {
@@ -68,8 +67,7 @@ impl Trace {
 
     fn send(&mut self, p: PointerInput, t: u64) -> PointerOwnership {
         let hit = Hit::new(p.at, square(100.));
-        let mut emit = |e| self.events.push(e);
-        self.state.drain_before(&self.policy, MS(t), &mut emit);
+        let emit = |e| self.events.push(e);
         self.state.input(&self.policy, p, hit, MS(t), emit)
     }
 
@@ -166,14 +164,11 @@ fn motion_and_release_test_closed_euclidean_tolerance() {
 fn only_the_admitted_primary_contact_can_end_a_press() {
     let mut r = Trace::new(None, &[], false);
     assert_eq!(r.at(A, P::Down, 0, 101.), PointerOwnership::Unchanged);
-    for phase in [P::Down, P::Up] {
-        let secondary = Some(PointerButton::Secondary);
-        let at = Some(Pt { x: 1., y: 1. });
-        r.send(PointerInput::new(A, secondary, phase, at, 1), 0);
-        if phase == P::Down {
-            assert_eq!(r.at(A, P::Down, 0, 0.), PointerOwnership::Claim);
-        }
-    }
+    let at = Some(Pt { x: 1., y: 1. });
+    let other = |phase| PointerInput::new(A, Some(PointerButton::Secondary), phase, at, 1);
+    r.send(other(P::Down), 0);
+    assert_eq!(r.at(A, P::Down, 0, 0.), PointerOwnership::Claim);
+    r.send(other(P::Up), 0);
     r.at(A, P::Down, 1, 0.);
     r.tap(B, 2, 0.);
     r.at(B, P::Cancel, 3, 0.);
@@ -283,9 +278,6 @@ fn unrepresentable_deadlines_retire_without_replaying_maximum_time() {
 fn direct_input_delivers_overdue_repeats_before_release_without_a_frame() {
     let mut r = Trace::new(None, &[(10, 10)], false);
     r.at(A, P::Down, 0, 0.);
-    let up = PointerInput::new(A, None, P::Up, None, 1);
-    let hit = Hit::new(None, square(10.));
-    r.state
-        .input(&r.policy, up, hit, MS(20), |e| r.events.push(e));
+    r.send(PointerInput::new(A, None, P::Up, None, 1), 20);
     r.check([(Down, 0), (Repeat, 10), (Up, 20)]);
 }

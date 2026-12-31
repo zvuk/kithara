@@ -24,7 +24,8 @@ use kithara_ui::{
         ScrollAxis, mouse,
     },
     render::{
-        Clock, Ctx, Published, ScrollPhase, ScrollSnap, Skin, SnapMode, UiEvent, WriteValue, tree,
+        Clock, Ctx, Published, ScrollPhase::Motion, ScrollSnap, Skin, SnapMode, UiEvent,
+        WriteValue, tree,
     },
     shaping::FontPolicy,
     skin::ColorRole,
@@ -273,10 +274,8 @@ fn column_arbitrates_before_recognition(#[case] art: &str) {
             if expected.contains(&Cancel) {
                 for p in [ui.app(), iced.app()] {
                     assert_eq!(trace(p), [(Down, 0), (Cancel, u128::from(ms))]);
-                    let [_, _, UiEvent::Scroll { phase, .. }] = p.events.as_slice() else {
-                        panic!("expected Down, Cancel, Scroll: {:?}", p.events);
-                    };
-                    assert_eq!(*phase, ScrollPhase::Motion);
+                    assert_eq!(p.events.len(), 3, "{:?}", p.events);
+                    assert!(matches!(p.events[2], UiEvent::Scroll { phase: Motion, .. }));
                 }
             }
             iced.finger_at(3, P::Up, Pt { y, ..AT });
@@ -714,6 +713,14 @@ fn overlapping_layers_respect_masks_and_press_order() {
     let nested = format!(r#"Pressable(id:"pad",press:Command(id:"fire"),child:{FADER})"#);
     let narrow = nested.replace("w:Fill", "w:Fixed(90.)");
     let translated = format!(r#"Object(id:"cover",transform:(position:(30.,0.)),child:{narrow})"#);
+    let counter = translated.replace(
+        "child:Fader",
+        r#"child:Object(id:"inner",transform:(position:(-30.,0.)),child:Fader"#,
+    ) + ")";
+    let doc = Fixture::new(&stage(BACK, &counter), HOLD).compiled();
+    let mut iced = immediate(&doc);
+    iced.click_at(Pt { x: 110., ..AT });
+    assert_eq!(kinds(iced.app()), [Down, Up, Activate]);
     for (pad, x) in [(nested, 100.), (translated, 110.)] {
         let doc = Fixture::new(&stage(BACK, &pad), HOLD).compiled();
         let mut iced = immediate(&doc);

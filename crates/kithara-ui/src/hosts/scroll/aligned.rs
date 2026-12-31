@@ -8,8 +8,8 @@ use crate::{
     draw::Pt,
     hosts::controls::PressTarget,
     interact::{
-        Input, Key, Outcome, PointerButton, PointerId, PointerInput, PointerPhase, Scroll,
-        ScrollAxis, recognizers::wheel,
+        Input, Key, Outcome, PointerId, PointerInput, PointerPhase, Scroll, ScrollAxis,
+        recognizers::wheel,
     },
     render::{Published, ScrollPhase, ScrollPosition, ScrollSnap, SnapMode, UiEvent},
 };
@@ -246,10 +246,7 @@ impl Alignment {
             return Outcome::IGNORED;
         }
         let ignored = contact.outcome();
-        if pointer
-            .button
-            .is_some_and(|button| button != PointerButton::Primary)
-        {
+        if pointer.is_other_button() {
             return ignored;
         }
         match pointer.phase {
@@ -592,6 +589,12 @@ impl Window {
         let Some(snap) = self.snap.as_mut() else {
             return Outcome::IGNORED;
         };
+        if let Input::Pointer(pointer) = input
+            && matches!(pointer.phase, PointerPhase::Up | PointerPhase::DoubleClick)
+            && pointer.is_other_button()
+        {
+            return Outcome::IGNORED;
+        }
         if let Motion::Retired(id) = snap.motion
             && let Input::Pointer(pointer) = input
             && pointer.id == id
@@ -636,26 +639,21 @@ impl Window {
         }
     }
 
-    pub(crate) fn watch_child(
-        &mut self,
-        pointer: PointerInput,
-        slot: String,
-    ) -> Outcome<Published> {
+    pub(crate) fn watch_child(&mut self, press: PointerInput, slot: String) -> Outcome<Published> {
         let Some(snap) = &mut self.snap else {
             return Outcome::IGNORED;
         };
-        snap.pointer(&mut self.offset, pointer, Some(slot), true)
+        snap.pointer(&mut self.offset, press, Some(slot), true)
     }
 
     pub(crate) fn watched(&self) -> Option<&str> {
         let snap = self.snap.as_ref()?;
-        match snap.motion {
-            Motion::Contact(Contact {
-                child: PressTarget::Child,
-                ..
-            }) => snap.anchor.as_deref(),
-            _ => None,
-        }
+        let Motion::Contact(press) = snap.motion else {
+            return None;
+        };
+        snap.anchor
+            .as_deref()
+            .filter(|_| press.child == PressTarget::Child)
     }
 
     delegate::delegate! {
@@ -671,6 +669,10 @@ impl Window {
             pub(crate) fn position(&self) -> Option<ScrollPosition>;
             #[call(is_some)]
             pub(crate) const fn snapping(&self) -> bool;
+            #[cfg(feature = "iced")]
+            #[expr($.map(|snap| snap.path.as_str()))]
+            #[call(as_ref)]
+            pub(crate) fn snap_path(&self) -> Option<&str>;
             #[expr($.is_some_and(|s|matches!(s.motion,Motion::Contact(c) if c.child!=PressTarget::Child)))]
             #[call(as_ref)]
             pub(crate) fn dragging(&self)->bool;

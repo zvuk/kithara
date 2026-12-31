@@ -221,10 +221,16 @@ where
         Ok(())
     }
 
-    fn mount_shown(&mut self) -> Result<(), RunError> {
+    fn retire_pointer(&mut self) -> Result<(), RunError> {
         self.root.retire_presses();
-        self.lose_pointer();
+        self.pointers.retire();
+        self.root.cancel_contact()?;
         self.apply_actions();
+        Ok(())
+    }
+
+    fn mount_shown(&mut self) -> Result<(), RunError> {
+        self.retire_pointer()?;
         self.state.remember_axes(&self.state, self.root.root());
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
@@ -272,9 +278,7 @@ where
             self.clock,
             &view,
         )?;
-        self.root.retire_presses();
-        self.lose_pointer();
-        self.apply_actions();
+        self.retire_pointer()?;
         self.install(next)?;
         self.screens.reset(ui);
         self.built_from = proposed;

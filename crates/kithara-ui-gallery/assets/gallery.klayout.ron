@@ -122,6 +122,7 @@
                                 frame: (left: false),
                                 size: (w: Fill, h: Fill),
                             ),
+                            "routing": Module(instance: "routing", source: "modules/tabs/routing.kmodule.ron", corners: true, size: (w: Fill, h: Fill)),
                             "library2": Module(
                                 instance: "library2",
                                 source: "modules/tabs/library2.kmodule.ron",

@@ -1,6 +1,12 @@
+use std::{any::Any, ops::Range};
+
 use iced::{
     Background, Border, Color, Element, Length, Padding, Rectangle, Size,
-    advanced::{layout::Layout, mouse::Cursor},
+    advanced::{
+        layout::Layout,
+        mouse::Cursor,
+        widget::{Id, Operation},
+    },
     alignment::{Horizontal, Vertical},
     widget,
     widget::{Container, Space, container, container::Style as ContainerStyle, tooltip::Position},
@@ -25,13 +31,147 @@ use crate::{
         immediate::{clipped, corner_radius, frame_overlay},
         skin::IcedSkin,
     },
-    interact::iced as iced_interact,
+    interact::{PointerId, PointerInput, iced as iced_interact},
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
     size::{SizeSpec, Snapshot, branch, floats, is_hidden},
     skin::ColorRole,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PressKind {
+    Free,
+    Activation,
+    Control,
+    Custom,
+    Blocked,
+}
+
+pub(crate) struct Picked {
+    pub(crate) viewport: Option<String>,
+    pub(crate) route: Option<String>,
+    pub(crate) kind: PressKind,
+}
+
+impl Picked {
+    pub(crate) fn control(path: &str, kind: PressKind) -> Self {
+        Self {
+            viewport: None,
+            route: Some(path.to_owned()),
+            kind,
+        }
+    }
+
+    pub(crate) fn surface(kind: PressKind) -> Self {
+        Self {
+            viewport: None,
+            route: None,
+            kind,
+        }
+    }
+
+    pub(crate) fn vetoes(&self) -> bool {
+        matches!(self.kind, PressKind::Blocked)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Probe {
+    pub(crate) pointer: PointerInput,
+    pub(crate) clip: Rectangle,
+}
+
+impl Probe {
+    pub(crate) fn cursor(self) -> Cursor {
+        self.pointer
+            .at
+            .map_or(Cursor::Unavailable, |at| Cursor::Available(at.into()))
+    }
+
+    pub(crate) fn within(self, bounds: Rectangle) -> Option<Self> {
+        let x = self.clip.x.max(bounds.x);
+        let y = self.clip.y.max(bounds.y);
+        let right = (self.clip.x + self.clip.width).min(bounds.x + bounds.width);
+        let bottom = (self.clip.y + self.clip.height).min(bounds.y + bounds.height);
+        let clip = Rectangle {
+            x,
+            y,
+            width: (right - x).max(0.0),
+            height: (bottom - y).max(0.0),
+        };
+        self.cursor().is_over(clip).then_some(Self { clip, ..self })
+    }
+}
+
+struct Request(Option<Probe>);
+struct Report(Option<Picked>);
+struct Miss(String);
+
+pub(crate) struct Capture(pub(crate) PointerId);
+
+pub(crate) struct Pick {
+    probe: Probe,
+    pub(crate) target: Option<Picked>,
+    pub(crate) misses: Vec<String>,
+}
+
+impl Pick {
+    pub(crate) const fn new(probe: Probe) -> Self {
+        Self {
+            probe,
+            target: None,
+            misses: Vec::new(),
+        }
+    }
+
+    pub(crate) fn request(operation: &mut dyn Operation, bounds: Rectangle) -> Option<Probe> {
+        let mut request = Request(None);
+        operation.custom(None, bounds, &mut request);
+        request.0
+    }
+
+    pub(crate) fn report(operation: &mut dyn Operation, bounds: Rectangle, target: Picked) {
+        operation.custom(None, bounds, &mut Report(Some(target)));
+    }
+
+    pub(crate) fn miss(operation: &mut dyn Operation, bounds: Rectangle, path: &str) {
+        operation.custom(None, bounds, &mut Miss(path.to_owned()));
+    }
+
+    pub(crate) fn finish(self, operation: &mut dyn Operation, bounds: Rectangle) {
+        for path in self.misses {
+            operation.custom(None, bounds, &mut Miss(path));
+        }
+        if let Some(target) = self.target {
+            Self::report(operation, bounds, target);
+        }
+    }
+
+    pub(crate) fn vetoed(&self) -> bool {
+        self.target.as_ref().is_some_and(Picked::vetoes)
+    }
+}
+
+impl Operation for Pick {
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(request) = state.downcast_mut::<Request>() {
+            request.0 = Some(self.probe);
+        } else if let Some(report) = state.downcast_mut::<Report>() {
+            if !self.vetoed()
+                && let Some(target) = report.0.take()
+            {
+                self.target = Some(target);
+            }
+        } else if let Some(miss) = state.downcast_mut::<Miss>() {
+            self.misses.push(std::mem::take(&mut miss.0));
+        }
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
 
 pub(crate) struct Rendered<'a> {
     element: Element<'a, Published>,
@@ -55,7 +195,6 @@ impl<'a> Rendered<'a> {
     }
 }
 
-/// Keep the wrapper when the title clears so the child retains its state.
 pub(super) fn hinted<'a>(
     element: Element<'a, Published>,
     hint: Option<&str>,
@@ -205,9 +344,8 @@ pub(super) enum HostedLayout {
         child: Box<Self>,
     },
     Scroll {
+        viewport: Option<String>,
         grip: Option<String>,
-        /// Width of each rail that hides content from the pointer. A plain
-        /// window and a placed child keep zero.
         rail: f32,
         child: Box<Self>,
     },
@@ -260,9 +398,12 @@ impl HostedLayout {
                 decorative,
                 ..
             } if *decorative || hit_region.is_some() => Self::Leaf(ctx.ui.route(*path).to_owned()),
-            ExpandedNode::Object { child, .. }
-            | ExpandedNode::Optional { child, .. }
-            | ExpandedNode::Reveal { child, .. } => Self::new(child, ctx, skin),
+            ExpandedNode::Object { child, .. } => {
+                Self::Transformed(node.object_pose(ctx), Box::new(Self::new(child, ctx, skin)))
+            }
+            ExpandedNode::Optional { child, .. } | ExpandedNode::Reveal { child, .. } => {
+                Self::new(child, ctx, skin)
+            }
             ExpandedNode::Adaptive {
                 measure,
                 base,
@@ -297,8 +438,8 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
-            ExpandedNode::Control { path, art, .. } | ExpandedNode::Pressable { path, art, .. }
-                if ctx.ui.delegates_input(*path, art.is_some()) =>
+            ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. }
+                if ctx.ui.delegates_input(*path) =>
             {
                 Self::Leaf(ctx.ui.route(*path).to_owned())
             }
@@ -314,7 +455,10 @@ impl HostedLayout {
                     read.as_ref().and_then(|binding| ctx.read(binding)),
                     read.as_ref(),
                     ctx.scope(read.as_ref()),
-                    Resolving { skin, ctx },
+                    Resolving {
+                        skin: skin.at(ctx.ui.resolve(*path)),
+                        ctx,
+                    },
                 );
                 if effective_size(node, skin, snapshot).is_none() {
                     Self::SelfMeasuredControl(control)
@@ -352,11 +496,13 @@ impl HostedLayout {
             ExpandedNode::Placed {
                 child, path, write, ..
             } => Self::Scroll {
+                viewport: None,
                 grip: write.as_ref().map(|_| ctx.ui.route(*path).to_owned()),
                 rail: 0.0,
                 child: Box::new(Self::new(child, ctx, skin)),
             },
             ExpandedNode::Scroll { id, child, .. } => Self::Scroll {
+                viewport: Some(ctx.ui.resolve(*id).to_owned()),
                 grip: None,
                 rail: Bar::new(skin.at(ctx.ui.resolve(*id))).rail(),
                 child: Box::new(Self::new(child, ctx, skin)),
@@ -554,6 +700,7 @@ impl HostedLayout {
             Some(engine),
             &mut targets,
             &mut |node| node.append_descriptors(&mut descriptors),
+            &mut |_, _| {},
         );
         engine.reconcile(descriptors);
         engine.retain_visible_input(&targets);
@@ -568,7 +715,15 @@ impl HostedLayout {
         engine: Option<&Engine>,
     ) -> Vec<Target<'a>> {
         let mut targets = Vec::new();
-        append_targets(self, layout, cursor, engine, &mut targets, &mut |_| {});
+        append_targets(
+            self,
+            layout,
+            cursor,
+            engine,
+            &mut targets,
+            &mut |_| {},
+            &mut |_, _| {},
+        );
         targets.retain(|t| t.delegated || !t.native || t.hit.over());
         if let Some(engine) = engine {
             self.append_open_picker_targets(engine, cursor, &mut targets);
@@ -577,18 +732,114 @@ impl HostedLayout {
     }
 }
 
+pub(super) fn press_target<'a>(
+    node: &'a HostedLayout,
+    layout: Layout<'_>,
+    cursor: Cursor,
+    engine: &Engine,
+    child: Option<Picked>,
+    misses: &[String],
+) -> Option<Picked> {
+    let mut targets: Vec<Target<'a>> = Vec::new();
+    let mut windows: Vec<(&'a str, Range<usize>)> = Vec::new();
+    let mut activations: Vec<String> = Vec::new();
+    append_targets(
+        node,
+        layout,
+        cursor,
+        Some(engine),
+        &mut targets,
+        &mut |node| match node {
+            HostedLayout::Pressable { plan, .. } => activations.push(plan.path().to_owned()),
+            HostedLayout::Control(Some(control))
+            | HostedLayout::SelfMeasuredControl(Some(control)) => {
+                if let Some(path) = control.activation_path() {
+                    activations.push(path.to_owned());
+                }
+            }
+            _ => {}
+        },
+        &mut |path, range| windows.push((path, range)),
+    );
+
+    let active = targets.iter().enumerate().rev().find(|(_, target)| {
+        !misses.iter().any(|path| path == target.path)
+            && engine.active_hit(std::slice::from_ref(*target)).is_some()
+    });
+    let Some((index, hit)) = active else {
+        return child;
+    };
+
+    let mut unranked = None;
+    let leaf_wins = match child.as_ref() {
+        Some(leaf) if matches!(leaf.kind, PressKind::Blocked) => true,
+        Some(leaf) => leaf.route.as_deref().map_or_else(
+            || {
+                leaf.viewport.as_deref().is_some_and(|path| {
+                    windows
+                        .iter()
+                        .any(|(window, range)| *window == path && range.start > index)
+                })
+            },
+            |path| match targets.iter().rposition(|target| target.path == path) {
+                Some(rank) => rank >= index,
+                None if matches!(node, HostedLayout::Pressable { child: None, .. })
+                    || hit.native =>
+                {
+                    true
+                }
+                None => {
+                    unranked = Some(path.to_owned());
+                    false
+                }
+            },
+        ),
+        None => false,
+    };
+    if leaf_wins {
+        return child;
+    }
+    if let Some(path) = unranked {
+        return Some(Picked::control(&path, PressKind::Control));
+    }
+
+    let target = if hit.native {
+        let Some(parent) = hit.parent.and_then(|path| {
+            targets.iter().find(|candidate| {
+                candidate.path == path && candidate.hit.over() && !candidate.native
+            })
+        }) else {
+            return Some(Picked::control(hit.path, PressKind::Control));
+        };
+        parent
+    } else {
+        hit
+    };
+    let kind = if !engine.timed_press(target.path) && activations.iter().any(|p| p == target.path) {
+        PressKind::Activation
+    } else {
+        PressKind::Control
+    };
+    let mut picked = Picked::control(target.path, kind);
+    picked.viewport = windows
+        .iter()
+        .find_map(|(path, range)| range.contains(&index).then(|| (*path).to_owned()));
+    Some(picked)
+}
+
 fn native(path: Option<&str>, bounds: Rectangle, cursor: Cursor) -> Option<Target<'_>> {
     let path = path.filter(|_| cursor.is_over(bounds))?;
     Some(Target::native(path, iced_interact::hit(bounds, cursor)))
 }
 
-fn append_targets<'a>(
+pub(super) fn append_targets<'a>(
     node: &'a HostedLayout,
     layout: Layout<'_>,
     cursor: Cursor,
     engine: Option<&Engine>,
     targets: &mut Vec<Target<'a>>,
     visit: &mut impl FnMut(&HostedLayout),
+    scroll: &mut impl FnMut(&'a str, Range<usize>),
 ) {
     if layout.bounds().size() == Size::ZERO {
         return;
@@ -647,7 +898,7 @@ fn append_targets<'a>(
                 return;
             };
             for (child, layout) in children.iter().zip(layout.children()) {
-                append_targets(child, layout, cursor, engine, targets, visit);
+                append_targets(child, layout, cursor, engine, targets, visit, scroll);
             }
         }
         HostedLayout::Slot { sized, children } => {
@@ -655,22 +906,27 @@ fn append_targets<'a>(
                 return;
             };
             for (child, layout) in children.iter().zip(layout.children()) {
-                append_targets(child, layout, cursor, engine, targets, visit);
+                append_targets(child, layout, cursor, engine, targets, visit, scroll);
             }
         }
         HostedLayout::Measured { children } | HostedLayout::Stage { children } => {
             let layers = layout.children();
             let spacer = layers.len().saturating_sub(children.len());
             for (child, layout) in children.iter().zip(layers.skip(spacer)) {
-                append_targets(child, layout, cursor, engine, targets, visit);
+                append_targets(child, layout, cursor, engine, targets, visit, scroll);
             }
         }
         HostedLayout::Wrapper { sized, child } => {
             if let Some(layout) = sized_child(layout, *sized) {
-                append_targets(child, layout, cursor, engine, targets, visit);
+                append_targets(child, layout, cursor, engine, targets, visit, scroll);
             }
         }
-        HostedLayout::Scroll { grip, rail, child } => {
+        HostedLayout::Scroll {
+            viewport,
+            grip,
+            rail,
+            child,
+        } => {
             let bounds = layout.bounds();
             let shown = Rectangle {
                 x: bounds.x + *rail,
@@ -681,8 +937,12 @@ fn append_targets<'a>(
             let Some(layout) = first_child(layout) else {
                 return;
             };
+            let start = targets.len();
             targets.extend(native(grip.as_deref(), layout.bounds(), cursor));
-            append_targets(child, layout, cursor, engine, targets, visit);
+            append_targets(child, layout, cursor, engine, targets, visit, scroll);
+            if let Some(path) = viewport {
+                scroll(path.as_str(), start..targets.len());
+            }
         }
         HostedLayout::Control(Some(control)) | HostedLayout::SelfMeasuredControl(Some(control)) => {
             let layout = match node {
@@ -709,7 +969,7 @@ fn append_targets<'a>(
             Target::layer(&mut targets[layer..]);
             if let Some(child) = child {
                 let start = targets.len();
-                append_targets(child, layout, cursor, engine, targets, visit);
+                append_targets(child, layout, cursor, engine, targets, visit, scroll);
                 for target in &mut targets[start..] {
                     if target.native {
                         target.parent.get_or_insert_with(|| plan.path());
@@ -727,7 +987,7 @@ fn append_targets<'a>(
                 .unapply(*pose)
                 .at();
             let local = at.map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()));
-            append_targets(child, layout, local, engine, targets, visit);
+            append_targets(child, layout, local, engine, targets, visit, scroll);
         }
         HostedLayout::Mask(_, _, None)
         | HostedLayout::Control(None)

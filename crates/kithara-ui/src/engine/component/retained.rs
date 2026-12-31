@@ -81,17 +81,6 @@ impl RetainedComponent {
         }
     }
 
-    pub(crate) fn compatible(&self, descriptor: &Descriptor) -> bool {
-        let Descriptor::Activation { policy, .. } = descriptor else {
-            return true;
-        };
-        match (self.timed(), policy) {
-            (Some(t), Some(next)) => Arc::ptr_eq(&t.policy, next),
-            (None, None) => true,
-            _ => false,
-        }
-    }
-
     fn component(&self) -> &dyn Component {
         match self {
             Self::Scalar(component) => component,
@@ -120,6 +109,24 @@ impl RetainedComponent {
         }
     }
 
+    /// Whether this component stands for the control that the descriptor states.
+    /// A signed dial that turns another endpoint is another control.
+    pub(in crate::engine) fn continues(&self, descriptor: &Descriptor) -> bool {
+        self.path() == descriptor.path()
+            && self.kind() == descriptor.kind()
+            && match (self, descriptor) {
+                (Self::Scalar(component), Descriptor::Knob { owner, .. }) => {
+                    component.turns(owner.as_deref())
+                }
+                (_, Descriptor::Activation { policy, .. }) => match (self.timed(), policy) {
+                    (Some(t), Some(next)) => Arc::ptr_eq(&t.policy, next),
+                    (None, None) => true,
+                    _ => false,
+                },
+                _ => true,
+            }
+    }
+
     pub(in crate::engine) fn cursor(&self, hit: &Hit) -> CursorShape {
         self.component().cursor(hit)
     }
@@ -136,7 +143,8 @@ impl RetainedComponent {
         if matches!(
             input,
             Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
+                if pointer.phase == PointerPhase::Cancel
+                    || (pointer.phase == PointerPhase::DoubleClick && !pointer.is_other_button())
         ) && !matches!(self, Self::Scalar(_))
             && self.timed().is_none()
         {
@@ -340,7 +348,9 @@ impl From<Descriptor> for RetainedComponent {
                 None,
                 None,
             )),
-            Descriptor::Knob { path, knob } => Self::Scalar(ScalarComponent::knob(path, knob)),
+            Descriptor::Knob { path, knob, owner } => {
+                Self::Scalar(ScalarComponent::knob(path, knob, owner))
+            }
             Descriptor::StereoMeter { path } => Self::Scalar(ScalarComponent::new(
                 path,
                 Kind::StereoMeter,

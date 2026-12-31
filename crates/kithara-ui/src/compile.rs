@@ -82,9 +82,11 @@ impl CompiledUi {
 
     /// Plain choices share the popover engine for keyboard navigation.
     #[cfg(feature = "render")]
-    pub(crate) fn delegates_input(&self, path: InternId, illustrated: bool) -> bool {
-        let route = self.route(path);
-        self.interactions.contains_key(route) && (illustrated || !self.views.closes_on_press(route))
+    pub(crate) fn delegates_input(&self, path: InternId) -> bool {
+        matches!(
+            self.interactions.get(self.route(path)),
+            Some(Behavior::Curved(..) | Behavior::Press { choice: false, .. })
+        )
     }
 
     /// Current allocation-reuse counters for this compiled document.

@@ -162,11 +162,9 @@ impl Engine {
         self.components = descriptors
             .into_iter()
             .map(|descriptor| {
-                let retained_index = retained.iter().position(|component| {
-                    component.path() == descriptor.path()
-                        && component.kind() == descriptor.kind()
-                        && component.compatible(&descriptor)
-                });
+                let retained_index = retained
+                    .iter()
+                    .position(|component| component.continues(&descriptor));
                 match retained_index {
                     Some(index) => retained.remove(index).reconcile(descriptor),
                     None => descriptor.into(),
@@ -267,7 +265,6 @@ impl Engine {
             .and_then(|component| component.text_input_snapshot(focused))
     }
 
-    #[cfg(feature = "masonry")]
     pub(crate) fn timed_press(&self, path: &str) -> bool {
         self.components
             .iter()

@@ -120,6 +120,9 @@ cells.png                   2
 typography.png              2
 titlebars.png               2
 faders.png                  2
+# Routing, 2026-12-27, at 1.0% of pixels and 0.7% of ink. The mask is glyph
+# edges and arc edges; every arc, tick, pointer and dot is on the same pixels.
+routing.png                 2
 atoms.png                   2
 buttons.png                 2
 # Assets landed 2026-08-29 and is priced here for the first time: it measures

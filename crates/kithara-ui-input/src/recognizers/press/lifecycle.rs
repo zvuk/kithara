@@ -186,22 +186,22 @@ impl PressState {
         }
     }
 
-    pub fn drain_before<F: FnMut(PressEvent)>(
+    pub fn drain_before(
         &mut self,
         policy: &PressPolicy,
         now: Duration,
-        emit: F,
+        emit: impl FnMut(PressEvent),
     ) {
         if let Some(last) = now.checked_sub(Duration::from_nanos(1)) {
             self.drain_through(policy, last, emit);
         }
     }
 
-    pub fn drain_through<F: FnMut(PressEvent)>(
+    pub fn drain_through(
         &mut self,
         policy: &PressPolicy,
         now: Duration,
-        mut emit: F,
+        mut emit: impl FnMut(PressEvent),
     ) {
         while self.next_deadline().is_some_and(|t| t <= now) {
             self.fire_next(policy, &mut emit);
@@ -222,10 +222,8 @@ impl PressState {
                 active.repeat = None;
                 PressKind::LongPress
             } else {
-                active.repeat = policy
-                    .repeat
-                    .as_ref()
-                    .and_then(|r| r.after(active.down.at, at));
+                let repeat = policy.repeat.as_ref();
+                active.repeat = repeat.and_then(|r| r.after(active.down.at, at));
                 PressKind::Repeat
             };
             emit(active.down.with(kind, at));
@@ -240,15 +238,13 @@ impl PressState {
         now: Duration,
         mut emit: F,
     ) -> PointerOwnership {
+        use PointerOwnership::{Claim, Release, Unchanged};
+
         self.drain_before(policy, now, &mut emit);
         if pointer == PointerInput::cancel_every() {
             let pressed = self.is_pressed();
             self.retire(now, emit);
-            return if pressed {
-                PointerOwnership::Release
-            } else {
-                PointerOwnership::Unchanged
-            };
+            return if pressed { Release } else { Unchanged };
         }
         let Some(active) = &mut self.active else {
             if pointer.presses_primary()
@@ -260,26 +256,22 @@ impl PressState {
                     button: PointerButton::Primary,
                     at: now,
                 };
+                let repeat = policy.repeat.as_ref();
                 self.active = Some(Active {
                     down,
                     origin,
                     last: origin,
                     recognition: Recognition::Armed,
                     hold: policy.hold.and_then(|h| now.checked_add(h)),
-                    repeat: policy
-                        .repeat
-                        .as_ref()
-                        .and_then(|r| now.checked_add(r.0[0].start)),
+                    repeat: repeat.and_then(|r| now.checked_add(r.0[0].start)),
                 });
                 emit(down);
-                return PointerOwnership::Claim;
+                return Claim;
             }
-            return PointerOwnership::Unchanged;
+            return Unchanged;
         };
-        if pointer.id != active.down.contact
-            || pointer.button.unwrap_or(PointerButton::Primary) != active.down.button
-        {
-            return PointerOwnership::Unchanged;
+        if pointer.id != active.down.contact || pointer.is_other_button() {
+            return Unchanged;
         }
         match pointer.phase {
             PointerPhase::Up | PointerPhase::DoubleClick => {
@@ -291,17 +283,17 @@ impl PressState {
                         self.tap(policy, up, press.last, emit);
                     }
                 }
-                PointerOwnership::Release
+                Release
             }
             PointerPhase::Cancel => {
                 self.cancel(now, emit);
-                PointerOwnership::Release
+                Release
             }
             PointerPhase::Move | PointerPhase::MoveLongPress => {
                 active.sample(hit, policy.tolerance);
-                PointerOwnership::Unchanged
+                Unchanged
             }
-            _ => PointerOwnership::Unchanged,
+            _ => Unchanged,
         }
     }
 
@@ -313,13 +305,9 @@ impl PressState {
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         let pending = self.pending.first().map(|p| p.expiry);
-        let Some(active) = &self.active else {
-            return pending;
-        };
-        [pending, active.hold, active.repeat]
-            .into_iter()
-            .flatten()
-            .min()
+        let current = |p: &Active| [p.hold, p.repeat];
+        let active = self.active.iter().flat_map(current).flatten();
+        active.chain(pending).min()
     }
 
     pub fn retire<F: FnMut(PressEvent)>(&mut self, now: Duration, emit: F) {

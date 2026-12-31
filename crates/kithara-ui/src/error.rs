@@ -365,6 +365,12 @@ pub enum UiDocError {
     InvalidContextScope { origin: SourceUri, path: String },
     #[error("{origin}: a Small Knob at {path} takes no label; write the caption beside it")]
     SmallKnobLabel { origin: SourceUri, path: String },
+    #[error("{origin}: control at {path} needs the binding {field}")]
+    MissingBinding {
+        origin: SourceUri,
+        path: String,
+        field: &'static str,
+    },
     #[error("{origin}: container at {path} declares write but has no id to address it by")]
     UnaddressedSurface { origin: SourceUri, path: String },
     #[error("{origin}: container at {path} declares entry, which needs a write and no reset")]

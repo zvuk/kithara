@@ -211,20 +211,18 @@ fn drag(spec: CurvedScalar, height: f32, x: f32, y: f32) -> Option<f32> {
 }
 
 #[kithara::test]
-#[case(Clockwise,0.3,0.4,-1.)]
-#[case(Clockwise,0.25,0.5,-1.)]
-#[case(Counterclockwise, 0.75, 0.5, 1.)]
-fn arc_tie_prefers_start(
-    #[case] direction: Direction,
-    #[case] start: f64,
-    #[case] sweep: f64,
-    #[case] side: f32,
-) {
-    let curve = Curve::new(CENTER, 4., start, sweep, direction).expect("valid curve");
-    let spec = angular(curve);
-    assert_eq!(spec.project(pt(9., 5.), 0.), Some(0.));
-    let near = pt(9., 5. + side * 0.000001);
-    assert_eq!(spec.project(near, 0.), Some(1.));
+fn arc_tie_prefers_start() {
+    for (direction, start, sweep, side) in [
+        (Clockwise, 0.3, 0.4, -1.),
+        (Clockwise, 0.25, 0.5, -1.),
+        (Counterclockwise, 0.75, 0.5, 1.),
+    ] {
+        let curve = Curve::new(CENTER, 4., start, sweep, direction).expect("valid curve");
+        let spec = angular(curve);
+        assert_eq!(spec.project(pt(9., 5.), 0.), Some(0.));
+        let near = pt(9., 5. + side * 0.000001);
+        assert_eq!(spec.project(near, 0.), Some(1.));
+    }
 }
 
 #[kithara::test]
@@ -327,23 +325,19 @@ fn octant_offsets_survive_ties_and_closed_detent_edges() -> Result<(), CurveErro
 }
 
 #[kithara::test]
-#[case(1., 1., 0.5)]
-#[case(-1., 0., 0.29516724)]
-fn non_octant_boundaries_keep_coordinate_residuals(
-    #[case] side: f32,
-    #[case] end: f64,
-    #[case] value: f32,
-) -> Result<(), CurveError> {
-    let x = side * 2_f32.powi(-53);
-    let center = Pt { x, y: -x / 2. };
-    let a = 0.07379180882521663;
-    let make = |start, sweep, dir, d| {
-        let c = Curve::new(center, 1., start, sweep, dir)?;
-        CurvedScalar::new(c, Angular, 0., 10., [0., 1.], d)
-    };
-    let arc = make(a - 0.0625, 0.875, Counterclockwise, None)?;
-    let snap = make(0., 0.25, Clockwise, Some(band(4. * a, 0.5, 1.)))?;
-    let end_at = arc.project(pt(2., 1.), 0.);
-    assert_eq!((end_at, drag(snap, 10., 2., 1.)), (Some(end), Some(value)));
+fn non_octant_boundaries_keep_coordinate_residuals() -> Result<(), CurveError> {
+    for (side, end, value) in [(1., 1., 0.5), (-1., 0., 0.29516724)] {
+        let x = side * 2_f32.powi(-53);
+        let center = Pt { x, y: -x / 2. };
+        let a = 0.07379180882521663;
+        let make = |start, sweep, dir, d| {
+            let c = Curve::new(center, 1., start, sweep, dir)?;
+            CurvedScalar::new(c, Angular, 0., 10., [0., 1.], d)
+        };
+        let arc = make(a - 0.0625, 0.875, Counterclockwise, None)?;
+        let snap = make(0., 0.25, Clockwise, Some(band(4. * a, 0.5, 1.)))?;
+        let end_at = arc.project(pt(2., 1.), 0.);
+        assert_eq!((end_at, drag(snap, 10., 2., 1.)), (Some(end), Some(value)));
+    }
     Ok(())
 }

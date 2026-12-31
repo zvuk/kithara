@@ -32,17 +32,16 @@ impl<S: HostedState> HostedControlPlan<S> {
     }
 
     pub(crate) fn project_press(&self, engine: &crate::engine::Engine) -> Option<bool> {
-        if let Self::Activation {
+        let Self::Activation {
             path,
             art: Some(art),
             ..
         } = self
-        {
-            let pressed = engine.captures(path);
-            art.pressed.set(pressed);
-            Some(pressed)
-        } else {
-            None
-        }
+        else {
+            return None;
+        };
+        let pressed = engine.captures(path);
+        art.pressed.set(pressed);
+        Some(pressed)
     }
 }

@@ -148,8 +148,7 @@ where
         drop(view);
         let captured = outcome.is_captured();
         if takeover {
-            self.cancel_child(false)?;
-            self.flush_presses();
+            self.cancel_child()?;
         }
         if moved || outcome.has_value() {
             self.scroll_update(index, outcome.value())?;
@@ -172,11 +171,14 @@ where
     }
 
     pub(super) fn captured_in(&self, id: WidgetId) -> bool {
-        self.root.pointer_capture_target().is_some_and(|owner| {
-            self.root
-                .get_widget(id)
-                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
-        })
+        self.root
+            .pointer_capture_target()
+            .or_else(|| self.contact_owner())
+            .is_some_and(|owner| {
+                self.root
+                    .get_widget(id)
+                    .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
+            })
     }
 
     pub(crate) fn scroll_pointer(

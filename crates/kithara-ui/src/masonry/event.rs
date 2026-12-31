@@ -93,7 +93,13 @@ where
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
             && self.surface_shuts_out(self.root.focused_widget(), true);
+        let engine_held = matches!(event, TextEvent::Keyboard(_))
+            && self
+                .engines
+                .iter()
+                .any(|entry| entry.item.captures_pointer());
         let handled = self.dispatch_text(event, kept)?;
+        self.finish_release(engine_held);
         self.sync_popovers();
         self.sync()?;
         if handled == Handled::No && dismiss && self.dismiss_top_surface()? {
@@ -122,8 +128,11 @@ where
             let lost = PointerInput::cancel_every();
             self.scroll_pointer(lost)?;
             let cancel = Input::Pointer(lost);
-            for engine in &self.engines {
-                engine.item.route(cancel, None, None, None);
+            for index in 0..self.engines.len() {
+                let routed = self.engines[index].item.route(cancel, None, None, None);
+                if let Some(action) = routed.outcome.value() {
+                    self.push_action(Box::new(action))?;
+                }
             }
             self.flush_presses();
         }

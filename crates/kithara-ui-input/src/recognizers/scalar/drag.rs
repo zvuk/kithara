@@ -4,7 +4,7 @@ use num_traits::AsPrimitive;
 
 use super::{
     super::{
-        super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase},
+        super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase, Scroll},
         CurvedScalar, DoubleClick, HeldKeys, wheel,
     },
     curve::Sample,
@@ -50,6 +50,10 @@ impl Track {
 
 #[derive(bon::Builder)]
 pub struct Scalar {
+    /// The reach of the detent on each side of the middle of the travel. Inside
+    /// it an edit gives the exact middle, a step across the middle stops there,
+    /// and the `0` key resets.
+    detent: Option<f32>,
     hover: Hover,
     /// The value the arrow keys step from, and the step.
     keys: Option<WheelStep>,
@@ -82,6 +86,8 @@ pub struct ScalarState {
     #[field(get = was_reset)]
     reset: bool,
     position: f32,
+    /// The value the control last showed or published.
+    shown: f32,
     value: f32,
     start_position: f32,
     start_value: f32,
@@ -132,6 +138,17 @@ impl ScalarState {
 }
 
 impl Scalar {
+    const MIDDLE: f32 = 0.5;
+
+    /// Takes the hand to `next` and publishes what the control shows there. A
+    /// hand that made no travel publishes nothing.
+    fn carry(&self, state: &mut ScalarState, next: f32) -> Outcome {
+        if std::mem::replace(&mut state.value, next) == next {
+            return Outcome::captured();
+        }
+        moved(&mut state.shown, self.settled(next))
+    }
+
     fn absolute(&self, state: &mut ScalarState, position: Pt, area: Rect) -> Outcome {
         let Some((spec, _)) = self.curve else {
             return seek_down(position, area);
@@ -194,6 +211,7 @@ impl Scalar {
                 match self.track {
                     Track::RelativeVertical { value, .. } => {
                         state.arm(travel_position.y, value);
+                        state.shown = value;
                         Outcome::captured()
                     }
                     Track::RelativeHorizontal { value, .. } => {
@@ -224,10 +242,8 @@ impl Scalar {
                     let scale = fine.filter(|_| state.fine).unwrap_or(1.0);
                     let travel = (state.start_position - at.y) / range * scale;
                     state.position = at.y;
-                    moved(
-                        &mut state.value,
-                        (state.start_value + travel).clamp(0.0, 1.0),
-                    )
+                    let next = (state.start_value + travel).clamp(0.0, 1.0);
+                    self.carry(state, next)
                 }
                 Track::RelativeHorizontal { scale, .. } => {
                     let width = hit.area().w;
@@ -277,17 +293,7 @@ impl Scalar {
         state.reset = false;
         match input {
             Input::Pointer(p) => self.handle_pointer(state, p, hit, now),
-            Input::Wheel(scroll) if hit.over() => {
-                let Some(wheel) = self.wheel else {
-                    return Outcome::IGNORED;
-                };
-                let steps = wheel::steps(&mut state.wheel_accum, scroll);
-                if steps == 0.0 {
-                    return Outcome::captured();
-                }
-                let value = wheel.step.mul_add(steps, wheel.value);
-                Outcome::set(value.clamp(0.0, 1.0))
-            }
+            Input::Wheel(scroll) if hit.over() => self.on_wheel(state, scroll),
             Input::ModifiersChanged(modifiers)
                 if matches!(self.track, Track::RelativeVertical { fine: Some(_), .. }) =>
             {
@@ -314,8 +320,8 @@ impl Scalar {
         }
         state.double_click = DoubleClick::default();
         let next = match key {
-            Key::ArrowUp | Key::ArrowRight => value + step,
-            Key::ArrowDown | Key::ArrowLeft => value - step,
+            Key::ArrowUp | Key::ArrowRight => self.stepped(value, value + step),
+            Key::ArrowDown | Key::ArrowLeft => self.stepped(value, value - step),
             Key::Home => 0.0,
             Key::End => 1.0,
             Key::Enter | Key::Space if repeats => return Outcome::captured(),
@@ -324,13 +330,59 @@ impl Scalar {
                     .reset
                     .map_or(Outcome::IGNORED, |value| state.reset_to(value));
             }
+            Key::Character { text: "0", .. } if self.detent.is_some() => {
+                return self
+                    .reset
+                    .map_or(Outcome::IGNORED, |value| state.reset_to(value));
+            }
             _ => return Outcome::IGNORED,
         };
         let next = next.clamp(0.0, 1.0);
+        self.rebase(state, next);
+        moved(&mut value, next)
+    }
+
+    fn rebase(&self, state: &mut ScalarState, next: f32) {
         if state.captures_pointer() && matches!(self.track, Track::RelativeVertical { .. }) {
             state.arm(state.position, next);
+            state.shown = next;
         }
-        moved(&mut value, next)
+    }
+
+    /// A wheel edit steps the value and, where a detent is set, counts the
+    /// travel of an active drag from here on.
+    fn on_wheel(&self, state: &mut ScalarState, scroll: Scroll) -> Outcome {
+        let Some(wheel) = self.wheel else {
+            return Outcome::IGNORED;
+        };
+        let steps = wheel::steps(&mut state.wheel_accum, scroll);
+        if steps == 0.0 {
+            return Outcome::captured();
+        }
+        let value = wheel.step.mul_add(steps, wheel.value);
+        let next = self.stepped(wheel.value, value).clamp(0.0, 1.0);
+        if self.detent.is_some() {
+            self.rebase(state, next);
+        }
+        Outcome::set(next)
+    }
+
+    /// The value an edit gives where it lands on `value`.
+    fn settled(&self, value: f32) -> f32 {
+        match self.detent {
+            Some(detent) if (value - Self::MIDDLE).abs() + f32::EPSILON < detent => Self::MIDDLE,
+            _ => value,
+        }
+    }
+
+    /// The value a discrete step gives, which stops at a detent it crosses.
+    fn stepped(&self, from: f32, to: f32) -> f32 {
+        let crossed = (from - Self::MIDDLE) * (to - Self::MIDDLE) < 0.0;
+        if self.detent.is_some() && crossed {
+            Self::MIDDLE
+        } else {
+            self.settled(to)
+        }
     }
 }
 
@@ -353,4 +405,127 @@ fn seek_across(position: Pt, area: Rect) -> Outcome {
     (area.w > 0.0)
         .then(|| ((position.x - area.x) / area.w).clamp(0.0, 1.0))
         .map_or(Outcome::IGNORED, Outcome::set)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{MOUSE, PointerButton, Scroll};
+
+    fn dial(detent: Option<f32>) -> Scalar {
+        Scalar {
+            curve: None,
+            detent,
+            hover: Hover::new(CursorShape::None),
+            keys: None,
+            reset: None,
+            wheel: Some(WheelStep {
+                step: 0.05,
+                value: 0.5,
+            }),
+            track: Track::RelativeVertical {
+                range: 100.0,
+                value: 0.5,
+                fine: None,
+            },
+        }
+    }
+
+    fn hit(at: f32) -> Hit {
+        Hit::new(
+            Some(Pt { x: 10.0, y: at }),
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 20.0,
+                h: 100.0,
+            },
+        )
+    }
+
+    fn pointer(phase: PointerPhase, at: f32) -> Input<'static> {
+        Input::Pointer(PointerInput::new(
+            MOUSE,
+            Some(PointerButton::Primary),
+            phase,
+            Some(Pt { x: 10.0, y: at }),
+            1,
+        ))
+    }
+
+    #[kithara::test]
+    fn a_wheel_edit_keeps_the_drag_of_a_knob_without_a_detent() {
+        let recognizer = dial(None);
+        let mut state = ScalarState::default();
+        let _ = recognizer.on_input(
+            &mut state,
+            pointer(PointerPhase::Down, 50.0),
+            &hit(50.0),
+            Instant::now(),
+        );
+        let _ = recognizer.on_input(
+            &mut state,
+            pointer(PointerPhase::Move, 25.0),
+            &hit(25.0),
+            Instant::now(),
+        );
+        let _ = recognizer.on_input(
+            &mut state,
+            Input::Wheel(Scroll::lines(-1.0)),
+            &hit(25.0),
+            Instant::now(),
+        );
+        let after = recognizer
+            .on_input(
+                &mut state,
+                pointer(PointerPhase::Move, 30.0),
+                &hit(30.0),
+                Instant::now(),
+            )
+            .value();
+
+        assert!(
+            after.is_some_and(|value| (value - 0.7).abs() < 1.0e-5),
+            "the drag still counts from its press: {after:?}"
+        );
+    }
+
+    #[kithara::test]
+    fn a_wheel_edit_rebases_the_drag_of_a_detented_dial() {
+        let recognizer = dial(Some(0.04));
+        let mut state = ScalarState::default();
+        let _ = recognizer.on_input(
+            &mut state,
+            pointer(PointerPhase::Down, 50.0),
+            &hit(50.0),
+            Instant::now(),
+        );
+        let wheel = recognizer
+            .on_input(
+                &mut state,
+                Input::Wheel(Scroll::lines(-1.0)),
+                &hit(50.0),
+                Instant::now(),
+            )
+            .value();
+        let Some(start) = wheel else {
+            panic!("the wheel edits the value");
+        };
+        let after = recognizer
+            .on_input(
+                &mut state,
+                pointer(PointerPhase::Move, 40.0),
+                &hit(40.0),
+                Instant::now(),
+            )
+            .value();
+        let expected = recognizer.settled((start + 0.1).clamp(0.0, 1.0));
+
+        assert!(
+            after.is_some_and(|value| (value - expected).abs() < 1.0e-5),
+            "the drag counts from the wheel edit: {after:?} instead of {expected}"
+        );
+    }
 }

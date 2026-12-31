@@ -225,6 +225,11 @@ impl Interner {
     pub(crate) fn resolve(&self, id: InternId) -> &str {
         self.arena.resolve(id)
     }
+
+    #[cfg(feature = "render")]
+    pub(crate) fn route(&self, id: InternId) -> &str {
+        self.arena.route(id)
+    }
 }
 
 pub(crate) fn control_route(path: &str, occurrence: usize) -> String {

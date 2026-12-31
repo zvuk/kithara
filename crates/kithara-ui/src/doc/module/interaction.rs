@@ -59,7 +59,7 @@ pub(crate) type BoundPress = Arc<PressPolicy>;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Behavior {
     Curved(CurvedScalar, Arc<HitRegion>),
-    Press(BoundPress),
+    Press { policy: BoundPress, choice: bool },
 }
 
 impl Interaction {
@@ -98,10 +98,9 @@ impl Interaction {
                     high: d.high,
                 });
                 let center = Pt { x: *x, y: *y };
-                let spec = Curve::new(center, *radius, *start_turns, *sweep_turns, direction)
-                    .and_then(|curve| {
-                        CurvedScalar::new(curve, projection, *top, *height, *range, detent)
-                    })
+                let arc = Curve::new(center, *radius, *start_turns, *sweep_turns, direction);
+                let spec = arc
+                    .and_then(|c| CurvedScalar::new(c, projection, *top, *height, *range, detent))
                     .map_err(|source| UiDocError::Curve {
                         origin: origin.clone(),
                         path: path.to_owned(),
@@ -135,7 +134,10 @@ impl Interaction {
                     .and_then(|repeat| {
                         PressPolicy::new(hold_ms.map(ms), repeat, double_ms.map(ms), *tolerance)
                     })
-                    .map(|policy| Behavior::Press(Arc::new(policy)))
+                    .map(|policy| Behavior::Press {
+                        policy: Arc::new(policy),
+                        choice: false,
+                    })
                     .map_err(|source| UiDocError::Press {
                         origin: origin.clone(),
                         path: path.to_owned(),
@@ -155,13 +157,13 @@ impl CompiledUi {
     pub(crate) fn curve(&self, path: &str) -> Option<(CurvedScalar, &Arc<HitRegion>)> {
         match self.interactions.get(path)? {
             Behavior::Curved(spec, region) => Some((*spec, region)),
-            Behavior::Press(_) => None,
+            Behavior::Press { .. } => None,
         }
     }
 
     pub(crate) fn press_policy(&self, path: &str) -> Option<BoundPress> {
         match self.interactions.get(path)? {
-            Behavior::Press(policy) => Some(Arc::clone(policy)),
+            Behavior::Press { policy, .. } => Some(Arc::clone(policy)),
             Behavior::Curved(..) => None,
         }
     }

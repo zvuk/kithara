@@ -222,6 +222,17 @@ fn a_module_roundtrips(#[case] text: &str) {
 }
 
 #[kithara::test]
+fn signed_dial_codes_and_bindings_roundtrip() {
+    for codes in ["", r#", codes: ("LP", "BYP", "HP")"#, ", codes: None"] {
+        module_roundtrip(&format!(
+            r#"(schema: "kithara.module", version: 1, id: "route",
+            root: BipolarKnob(id: "dial", read: Model(id: "mix"), write: Parameter(id: "mix"),
+                press: Command(id: "pick"){codes}))"#
+        ));
+    }
+}
+
+#[kithara::test]
 fn module_parses_with_implicit_some_bindings() {
     let doc = parse_module(DECK_MODULE, &module_origin()).unwrap();
     assert_eq!(doc.parameters, vec!["deck".to_owned()]);

@@ -214,6 +214,14 @@ macro_rules! controls {
                     .origin(*origin)
                     .style(*style)
                     .build();
+            BipolarKnob { label } { dot, codes, presses: _presses, disabled, hint: _hint } => apply
+                $crate::mount::BipolarKnob { labelled: label.is_some() },
+                $crate::mount::scalar::bipolar_knob::host::BipolarKnob::builder()
+                    .maybe_codes(codes.as_ref())
+                    .maybe_disabled(disabled.as_ref())
+                    .dot(*dot)
+                    .maybe_label(*label)
+                    .build();
             Meter {} {} => painted $crate::mount::Meter;
             VuStereo { style } {} => painted
                 $crate::mount::VuStereo { style: *style },

@@ -20,15 +20,19 @@ use crate::{
         wave::zoom_math::{window_bounds, zoom_for_wheel},
     },
     draw::{Pt, Rect},
-    engine::{Descriptor, KnobInput, Presses, ScrollConfig, Target},
+    engine::{Descriptor, Presses, ScrollConfig, Target},
     expand::{Binding, ControlSpec, drop_path},
-    hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index},
+    hosts::{
+        hosted::{SearchPlan, knob::KnobPlan},
+        model::derived,
+        picker::picker_selected_index,
+    },
     ids::InternId,
     interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
     module::{FaderStyle, TableColumn, WaveStyle},
     mount::{
         panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
-        scalar::{fader::host::sample as fader_sample, knob::host::sample},
+        scalar::fader::host::sample as fader_sample,
     },
     render::{ReadValue, Skin, TableRow, TreeRow, Zoom, document::Ctx},
     shaping::TextContext,
@@ -128,31 +132,6 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         zoom: Option<Binding>,
         window: Cell<HeroWindow>,
     },
-}
-
-/// A retained knob reads its current value and availability before input.
-#[derive(Clone)]
-pub(crate) struct KnobPlan {
-    path: String,
-    disabled: Option<Binding>,
-    read: Option<Binding>,
-    inert: Cell<bool>,
-    input: Cell<KnobInput>,
-}
-
-impl KnobPlan {
-    fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
-        let read = self.read.as_ref().and_then(|binding| ctx.read(binding));
-        let current = sample(read.as_ref());
-        if let Some(current) = current {
-            self.input.set(KnobInput {
-                current,
-                ..self.input.get()
-            });
-        }
-        let inert = current.is_none() || ctx.flag(self.disabled.as_ref());
-        self.inert.replace(inert) != inert
-    }
 }
 
 /// The stretch of a track a hero wave is showing, which is what a hand on it is
@@ -377,9 +356,7 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Crossfader { path } => {
                 descriptors.push(Descriptor::crossfader(path.clone()));
             }
-            Self::Knob(plan) => descriptors.extend(
-                (!plan.inert.get()).then(|| Descriptor::knob(plan.path.clone(), plan.input.get())),
-            ),
+            Self::Knob(plan) => descriptors.extend(plan.descriptor()),
             Self::StereoMeter { path } => {
                 descriptors.push(Descriptor::stereo_meter(path.clone()));
             }
@@ -420,7 +397,7 @@ impl<S: HostedState> HostedControlPlan<S> {
             | Self::VerticalVu { path }
             | Self::Wave { path }
             | Self::HeroWave { path, .. } => path,
-            Self::Knob(plan) => &plan.path,
+            Self::Knob(plan) => plan.path(),
             Self::Search(plan) => &plan.path,
             Self::Tree(plan) => &plan.path,
             Self::Table(plan) => &plan.path,
@@ -465,14 +442,13 @@ impl<S: HostedState> HostedControlPlan<S> {
         cx: Resolving<'_>,
     ) -> Option<Self> {
         let Resolving { ctx, skin } = cx;
-        let skin = skin.at(path);
         match (spec, value) {
             (ControlSpec::Search, value) => {
                 let query = match value {
                     Some(ReadValue::Text(query)) => query,
                     _ => "",
                 };
-                let plan = SearchPlan::new(path, query, read, Resolving { skin, ctx });
+                let plan = SearchPlan::new(path, query, read, cx);
                 Some(Self::Search(Box::new(plan)))
             }
             (ControlSpec::Button { .. } | ControlSpec::SettingsButton, _)
@@ -573,20 +549,23 @@ impl<S: HostedState> HostedControlPlan<S> {
                 },
                 value,
             ) => {
-                let current = sample(value.as_ref());
-                Some(Self::Knob(KnobPlan {
-                    path: path.to_owned(),
-                    disabled: disabled.clone(),
-                    read: read.cloned(),
-                    inert: Cell::new(current.is_none() || ctx.flag(disabled.as_ref())),
-                    input: Cell::new(KnobInput {
-                        current: current.unwrap_or_default(),
-                        drag_range: skin.knob.drag_range,
-                        fine_drag: skin.knob.fine_drag,
-                        step: skin.knob.wheel_step,
-                        owner_resets: *resets,
-                    }),
-                }))
+                let input = KnobPlan::input(*resets, skin);
+                let bindings = (disabled.as_ref(), read);
+                Some(Self::Knob(KnobPlan::resolved(
+                    path, input, bindings, value, ctx,
+                )))
+            }
+            (
+                ControlSpec::BipolarKnob {
+                    disabled, presses, ..
+                },
+                value,
+            ) => {
+                let input = KnobPlan::signed_input(*presses, skin);
+                let bindings = (disabled.as_ref(), read);
+                Some(Self::Knob(KnobPlan::resolved(
+                    path, input, bindings, value, ctx,
+                )))
             }
             (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
                 path: path.to_owned(),
@@ -613,7 +592,7 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Target::new(self.path(), hit.exclude())
             }
             Self::Native { .. } => Target::native(self.path(), hit),
-            Self::Knob(knob) if knob.inert.get() => Target::native(self.path(), hit),
+            Self::Knob(knob) if knob.is_inert() => Target::native(self.path(), hit),
             _ => Target::new(self.path(), hit),
         }
     }

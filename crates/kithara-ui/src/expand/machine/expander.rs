@@ -274,16 +274,11 @@ pub(in crate::expand) fn expand_at<'a>(
         text: machine.text,
         origin: uri.clone(),
     };
-    let declarations = doc
-        .interactions
-        .iter()
-        .map(|(key, value)| {
-            (
-                child_path(&context.prefix, &NodeId(key.clone())),
-                Some(value.clone()),
-            )
-        })
-        .collect();
+    let mut declarations = BTreeMap::new();
+    for (key, value) in &doc.interactions {
+        let path = child_path(&context.prefix, &NodeId(key.clone()));
+        declarations.insert(path, Some(value.clone()));
+    }
     let outer = std::mem::replace(&mut machine.declarations, declarations);
     let root = walk(&context, &doc.root, depth, machine)?;
     let checked = std::mem::replace(&mut machine.declarations, outer);
@@ -571,6 +566,24 @@ fn expand_popover(
     machine.surface = Some(Surface::Popover(open.clone(), dismiss));
     let content = walk_child(context, content, 1, depth, machine);
     machine.surface = None;
+    let content = content?;
+    #[cfg(feature = "render")]
+    if dismiss == PopoverDismiss::OnAnyAction {
+        let mut rows = Vec::new();
+        let count = content.choice_rows(|path, _| {
+            rows.push(path);
+            true
+        });
+        if count.is_some() {
+            for path in rows {
+                if let Some(Behavior::Press { choice, .. }) =
+                    machine.interactions.get_mut(machine.interner.route(path))
+                {
+                    *choice = true;
+                }
+            }
+        }
+    }
     Ok(ExpandedNode::Popover {
         at,
         align,
@@ -579,7 +592,7 @@ fn expand_popover(
             .control_path(&path, occurrence, &context.origin)?,
         open: intern_binding(machine.interner, &open, &context.origin)?,
         anchor: Box::new(anchor),
-        content: Box::new(content?),
+        content: Box::new(content),
     })
 }
 
