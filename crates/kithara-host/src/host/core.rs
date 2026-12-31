@@ -7,13 +7,16 @@ use kithara_effects::DeckEffect;
 use kithara_platform::sync::Arc;
 use kithara_play::{
     DeckControl, DeckPass, HostedDeck, Outbox, PlayError, ResourceLoad, RouteChangeReason,
-    RouteDescription, SessionEvent, TrackReceipt,
+    RouteDescription, SessionEvent, SourceBinding, TrackReceipt,
 };
-use kithara_render::{Dispatched, DispatcherProtocol, PlayWorker};
+use kithara_render::{
+    Dispatched, DispatcherProtocol, PlayWorker,
+    rt::{SourceLayout, StreamShape},
+};
 use kithara_signal::SessionFrame;
 use kithara_worker::TaskHandle;
 
-use super::retirement::DeckVisit;
+use super::{retirement::DeckVisit, source::SourceFit};
 #[cfg(feature = "offline")]
 use crate::session::state::SessionStream;
 use crate::{
@@ -174,7 +177,7 @@ where
     fn prepare_deck_registration(
         &mut self,
         prep: Option<&kithara_play::ResourcePrep<S>>,
-        worker: &PlayWorker<S>,
+        worker: Option<&PlayWorker<S>>,
     ) -> Result<Option<kithara_events::EventBus>, PlayError> {
         self.validate_deck_buffers(prep)?;
         let bus = prep.map(|prep| prep.bus.clone());
@@ -186,11 +189,21 @@ where
                 previous_route: RouteDescription::default(),
             });
         }
-        if let Some(delay) = &mut self.session.delivery_delay {
+        if let (Some(delay), Some(worker)) = (&mut self.session.delivery_delay, worker) {
             *delay = (*delay)
                 .max(crate::consts::SESSION_PUMP_INTERVAL.saturating_add(worker.wake_allowance()));
         }
         Ok(bus)
+    }
+
+    /// The stream geometry the output negotiated with its graph.
+    fn negotiated_shape(&self) -> Result<StreamShape, PlayError> {
+        self.session
+            .root_view
+            .output
+            .get()
+            .stream_shape
+            .ok_or(SessionError::NoContext.into())
     }
 
     fn publish_root(&self) {
@@ -202,6 +215,9 @@ where
 
     fn register_deck(&mut self, id: DeckId, mut deck: Box<D>) -> Result<(), PlayError> {
         tracing::debug!(?id, "host received deck registration");
+        if let Some(request) = deck.source_binding().and_then(SourceBinding::take_request) {
+            return self.admit_source(id, deck, request);
+        }
         deck.accept_tempo(self.session.timeline.trajectory());
         if self.session.deck_nodes.iter().any(|deck| deck.id == id)
             || self.decks.0.iter().any(|(held, _)| *held == id)
@@ -209,14 +225,33 @@ where
             return Err(SessionError::DeckAttached(id).into());
         }
         let effects = self.prepare_deck_fx()?;
-        let worker = deck.worker().ok_or_else(|| {
-            PlayError::Internal("a hosted deck requires its resource worker".into())
-        })?;
         crate::session::state::ensure_ctx(&mut self.session)?;
-        let prep = deck.resource_prep();
-        let bus = self.prepare_deck_registration(prep, worker)?;
-        let pools = worker.pools().clone();
-        if let Some(inbox) = self.dispatcher_inbox.take() {
+        let bus = self.prepare_deck_registration(deck.resource_prep(), deck.worker())?;
+        let shape = self.negotiated_shape()?;
+        let pools = deck.worker().map_or_else(
+            || self.session.output.pools.clone(),
+            |worker| worker.pools().clone(),
+        );
+        let config = deck.mixer_config();
+        let source = deck.prepare_source(shape, &pools)?;
+        let layout = source
+            .as_ref()
+            .map_or(SourceLayout::default(), |prepared| prepared.layout);
+        if let Err(error) = self.validate_source_route(
+            layout,
+            SourceFit {
+                sourced: source.is_some(),
+                workerless: deck.worker().is_none(),
+                slots: config.slots().get(),
+            },
+            None,
+        ) {
+            self.abandon_registration()?;
+            return Err(error);
+        }
+        if let Some(worker) = deck.worker()
+            && let Some(inbox) = self.dispatcher_inbox.take()
+        {
             self.dispatcher_task = Some((
                 worker
                     .start_dispatcher(inbox)
@@ -224,13 +259,16 @@ where
                 worker.clone(),
             ));
         }
-        let scope = self.open_deck_scope(deck.mixer_config().slots().get())?;
+        let scope = self.open_deck_scope(config.slots().get())?;
         let (mut record, inputs) = Deck::new(
             deck,
             effects,
             scope,
             DeckWake::waker(&self.inbox, DeckMsg::Admission(id)),
+            layout,
+            config.slots().get(),
         );
+        let inputs = source.map_or(inputs, |source| inputs.with_source(source));
         if let Err(error) = graph::install_deck(&mut self.session, id, inputs, pools, bus) {
             if let Some(channel) = &mut self.session.channel {
                 let _ = channel.close(scope);

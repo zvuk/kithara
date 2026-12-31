@@ -21,17 +21,21 @@ use super::{
         command::{Armed, DeckPrograms, RenderClock, answer_stop, output_curve},
         context::read_render_context,
         tail::SlotTail,
-        track::{PlayerResource, PlayerTrack, RtSink, TrackBuffers},
+        track::{PlayerResource, PlayerTrack, RtSink},
     },
     output_meter::OutputMeter,
     shape::StreamShape,
+    source::{TrackSlotsSource, slot_storage},
 };
 use crate::{
     bridge::{
         DeckEvent, DeckProtocol, DeckSnapshot, RtMetrics, SessionInbox, Slot, SlotSnapshot,
-        SlotState,
+        SourceGeneration,
     },
-    rt::{FxSlotStore, MixerInputs, RenderPass, TrackSlots, put_fx_slots, take_fx_slots},
+    rt::{
+        FxSlotStore, MixerInputs, PreparedSource, RenderPass, TrackSlots, put_fx_slots,
+        take_fx_slots,
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -73,6 +77,14 @@ pub(crate) struct Deck {
     pub(in crate::rt) epoch: Option<SessionEpoch>,
     pub(in crate::rt) fx_store_revision: u64,
     pub(in crate::rt) output_meter: OutputMeter,
+    /// The prepared instrument; `None` renders the deck's own tracks.
+    pub(in crate::rt) source: Option<PreparedSource>,
+    /// The generation of the active source.
+    pub(in crate::rt) generation: SourceGeneration,
+    /// Parked deferrals of a displaced source, refused on the next pass.
+    pub(in crate::rt) stale_armed: Vec<Option<Armed>>,
+    /// Whether the last output pair is the source's bypass.
+    pub(crate) bypass: bool,
 }
 
 pub(crate) struct PreparedDeck {
@@ -114,7 +126,11 @@ impl<E: SessionInbox> DeckMixer<E> {
             snapshot,
             config,
             fx,
+            source,
         } = inputs;
+        let bypass = source
+            .as_ref()
+            .is_some_and(|prepared| prepared.layout.bypass);
         let mut render = prepared.render;
         render.hold_fx(fx, shape.sample_rate);
         let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
@@ -147,6 +163,10 @@ impl<E: SessionInbox> DeckMixer<E> {
                 epoch: None,
                 fx_store_revision: 0,
                 output_meter: OutputMeter::default(),
+                source,
+                generation: SourceGeneration::INITIAL,
+                stale_armed: Vec::new(),
+                bypass,
             },
         }
     }
@@ -160,20 +180,12 @@ impl<E: SessionInbox> DeckMixer<E> {
         S: HasPool<f32>,
     {
         let config = inputs.config;
-        let slots = config.slots();
         let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
-        let tail_frames = FrameCount::new(
-            config
-                .declick_frames(shape.sample_rate)
-                .get()
-                .max(config.evict_fade().get()),
-        );
+        let storage = slot_storage(config, shape, pools)?;
         Ok(PreparedDeck {
             shape,
             tempos: Vec::with_capacity(capacity.saturating_add(1)),
-            tails: (0..slots.get())
-                .map(|_| SlotTail::new(pools, tail_frames))
-                .collect::<Result<Vec<_>, _>>()?,
+            tails: storage.tails,
             scratch: [
                 pools.get_with_len::<f32>(capacity)?,
                 pools.get_with_len::<f32>(capacity)?,
@@ -185,16 +197,17 @@ impl<E: SessionInbox> DeckMixer<E> {
                 inputs.fx.iter().map(|e| e.parameters()),
                 capacity,
             ),
-            tracks: TrackSlots::new(slots),
-            armed: vec![None; slots.get()],
-            held: vec![None; slots.get()],
-            recycle: vec![0; slots.get()],
+            tracks: storage.tracks,
+            armed: storage.armed,
+            held: storage.held,
+            recycle: storage.recycle,
         })
     }
 
     pub(super) fn publish(&mut self, at: SessionFrame) {
         let snapshot = self.snapshot.input_buffer_mut();
-        for (entry, slot) in snapshot.slots.iter_mut().zip(self.deck.tracks.slots()) {
+        let mut entries = snapshot.slots.iter_mut();
+        for (entry, slot) in entries.by_ref().zip(self.deck.tracks.slots()) {
             *entry = if self.retired {
                 SlotSnapshot::default()
             } else {
@@ -205,6 +218,9 @@ impl<E: SessionInbox> DeckMixer<E> {
                         slot_snapshot(track, at, self.deck.epoch)
                     })
             };
+        }
+        for entry in entries {
+            *entry = SlotSnapshot::default();
         }
         snapshot.at = at;
         snapshot.sample_rate = self.deck.sample_rate.get();
@@ -242,18 +258,14 @@ impl<E: SessionInbox> DeckMixer<E> {
             start,
             ..
         } = turn;
-        for channel in buffers.outputs.iter_mut().take(crate::consts::MIN_STEREO) {
-            channel.fill(0.0);
-        }
+        self.deck.clear_dry(&mut buffers.outputs);
         let mut sounded = false;
         if !self.retired {
             if let Some(mut level) = level {
                 sounded = if let Ok(sounded) = self.render_block_in(&mut level, turn, buffers) {
                     sounded
                 } else {
-                    for channel in buffers.outputs.iter_mut().take(crate::consts::MIN_STEREO) {
-                        channel.fill(0.0);
-                    }
+                    self.deck.clear_dry(&mut buffers.outputs);
                     false
                 };
                 if level.is_closing() && self.deck.tails_quiet() {
@@ -420,6 +432,16 @@ fn slot_snapshot(
 }
 
 impl Deck {
+    /// Clears the main pair and the bypass pair when the source has one.
+    fn clear_dry(&self, outputs: &mut [&mut [f32]]) {
+        let bypass = crate::consts::MIN_STEREO + self.render.fx_units() * crate::consts::MIN_STEREO;
+        for (channel, output) in outputs.iter_mut().enumerate() {
+            if channel < crate::consts::MIN_STEREO || (self.bypass && channel >= bypass) {
+                output.fill(0.0);
+            }
+        }
+    }
+
     fn advance(
         &mut self,
         range: Range<usize>,
@@ -503,18 +525,7 @@ impl Deck {
         (start, range): (SessionFrame, Range<usize>),
         level: &mut LevelInbox<'_, DeckProtocol>,
     ) -> Result<bool, GainShapeError> {
-        let [scratch_left, scratch_right] = scratch;
-        let capacity = scratch_left.len().min(scratch_right.len());
-        if context.is_none() {
-            if let Some((store, true)) = fx_slots {
-                self.render
-                    .sync_fx_slots(store, &self.programs, range.start);
-            }
-            for tail in &mut self.tails {
-                tail.advance(range.len());
-            }
-            return Ok(false);
-        }
+        let capacity = scratch[0].len().min(scratch[1].len());
         if !output_covers(buffers, range.end, capacity) {
             if let Some((store, true)) = fx_slots {
                 self.render
@@ -525,62 +536,39 @@ impl Deck {
             }
             return Ok(false);
         }
-        if self.render.take_priming() {
+        if context.is_some() && self.render.take_priming() {
             for (_, track) in self.tracks.iter_mut() {
                 track.snap_gate();
             }
         }
-        let mut read = [
-            &mut scratch_left[..capacity],
-            &mut scratch_right[..capacity],
-        ];
-        let (main, sends) = buffers.outputs.split_at_mut(crate::consts::MIN_STEREO);
+        let (main, rest) = buffers.outputs.split_at_mut(crate::consts::MIN_STEREO);
+        let (sends, bypass) = rest.split_at_mut(self.render.fx_units() * crate::consts::MIN_STEREO);
         let [out_left, out_right] = main else {
             return Ok(false);
         };
         let mut bus = [&mut out_left[..], &mut out_right[..]];
-        let mut sounded = false;
-        for slot in self.tracks.slots() {
-            let Some(track) = self.tracks.at_mut(slot) else {
-                continue;
-            };
-            if track.state() != SlotState::Playing {
-                continue;
-            }
-            let mut sink = RtSink::new(&mut self.events, &self.metrics, slot, start);
-            let curve = output_curve(level, track.output_program(), slot);
-            let outcome = track.render(
-                context.map(|context| &**context),
-                TrackBuffers {
-                    scratch: &mut read,
-                    bus: &mut bus,
-                },
+        let bypass = bypass
+            .first_chunk_mut::<2>()
+            .map(|pair| [&mut *pair[0], &mut *pair[1]]);
+        let sounded = match self.source.as_mut() {
+            Some(prepared) => prepared.source.render_stereo(
+                [&mut *bus[0], &mut *bus[1]],
                 range.clone(),
-                &mut self.recycle[slot.index()],
-                &mut sink,
-                curve,
-            );
-            if let Some(seq) = track.poll_output_end(
-                outcome.ended_at(&range),
-                &mut self.recycle[slot.index()],
-                &mut sink,
-                curve,
-            ) {
-                self.complete_output(level, seq);
+                context,
+                bypass,
+            ),
+            None => TrackSlotsSource {
+                deck: &mut *self,
+                scratch: &mut *scratch,
+                level: &mut *level,
+                start,
             }
-            sounded = true;
-        }
-        let [left, right] = &mut bus;
-        for tail in &mut self.tails {
-            if tail.is_sounding() {
-                tail.mix(left, right, range.clone());
-                sounded = true;
-            }
-        }
+            .render_stereo([&mut *bus[0], &mut *bus[1]], range.clone(), context),
+        };
         self.finish_range(
             level,
             (start, range.clone()),
-            ([&mut left[range.clone()], &mut right[range]], sends),
+            ([&mut bus[0][range.clone()], &mut bus[1][range]], sends),
             (sounded, fx_slots),
         )
     }
@@ -650,8 +638,14 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
             put_fx_slots(&mut extra.store, fx_slots);
         }
         self.tempos = tempos;
-        let silent = self.seal_sends(buffers.outputs, info.out_silence_mask);
-        if sounded {
+        let mut silent = self.seal_sends(buffers.outputs, info.out_silence_mask);
+        let bypass_sounded = self.bypass_sounded(&buffers.outputs);
+        if !sounded && bypass_sounded {
+            for channel in 0..crate::consts::MIN_STEREO {
+                silent.set_channel(channel, true);
+            }
+        }
+        if sounded || bypass_sounded {
             ProcessStatus::outputs_modified_with_silence_mask(silent)
         } else {
             ProcessStatus::ClearAllOutputs
@@ -660,6 +654,18 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
 }
 
 impl<E: SessionInbox> DeckMixer<E> {
+    /// Whether the bypass pair carries a sample this block.
+    fn bypass_sounded(&self, outputs: &[&mut [f32]]) -> bool {
+        self.deck.bypass
+            && outputs
+                .iter()
+                .skip(
+                    crate::consts::MIN_STEREO
+                        + self.deck.render.fx_units() * crate::consts::MIN_STEREO,
+                )
+                .any(|channel| channel.iter().any(|sample| *sample != 0.0))
+    }
+
     /// Clear each send pair no unit wrote in the block, unless the graph
     /// already holds it silent, and answer the silence of every send channel.
     pub(crate) fn seal_sends(
@@ -673,6 +679,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             .iter_mut()
             .enumerate()
             .skip(crate::consts::MIN_STEREO)
+            .take(self.deck.render.fx_units() * crate::consts::MIN_STEREO)
         {
             let unit = (channel - crate::consts::MIN_STEREO) / crate::consts::MIN_STEREO;
             if sent & (1 << unit) == 0 {

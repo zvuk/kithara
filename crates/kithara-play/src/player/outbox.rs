@@ -8,7 +8,7 @@ use kithara_effects::eq::{EqConfig, EqLayout};
 use kithara_render::{
     DispatcherCommand, DispatcherProtocol, LaneFrame, LaneId, LaneProtocol, LoadRequest,
     ServiceClass,
-    bridge::{DeckEvent, DeckPart, DeckProtocol, Slot},
+    bridge::{DeckEvent, DeckPart, DeckProtocol, Slot, SourceGeneration},
 };
 pub use kithara_signal::Bound;
 use kithara_signal::SessionFrame;
@@ -72,6 +72,7 @@ pub struct Outbox<'a> {
     dispatches: Option<&'a mut Vec<Seq>>,
     mix: Option<&'a mut Live<DeckMixSettings, DeckProtocol>>,
     session: Option<(&'a mut Option<u64>, &'a kithara_events::EventBus, u64)>,
+    generation: SourceGeneration,
 }
 
 struct Group {
@@ -97,12 +98,20 @@ impl<'a> Outbox<'a> {
             dispatches: None,
             mix: None,
             session: None,
+            generation: SourceGeneration::INITIAL,
         }
     }
 
     #[must_use]
     pub fn in_pass(mut self, pass: DeckPass<'a>) -> Self {
         self.pass = Some(pass);
+        self
+    }
+
+    /// Stamps source commands with the generation of the deck's active source.
+    #[must_use]
+    pub fn with_generation(mut self, generation: SourceGeneration) -> Self {
+        self.generation = generation;
         self
     }
 
@@ -372,6 +381,8 @@ impl<'a> Outbox<'a> {
             group.parts.extend(parts);
             return Ok(None);
         }
+        let mut parts = parts;
+        guard_source(&mut parts, self.generation);
         let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
         for slot in parts.iter().flat_map(slots) {
             if !basis.iter().any(|&(named, _)| named == slot) {
@@ -394,6 +405,8 @@ impl<'a> Outbox<'a> {
                 "an end-marker operation cannot join a timed batch".into(),
             ));
         }
+        let mut parts = parts;
+        guard_source(&mut parts, self.generation);
         let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
         for slot in parts.iter().flat_map(slots) {
             if !basis.iter().any(|&(named, _)| named == slot) {
@@ -553,18 +566,26 @@ impl<'a> Outbox<'a> {
             Ok(value) => value,
             Err(error) => return Err((error, group.map_or_else(Vec::new, |group| group.parts))),
         };
-        let Some(Group { at, basis, parts }) =
-            group.filter(|group| !group.parts.is_empty() || !group.basis.is_empty())
+        let Some(Group {
+            at,
+            basis,
+            mut parts,
+        }) = group.filter(|group| !group.parts.is_empty() || !group.basis.is_empty())
         else {
             return Ok((value, None));
         };
+        guard_source(&mut parts, self.generation);
         let seq = deck_sent_owned(self.deck.send(
             at,
             Batch {
                 basis,
                 commands: parts,
             },
-        ))?;
+        ))
+        .map_err(|(error, mut commands)| {
+            unguard_source(&mut commands);
+            (error, commands)
+        })?;
         Ok((value, Some(seq)))
     }
 
@@ -605,9 +626,30 @@ pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
         | DeckPart::Fx(_)
         | DeckPart::Program { .. }
         | DeckPart::GainProgram { .. }
+        | DeckPart::SourceGuard(_)
+        | DeckPart::SwapSource { .. }
         | DeckPart::Returned(_) => (None, None),
     };
     first.into_iter().chain(second)
+}
+
+/// Fences a batch that changes source slots to `generation`, once the deck
+/// replaced its source.
+fn guard_source(parts: &mut Vec<DeckPart>, generation: SourceGeneration) {
+    if generation != SourceGeneration::INITIAL
+        && parts.iter().any(DeckPart::source_bound)
+        && !parts
+            .iter()
+            .any(|part| matches!(part, DeckPart::SourceGuard(_)))
+    {
+        parts.push(DeckPart::SourceGuard(generation));
+    }
+}
+
+fn unguard_source(parts: &mut Vec<DeckPart>) {
+    if matches!(parts.last(), Some(DeckPart::SourceGuard(_))) {
+        parts.pop();
+    }
 }
 
 fn deck_sent(sent: Result<Seq, SendError<DeckProtocol>>) -> Result<Seq, PlayError> {

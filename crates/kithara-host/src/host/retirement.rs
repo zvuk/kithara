@@ -99,6 +99,16 @@ where
                         tracing::error!(?scope, "scope receipt has no owning deck");
                         continue;
                     };
+                    if self.decks.0[index]
+                        .1
+                        .pending_source
+                        .as_ref()
+                        .is_some_and(|pending| pending.seq == receipt.seq())
+                    {
+                        self.poll_events();
+                        self.settle_source(index, receipt);
+                        continue;
+                    }
                     let record = &mut self.decks.0[index].1;
                     let mix = record.mix.settle(&receipt).is_some();
                     let effects = receipt.batch().commands.iter().any(|part| {
@@ -176,6 +186,9 @@ where
                         continue;
                     }
                     let (_, mut record) = self.decks.0.remove(index);
+                    if let Some(pending) = record.pending_source.take() {
+                        let _ = pending.request.completion.send(Err(PlayError::Closed));
+                    }
                     self.retired_dispatches.append(&mut record.dispatches);
                     record.deck.release();
                     self.session.settled.push(HostSettled::Closed { deck: id });
@@ -223,6 +236,7 @@ impl<'a, D: ?Sized> DeckVisit<'a, D> {
         };
         let mut out = Outbox::new(port, dispatcher)
             .with_waker(record.admission_waker.clone())
+            .with_generation(record.generation)
             .lend_mix(&mut record.mix)
             .lend_session(
                 &mut record.suspended_at,
@@ -248,6 +262,12 @@ fn map_deck_rejection(reason: Rejection<DeckRefusal>) -> Rejection<PlayError> {
         Rejection::Stale => Rejection::Stale,
         Rejection::Aborted => Rejection::Aborted,
         Rejection::Unanswered => Rejection::Unanswered,
+        Rejection::Refused(DeckRefusal::StaleGeneration) => {
+            Rejection::Refused(PlayError::StaleGeneration)
+        }
+        Rejection::Refused(DeckRefusal::InvalidSource) => {
+            Rejection::Refused(PlayError::InvalidSource)
+        }
         Rejection::Refused(reason) => Rejection::Refused(PlayError::Deck(reason)),
     }
 }

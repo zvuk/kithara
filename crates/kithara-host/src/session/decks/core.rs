@@ -3,10 +3,10 @@ use std::task::Waker;
 use kithara_command::{Live, ScopeId, Seq};
 use kithara_effects::DeckEffect;
 use kithara_events::EventBus;
-use kithara_play::{HostedDeck, PlayError};
+use kithara_play::{HostedDeck, PlayError, SourceRequest};
 use kithara_render::{
-    bridge::{DeckEvents, DeckMixSettings, DeckProtocol, DeckSnapshot},
-    rt::MixerInputs,
+    bridge::{DeckEvents, DeckMixSettings, DeckProtocol, DeckSnapshot, SourceGeneration},
+    rt::{MixerInputs, SourceLayout},
 };
 use triple_buffer::Output;
 
@@ -24,7 +24,24 @@ pub(crate) struct Deck<S, D: ?Sized> {
     pub(crate) snapshot: Output<DeckSnapshot>,
     pub(crate) suspended_at: Option<u64>,
     pub(crate) session_bus: EventBus,
+    /// The generation of the active source.
+    pub(crate) generation: SourceGeneration,
+    /// The channel layout its node was built with.
+    pub(crate) layout: SourceLayout,
+    /// Slot targets its scope reserved; a replacement MUST fit.
+    pub(crate) slot_capacity: usize,
+    /// A replacement the audio thread holds, waiting for its receipt.
+    pub(crate) pending_source: Option<PendingSource<D>>,
     marker: std::marker::PhantomData<fn() -> S>,
+}
+
+/// A source replacement admitted to the audio thread.
+pub(crate) struct PendingSource<D: ?Sized> {
+    pub(crate) seq: Seq,
+    pub(crate) candidate: Box<D>,
+    pub(crate) next: SourceGeneration,
+    pub(crate) layout: SourceLayout,
+    pub(crate) request: SourceRequest,
 }
 
 impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
@@ -33,6 +50,8 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
         effects: Vec<Box<dyn DeckEffect>>,
         scope: ScopeId,
         admission_waker: Waker,
+        layout: SourceLayout,
+        slot_capacity: usize,
     ) -> (Self, MixerInputs) {
         let config = deck.mixer_config();
         let Ok(mix) = Live::new(config.mix());
@@ -52,6 +71,10 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
                 mix,
                 suspended_at: None,
                 session_bus,
+                generation: SourceGeneration::INITIAL,
+                layout,
+                slot_capacity,
+                pending_source: None,
                 marker: std::marker::PhantomData,
             },
             inputs,

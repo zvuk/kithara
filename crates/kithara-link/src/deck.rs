@@ -1,8 +1,10 @@
 use std::task::Waker;
 
+use kithara_bufpool::PoolRegion;
 use kithara_command::Seq;
 use kithara_play::{
-    DeckControl, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, ResourcePrep, TrackReceipt,
+    DeckControl, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PreparedSource, ResourcePrep,
+    TrackReceipt,
 };
 use kithara_render::rt::DeckMixerConfig;
 use kithara_signal::{FrameCount, SessionFrame};
@@ -155,6 +157,8 @@ impl<S: 'static> HostedDeck<S> for LinkedHostDeck<S> {
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);
+            fn source_binding(&mut self) -> Option<&mut kithara_play::SourceBinding>;
+            fn prepare_source(&mut self, shape: kithara_play::StreamShape, pools: &PoolRegion<S>) -> Result<Option<PreparedSource>, PlayError>;
         }
     }
 }
