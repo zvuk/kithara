@@ -21,6 +21,9 @@ use kithara_test_utils::{
 };
 use tempfile::TempDir;
 
+#[path = "support/disk_prefetch.rs"]
+mod disk_prefetch;
+
 mod consts {
     pub(super) const RATE_HZ: u32 = 48_000;
     pub(super) const PAGE: usize = 4_096;
@@ -913,28 +916,7 @@ fn bench_disk(group: &mut BenchmarkGroup<'_, WallTime>) {
 
     let prefetch = RefCell::new(prepare_disk());
     seed_disk_ring(&mut prefetch.borrow_mut());
-    {
-        let mut case = prefetch.borrow_mut();
-        let case = &mut *case;
-        evict_resident(case);
-        let index = prefetch_index(case);
-        assert!(!case.cache.contains_page(&case.key, index));
-        assert_eq!(
-            case.cache
-                .prefetch(&case.key, [index])
-                .expect("prefetch check"),
-            1
-        );
-        let loaded = case
-            .cache
-            .pin(&case.key, index..index + 1)
-            .expect("prefetched pin");
-        assert_eq!(
-            lookup_sample(&loaded, index),
-            sample_at(index * consts::PAGE)
-        );
-        drop(loaded);
-    }
+    disk_prefetch::admit_disk_prefetch(&prefetch);
     group.bench_function("disk_prefetch", |b| {
         b.iter_batched_ref(
             || {
@@ -960,6 +942,7 @@ fn bench_disk(group: &mut BenchmarkGroup<'_, WallTime>) {
         );
     });
     drop(prefetch);
+    disk_prefetch::bench_directional_prefetch(group);
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {

@@ -1,10 +1,19 @@
 use std::num::NonZeroU32;
 
-use ::kithara::{platform::sync::mpsc::channel, signal::AudioSpec};
-use kithara_audio_cache::{
-    AudioCache, AudioCacheConfig, CacheError, MaterializedAudio, ReadOutcome, TrackScope,
+use ::kithara::{
+    assets::{AssetStore, StorageBackend},
+    platform::{CancelScope, sync::mpsc::channel},
+    signal::AudioSpec,
 };
-use kithara_test_utils::{bufpool::pools, cancel_token, kithara};
+use kithara_audio_cache::{
+    AudioCache, AudioCacheConfig, AudioDisk, CacheError, CacheWritePolicy, DiskCodec,
+    DiskRetentionPolicy, MaterializationKey, MaterializedAudio, ReadOutcome, SpillStatus,
+    TrackScope, WriteStatus,
+};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    cancel_token, kithara,
+};
 
 #[kithara::rtsan_forbid_blocking]
 fn callback(audio: &MaterializedAudio, output: &mut [f32]) -> Result<ReadOutcome, CacheError> {
@@ -62,6 +71,117 @@ fn audio_cache_concurrent_generation_handoff_and_retirement() {
     drop(partial);
     cache.collect();
     assert_eq!(cache.resident_bytes(), 0);
+}
+
+#[kithara::rtsan_forbid_blocking]
+fn callback_at(
+    audio: &MaterializedAudio,
+    start: usize,
+    output: &mut [f32],
+) -> Result<ReadOutcome, CacheError> {
+    audio.reader().read_rt(0, start, output)
+}
+
+fn disk_fixture(
+    root: &tempfile::TempDir,
+    scope: &CancelScope,
+) -> (AudioCache<TestPools>, MaterializationKey) {
+    let pools = pools();
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Disk {
+            root: root.path().into(),
+        })
+        .max_bytes(1 << 20)
+        .max_assets(16)
+        .cancel(scope.token())
+        .into_config();
+    let disk = AudioDisk::open(store, DiskRetentionPolicy::QuotaLru).expect("audio disk");
+    let cfg = AudioCacheConfig::new(1_024, 8)
+        .with_codec(DiskCodec::graph_f32())
+        .with_disk(disk);
+    let mut cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).expect("disk cache");
+    let spec = AudioSpec::mono(NonZeroU32::new(48_000).expect("rate"));
+    let key = cache.key(TrackScope::new(1), spec).expect("key");
+    (cache, key)
+}
+
+fn publish_disk_pages(cache: &mut AudioCache<TestPools>, key: &MaterializationKey) {
+    let playback = cache
+        .writer(key, CacheWritePolicy::Playback)
+        .expect("playback writer");
+    let scan = cache
+        .writer(key, CacheWritePolicy::BackgroundScan)
+        .expect("scan writer");
+    let mut ramp = |frame, _| Ok(f32::from(u8::try_from(frame % 256).expect("frame")));
+    assert_eq!(
+        playback
+            .write(cache, 0, 8, None, &mut ramp)
+            .expect("resident page"),
+        WriteStatus::Resident
+    );
+    for index in 1..5 {
+        assert_eq!(
+            scan.write(cache, index, 8, None, &mut ramp)
+                .expect("disk page"),
+            WriteStatus::Disk(SpillStatus::Stored)
+        );
+    }
+}
+
+fn evict_all_resident(cache: &mut AudioCache<TestPools>) {
+    cache.collect();
+    let ram = cache.ram_bytes();
+    cache
+        .reserve_staging(ram.saturating_sub(1), CacheWritePolicy::Playback)
+        .expect("staging pressure");
+    cache
+        .reserve_staging(0, CacheWritePolicy::Playback)
+        .expect("staging release");
+}
+
+fn assert_disk_evicted_miss(cache: &mut AudioCache<TestPools>, key: &MaterializationKey) {
+    assert_eq!(cache.prefetch(key, [0]).expect("resident restore"), 1);
+    assert!(cache.contains_page(key, 0));
+    assert!(!cache.contains_page(key, 1));
+    let pinned = cache.pin(key, 0..1).expect("resident pin");
+    let mut output = [-1.; 8];
+    let resident = callback_at(&pinned, 0, &mut output).expect("resident read");
+    assert_eq!(resident.frames, 8);
+    assert!(resident.miss.is_none());
+    for (index, sample) in (0_u8..).zip(&output[..8]) {
+        assert_eq!(*sample, f32::from(index));
+    }
+    let mut evicted_output = [-1.; 8];
+    let evicted = callback_at(&pinned, 8, &mut evicted_output).expect("evicted read");
+    assert_eq!(evicted.frames, 0);
+    assert_eq!(evicted.miss.expect("disk page miss").page_index, 1);
+    assert!(evicted_output.iter().all(|sample| *sample == -1.));
+}
+
+fn assert_restored_read(cache: &mut AudioCache<TestPools>, key: &MaterializationKey) {
+    assert_eq!(cache.prefetch(key, [1]).expect("disk restore"), 1);
+    assert!(cache.contains_page(key, 1));
+    let restored = cache.pin(key, 0..2).expect("restored pin");
+    let mut output = [-1.; 8];
+    let full = callback_at(&restored, 8, &mut output).expect("restored read");
+    assert_eq!(full.frames, 8);
+    assert!(full.miss.is_none());
+    for (index, sample) in (0_u8..).zip(&output[..8]) {
+        assert_eq!(*sample, f32::from(index) + 8.0);
+    }
+}
+
+#[kithara::test(native)]
+fn audio_cache_disk_evicted_page_misses_without_blocking() {
+    let root = tempfile::tempdir().expect("disk root");
+    let scope = CancelScope::new(None);
+    let (mut cache, key) = disk_fixture(&root, &scope);
+    publish_disk_pages(&mut cache, &key);
+    evict_all_resident(&mut cache);
+    assert!(!cache.contains_page(&key, 0));
+    assert!(!cache.contains_page(&key, 1));
+    assert_disk_evicted_miss(&mut cache, &key);
+    assert_restored_read(&mut cache, &key);
 }
 
 #[cfg(rtsan)]

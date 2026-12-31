@@ -31,6 +31,7 @@ mod consts {
     pub(super) const WINDOW_FRAMES: usize = PAGE_FRAMES * WINDOW_PAGES;
     pub(super) const CACHE_BYTES: usize = 8 * 1_024 * 1_024;
     pub(super) const IDLE_LIMIT: usize = 4_096;
+    pub(super) const WRITE_THROUGH_OVERHEAD_BUDGET_PERCENT: f64 = 25.0;
 }
 
 type Bare = Audio<Stream<File<TestPools>>>;
@@ -579,6 +580,10 @@ fn criterion_benchmarks(c: &mut Criterion) {
 
     let runtime = runtime();
     admit(&runtime);
+    eprintln!(
+        "materialized_audio write_through_overhead_budget_percent={} pair=bare_decode,cached_publish",
+        consts::WRITE_THROUGH_OVERHEAD_BUDGET_PERCENT
+    );
     register_decode(&mut group, &runtime);
     register_reverse(&mut group, &runtime);
     register_seek_back(&mut group, &runtime);
