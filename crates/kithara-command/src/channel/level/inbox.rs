@@ -106,6 +106,21 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         aborted
     }
 
+    /// Aborts every scheduled batch without a publication whose commands
+    /// `matches` accepts. Each answers with [`Rejection::Aborted`].
+    pub fn abort_scheduled<F>(&mut self, mut matches: F)
+    where
+        F: FnMut(&[P::Command]) -> bool,
+    {
+        while let Some(sent) = self.docket.schedule.take_if(|sent| {
+            sent.publication.is_none()
+                && matches!(sent.when, When::At(_))
+                && matches(&sent.batch.commands)
+        }) {
+            self.reject(sent, Rejection::Aborted);
+        }
+    }
+
     pub(super) fn reborrow(&mut self) -> LevelInbox<'_, P> {
         LevelInbox {
             docket: self.docket,
