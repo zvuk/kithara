@@ -2,7 +2,7 @@ use kithara_command::Seq;
 use kithara_events::Event;
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-/// Identity of one cycle inside its Host.
+/// Identity of one cycle, unique inside its Host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CycleId {
     value: u64,
@@ -14,9 +14,13 @@ impl CycleId {
         Self { value }
     }
 
+    /// The `index`th cycle of the Host whose beat grid identity is `scope`.
+    /// A cycle of another Host never shares the identity.
     #[must_use]
-    pub const fn get(self) -> u64 {
-        self.value
+    pub(crate) fn scoped(scope: u64, index: u32) -> Self {
+        Self {
+            value: ((scope & 0xffff_ffff) << 32) | u64::from(index),
+        }
     }
 }
 
@@ -48,7 +52,7 @@ impl CycleRevision {
 }
 
 /// Identity of a bound destination, as the registering adapter names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DestinationId {
     value: u16,
 }
@@ -57,11 +61,6 @@ impl DestinationId {
     #[must_use]
     pub const fn new(value: u16) -> Self {
         Self { value }
-    }
-
-    #[must_use]
-    pub const fn get(self) -> u16 {
-        self.value
     }
 }
 
@@ -76,25 +75,13 @@ impl NoteId {
     pub const fn new(value: u16) -> Self {
         Self { value }
     }
-
-    #[must_use]
-    pub const fn get(self) -> u16 {
-        self.value
-    }
 }
 
 /// Where a cycle delivers its occurrences, and how early it dispatches them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Binding {
     pub destination: DestinationId,
     pub lead: u32,
-}
-
-impl Binding {
-    pub(crate) const EMPTY: Self = Self {
-        destination: DestinationId::new(0),
-        lead: 0,
-    };
 }
 
 /// A canonical musical event, MIDI-like and destination neutral.
@@ -113,15 +100,32 @@ pub struct TimedEvent {
     pub event: MusicalEvent,
 }
 
+/// The note an occurrence belongs to: `ordinal` is the input ordinal of its
+/// note-on inside the snapshot, and `back` counts the iterations back to that
+/// note-on. A sink pairs a note-off with its note-on by these two values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pairing {
+    pub ordinal: u16,
+    pub back: u8,
+}
+
 /// One compiled event of a snapshot, ordered by offset inside the period.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreparedEvent {
     pub(crate) offset: f64,
     pub(crate) event: MusicalEvent,
-    pub(crate) wraps: bool,
+    pub(crate) pairing: Pairing,
 }
 
 impl PreparedEvent {
+    pub(crate) const fn new(offset: f64, event: MusicalEvent, pairing: Pairing) -> Self {
+        Self {
+            offset,
+            event,
+            pairing,
+        }
+    }
+
     #[must_use]
     pub const fn offset(self) -> f64 {
         self.offset
@@ -132,31 +136,33 @@ impl PreparedEvent {
         self.event
     }
 
+    #[must_use]
+    pub const fn pairing(self) -> Pairing {
+        self.pairing
+    }
+
     /// Whether a note-off of this event ends the note of the previous iteration.
     #[must_use]
     pub const fn wraps(self) -> bool {
-        self.wraps
+        self.pairing.back == 1
     }
 
-    /// The iteration whose note a note-off of iteration `iteration` ends.
-    /// `None` when that iteration precedes the launch.
+    /// The iteration whose note this event belongs to. `None` when a
+    /// note-off of iteration zero ends a note that started before the launch.
     #[must_use]
     pub const fn attack_iteration(self, iteration: u64) -> Option<u64> {
-        if self.wraps {
-            iteration.checked_sub(1)
-        } else {
-            Some(iteration)
-        }
+        iteration.checked_sub(u64::from(self.pairing.back))
     }
 }
 
-/// Identity of one projected occurrence.
+/// Identity of one projected occurrence on one destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OccurrenceId {
     pub cycle: CycleId,
     pub revision: CycleRevision,
     pub iteration: u64,
     pub ordinal: u16,
+    /// Generation of the destination binding at delivery.
     pub generation: u32,
 }
 
@@ -167,6 +173,7 @@ pub struct ScheduledEvent<E = MusicalEvent> {
     pub epoch: SessionEpoch,
     pub target_frame: SessionFrame,
     pub dispatch_frame: SessionFrame,
+    pub pairing: Pairing,
     pub event: E,
 }
 
@@ -175,6 +182,7 @@ pub struct ScheduledEvent<E = MusicalEvent> {
 pub struct ReleaseScope {
     pub cycle: CycleId,
     pub revision: CycleRevision,
+    /// Generation of the destination binding at delivery.
     pub generation: u32,
     pub epoch: SessionEpoch,
     pub frame: SessionFrame,
@@ -182,15 +190,17 @@ pub struct ReleaseScope {
 
 /// Borrowed occurrences of one block for one destination.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EventBatch<'a, E = MusicalEvent> {
+pub struct EventBatch<'event, E = MusicalEvent> {
     /// Fences that retire sustained notes before the scheduled occurrences.
-    pub releases: &'a [ReleaseScope],
+    pub releases: &'event [ReleaseScope],
     /// Occurrences in dispatch order; same-frame groups of one cycle stay contiguous.
-    pub scheduled: &'a [ScheduledEvent<E>],
+    pub scheduled: &'event [ScheduledEvent<E>],
 }
 
-impl<E> Default for EventBatch<'_, E> {
-    fn default() -> Self {
+impl<E> EventBatch<'_, E> {
+    /// The batch of a destination that holds nothing.
+    #[must_use]
+    pub const fn empty() -> Self {
         Self {
             releases: &[],
             scheduled: &[],
@@ -212,7 +222,6 @@ pub enum CycleState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CycleSummary {
     pub cycle: CycleId,
-    pub generation: u32,
     pub state: CycleState,
     pub revision: CycleRevision,
     pub pending: Option<CycleRevision>,
@@ -223,21 +232,6 @@ pub struct CycleSummary {
     pub frame: SessionFrame,
     pub faults: u32,
     pub last_fault: Option<CycleFault>,
-}
-
-impl CycleSummary {
-    pub(crate) const EMPTY: Self = Self {
-        cycle: CycleId::new(0),
-        generation: 0,
-        state: CycleState::Faulted,
-        revision: CycleRevision::first(),
-        pending: None,
-        epoch: SessionEpoch::new(0),
-        phase: 0.0,
-        frame: SessionFrame::new(0),
-        faults: 0,
-        last_fault: None,
-    };
 }
 
 /// Why the owner refused a cycle request before the transport saw it.
@@ -260,7 +254,7 @@ pub enum CycleReject {
     Payload,
     #[error("note {0:?} has no note-on")]
     Unpaired(NoteId),
-    #[error("note {0:?} has two note-ons")]
+    #[error("note {0:?} has two note-ons or two note-offs")]
     Duplicate(NoteId),
     #[error("the snapshot holds more events than the declared bound")]
     Events,
@@ -272,13 +266,15 @@ pub enum CycleReject {
     Bindings,
     #[error("the lead of destination {0:?} exceeds the committed horizon")]
     Lead(DestinationId),
+    #[error("destination {0:?} is bound with another lead")]
+    LeadChanged(DestinationId),
     #[error("the projection is stale for this launch")]
     StaleProjection,
     #[error("the owner has no session clock yet")]
     Untimed,
     #[error("the launch lies outside the admissible window")]
     Window,
-    #[error("the grid is not a positive number of beats")]
+    #[error("the grid is not a positive number of beats or is too fine")]
     Grid,
     #[error("the cycle is unknown or belongs to another owner")]
     Unknown,
@@ -288,20 +284,20 @@ pub enum CycleReject {
     StaleEpoch,
     #[error("the cycle already has a pending edit")]
     Busy,
+    #[error("the cycle faulted and needs a fresh launch")]
+    Faulted,
     #[error("a paused cycle takes no snapshot edit")]
     Paused,
-    #[error("a replacement must keep the period")]
-    PeriodChanged,
     #[error("the cycle state does not take this edit")]
     State,
+    #[error("a replacement must keep the period")]
+    PeriodChanged,
     #[error("{resource} needs {required} records and {available} are free")]
     Capacity {
         resource: &'static str,
         required: u32,
         available: u32,
     },
-    #[error("the session rate does not match the stream")]
-    RateChanged,
     #[error("the edit dispatches before the owner can deliver it")]
     Late,
     #[error("arithmetic left the proven domain")]
@@ -322,12 +318,14 @@ pub enum CycleFault {
     Capacity,
     #[error("{}", Self::SealedTempo.message())]
     SealedTempo,
+    #[error("{}", Self::StaleProjection.message())]
+    StaleProjection,
     #[error("{}", Self::Timing.message())]
     Timing,
     #[error("{}", Self::AxisRestarted.message())]
     AxisRestarted,
-    #[error("{}", Self::RateChanged.message())]
-    RateChanged,
+    #[error("{}", Self::Interrupted.message())]
+    Interrupted,
 }
 
 impl CycleFault {
@@ -336,9 +334,10 @@ impl CycleFault {
         match self {
             Self::Capacity => "a cycle exceeded its proven per-block output bound",
             Self::SealedTempo => "a tempo step landed inside a sealed lookahead horizon",
+            Self::StaleProjection => "the launch frame left the beat it resolved to",
             Self::Timing => "a cycle lost a representable beat or frame",
             Self::AxisRestarted => "the session axis restarted under a cycle",
-            Self::RateChanged => "the session sample rate changed under a cycle",
+            Self::Interrupted => "the owner interrupted the output under a cycle",
         }
     }
 }
@@ -347,11 +346,14 @@ impl CycleFault {
 #[derive(Clone, Debug, Event, PartialEq)]
 #[non_exhaustive]
 pub enum CycleEvent {
-    /// The owner accepted a request. `seq` is `None` while a launch waits
-    /// for a session clock.
+    /// The owner accepted a request. `seq` is `None` while a launch or a
+    /// resume waits for a session clock.
     Admitted { cycle: CycleId, seq: Option<Seq> },
-    /// The owner refused a request before the transport saw it.
-    Refused { reason: CycleReject },
+    /// The owner refused a request. `cycle` is `None` for an unknown cycle.
+    Refused {
+        cycle: Option<CycleId>,
+        reason: CycleReject,
+    },
     /// The transport settled one accepted edit: with the first frame the
     /// edit owns, or with the typed rejection.
     Settled {

@@ -44,7 +44,8 @@ pub use session::{
         BeatCycle, Binding, CycleBlock, CycleEdit, CycleEvent, CycleFault, CycleId, CycleLimits,
         CycleReject, CycleRequest, CycleRevision, CycleSnapshot, CycleState, CycleSummary,
         DestinationId, EventBatch, EventSink, EventSource, MusicalEvent, NoteId, OccurrenceId,
-        PreparedEvent, ReleaseScope, ResolvedLaunch, ScheduledEvent, TimedEvent, resolve_launch,
+        Pairing, PreparedEvent, ReleaseScope, ResolvedLaunch, ScheduledEvent, TimedEvent,
+        open_cycle_block, resolve_launch,
     },
 };
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};

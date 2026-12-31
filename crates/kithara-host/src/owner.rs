@@ -150,7 +150,7 @@ pub enum HostCommand<D: ?Sized> {
     SetOutputDevice(crate::OutputDeviceSelection),
     /// Carries one cycle request to the session owner. The bus of the request
     /// reports its outcome.
-    Cycle(Box<crate::session::cycle::CycleRequest>),
+    Cycle(crate::api::CycleEnvelope),
 }
 
 /// The final outcome of a host-settings batch.

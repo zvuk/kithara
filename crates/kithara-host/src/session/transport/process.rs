@@ -138,6 +138,7 @@ impl TransportState {
     pub(crate) fn new(
         inbox: ScopedInbox<HostProtocol, DeckProtocol>,
         session_grid: SessionGridGeneration,
+        cycles: CycleRuntime,
     ) -> Self {
         Self {
             abandoned: None,
@@ -149,7 +150,7 @@ impl TransportState {
             revision: TransportRevision::first(),
             snapshot: None,
             activity: None,
-            cycles: CycleRuntime::new(None, 0),
+            cycles,
         }
     }
 
@@ -348,7 +349,10 @@ impl TransportState {
             continuity,
         );
         self.apply_due(info, spans, continuity, fx)?;
-        continuity?;
+        if let Err(error) = continuity {
+            self.cycles.restart(SessionFrame::new(info.clock_samples.0));
+            return Err(error);
+        }
         let anchor = spans
             .current
             .anchor
@@ -362,7 +366,7 @@ impl TransportState {
                 .as_mut()
                 .ok_or(TransportProcessError::MissingState)?;
             self.cycles
-                .project(inbox.root(), spans, frames.start, frames.end, epoch);
+                .project(&mut inbox.root(), spans, frames.start, frames.end, epoch);
         }
         self.snapshot = Some(SessionTransportSnapshot::new(
             beats.end,

@@ -1,4 +1,4 @@
-use std::num::NonZeroU16;
+use std::{any::Any, num::NonZeroU16};
 
 use kithara_dsp::fade::{self, FadeCurve};
 pub use kithara_play::{
@@ -23,6 +23,24 @@ pub enum CrossfaderBus {
     A,
     B,
     Bypass,
+}
+
+/// A cycle request on its way to the session owner. The owner layer moves
+/// the request without naming its type.
+#[derive(Debug)]
+pub struct CycleEnvelope(Box<dyn Any + Send>);
+
+impl CycleEnvelope {
+    /// Wraps one request.
+    #[must_use]
+    pub fn new<T: Any + Send>(request: T) -> Self {
+        Self(Box::new(request))
+    }
+
+    /// The wrapped request, or `None` when it is not a `T`.
+    pub(crate) fn take<T: Any + Send>(self) -> Option<T> {
+        self.0.downcast::<T>().ok().map(|request| *request)
+    }
 }
 
 /// A point on the session output a consumer group can attach to.

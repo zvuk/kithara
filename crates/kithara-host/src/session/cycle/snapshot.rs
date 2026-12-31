@@ -1,7 +1,4 @@
-use super::{
-    consts::{MAX_EVENTS, MIN_PERIOD_BEATS},
-    event::{CycleReject, MusicalEvent, NoteId, PreparedEvent, TimedEvent},
-};
+use super::event::{CycleReject, MusicalEvent, NoteId, Pairing, PreparedEvent, TimedEvent};
 
 /// An immutable compiled snapshot of the events of one period.
 #[derive(Clone, Debug, PartialEq)]
@@ -11,7 +8,8 @@ pub struct CycleSnapshot {
 }
 
 impl CycleSnapshot {
-    /// Compiles the events of one period of `period` beats.
+    /// Compiles the events of one period of `period` beats. Each note-off
+    /// names the note-on it ends, also when it wraps into the next iteration.
     ///
     /// # Errors
     ///
@@ -26,18 +24,21 @@ impl CycleSnapshot {
             return Err(CycleReject::Empty);
         }
         validate_period(period)?;
-        if events.len() > MAX_EVENTS {
+        if events.len() > crate::consts::CYCLE_MAX_EVENTS {
             return Err(CycleReject::Events);
         }
         validate_offsets(period, events)?;
         validate_payloads(events)?;
         let note_ons = collect_note_ons(events)?;
+        let mut note_offs: Vec<NoteId> = Vec::with_capacity(events.len());
+        let compiled: Result<Vec<PreparedEvent>, CycleReject> = events
+            .iter()
+            .enumerate()
+            .map(|(index, timed)| prepare(index, *timed, &note_ons, &mut note_offs))
+            .collect();
         Ok(Self {
             period,
-            events: events
-                .iter()
-                .map(|timed| prepare_one(*timed, &note_ons))
-                .collect::<Result<Vec<_>, _>>()?,
+            events: compiled?,
         })
     }
 
@@ -73,7 +74,7 @@ fn validate_period(period: f64) -> Result<(), CycleReject> {
     if period <= 0.0 {
         return Err(CycleReject::Period);
     }
-    if period < MIN_PERIOD_BEATS {
+    if period < crate::consts::CYCLE_MIN_PERIOD_BEATS {
         return Err(CycleReject::PeriodTooShort);
     }
     Ok(())
@@ -98,62 +99,58 @@ fn validate_offsets(period: f64, events: &[TimedEvent]) -> Result<(), CycleRejec
 
 fn validate_payloads(events: &[TimedEvent]) -> Result<(), CycleReject> {
     for timed in events {
-        validate_payload(timed.event)?;
-    }
-    Ok(())
-}
-
-fn validate_payload(event: MusicalEvent) -> Result<(), CycleReject> {
-    match event {
-        MusicalEvent::NoteOn { note, velocity, .. } => {
-            if note > 127 || velocity > 127 {
-                return Err(CycleReject::Payload);
-            }
-        }
-        MusicalEvent::NoteOff { .. } => {}
-        MusicalEvent::ControlChange { controller, value } => {
-            if controller > 127 || value > 127 {
-                return Err(CycleReject::Payload);
-            }
+        let valid = match timed.event {
+            MusicalEvent::NoteOn { note, velocity, .. } => note <= 127 && velocity <= 127,
+            MusicalEvent::NoteOff { .. } => true,
+            MusicalEvent::ControlChange { controller, value } => controller <= 127 && value <= 127,
+        };
+        if !valid {
+            return Err(CycleReject::Payload);
         }
     }
     Ok(())
 }
 
-fn collect_note_ons(events: &[TimedEvent]) -> Result<Vec<(NoteId, f64)>, CycleReject> {
-    let mut note_ons = Vec::with_capacity(events.len());
-    for timed in events {
+fn collect_note_ons(events: &[TimedEvent]) -> Result<Vec<(NoteId, f64, u16)>, CycleReject> {
+    let mut note_ons: Vec<(NoteId, f64, u16)> = Vec::with_capacity(events.len());
+    for (index, timed) in events.iter().enumerate() {
         let MusicalEvent::NoteOn { id, .. } = timed.event else {
             continue;
         };
-        if note_ons.iter().any(|&(seen, _)| seen == id) {
+        let ordinal = u16::try_from(index).map_err(|_| CycleReject::Events)?;
+        if note_ons.iter().any(|&(seen, _, _)| seen == id) {
             return Err(CycleReject::Duplicate(id));
         }
-        note_ons.push((id, timed.offset));
+        note_ons.push((id, timed.offset, ordinal));
     }
     Ok(note_ons)
 }
 
-fn prepare_one(
+fn prepare(
+    index: usize,
     timed: TimedEvent,
-    note_ons: &[(NoteId, f64)],
+    note_ons: &[(NoteId, f64, u16)],
+    note_offs: &mut Vec<NoteId>,
 ) -> Result<PreparedEvent, CycleReject> {
-    let wraps = match timed.event {
+    let pairing = match timed.event {
         MusicalEvent::NoteOff { id } => {
-            let on_offset = note_on_offset(note_ons, id).ok_or(CycleReject::Unpaired(id))?;
-            timed.offset < on_offset
+            if note_offs.contains(&id) {
+                return Err(CycleReject::Duplicate(id));
+            }
+            note_offs.push(id);
+            let Some(&(_, attack, ordinal)) = note_ons.iter().find(|&&(seen, _, _)| seen == id)
+            else {
+                return Err(CycleReject::Unpaired(id));
+            };
+            Pairing {
+                ordinal,
+                back: u8::from(timed.offset < attack),
+            }
         }
-        MusicalEvent::NoteOn { .. } | MusicalEvent::ControlChange { .. } => false,
+        MusicalEvent::NoteOn { .. } | MusicalEvent::ControlChange { .. } => Pairing {
+            ordinal: u16::try_from(index).map_err(|_| CycleReject::Events)?,
+            back: 0,
+        },
     };
-    Ok(PreparedEvent {
-        offset: timed.offset,
-        event: timed.event,
-        wraps,
-    })
-}
-
-fn note_on_offset(note_ons: &[(NoteId, f64)], id: NoteId) -> Option<f64> {
-    note_ons
-        .iter()
-        .find_map(|&(seen, offset)| (seen == id).then_some(offset))
+    Ok(PreparedEvent::new(timed.offset, timed.event, pairing))
 }

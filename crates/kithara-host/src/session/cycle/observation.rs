@@ -1,22 +1,35 @@
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-use super::{consts::MAX_CYCLES, event::CycleSummary};
+use super::event::{CycleId, CycleRevision, CycleState, CycleSummary};
+use crate::consts::CYCLE_MAX_CYCLES;
 
 /// The cycles the transport saw at the end of one block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CycleObservation {
     pub(super) epoch: SessionEpoch,
     pub(super) frame: SessionFrame,
-    summaries: [CycleSummary; MAX_CYCLES],
+    summaries: [CycleSummary; CYCLE_MAX_CYCLES],
     len: usize,
 }
 
 impl CycleObservation {
-    pub(super) const fn empty() -> Self {
+    const NO_CYCLE: CycleSummary = CycleSummary {
+        cycle: CycleId::new(0),
+        state: CycleState::Faulted,
+        revision: CycleRevision::first(),
+        pending: None,
+        epoch: SessionEpoch::new(0),
+        phase: 0.0,
+        frame: SessionFrame::new(0),
+        faults: 0,
+        last_fault: None,
+    };
+
+    pub(crate) const fn empty() -> Self {
         Self {
             epoch: SessionEpoch::new(0),
             frame: SessionFrame::new(0),
-            summaries: [CycleSummary::EMPTY; MAX_CYCLES],
+            summaries: [Self::NO_CYCLE; CYCLE_MAX_CYCLES],
             len: 0,
         }
     }
@@ -28,11 +41,7 @@ impl CycleObservation {
         }
     }
 
-    pub(super) fn summaries(&self) -> &[CycleSummary] {
+    pub(crate) fn summaries(&self) -> &[CycleSummary] {
         &self.summaries[..self.len]
-    }
-
-    pub(super) const fn is_empty(&self) -> bool {
-        self.len == 0
     }
 }

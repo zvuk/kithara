@@ -7,6 +7,33 @@ pub(crate) const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(10);
 /// The bits of a unity gain: a limiter that reduced nothing.
 pub(crate) const UNITY_GAIN_BITS: u32 = 1.0_f32.to_bits();
 
+/// Cycles one transport projects at once.
+pub(crate) const CYCLE_MAX_CYCLES: usize = 8;
+/// Events one snapshot holds at most.
+pub(crate) const CYCLE_MAX_EVENTS: usize = 128;
+/// Bindings one cycle holds at most.
+pub(crate) const CYCLE_MAX_BINDINGS: usize = 4;
+/// Destinations one transport delivers to at once.
+pub(crate) const CYCLE_MAX_DESTINATIONS: usize = 8;
+/// Greatest lead a destination declares, in frames.
+pub(crate) const CYCLE_MAX_LEAD_FRAMES: u32 = 2048;
+/// Occurrences one destination receives in one block.
+pub(crate) const CYCLE_DESTINATION_EVENTS: usize = 512;
+/// Fences one destination receives in one block.
+pub(crate) const CYCLE_DESTINATION_RELEASES: usize = 32;
+/// Occurrences one cycle holds for their dispatch frame.
+pub(crate) const CYCLE_OUTSTANDING_EVENTS: usize = 512;
+/// Frames a capacity window counts past its block.
+pub(crate) const CYCLE_MARGIN_FRAMES: u32 = 2;
+/// Release records the per-block bound adds.
+pub(crate) const CYCLE_RELEASE_RECORDS: u32 = 2;
+/// Shortest period one snapshot compiles, in beats.
+pub(crate) const CYCLE_MIN_PERIOD_BEATS: f64 = 1.0 / 32.0;
+/// Greatest block size a capacity proof assumes without a stream shape, in frames.
+pub(crate) const CYCLE_MAX_BLOCK_FALLBACK: u32 = 1024;
+/// Grid points one frame holds at most for a quantized launch.
+pub(crate) const CYCLE_LAUNCH_POINTS_PER_FRAME: f64 = 4096.0;
+
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     /// Web output is partitioned into the existing 128-frame graph processing quantum.

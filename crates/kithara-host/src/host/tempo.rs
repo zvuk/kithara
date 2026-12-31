@@ -5,13 +5,14 @@ use kithara_command::{
     Batch, PublicationState, Rejection, RootReservation, ScopedSender, SendError, Seq, When,
 };
 use kithara_play::{HostedDeck, PlayError, TempoBounds};
-use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
+use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::HostCore;
 use crate::{
     HostOwner, HostSettingsExec,
     api::Tempo,
     session::{
+        cycle::launch::lead_frames,
         decks::{DeckMsg, DeckWake},
         queue::{HostPart, HostProtocol},
         tempo::{Prepared, Request},
@@ -295,7 +296,7 @@ where
 
     pub(super) fn tempo_bounds(&mut self) -> Option<TempoBounds> {
         let clock = self.clock()?;
-        let lead = FrameCount::new(usize::from(self.session.cycles.tempo_lead()));
+        let lead = lead_frames(self.session.cycles.tempo_lead());
         let mut bounds = TempoBounds::empty_at(clock.now + clock.delivery + lead);
         self.each_deck(&mut |_, deck, _, pass| bounds.include(deck.tempo_bounds(pass)));
         Some(bounds)

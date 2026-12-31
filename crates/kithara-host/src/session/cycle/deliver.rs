@@ -1,21 +1,23 @@
-use kithara_signal::{FrameCount, SessionFrame};
+use kithara_signal::SessionFrame;
 
 use super::{
-    consts::{DESTINATION_EVENTS, MAX_CYCLES, MAX_DESTINATIONS},
-    event::{CycleFault, DestinationId, ScheduledEvent},
+    event::{CycleFault, DestinationId, OccurrenceId, ScheduledEvent},
+    launch::lead_frames,
     runtime::{CycleRuntime, Readiness, Slot},
 };
+use crate::consts::{CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES};
 
-/// Appends to `plan`, in dispatch order and in slot order on equal frames,
-/// every occurrence that `destination` receives in the block that ends at
-/// `end`. Returns the slot whose occurrence exceeds the destination bound.
+/// Appends to `plan` every occurrence that `destination` receives in the
+/// block that ends at `end`: in dispatch order, and in registration order on
+/// equal frames. Returns the slot whose occurrence exceeds the destination
+/// bound. The plan never grows past its reserved capacity.
 fn plan_block(
     slots: &[Slot],
     destination: DestinationId,
     end: SessionFrame,
     plan: &mut Vec<(usize, usize)>,
 ) -> Option<usize> {
-    let mut cursors = [0usize; MAX_CYCLES];
+    let mut cursors = [0usize; CYCLE_MAX_CYCLES];
     loop {
         let mut best: Option<(usize, SessionFrame)> = None;
         for (index, slot) in slots.iter().enumerate() {
@@ -25,7 +27,11 @@ fn plan_block(
                     Readiness::None => *position += 1,
                     Readiness::Later => break,
                     Readiness::Ready(dispatch) => {
-                        if best.is_none_or(|(_, leading)| dispatch < leading) {
+                        let first = best.is_none_or(|(leader, leading)| {
+                            dispatch < leading
+                                || (dispatch == leading && slot.order < slots[leader].order)
+                        });
+                        if first {
                             best = Some((index, dispatch));
                         }
                         break;
@@ -36,82 +42,104 @@ fn plan_block(
         let Some((index, _)) = best else {
             return None;
         };
-        plan.push((index, cursors[index]));
-        if plan.len() > DESTINATION_EVENTS {
+        if plan.len() == CYCLE_DESTINATION_EVENTS {
             return Some(index);
         }
+        plan.push((index, cursors[index]));
         cursors[index] += 1;
     }
 }
 
 impl CycleRuntime {
-    /// Delivers the fences of the block, then publishes the occurrences of
-    /// every destination in dispatch order.
+    /// Plans every destination before it commits anything, so a cycle that
+    /// overflows a destination faults before any destination sees the block.
     pub(super) fn deliver(&mut self, start: SessionFrame, end: SessionFrame) {
-        self.release_fences(end);
-        let mut destinations = [None; MAX_DESTINATIONS];
-        for (wanted, output) in destinations.iter_mut().zip(&self.outputs) {
-            *wanted = output.destination;
-        }
-        for (output, destination) in destinations.into_iter().enumerate().flatten() {
-            loop {
-                self.plan.clear();
-                match plan_block(&self.slots, destination, end, &mut self.plan) {
-                    None => break,
-                    Some(index) => self.fault(index, CycleFault::Capacity, start),
+        self.plan_all(start, end);
+        self.commit(end);
+    }
+
+    fn plan_all(&mut self, start: SessionFrame, end: SessionFrame) {
+        loop {
+            let mut overflow = None;
+            for (output, plan) in self.plans.iter_mut().enumerate() {
+                plan.clear();
+                let destination = self.outputs[output].destination;
+                if let Some(destination) = destination
+                    && overflow.is_none()
+                {
+                    overflow = plan_block(&self.slots, destination, end, plan);
                 }
             }
-            for &(index, position) in &self.plan {
-                let epoch = self.slots[index].epoch;
-                let Some(dispatch) = (self.slots[index].outstanding.get_mut(position))
-                    .and_then(|occurrence| occurrence.claim(destination, end))
-                else {
+            match overflow {
+                Some(index) => self.fault(index, CycleFault::Capacity, start),
+                None => return,
+            }
+        }
+    }
+
+    /// Delivers the fences of the block, then the occurrences of every
+    /// destination in dispatch order.
+    fn commit(&mut self, end: SessionFrame) {
+        self.release_fences(end);
+        for (output, plan) in self.plans.iter().enumerate() {
+            let Some(destination) = self.outputs[output].destination else {
+                continue;
+            };
+            let generation = self.outputs[output].generation;
+            for &(index, position) in plan {
+                let occurrence = self.slots[index].outstanding[position];
+                let claimed = self.slots[index].outstanding[position].claim(destination, end);
+                let Some(dispatch_frame) = claimed else {
                     continue;
                 };
-                let occurrence = self.slots[index].outstanding[position];
                 self.outputs[output].scheduled.push(ScheduledEvent {
-                    id: occurrence.id,
-                    epoch,
+                    id: OccurrenceId {
+                        cycle: occurrence.cycle,
+                        revision: occurrence.revision,
+                        iteration: occurrence.iteration,
+                        ordinal: occurrence.ordinal,
+                        generation,
+                    },
+                    epoch: self.slots[index].epoch,
                     target_frame: occurrence.target,
-                    dispatch_frame: dispatch,
+                    dispatch_frame,
+                    pairing: occurrence.pairing,
                     event: occurrence.event,
                 });
             }
         }
     }
 
-    /// Delivers every fence whose dispatch frame the block reached.
+    /// Delivers every fence whose dispatch frame the block reached. A fence
+    /// leaves on the next block when it is immediate, whatever its frame.
     fn release_fences(&mut self, end: SessionFrame) {
         for index in (0..self.fences.len()).rev() {
-            for position in 0..self.fences[index].count as usize {
-                let fence = self.fences[index];
-                if (fence.delivered & (1 << position)) != 0 {
+            let fence = self.fences[index];
+            for (position, &binding) in fence
+                .bindings
+                .iter()
+                .enumerate()
+                .take(usize::from(fence.count))
+            {
+                if (fence.delivered >> position) & 1 == 1 {
                     continue;
                 }
-                let binding = fence.bindings[position];
-                if fence.scope.frame - FrameCount::new(binding.lead as usize) >= end {
-                    continue;
-                }
-                let Some(output) = self
-                    .outputs
-                    .iter_mut()
-                    .find(|output| output.destination == Some(binding.destination))
-                else {
-                    self.fences[index].delivered |= 1 << position;
+                let due = fence.immediate || fence.scope.frame - lead_frames(binding.lead) < end;
+                let Some(output) = self.outputs.iter().position(|output| {
+                    output.destination == Some(binding.destination) && output.lead == binding.lead
+                }) else {
                     continue;
                 };
-                if output.releases.len() < output.releases.capacity() {
-                    output.releases.push(fence.scope);
+                if !due || self.outputs[output].releases.len() == CYCLE_DESTINATION_RELEASES {
+                    continue;
                 }
+                let mut scope = fence.scope;
+                scope.generation = self.outputs[output].generation;
+                self.outputs[output].releases.push(scope);
                 self.fences[index].delivered |= 1 << position;
             }
             let fence = self.fences[index];
-            let full = if fence.count >= u8::BITS as u8 {
-                u8::MAX
-            } else {
-                (1u8 << fence.count) - 1
-            };
-            if fence.delivered == full {
+            if fence.delivered == (1u8 << fence.count) - 1 {
                 self.fences.swap_remove(index);
             }
         }

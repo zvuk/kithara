@@ -125,7 +125,11 @@ pub(crate) fn proc_extra() -> (
     );
     assert!(
         store
-            .insert(TransportState::new(inbox, session_grid))
+            .insert(TransportState::new(
+                inbox,
+                session_grid,
+                crate::session::cycle::CycleRuntime::new(None, 0),
+            ))
             .is_ok()
     );
     assert!(
@@ -149,7 +153,11 @@ pub(crate) fn proc_extra() -> (
     )
 }
 
-fn process_node(processor: &mut SessionTransportProcessor, info: &ProcInfo, extra: &mut ProcExtra) {
+pub(super) fn process_node(
+    processor: &mut SessionTransportProcessor,
+    info: &ProcInfo,
+    extra: &mut ProcExtra,
+) {
     let inputs: [&[f32]; 0] = [];
     let mut outputs: [&mut [f32]; 0] = [];
     let buffers = ProcBuffers {
@@ -201,7 +209,7 @@ fn offline_inbox_returns_only_after_the_entire_render_turn() {
     }
 }
 
-fn send_tempo(
+pub(super) fn send_tempo(
     queue: &mut ScopedSender<HostProtocol, DeckProtocol>,
     beats_per_minute: f64,
     when: When<SessionFrame>,

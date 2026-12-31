@@ -18,7 +18,7 @@ use super::{
 use crate::{
     DeckControl, DeckId, HostCommand, HostCore, HostOwner, HostRegistration, HostSettings,
     HostSettingsChange,
-    api::Tap,
+    api::{CycleEnvelope, Tap},
     output_device::RealtimeStreamConfig,
     session::{
         HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask,
@@ -272,8 +272,10 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// # Errors
     /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
     pub fn post_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
-        self.send(O::Command::from(HostCommand::Cycle(Box::new(request))))
-            .map(drop)
+        self.send(O::Command::from(HostCommand::Cycle(CycleEnvelope::new(
+            request,
+        ))))
+        .map(drop)
     }
 
     /// Posts a cycle request and waits until the owner answers it. The bus of
@@ -282,7 +284,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// # Errors
     /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
     pub fn submit_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
-        self.ask(HostCommand::Cycle(Box::new(request))).map(drop)
+        self.ask(HostCommand::Cycle(CycleEnvelope::new(request)))
     }
 
     pub(in crate::host) fn session_root(settings: HostSettings) -> Result<SessionRoot, PlayError> {

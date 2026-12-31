@@ -7,13 +7,16 @@ use kithara_command::{
 use kithara_config::ConfigOwner;
 use kithara_play::{FxSlotChange, PlayError};
 use kithara_render::{bridge::FxCellChange, rt::converge_fx_slots};
-use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
+use kithara_signal::{SessionEpoch, SessionFrame};
 use tracing::{error, warn};
 
 use super::{
     SessionError,
     context::SessionGraph,
-    cycle::command::{CyclePart, EditHeader},
+    cycle::{
+        command::{CyclePart, EditHeader},
+        launch::lead_frames,
+    },
     dispatch::invalidate_audio_route,
     state::{OutputPhase, SessionState},
     timeline::Accepted,
@@ -197,15 +200,18 @@ impl<T, S> SessionState<T, S> {
             .transport_observation
             .as_mut()
             .map(|observation| observation.read().session_grid().epoch());
-        let lead = if matches!(change, HostSettingsChange::Tempo(_)) {
-            self.cycles.tempo_lead()
-        } else {
-            0
-        };
+        let tempo = matches!(change, HostSettingsChange::Tempo(_));
+        let lead = if tempo { self.cycles.tempo_lead() } else { 0 };
         let bound = self
             .iteration_clock
             .filter(|_| self.timeline.confirms(epoch))
-            .map(|clock| clock.now + clock.delivery + FrameCount::new(usize::from(lead)));
+            .map(|clock| clock.now + clock.delivery + lead_frames(lead));
+        if let (When::At(frame), Some(bound)) = (at, bound)
+            && tempo
+            && frame < bound
+        {
+            return Err(PlayError::Late);
+        }
         let when = match (at, bound) {
             (When::Next, Some(bound)) => When::At(bound),
             (at, _) => at,

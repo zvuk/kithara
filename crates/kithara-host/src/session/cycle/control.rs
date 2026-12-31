@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 
+use kithara_bufpool::HasPool;
 use kithara_command::{Outcome, Port as _, Receipt, Rejection, SendError, Seq, When};
+use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_play::PlayError;
 use kithara_signal::{SessionEpoch, SessionFrame};
@@ -9,7 +11,6 @@ use kithara_warp::MapAxis;
 use super::{
     capacity::{CycleLimits, Reservation},
     command::{EditHeader, Operation, encode, stage_frame},
-    consts::MAX_BLOCK_FALLBACK,
     event::{Binding, CycleEvent, CycleFault, CycleId, CycleReject, CycleRevision, CycleState},
     launch::{launch_window, resolve_launch, validate_bindings},
     observation::CycleObservation,
@@ -17,9 +18,11 @@ use super::{
 };
 use crate::{
     PassClock,
+    consts::CYCLE_MAX_BLOCK_FALLBACK,
     session::{
         queue::{HostPart, HostProtocol},
-        state::SessionState,
+        state::{SessionState, ensure_ctx},
+        transport::TransportProcessError,
     },
 };
 
@@ -27,8 +30,7 @@ use crate::{
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum CycleEdit {
-    /// Starts a cycle at the first `origin + k * grid` frame that the
-    /// admissible window holds.
+    /// Starts a cycle at the first `origin + k * grid` beat the launch window admits.
     Install {
         snapshot: CycleSnapshot,
         bindings: Vec<Binding>,
@@ -55,6 +57,18 @@ pub enum CycleEdit {
     },
 }
 
+impl CycleEdit {
+    fn cycle(&self) -> Option<CycleId> {
+        match self {
+            Self::Install { .. } => None,
+            Self::Replace { cycle, .. }
+            | Self::Pause { cycle, .. }
+            | Self::Resume { cycle, .. }
+            | Self::Clear { cycle, .. } => Some(*cycle),
+        }
+    }
+}
+
 /// One cycle request with the bus that reports its outcome.
 pub struct CycleRequest {
     edit: CycleEdit,
@@ -62,9 +76,7 @@ pub struct CycleRequest {
 }
 
 impl CycleRequest {
-    /// A request whose outcome the owner reports on `bus`. A subscriber
-    /// MUST exist before the request is posted: the bus drops a publication
-    /// that nobody subscribes to.
+    /// A request whose outcome the owner reports on `bus`.
     #[must_use]
     pub fn new(edit: CycleEdit, bus: EventBus) -> Self {
         Self { edit, bus }
@@ -77,26 +89,28 @@ enum Phase {
     Running,
     Paused,
     Clearing,
+    Faulted,
+}
+
+impl Phase {
+    const fn projects(self) -> bool {
+        matches!(self, Self::Launching | Self::Running)
+    }
 }
 
 #[derive(Clone)]
 struct Pending {
-    cycle: CycleId,
     seq: Seq,
-    operation: Operation,
+    header: EditHeader,
     bus: EventBus,
-    target: SessionFrame,
-    revision: CycleRevision,
-    period: f64,
-    events: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Seen {
-    state: CycleState,
-    revision: CycleRevision,
-    pending: Option<CycleRevision>,
-    faults: u32,
+#[derive(Clone)]
+struct Launch {
+    snapshot: CycleSnapshot,
+    bindings: Vec<Binding>,
+    origin: f64,
+    grid: Option<f64>,
 }
 
 struct Record {
@@ -112,37 +126,31 @@ struct Record {
     lead: u32,
     bus: EventBus,
     pending: Option<Pending>,
-    seen: Option<Seen>,
+    reported: Option<(CycleState, CycleRevision, Option<CycleRevision>)>,
+    reported_fault: Option<CycleFault>,
 }
 
-struct Deferred {
-    cycle: CycleId,
-    snapshot: CycleSnapshot,
-    bindings: Vec<Binding>,
-    origin: f64,
-    grid: Option<f64>,
-    bus: EventBus,
+impl Pending {
+    fn new(seq: Seq, header: EditHeader, bus: &EventBus) -> Self {
+        Self {
+            seq,
+            header,
+            bus: EventBus::clone(bus),
+        }
+    }
 }
 
-#[derive(Clone, Copy)]
-struct Admission {
-    limits: CycleLimits,
-    clock: Option<PassClock>,
-    epoch: Option<SessionEpoch>,
-}
-
-struct Launch<'a> {
-    cycle: CycleId,
-    snapshot: &'a CycleSnapshot,
-    bindings: &'a [Binding],
-    origin: f64,
-    grid: Option<f64>,
-    bus: &'a EventBus,
-}
-
-enum Attempt {
-    Deferred(CycleId),
-    Sent(CycleId, Seq),
+enum Deferred {
+    Launch {
+        cycle: CycleId,
+        launch: Launch,
+        bus: EventBus,
+    },
+    Resume {
+        cycle: CycleId,
+        lead: u32,
+        bus: EventBus,
+    },
 }
 
 /// The cycles the owner tracks from admission to settlement.
@@ -151,43 +159,46 @@ pub(crate) struct CycleLedger {
     records: Vec<Record>,
     deferred: Vec<Deferred>,
     reservation: Reservation,
-    next_id: u64,
+    next_id: u32,
     next_generation: u32,
 }
 
 impl CycleLedger {
-    /// The cycles that need the output to run: the launching, the running
-    /// and the ones that wait for a session clock.
+    /// The cycles that need the output to run: the deferred requests, the
+    /// projecting cycles and the cycles with an edit in flight.
     pub(crate) fn demand(&self) -> usize {
         self.deferred.len()
             + self
                 .records
                 .iter()
-                .filter(|record| matches!(record.phase, Phase::Launching | Phase::Running))
+                .filter(|record| record.phase.projects() || record.pending.is_some())
                 .count()
     }
 
-    /// The greatest lead of the cycles that project, in frames.
+    /// The greatest lead of the cycles that project or resume, in frames.
     pub(crate) fn tempo_lead(&self) -> u32 {
+        let resuming = |pending: &Pending| pending.header.operation == Operation::Resume;
+        let projecting = |record: &Record| {
+            record.pending.as_ref().is_some_and(resuming)
+                || !matches!(
+                    record.phase,
+                    Phase::Paused | Phase::Clearing | Phase::Faulted
+                )
+        };
         self.deferred
             .iter()
-            .map(|deferred| cycle_lead(&deferred.bindings))
+            .filter_map(|deferred| match deferred {
+                Deferred::Launch { launch, .. } => Some(cycle_lead(&launch.bindings)),
+                Deferred::Resume { lead, .. } => Some(*lead),
+            })
             .chain(
                 self.records
                     .iter()
-                    .filter(|record| !matches!(record.phase, Phase::Paused | Phase::Clearing))
+                    .filter(projecting)
                     .map(|record| record.lead),
             )
             .max()
             .unwrap_or(0)
-    }
-
-    fn generation(&mut self) -> Result<u32, CycleReject> {
-        self.next_generation = self
-            .next_generation
-            .checked_add(1)
-            .ok_or(CycleReject::Overflow)?;
-        Ok(self.next_generation)
     }
 }
 
@@ -199,7 +210,7 @@ fn cycle_lead(bindings: &[Binding]) -> u32 {
         .unwrap_or(0)
 }
 
-fn reject(error: SendError<HostProtocol>) -> CycleReject {
+fn refused(error: SendError<HostProtocol>) -> CycleReject {
     match error {
         SendError::Full(_) => CycleReject::Capacity {
             resource: "root batches",
@@ -207,6 +218,16 @@ fn reject(error: SendError<HostProtocol>) -> CycleReject {
             available: 0,
         },
         _ => CycleReject::Unanswered,
+    }
+}
+
+fn rejected(reason: Rejection<TransportProcessError>) -> CycleReject {
+    match reason {
+        Rejection::Late => CycleReject::Late,
+        Rejection::Aborted => CycleReject::Aborted,
+        Rejection::Unanswered => CycleReject::Unanswered,
+        Rejection::Refused(_) => CycleReject::Refused,
+        Rejection::Stale => CycleReject::StaleRevision,
     }
 }
 
@@ -225,138 +246,96 @@ pub(crate) fn settle_cycle_receipt<T, S>(
     {
         return false;
     }
-    let Some(index) = state.cycles.records.iter().position(|record| {
+    let settled = state.cycles.records.iter().position(|record| {
         record
             .pending
             .as_ref()
             .is_some_and(|pending| pending.seq == receipt.seq())
-    }) else {
+    });
+    let Some(index) = settled else {
         return true;
     };
-    let limits = state.cycle_limits();
     let Some(pending) = state.cycles.records[index].pending.take() else {
         return true;
     };
     let outcome = match receipt.outcome() {
-        Outcome::Applied { .. } => {
-            match pending.operation {
-                Operation::Install => state.cycles.records[index].phase = Phase::Running,
-                Operation::Replace => {
-                    let (period, events) = (pending.period, pending.events);
-                    state.cycle_release(index, period, state.cycles.records[index].events);
-                    state.cycles.records[index].events = events;
-                    state.cycles.records[index].revision = pending.revision;
-                }
-                Operation::Pause => state.cycles.records[index].phase = Phase::Paused,
-                Operation::Resume => state.cycles.records[index].phase = Phase::Running,
-                Operation::Clear => state.cycles.records[index].phase = Phase::Clearing,
-            }
-            Ok(pending.target)
-        }
-        Outcome::Rejected(reason) => Err(match reason {
-            Rejection::Late => CycleReject::Late,
-            Rejection::Aborted => CycleReject::Aborted,
-            Rejection::Unanswered => CycleReject::Unanswered,
-            Rejection::Refused(_) => CycleReject::Refused,
-            Rejection::Stale => CycleReject::StaleRevision,
-        }),
+        Outcome::Applied { .. } => Ok(pending.header.target),
+        Outcome::Rejected(reason) => Err(rejected(*reason)),
     };
-    let refused = outcome.is_err();
-    if refused && pending.operation == Operation::Replace {
-        state.cycle_release(index, pending.period, pending.events);
-    }
-    if (outcome.is_ok() && pending.operation == Operation::Clear)
-        || (refused && pending.operation == Operation::Install)
-    {
-        state.cycle_retire(index);
+    let done = state.cycle_settle(index, &pending, outcome.is_ok());
+    if done {
+        state.cycle_retire(index, true);
     }
     pending.bus.publish(CycleEvent::Settled {
-        cycle: pending.cycle,
-        revision: pending.revision,
+        cycle: pending.header.cycle,
+        revision: pending.header.revision,
         outcome,
     });
     true
 }
 
-impl<T, S> SessionState<T, S> {
-    /// Admits one cycle request on the owner. The bus of the request reports
-    /// the admission or the typed refusal.
-    pub(crate) fn apply_cycle(&mut self, request: CycleRequest) -> Result<Option<Seq>, PlayError> {
-        let CycleRequest { edit, bus } = request;
-        Ok(self.cycle_admit(edit, &bus))
-    }
+#[derive(Clone, Copy)]
+struct Admission {
+    limits: CycleLimits,
+    clock: Option<PassClock>,
+    epoch: Option<SessionEpoch>,
+    scope: u64,
+}
 
-    fn cycle_admit(&mut self, edit: CycleEdit, bus: &EventBus) -> Option<Seq> {
-        let admission = self.cycle_admission();
-        let outcome = match edit {
-            CycleEdit::Install {
-                snapshot,
-                bindings,
-                origin,
-                grid,
-            } => self.cycle_install(admission, &snapshot, &bindings, origin, grid, bus),
-            CycleEdit::Replace {
+enum Attempt {
+    Deferred(CycleId),
+    Sent(CycleId, Seq),
+}
+
+/// Reports the outcome of one request on its bus. `named` is the cycle the
+/// request named, or `None` for an install. Returns the admitted sequence.
+fn report(
+    bus: &EventBus,
+    named: Option<CycleId>,
+    outcome: Result<Attempt, CycleReject>,
+) -> Option<Seq> {
+    match outcome {
+        Ok(Attempt::Sent(cycle, seq)) => {
+            bus.publish(CycleEvent::Admitted {
                 cycle,
-                expected,
-                snapshot,
-            } => self.cycle_replace(admission, cycle, expected, &snapshot, bus),
-            CycleEdit::Pause { cycle, expected } => {
-                self.cycle_lifecycle(admission, cycle, expected, Operation::Pause, bus)
-            }
-            CycleEdit::Resume { cycle, expected } => {
-                self.cycle_lifecycle(admission, cycle, expected, Operation::Resume, bus)
-            }
-            CycleEdit::Clear { cycle, expected } => {
-                self.cycle_lifecycle(admission, cycle, expected, Operation::Clear, bus)
-            }
-        };
-        match outcome {
-            Ok(Attempt::Sent(cycle, seq)) => {
-                bus.publish(CycleEvent::Admitted {
-                    cycle,
-                    seq: Some(seq),
-                });
-                Some(seq)
-            }
-            Ok(Attempt::Deferred(cycle)) => {
-                bus.publish(CycleEvent::Admitted { cycle, seq: None });
-                None
-            }
-            Err(reason) => {
-                bus.publish(CycleEvent::Refused { reason });
-                None
-            }
+                seq: Some(seq),
+            });
+            Some(seq)
+        }
+        Ok(Attempt::Deferred(cycle)) => {
+            bus.publish(CycleEvent::Admitted { cycle, seq: None });
+            None
+        }
+        Err(reason) => {
+            bus.publish(CycleEvent::Refused {
+                cycle: named,
+                reason,
+            });
+            None
         }
     }
+}
 
-    fn cycle_admission(&self) -> Admission {
-        let sample_rate = self.settings.config().sample_rate().get();
-        let max_block = self
-            .requested_max_block_frames
-            .map_or(MAX_BLOCK_FALLBACK, NonZeroU32::get);
+impl<T, S> SessionState<T, S> {
+    fn cycle_admission(&mut self) -> Admission {
+        let epoch = self
+            .transport_observation
+            .as_mut()
+            .map(|view| view.read().session_grid().epoch());
         Admission {
-            limits: CycleLimits::new(sample_rate, max_block),
+            limits: self.cycle_limits(),
             clock: self.iteration_clock,
-            epoch: self
-                .transport_observation
-                .as_ref()
-                .map(|view| view.read().session_grid().epoch()),
+            epoch,
+            scope: u64::from(self.root.id()),
         }
     }
 
     fn cycle_limits(&self) -> CycleLimits {
-        self.cycle_admission().limits
-    }
-
-    fn cycle_id(&mut self) -> Result<CycleId, CycleReject> {
-        let next = self
-            .cycles
-            .next_id
-            .checked_add(1)
-            .ok_or(CycleReject::Overflow)?;
-        let cycle = CycleId::new(next);
-        self.cycles.next_id = next;
-        Ok(cycle)
+        CycleLimits::new(
+            self.settings.config().sample_rate().get(),
+            self.requested_max_block_frames
+                .map_or(CYCLE_MAX_BLOCK_FALLBACK, NonZeroU32::get),
+        )
     }
 
     fn cycle_record(
@@ -372,8 +351,11 @@ impl<T, S> SessionState<T, S> {
             .position(|record| record.cycle == cycle)
             .ok_or(CycleReject::Unknown)?;
         let record = &self.cycles.records[index];
-        if Some(record.epoch) != epoch {
+        if epoch != Some(record.epoch) {
             return Err(CycleReject::StaleEpoch);
+        }
+        if record.phase == Phase::Faulted {
+            return Err(CycleReject::Faulted);
         }
         if record.revision != expected {
             return Err(CycleReject::StaleRevision);
@@ -384,69 +366,183 @@ impl<T, S> SessionState<T, S> {
         Ok(index)
     }
 
-    /// Releases the storage of one snapshot of the cycle at `index`.
-    fn cycle_release(&mut self, index: usize, period: f64, events: usize) {
-        let bindings = self.cycles.records[index].bindings.clone();
-        let limits = self.cycle_limits();
-        self.cycles
-            .reservation
-            .release(limits, period, events, &bindings);
+    /// Removes the record of a cycle and frees its storage. `ack` also
+    /// retires the cycle on the transport.
+    fn cycle_retire(&mut self, index: usize, ack: bool) {
+        let record = self.cycles.records.remove(index);
+        self.cycles.reservation.release(
+            self.cycle_limits(),
+            record.period,
+            record.events,
+            &record.bindings,
+        );
+        if ack {
+            self.cycle_post(
+                Operation::Ack,
+                (record.cycle, record.generation, record.epoch),
+            );
+        }
+    }
+
+    /// Stops every cycle that is not faulted for an output interruption.
+    pub(crate) fn interrupt_cycles(&mut self) {
+        let keys: Vec<(CycleId, u32, SessionEpoch)> = self
+            .cycles
+            .records
+            .iter()
+            .filter(|record| record.phase != Phase::Faulted)
+            .map(|record| (record.cycle, record.generation, record.epoch))
+            .collect();
+        for key in keys {
+            self.cycle_post(Operation::Interrupt, key);
+        }
+    }
+
+    /// Posts an edit that waits for no frame. The transport is gone or full
+    /// when the post fails; the cycle then ends with the next axis.
+    fn cycle_post(&mut self, operation: Operation, key: (CycleId, u32, SessionEpoch)) {
+        let Ok(header) = EditHeader::try_new(
+            operation,
+            key,
+            CycleRevision::first(),
+            SessionFrame::new(0),
+            None,
+        ) else {
+            return;
+        };
+        if let Some(channel) = self.channel.as_mut()
+            && let Err(error) = channel.send(When::Next, encode(header, None, &[]))
+        {
+            tracing::trace!(?error, "a cycle edit did not reach the transport");
+        }
+    }
+
+    /// Applies a settled edit to its record. Returns whether the record
+    /// ends: a clearing, a faulted or a refused install.
+    fn cycle_settle(&mut self, index: usize, pending: &Pending, applied: bool) -> bool {
+        let record = &mut self.cycles.records[index];
+        let mut replaced = None;
+        match pending.header.operation {
+            Operation::Install | Operation::Resume if applied => record.phase = Phase::Running,
+            Operation::Pause if applied => record.phase = Phase::Paused,
+            Operation::Clear if applied => record.phase = Phase::Clearing,
+            Operation::Replace if applied => {
+                replaced = Some(record.events);
+                record.events = usize::from(pending.header.events);
+                record.revision = pending.header.revision;
+            }
+            _ => {}
+        }
+        let phase = record.phase;
+        if pending.header.operation == Operation::Replace {
+            let events = replaced.unwrap_or(usize::from(pending.header.events));
+            let bindings = self.cycles.records[index].bindings.clone();
+            let limits = self.cycle_limits();
+            self.cycles
+                .reservation
+                .shrink(limits, pending.header.period, events, &bindings);
+        }
+        matches!(phase, Phase::Clearing | Phase::Faulted)
+            || (!applied && pending.header.operation == Operation::Install)
+    }
+}
+
+impl<T, S: HasPool<f32> + Send + Sync + 'static> SessionState<T, S> {
+    /// Admits one cycle request on the owner. The bus of the request reports
+    /// the admission or the typed refusal.
+    pub(crate) fn apply_cycle(&mut self, request: CycleRequest) -> Result<Option<Seq>, PlayError> {
+        let CycleRequest { edit, bus } = request;
+        Ok(self.cycle_admit(edit, &bus))
+    }
+
+    fn cycle_admit(&mut self, edit: CycleEdit, bus: &EventBus) -> Option<Seq> {
+        let named = edit.cycle();
+        let waiting = matches!(edit, CycleEdit::Install { .. } | CycleEdit::Resume { .. });
+        if self.iteration_clock.is_none() && waiting && self.ctx.is_none() {
+            let _ = ensure_ctx(self);
+        }
+        let admission = self.cycle_admission();
+        let outcome = match edit {
+            CycleEdit::Install {
+                snapshot,
+                bindings,
+                origin,
+                grid,
+            } => self.cycle_install(
+                admission,
+                Launch {
+                    snapshot,
+                    bindings,
+                    origin,
+                    grid,
+                },
+                bus,
+            ),
+            CycleEdit::Replace {
+                cycle,
+                expected,
+                snapshot,
+            } => self.cycle_replace(admission, cycle, expected, &snapshot, bus),
+            CycleEdit::Pause { cycle, expected } => {
+                self.cycle_lifecycle(admission, cycle, expected, Operation::Pause, bus)
+            }
+            CycleEdit::Resume { cycle, expected } => {
+                self.cycle_resume(admission, cycle, expected, bus)
+            }
+            CycleEdit::Clear { cycle, expected } => {
+                self.cycle_lifecycle(admission, cycle, expected, Operation::Clear, bus)
+            }
+        };
+        report(bus, named, outcome)
     }
 
     fn cycle_install(
         &mut self,
         admission: Admission,
-        snapshot: &CycleSnapshot,
-        bindings: &[Binding],
-        origin: f64,
-        grid: Option<f64>,
+        launch: Launch,
         bus: &EventBus,
     ) -> Result<Attempt, CycleReject> {
-        validate_bindings(bindings)?;
+        validate_bindings(&launch.bindings)?;
+        let snapshot = &launch.snapshot;
         let (period, events) = (snapshot.period(), snapshot.events().len());
         self.cycles
             .reservation
-            .reserve(admission.limits, period, events, bindings)?;
-        let cycle = match self.cycle_id() {
-            Ok(cycle) => cycle,
-            Err(reason) => {
-                self.cycles
-                    .reservation
-                    .release(admission.limits, period, events, bindings);
-                return Err(reason);
+            .reserve(admission.limits, period, events, &launch.bindings)?;
+        let id = self.cycles.next_id;
+        self.cycles.next_id = id.checked_add(1).ok_or(CycleReject::Overflow)?;
+        let cycle = CycleId::scoped(admission.scope, id);
+        match admission.clock {
+            None => {
+                self.cycles.deferred.push(Deferred::Launch {
+                    cycle,
+                    launch,
+                    bus: EventBus::clone(bus),
+                });
+                Ok(Attempt::Deferred(cycle))
             }
-        };
-        if admission.clock.is_none() {
-            self.cycles.deferred.push(Deferred {
-                cycle,
-                snapshot: snapshot.clone(),
-                bindings: bindings.to_vec(),
-                origin,
-                grid,
-                bus: EventBus::clone(bus),
-            });
-            return Ok(Attempt::Deferred(cycle));
+            Some(_) => {
+                let sent = self.cycle_launch(admission, &launch, bus, cycle);
+                if sent.is_err() {
+                    self.cycles.reservation.release(
+                        admission.limits,
+                        period,
+                        events,
+                        &launch.bindings,
+                    );
+                }
+                sent.map(|seq| Attempt::Sent(cycle, seq))
+            }
         }
-        self.cycle_launch(
-            admission,
-            Launch {
-                cycle,
-                snapshot,
-                bindings,
-                origin,
-                grid,
-                bus,
-            },
-        )
-        .map(|seq| Attempt::Sent(cycle, seq))
     }
 
     /// Resolves the launch on the committed tempo map and stages it. The
-    /// reservation of the cycle MUST exist before this call.
+    /// edit carries the resolved beat, so the transport verifies it.
     fn cycle_launch(
         &mut self,
         admission: Admission,
-        launch: Launch<'_>,
+        launch: &Launch,
+        bus: &EventBus,
+        cycle: CycleId,
     ) -> Result<Seq, CycleReject> {
         let (Some(clock), Some(epoch)) = (admission.clock, admission.epoch) else {
             return Err(CycleReject::Untimed);
@@ -457,37 +553,30 @@ impl<T, S> SessionState<T, S> {
         let Some(trajectory) = self.timeline.trajectory_on(axis) else {
             return Err(CycleReject::StaleProjection);
         };
-        let lead = cycle_lead(launch.bindings);
-        let window = launch_window(clock.now, clock.delivery, lead);
-        let resolved = resolve_launch(trajectory, launch.origin, launch.grid, window)?;
-        let generation = self.cycles.generation()?;
+        let lead = cycle_lead(&launch.bindings);
+        let resolved = resolve_launch(
+            trajectory,
+            launch.origin,
+            launch.grid,
+            launch_window(clock.now, clock.delivery, lead),
+        )?;
+        let generation = self.cycles.next_generation;
+        self.cycles.next_generation = generation.checked_add(1).ok_or(CycleReject::Overflow)?;
         let revision = CycleRevision::first();
         let (period, events) = (launch.snapshot.period(), launch.snapshot.events().len());
-        let header = EditHeader {
-            operation: Operation::Install,
-            cycle: launch.cycle,
-            generation,
-            epoch,
+        let shape = (period, resolved.beat, events, launch.bindings.len());
+        let key = (cycle, generation, epoch);
+        let header = EditHeader::try_new(
+            Operation::Install,
+            key,
             revision,
-            target: resolved.frame,
-            period,
-            origin: resolved.beat,
-            events: u16::try_from(events).map_err(|_| CycleReject::Events)?,
-            bindings: u8::try_from(launch.bindings.len()).map_err(|_| CycleReject::Bindings)?,
-        };
-        let seq = self.cycle_send(header, Some(launch.snapshot), launch.bindings, lead)?;
-        let pending = Pending {
-            cycle: launch.cycle,
-            seq,
-            operation: Operation::Install,
-            bus: EventBus::clone(launch.bus),
-            target: resolved.frame,
-            revision,
-            period,
-            events,
-        };
+            resolved.frame,
+            Some(shape),
+        )?;
+        let seq = self.cycle_send(header, Some(&launch.snapshot), &launch.bindings, lead)?;
+        let pending = Pending::new(seq, header, bus);
         self.cycles.records.push(Record {
-            cycle: launch.cycle,
+            cycle,
             generation,
             epoch,
             phase: Phase::Launching,
@@ -495,11 +584,12 @@ impl<T, S> SessionState<T, S> {
             period,
             origin: resolved.beat,
             events,
-            bindings: launch.bindings.to_vec(),
+            bindings: launch.bindings.clone(),
             lead,
-            bus: EventBus::clone(launch.bus),
+            bus: EventBus::clone(bus),
             pending: Some(pending),
-            seen: None,
+            reported: None,
+            reported_fault: None,
         });
         Ok(seq)
     }
@@ -513,64 +603,48 @@ impl<T, S> SessionState<T, S> {
         bus: &EventBus,
     ) -> Result<Attempt, CycleReject> {
         let index = self.cycle_record(admission.epoch, cycle, expected)?;
-        let record = &self.cycles.records[index];
-        if record.phase == Phase::Paused {
+        if self.cycles.records[index].phase == Phase::Paused {
             return Err(CycleReject::Paused);
         }
-        if snapshot.period() != record.period {
+        if snapshot.period() != self.cycles.records[index].period {
             return Err(CycleReject::PeriodChanged);
         }
         let Some(clock) = admission.clock else {
             return Err(CycleReject::Untimed);
         };
         let (period, events) = (snapshot.period(), snapshot.events().len());
-        let (lead, generation, epoch, origin, revision) = {
+        let bindings = self.cycles.records[index].bindings.clone();
+        self.cycles
+            .reservation
+            .grow(admission.limits, period, events, &bindings)?;
+        let (origin, lead, key, revision) = {
             let record = &self.cycles.records[index];
+            let key = (cycle, record.generation, record.epoch);
             (
-                record.lead,
-                record.generation,
-                record.epoch,
                 record.origin,
+                record.lead,
+                key,
                 record.revision.checked_next()?,
             )
         };
-        self.cycles.reservation.reserve(
-            admission.limits,
-            period,
-            events,
-            &self.cycles.records[index].bindings,
-        )?;
         let target = launch_window(clock.now, clock.delivery, lead).start;
-        let header = EditHeader {
-            operation: Operation::Replace,
-            cycle,
-            generation,
-            epoch,
+        let header = EditHeader::try_new(
+            Operation::Replace,
+            key,
             revision,
             target,
-            period,
-            origin,
-            events: u16::try_from(events).map_err(|_| CycleReject::Events)?,
-            bindings: 0,
-        };
-        let seq = match self.cycle_send(header, Some(snapshot), &[], lead) {
-            Ok(seq) => seq,
-            Err(reason) => {
-                self.cycle_release(index, period, events);
-                return Err(reason);
-            }
-        };
-        let record = &mut self.cycles.records[index];
-        record.pending = Some(Pending {
-            cycle,
-            seq,
-            operation: Operation::Replace,
-            bus: EventBus::clone(bus),
-            target,
-            revision,
-            period,
-            events,
-        });
+            Some((period, origin, events, 0)),
+        )?;
+        let sent = self.cycle_send(header, Some(snapshot), &[], lead);
+        if let Err(reason) = sent {
+            self.cycles
+                .reservation
+                .shrink(self.cycle_limits(), period, events, &bindings);
+            return Err(reason);
+        }
+        let seq = sent.ok_or(CycleReject::Unanswered)?;
+        let pending = Pending::new(seq, header, bus);
+        self.cycles.records[index].pending = Some(pending);
         Ok(Attempt::Sent(cycle, seq))
     }
 
@@ -599,39 +673,50 @@ impl<T, S> SessionState<T, S> {
         let Some(clock) = admission.clock else {
             return Err(CycleReject::Untimed);
         };
-        let (period, events) = (
-            self.cycles.records[index].period,
-            self.cycles.records[index].events,
-        );
-        let header = {
+        let (header, lead) = {
             let record = &self.cycles.records[index];
-            EditHeader {
-                operation,
-                cycle,
-                generation: record.generation,
-                epoch: record.epoch,
-                revision: record.revision,
-                target: launch_window(clock.now, clock.delivery, record.lead).start,
-                period: record.period,
-                origin: record.origin,
-                events: 0,
-                bindings: 0,
-            }
+            let target = launch_window(clock.now, clock.delivery, record.lead).start;
+            let shape = (record.period, record.origin, 0, 0);
+            (
+                EditHeader::try_new(
+                    operation,
+                    (cycle, record.generation, record.epoch),
+                    record.revision,
+                    target,
+                    Some(shape),
+                )?,
+                record.lead,
+            )
         };
-        let lead = self.cycles.records[index].lead;
         let seq = self.cycle_send(header, None, &[], lead)?;
-        let record = &mut self.cycles.records[index];
-        record.pending = Some(Pending {
-            cycle,
-            seq,
-            operation,
-            bus: EventBus::clone(bus),
-            target: header.target,
-            revision: header.revision,
-            period,
-            events,
-        });
+        let pending = Pending::new(seq, header, bus);
+        self.cycles.records[index].pending = Some(pending);
         Ok(Attempt::Sent(cycle, seq))
+    }
+
+    /// Resumes a paused cycle. Without a session clock the resume waits in
+    /// the ledger and goes out with the first pass that has one.
+    fn cycle_resume(
+        &mut self,
+        admission: Admission,
+        cycle: CycleId,
+        expected: CycleRevision,
+        bus: &EventBus,
+    ) -> Result<Attempt, CycleReject> {
+        let index = self.cycle_record(admission.epoch, cycle, expected)?;
+        if self.cycles.records[index].phase != Phase::Paused {
+            return Err(CycleReject::State);
+        }
+        if admission.clock.is_some() {
+            return self.cycle_lifecycle(admission, cycle, expected, Operation::Resume, bus);
+        }
+        let lead = self.cycles.records[index].lead;
+        self.cycles.deferred.push(Deferred::Resume {
+            cycle,
+            lead,
+            bus: EventBus::clone(bus),
+        });
+        Ok(Attempt::Deferred(cycle))
     }
 
     fn cycle_send(
@@ -649,50 +734,58 @@ impl<T, S> SessionState<T, S> {
             .as_mut()
             .ok_or(CycleReject::Unanswered)?
             .send(when, encode(header, snapshot, bindings))
-            .map_err(reject)
+            .map_err(refused)
     }
 
-    /// Resolves the launches that waited for a session clock, then reports
-    /// what the transport observed. One owner pass calls it once.
+    /// Resolves the launches and resumes that waited for a session clock.
+    /// The bus of each request reports the admission or the typed refusal.
     pub(crate) fn pump_cycles(&mut self) {
-        if self.iteration_clock.is_some() && !self.cycles.deferred.is_empty() {
-            let admission = self.cycle_admission();
+        let admission = self.cycle_admission();
+        if admission.clock.is_some() {
             for deferred in std::mem::take(&mut self.cycles.deferred) {
-                let cycle = deferred.cycle;
-                let bus = deferred.bus.clone();
-                let launch = Launch {
-                    cycle,
-                    snapshot: &deferred.snapshot,
-                    bindings: &deferred.bindings,
-                    origin: deferred.origin,
-                    grid: deferred.grid,
-                    bus: &bus,
-                };
-                match self.cycle_launch(admission, launch) {
-                    Ok(seq) => bus.publish(CycleEvent::Admitted {
-                        cycle,
-                        seq: Some(seq),
-                    }),
-                    Err(reason) => {
-                        self.cycles.reservation.release(
-                            admission.limits,
-                            deferred.snapshot.period(),
-                            deferred.snapshot.events().len(),
-                            &deferred.bindings,
-                        );
-                        bus.publish(CycleEvent::Refused { reason });
-                    }
-                }
+                self.cycle_resolve(admission, deferred);
             }
         }
-        let observation = self
-            .cycle_observation
+        let observed = self
+            .transport_observation
             .as_mut()
             .filter(|output| output.updated())
             .map(|output| *output.read());
-        if let Some(observation) = observation {
+        if let Some(observation) = observed {
             self.cycle_observe(observation);
         }
+    }
+
+    fn cycle_resolve(&mut self, admission: Admission, deferred: Deferred) {
+        let (cycle, bus, outcome) = match deferred {
+            Deferred::Launch { cycle, launch, bus } => {
+                let outcome = self
+                    .cycle_launch(admission, &launch, &bus, cycle)
+                    .map(|seq| Attempt::Sent(cycle, seq));
+                if outcome.is_err() {
+                    let events = launch.snapshot.events().len();
+                    self.cycles.reservation.release(
+                        admission.limits,
+                        launch.snapshot.period(),
+                        events,
+                        &launch.bindings,
+                    );
+                }
+                (cycle, bus, outcome)
+            }
+            Deferred::Resume { cycle, bus, .. } => {
+                let expected = self
+                    .cycles
+                    .records
+                    .iter()
+                    .find(|record| record.cycle == cycle)
+                    .map_or(CycleRevision::first(), |record| record.revision);
+                let outcome =
+                    self.cycle_lifecycle(admission, cycle, expected, Operation::Resume, &bus);
+                (cycle, bus, outcome)
+            }
+        };
+        report(&bus, Some(cycle), outcome);
     }
 
     fn cycle_observe(&mut self, observation: CycleObservation) {
@@ -705,48 +798,33 @@ impl<T, S> SessionState<T, S> {
             else {
                 continue;
             };
-            let seen = Seen {
-                state: summary.state,
-                revision: summary.revision,
-                pending: summary.pending,
-                faults: summary.faults,
+            let state = (summary.state, summary.revision, summary.pending);
+            let changed = self.cycles.records[index].reported != Some(state);
+            if changed {
+                self.cycles.records[index].reported = Some(state);
+                self.cycles.records[index]
+                    .bus
+                    .publish(CycleEvent::Observed { summary: *summary });
+            }
+            let fault = summary
+                .last_fault
+                .filter(|fault| self.cycles.records[index].reported_fault != Some(*fault));
+            let Some(fault) = fault else {
+                continue;
             };
-            let (cycle, revision, bus, changed) = {
-                let record = &self.cycles.records[index];
-                (
-                    record.cycle,
-                    record.revision,
-                    record.bus.clone(),
-                    record.seen != Some(seen),
-                )
-            };
-            self.cycles.records[index].seen = Some(seen);
-            if summary.state == CycleState::Faulted {
-                let fault = summary.last_fault.unwrap_or(CycleFault::Timing);
-                self.cycle_retire(index);
-                bus.publish(CycleEvent::Faulted {
-                    cycle,
-                    revision,
-                    fault,
-                });
-            } else if changed {
-                bus.publish(CycleEvent::Observed { summary: *summary });
+            let record = &mut self.cycles.records[index];
+            record.reported_fault = Some(fault);
+            let settled = record.pending.is_none();
+            record.bus.publish(CycleEvent::Faulted {
+                cycle: record.cycle,
+                revision: record.revision,
+                fault,
+            });
+            if settled {
+                self.cycle_retire(index, true);
+            } else {
+                self.cycles.records[index].phase = Phase::Faulted;
             }
         }
-    }
-
-    fn cycle_retire(&mut self, index: usize) {
-        let pending = self.cycles.records[index].pending.clone();
-        if let Some(pending) = pending {
-            self.cycle_release(index, pending.period, pending.events);
-            self.cycles.records[index].pending = None;
-        }
-        let record = self.cycles.records.remove(index);
-        self.cycles.reservation.release(
-            self.cycle_limits(),
-            record.period,
-            record.events,
-            &record.bindings,
-        );
     }
 }
