@@ -41,7 +41,6 @@ const RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
     None => unreachable!(),
 };
 const BLOCK: u64 = 512;
-const TAIL: usize = 4 * BLOCK as usize * 2;
 const PERIOD: usize = 7;
 
 #[derive(Clone, Copy)]
@@ -70,6 +69,8 @@ impl Signal {
 }
 
 impl DeckSource for Signal {
+    fn release_notes(&mut self, _at: SessionFrame) {}
+
     fn render_stereo(
         &mut self,
         bus: [&mut [f32]; 2],
@@ -90,8 +91,6 @@ impl DeckSource for Signal {
         }
         self.level != [0.0; 2]
     }
-
-    fn release_notes(&mut self, _at: SessionFrame) {}
 }
 
 struct Strip {
@@ -197,8 +196,12 @@ fn channel(pcm: &[f32], which: usize) -> Vec<f32> {
     pcm.iter().skip(which).step_by(2).copied().collect()
 }
 
+fn stereo_block_samples() -> usize {
+    usize::try_from(2 * BLOCK).expect("one stereo block fits in memory")
+}
+
 fn tail(pcm: &[f32]) -> &[f32] {
-    &pcm[pcm.len() - TAIL..]
+    &pcm[pcm.len() - 4 * stereo_block_samples()..]
 }
 
 fn flat(samples: &[f32]) -> f32 {
@@ -417,7 +420,7 @@ fn closing_one_fader_preserves_shared_tails_and_other_dry_signals() {
         flat(&channel(tail(&wet_before), 0)) > 0.36 + 1e-6,
         "the shared return adds its tail above the dry sum"
     );
-    let first = 2 * BLOCK as usize;
+    let first = stereo_block_samples();
     assert!(
         wet_after[..first]
             .iter()
@@ -578,7 +581,7 @@ fn direct_sampler_and_instrument_registration_remain_independent() {
     let ticket = rig.host.remove_sampler(&direct).expect("release");
     assert!(matches!(
         ticket.wait_until(Instant::now() + Duration::from_secs(2)),
-        Ok(Ok(()))
+        Ok(Ok(None))
     ));
     assert!(matches!(direct.resume(), Err(crate::SamplerError::Retired)));
 

@@ -9,9 +9,7 @@ use super::{
     },
     state::{Armed, EndAction, RenderClock, shifted_slot},
 };
-use crate::bridge::{
-    DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Returned, Slot, SourceGeneration,
-};
+use crate::bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Returned, Slot};
 
 impl Deck {
     pub(crate) fn arrivals(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
@@ -149,6 +147,51 @@ impl Deck {
         }
     }
 
+    /// Refuses the parked deferrals of a displaced source.
+    fn retire_stale_armed(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        start: SessionFrame,
+        at: SessionFrame,
+    ) {
+        for entry in &mut self.stale_armed {
+            if let Some(armed) = entry.take()
+                && let Some(due) = level.resume(armed.seq, start, at)
+            {
+                due.refuse(DeckRefusal::StaleGeneration);
+            }
+        }
+    }
+
+    /// Applies a standalone swap batch; the displaced state leaves in the receipt.
+    fn swap_due(&mut self, mut due: Due<'_, DeckProtocol>) {
+        let part = due.commands_mut().remove(0);
+        match part {
+            DeckPart::SwapSource {
+                expected,
+                next,
+                mut prepared,
+            } => {
+                if let Err(reason) = self.swap_source(&mut due, &mut prepared, next) {
+                    due.commands_mut().push(DeckPart::SwapSource {
+                        expected,
+                        next,
+                        prepared,
+                    });
+                    due.refuse(reason);
+                    return;
+                }
+                due.commands_mut()
+                    .push(DeckPart::Returned(Returned::Source(prepared)));
+                due.apply(());
+            }
+            other => {
+                due.commands_mut().push(other);
+                due.refuse(DeckRefusal::InvalidSource);
+            }
+        }
+    }
+
     pub(crate) fn take_due(
         &mut self,
         due: Due<'_, DeckProtocol>,
@@ -222,7 +265,7 @@ impl Deck {
     }
 
     pub(in crate::rt) fn validate(&mut self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
-        self.validate_source(commands)?;
+        self.generation.validate(commands)?;
         self.validate_output_programs(commands)?;
         self.validate_programs(commands)?;
         for (entry, slot) in self.held.iter_mut().zip(self.tracks.slots()) {
@@ -300,81 +343,6 @@ impl Deck {
         Ok(())
     }
 
-    /// Admits a batch by the generation of the active source. A swap stands
-    /// alone and names the active generation. Any other source command MUST
-    /// carry the active guard, except before the deck's first swap.
-    pub(in crate::rt) fn validate_source(&self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
-        if commands
-            .iter()
-            .any(|part| matches!(part, DeckPart::SwapSource { .. }))
-        {
-            let [DeckPart::SwapSource { expected, next, .. }] = commands else {
-                return Err(DeckRefusal::InvalidSource);
-            };
-            if *expected != self.generation {
-                return Err(DeckRefusal::StaleGeneration);
-            }
-            if next.get() != self.generation.get().saturating_add(1) {
-                return Err(DeckRefusal::InvalidSource);
-            }
-            return Ok(());
-        }
-        match source_guard(commands) {
-            Some(guard) if guard != self.generation => Err(DeckRefusal::StaleGeneration),
-            None if self.generation != SourceGeneration::INITIAL
-                && commands.iter().any(DeckPart::source_bound) =>
-            {
-                Err(DeckRefusal::StaleGeneration)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Applies a standalone swap batch; the displaced state leaves in the receipt.
-    fn swap_due(&mut self, mut due: Due<'_, DeckProtocol>) {
-        let part = due.commands_mut().remove(0);
-        match part {
-            DeckPart::SwapSource {
-                expected,
-                next,
-                mut prepared,
-            } => {
-                if let Err(reason) = self.swap_source(&mut due, &mut prepared, next) {
-                    due.commands_mut().push(DeckPart::SwapSource {
-                        expected,
-                        next,
-                        prepared,
-                    });
-                    due.refuse(reason);
-                    return;
-                }
-                due.commands_mut()
-                    .push(DeckPart::Returned(Returned::Source(prepared)));
-                due.apply(());
-            }
-            other => {
-                due.commands_mut().push(other);
-                due.refuse(DeckRefusal::InvalidSource);
-            }
-        }
-    }
-
-    /// Refuses the parked deferrals of a displaced source.
-    fn retire_stale_armed(
-        &mut self,
-        level: &mut LevelInbox<'_, DeckProtocol>,
-        start: SessionFrame,
-        at: SessionFrame,
-    ) {
-        for entry in &mut self.stale_armed {
-            if let Some(armed) = entry.take()
-                && let Some(due) = level.resume(armed.seq, start, at)
-            {
-                due.refuse(DeckRefusal::StaleGeneration);
-            }
-        }
-    }
-
     fn validate_due(
         &mut self,
         commands: &[DeckPart],
@@ -412,11 +380,4 @@ impl Deck {
             Ok(())
         }
     }
-}
-
-fn source_guard(commands: &[DeckPart]) -> Option<SourceGeneration> {
-    commands.iter().find_map(|part| match part {
-        DeckPart::SourceGuard(generation) => Some(*generation),
-        _ => None,
-    })
 }

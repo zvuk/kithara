@@ -246,65 +246,6 @@ impl<E: SessionInbox> DeckMixer<E> {
         self.snapshot.publish();
     }
 
-    pub(super) fn render_block_with_fx(
-        &mut self,
-        level: Option<LevelInbox<'_, DeckProtocol>>,
-        turn: BlockTurn<'_>,
-        buffers: &mut ProcBuffers,
-    ) -> bool {
-        let BlockTurn {
-            context,
-            frames,
-            start,
-            ..
-        } = turn;
-        self.deck.clear_dry(&mut buffers.outputs);
-        let mut sounded = false;
-        if !self.retired {
-            if let Some(mut level) = level {
-                sounded = if let Ok(sounded) = self.render_block_in(&mut level, turn, buffers) {
-                    sounded
-                } else {
-                    self.deck.clear_dry(&mut buffers.outputs);
-                    false
-                };
-                if level.is_closing() && self.deck.tails_quiet() {
-                    self.deck.cancel_program_epoch(&mut level);
-                    level.retire();
-                    self.retired = true;
-                }
-            } else {
-                self.retired = true;
-            }
-            if self.retired {
-                for (_, track) in self.deck.tracks.iter_mut() {
-                    track.shut();
-                }
-            }
-        }
-        self.blocks = self.blocks.saturating_add(1);
-        let end = SessionFrame::new(
-            i64::from(start).saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
-        );
-        match buffers.outputs.first_chunk::<2>() {
-            Some([left, right])
-                if !self.retired
-                    && context.is_some()
-                    && output_covers(buffers, frames, self.capacity) =>
-            {
-                self.deck.output_meter.measure(
-                    start,
-                    &left[..frames],
-                    &right[..frames],
-                    self.deck.sample_rate,
-                );
-            }
-            _ => self.deck.output_meter.reset(),
-        }
-        self.publish(end);
-        sounded
-    }
-
     pub(super) fn render_block_in(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
@@ -398,6 +339,65 @@ impl<E: SessionInbox> DeckMixer<E> {
         Ok(sounded)
     }
 
+    pub(super) fn render_block_with_fx(
+        &mut self,
+        level: Option<LevelInbox<'_, DeckProtocol>>,
+        turn: BlockTurn<'_>,
+        buffers: &mut ProcBuffers,
+    ) -> bool {
+        let BlockTurn {
+            context,
+            frames,
+            start,
+            ..
+        } = turn;
+        self.deck.clear_dry(buffers.outputs);
+        let mut sounded = false;
+        if !self.retired {
+            if let Some(mut level) = level {
+                sounded = if let Ok(sounded) = self.render_block_in(&mut level, turn, buffers) {
+                    sounded
+                } else {
+                    self.deck.clear_dry(buffers.outputs);
+                    false
+                };
+                if level.is_closing() && self.deck.tails_quiet() {
+                    self.deck.cancel_program_epoch(&mut level);
+                    level.retire();
+                    self.retired = true;
+                }
+            } else {
+                self.retired = true;
+            }
+            if self.retired {
+                for (_, track) in self.deck.tracks.iter_mut() {
+                    track.shut();
+                }
+            }
+        }
+        self.blocks = self.blocks.saturating_add(1);
+        let end = SessionFrame::new(
+            i64::from(start).saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
+        );
+        match buffers.outputs.first_chunk::<2>() {
+            Some([left, right])
+                if !self.retired
+                    && context.is_some()
+                    && output_covers(buffers, frames, self.capacity) =>
+            {
+                self.deck.output_meter.measure(
+                    start,
+                    &left[..frames],
+                    &right[..frames],
+                    self.deck.sample_rate,
+                );
+            }
+            _ => self.deck.output_meter.reset(),
+        }
+        self.publish(end);
+        sounded
+    }
+
     #[must_use]
     pub fn track(&self, slot: Slot) -> Option<&PlayerTrack> {
         if self.retired {
@@ -432,16 +432,6 @@ fn slot_snapshot(
 }
 
 impl Deck {
-    /// Clears the main pair and the bypass pair when the source has one.
-    fn clear_dry(&self, outputs: &mut [&mut [f32]]) {
-        let bypass = crate::consts::MIN_STEREO + self.render.fx_units() * crate::consts::MIN_STEREO;
-        for (channel, output) in outputs.iter_mut().enumerate() {
-            if channel < crate::consts::MIN_STEREO || (self.bypass && channel >= bypass) {
-                output.fill(0.0);
-            }
-        }
-    }
-
     fn advance(
         &mut self,
         range: Range<usize>,
@@ -474,6 +464,16 @@ impl Deck {
             }
             if let Some(seq) = completed {
                 self.complete_output(level, seq);
+            }
+        }
+    }
+
+    /// Clears the main pair and the bypass pair when the source has one.
+    fn clear_dry(&self, outputs: &mut [&mut [f32]]) {
+        let bypass = crate::consts::MIN_STEREO + self.render.fx_units() * crate::consts::MIN_STEREO;
+        for (channel, output) in outputs.iter_mut().enumerate() {
+            if channel < crate::consts::MIN_STEREO || (self.bypass && channel >= bypass) {
+                output.fill(0.0);
             }
         }
     }
@@ -653,7 +653,7 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
         }
         self.tempos = tempos;
         let mut silent = self.seal_sends(buffers.outputs, info.out_silence_mask);
-        let bypass_sounded = self.bypass_sounded(&buffers.outputs);
+        let bypass_sounded = self.bypass_sounded(buffers.outputs);
         if !sounded && bypass_sounded {
             for channel in 0..crate::consts::MIN_STEREO {
                 silent.set_channel(channel, true);

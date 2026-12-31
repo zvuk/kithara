@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-/// What a deck MUST provide for a prepared source.
+/// The bypass and latency requirements of a prepared source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SourceLayout {
     /// The source writes a dry audition pair past the deck strip.
@@ -28,6 +28,9 @@ pub struct SourceLayout {
 
 /// One deck's planar stereo producer on the audio thread.
 pub trait DeckSource: Send {
+    /// Ends every voice of this source at `at` without further dry output.
+    fn release_notes(&mut self, at: SessionFrame);
+
     /// Writes dry samples inside `range` of both `bus` channels and returns
     /// whether the range sounds. `bypass` takes the post-strip audition pair.
     fn render_stereo(
@@ -37,9 +40,6 @@ pub trait DeckSource: Send {
         context: Option<&RenderContext<'_>>,
         bypass: Option<[&mut [f32]; 2]>,
     ) -> bool;
-
-    /// Ends every voice of this source at `at` without further dry output.
-    fn release_notes(&mut self, at: SessionFrame);
 
     /// Follows a change of the stream sample rate.
     fn set_sample_rate(&mut self, _rate: NonZeroU32) {}
@@ -66,6 +66,20 @@ pub struct SourceSwap {
 }
 
 impl SourceSwap {
+    /// The displaced tracks as the PCM receipts their owner settles, so each
+    /// attached lane releases through its player.
+    #[must_use]
+    pub fn into_returns(mut self) -> Vec<DeckPart> {
+        self.tracks
+            .slots()
+            .filter_map(|slot| self.tracks.take(slot).map(|track| (slot, track)))
+            .map(|(slot, track)| {
+                let (pcm, packet) = track.into_pcm();
+                DeckPart::Returned(Returned::Pcm { slot, pcm, packet })
+            })
+            .collect()
+    }
+
     /// Prepares empty slot state for `config` around `source`. The slot tails
     /// cover `tail_frames`, the ramp the incumbent deck retained.
     ///
@@ -91,20 +105,6 @@ impl SourceSwap {
             recycle: storage.recycle,
             rate: shape.sample_rate,
         }))
-    }
-
-    /// The displaced tracks as the PCM receipts their owner settles, so each
-    /// attached lane releases through its player.
-    #[must_use]
-    pub fn into_returns(mut self: Box<Self>) -> Vec<DeckPart> {
-        self.tracks
-            .slots()
-            .filter_map(|slot| self.tracks.take(slot).map(|track| (slot, track)))
-            .map(|(slot, track)| {
-                let (pcm, packet) = track.into_pcm();
-                DeckPart::Returned(Returned::Pcm { slot, pcm, packet })
-            })
-            .collect()
     }
 }
 

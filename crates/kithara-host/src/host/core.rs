@@ -131,6 +131,16 @@ where
         Ok(())
     }
 
+    /// The stream geometry the output negotiated with its graph.
+    pub(super) fn negotiated_shape(&self) -> Result<StreamShape, PlayError> {
+        self.session
+            .root_view
+            .output
+            .get()
+            .stream_shape
+            .ok_or_else(|| SessionError::NoContext.into())
+    }
+
     fn open_deck_scope(&mut self, slots: usize) -> Result<kithara_command::ScopeId, PlayError> {
         let scope = self
             .session
@@ -198,32 +208,6 @@ where
         Ok(bus)
     }
 
-    /// The stream geometry the output negotiated with its graph.
-    pub(super) fn negotiated_shape(&self) -> Result<StreamShape, PlayError> {
-        self.session
-            .root_view
-            .output
-            .get()
-            .stream_shape
-            .ok_or(SessionError::NoContext.into())
-    }
-
-    /// Starts the load dispatcher on the first deck that brings a worker. A
-    /// workerless deck leaves the inbox for that deck.
-    fn start_dispatcher(&mut self, worker: Option<&PlayWorker<S>>) -> Result<(), PlayError> {
-        if let Some(worker) = worker
-            && let Some(inbox) = self.dispatcher_inbox.take()
-        {
-            self.dispatcher_task = Some((
-                worker
-                    .start_dispatcher(inbox)
-                    .map_err(|error| PlayError::Internal(error.to_string()))?,
-                worker.clone(),
-            ));
-        }
-        Ok(())
-    }
-
     /// Prepares the source of `deck` for the negotiated stream and validates
     /// its route. A failed preparation idles an output left without decks.
     fn prepare_deck_source(&mut self, deck: &mut Box<D>) -> Result<RegisteredSource<S>, PlayError> {
@@ -250,8 +234,8 @@ where
         let prepared = deck.prepare_source(shape, &pools)?;
         let layout = prepared
             .as_ref()
-            .map_or(SourceLayout::default(), |prepared| prepared.layout);
-        self.validate_source_route(
+            .map_or_else(SourceLayout::default, |prepared| prepared.layout);
+        Self::validate_source_route(
             layout,
             SourceFit {
                 sourced: prepared.is_some(),
@@ -282,6 +266,22 @@ where
             .root_view
             .publish_decks(self.session.deck_nodes.iter().map(|deck| deck.id));
         self.session.publish_root();
+    }
+
+    /// Starts the load dispatcher on the first deck that brings a worker. A
+    /// workerless deck leaves the inbox for that deck.
+    fn start_dispatcher(&mut self, worker: Option<&PlayWorker<S>>) -> Result<(), PlayError> {
+        if let Some(worker) = worker
+            && let Some(inbox) = self.dispatcher_inbox.take()
+        {
+            self.dispatcher_task = Some((
+                worker
+                    .start_dispatcher(inbox)
+                    .map_err(|error| PlayError::Internal(error.to_string()))?,
+                worker.clone(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -653,8 +653,17 @@ where
         ))
     }
 
-    fn register(&mut self, id: DeckId, deck: Box<D>) -> Result<(), PlayError> {
-        self.register_deck(id, deck)
+    delegate::delegate! {
+        to self {
+            #[call(register_deck)]
+            fn register(&mut self, id: DeckId, deck: Box<D>) -> Result<(), PlayError>;
+            #[call(visit_deck)]
+            fn with_deck(
+                &mut self,
+                id: DeckId,
+                visit: &mut dyn FnMut(&mut D, &mut Outbox<'_>, DeckPass<'_>),
+            ) -> Result<(), PlayError>;
+        }
     }
 
     fn release_id(command: &Self::Command) -> Option<DeckId> {
@@ -725,14 +734,6 @@ where
             .as_mut()?
             .read()
             .snapshot()
-    }
-
-    fn with_deck(
-        &mut self,
-        id: DeckId,
-        visit: &mut dyn FnMut(&mut D, &mut Outbox<'_>, DeckPass<'_>),
-    ) -> Result<(), PlayError> {
-        self.visit_deck(id, visit)
     }
 }
 

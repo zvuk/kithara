@@ -166,16 +166,15 @@ where
         }
     }
 
-    fn hold(&mut self, waker: Waker) {
-        self.inbox.hold(waker);
+    delegate::delegate! {
+        to self.inbox {
+            fn hold(&mut self, waker: Waker);
+            fn release(&mut self);
+        }
     }
 
     fn mixer_config(&self) -> DeckMixerConfig {
         self.config
-    }
-
-    fn release(&mut self) {
-        self.inbox.release();
     }
 
     fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}

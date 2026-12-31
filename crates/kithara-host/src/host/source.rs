@@ -1,7 +1,7 @@
 use std::ops::Deref;
 
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_command::{Batch, Outcome, Port, Receipt, Rejection, SendError, Ticket, When};
+use kithara_command::{Batch, Outcome, Port, Receipt, Rejection, SendError, When};
 use kithara_play::{
     DeckControl, DeckMixerConfig, HostedDeck, PlayError, PreparedSource, SourceActivation,
     SourceCompletion, SourceRequest, StreamShape, TrackReceipt,
@@ -18,6 +18,7 @@ use crate::{
     session::{
         decks::{Deck, DeckMsg, DeckWake, PendingSource, SourceStage},
         graph,
+        protocol::HostTicket,
     },
 };
 
@@ -30,10 +31,10 @@ pub struct SourceHandle<D: DeckControl> {
 }
 
 impl<D: DeckControl> SourceHandle<D> {
-    /// The deck whose source this handle replaces.
+    /// The control of the replacement source.
     #[must_use]
-    pub const fn id(&self) -> DeckId {
-        self.id
+    pub fn control(&self) -> &D::Control {
+        &self.control
     }
 
     /// The generation the replacement installs; provisional until activation.
@@ -42,10 +43,10 @@ impl<D: DeckControl> SourceHandle<D> {
         self.generation
     }
 
-    /// The control of the replacement source.
+    /// The deck whose source this handle replaces.
     #[must_use]
-    pub fn control(&self) -> &D::Control {
-        &self.control
+    pub const fn id(&self) -> DeckId {
+        self.id
     }
 
     /// The applied frame once the audio thread activated the replacement.
@@ -67,8 +68,8 @@ impl<D: DeckControl> Deref for SourceHandle<D> {
 }
 
 impl<S: 'static, O: HostOwner<S>> Host<S, O> {
-    /// Posts `deck` as the next source of the deck `id`. The ticket settles at
-    /// admission; the handle reports the applied frame.
+    /// Posts `deck` as the next source of the deck `id`. Admission returns
+    /// `None` because the swap is not a root edit. The handle reports the applied frame.
     ///
     /// # Errors
     /// Returns `Unsupported` when the deck cannot stage a replacement,
@@ -80,7 +81,7 @@ impl<S: 'static, O: HostOwner<S>> Host<S, O> {
         expected: SourceGeneration,
         at: When<SessionFrame>,
         deck: D,
-    ) -> Result<(SourceHandle<D>, Ticket<PlayError>), PlayError>
+    ) -> Result<(SourceHandle<D>, HostTicket), PlayError>
     where
         D: DeckControl,
         O: HostRegistration<S, D, Face>,
@@ -138,42 +139,6 @@ where
         if self.session.deck_nodes.is_empty() {
             graph::idle(&mut self.session)?;
             graph::drop_idle_context(&mut self.session)?;
-        }
-        Ok(())
-    }
-
-    /// Admits a prepared source onto the stream. An instrument MUST be a
-    /// prepared source without track slots; a player MUST hold slots and a
-    /// resource worker. No source can add uncompensated delay, and a
-    /// replacement MUST keep the bypass layout and fit the slot targets of
-    /// the incumbent.
-    pub(super) fn validate_source_route(
-        &self,
-        layout: SourceLayout,
-        fit: SourceFit,
-        current: Option<&Deck<S, D>>,
-    ) -> Result<(), PlayError> {
-        match (fit.sourced, fit.workerless, fit.slots) {
-            (true, _, 0) | (false, false, 1..) => {}
-            _ => return Err(PlayError::InvalidSource),
-        }
-        if layout.latency_frames.get() != 0 {
-            return Err(PlayError::RouteUnavailable {
-                reason: "the source adds uncompensated latency".into(),
-            });
-        }
-        let Some(current) = current else {
-            return Ok(());
-        };
-        if layout.bypass != current.layout.bypass {
-            return Err(PlayError::RouteUnavailable {
-                reason: "the replacement changes the bypass layout".into(),
-            });
-        }
-        if fit.slots > current.slot_capacity {
-            return Err(PlayError::RouteUnavailable {
-                reason: "the replacement needs more slot targets".into(),
-            });
         }
         Ok(())
     }
@@ -295,90 +260,6 @@ where
         Ok(())
     }
 
-    /// Settles the receipt of an admitted replacement. An applied swap
-    /// returns the displaced tracks to the incumbent and retires its controls;
-    /// a rejected swap keeps the incumbent and resumes it.
-    pub(super) fn settle_source(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
-        let Some(mut pending) = self.decks.0[index].1.pending_source.take() else {
-            return;
-        };
-        let SourceStage::Pending(request) =
-            std::mem::replace(&mut pending.stage, SourceStage::Closing)
-        else {
-            self.decks.0[index].1.pending_source = Some(pending);
-            return;
-        };
-        let activation = match receipt.outcome() {
-            Outcome::Applied { at, .. } => SourceActivation {
-                generation: pending.next,
-                at: *at,
-            },
-            Outcome::Rejected(reason) => {
-                let _ = request.completion.send(Err(activation_error(*reason)));
-                drop(pending);
-                self.resume_source(index);
-                return;
-            }
-        };
-        self.return_source_pcm(index, receipt);
-        let record = &mut self.decks.0[index].1;
-        if let Some(binding) = record.deck.source_binding() {
-            binding.retire();
-        }
-        record.deck.release();
-        record.pending_source = Some(pending);
-        let _ = request.completion.send(Ok(activation));
-    }
-
-    /// Hands the displaced tracks of an applied swap back to the incumbent as
-    /// the PCM receipts that release its attached lanes.
-    fn return_source_pcm(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
-        let seq = receipt.seq();
-        let (outcome, mut batch) = receipt.into();
-        batch.commands = std::mem::take(&mut batch.commands)
-            .into_iter()
-            .flat_map(|part| match part {
-                DeckPart::Returned(Returned::Source(displaced)) => displaced.into_returns(),
-                other => vec![other],
-            })
-            .collect();
-        batch.basis = batch
-            .commands
-            .iter()
-            .filter_map(|part| match part {
-                DeckPart::Returned(Returned::Pcm { slot, .. }) => Some((*slot, None)),
-                _ => None,
-            })
-            .collect();
-        let output = self.session.root_view.output.get();
-        let record = &mut self.decks.0[index].1;
-        let Some(mut port) = self
-            .session
-            .channel
-            .as_mut()
-            .and_then(|channel| channel.scope(record.scope))
-        else {
-            return;
-        };
-        let mut visit = DeckVisit::open(
-            record,
-            &mut port,
-            &mut self.dispatcher,
-            self.session.iteration_clock,
-            &output,
-            &self.session.timeline,
-        );
-        visit.deck.settle(
-            TrackReceipt::Deck {
-                seq,
-                outcome: &outcome,
-                batch: &mut batch,
-            },
-            visit.pass,
-            &mut visit.out,
-        );
-    }
-
     /// Closes an incumbent whose swap applied. A full deck defers the close to
     /// the next pass; a closed or gone session ends the close.
     pub(super) fn close_source(&mut self, index: usize) {
@@ -467,6 +348,90 @@ where
         }
     }
 
+    /// Hands the displaced tracks of an applied swap back to the incumbent as
+    /// the PCM receipts that release its attached lanes.
+    fn return_source_pcm(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
+        let seq = receipt.seq();
+        let (outcome, mut batch) = receipt.into();
+        batch.commands = std::mem::take(&mut batch.commands)
+            .into_iter()
+            .flat_map(|part| match part {
+                DeckPart::Returned(Returned::Source(displaced)) => displaced.into_returns(),
+                other => vec![other],
+            })
+            .collect();
+        batch.basis = batch
+            .commands
+            .iter()
+            .filter_map(|part| match part {
+                DeckPart::Returned(Returned::Pcm { slot, .. }) => Some((*slot, None)),
+                _ => None,
+            })
+            .collect();
+        let output = self.session.root_view.output.get();
+        let record = &mut self.decks.0[index].1;
+        let Some(mut port) = self
+            .session
+            .channel
+            .as_mut()
+            .and_then(|channel| channel.scope(record.scope))
+        else {
+            return;
+        };
+        let mut visit = DeckVisit::open(
+            record,
+            &mut port,
+            &mut self.dispatcher,
+            self.session.iteration_clock,
+            &output,
+            &self.session.timeline,
+        );
+        visit.deck.settle(
+            TrackReceipt::Deck {
+                seq,
+                outcome: &outcome,
+                batch: &mut batch,
+            },
+            visit.pass,
+            &mut visit.out,
+        );
+    }
+
+    /// Settles the receipt of an admitted replacement. An applied swap
+    /// returns the displaced tracks to the incumbent and retires its controls;
+    /// a rejected swap keeps the incumbent and resumes it.
+    pub(super) fn settle_source(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
+        let Some(mut pending) = self.decks.0[index].1.pending_source.take() else {
+            return;
+        };
+        let SourceStage::Pending(request) =
+            std::mem::replace(&mut pending.stage, SourceStage::Closing)
+        else {
+            self.decks.0[index].1.pending_source = Some(pending);
+            return;
+        };
+        let activation = match receipt.outcome() {
+            Outcome::Applied { at, .. } => SourceActivation {
+                generation: pending.next,
+                at: *at,
+            },
+            Outcome::Rejected(reason) => {
+                let _ = request.completion.send(Err(activation_error(*reason)));
+                drop(pending);
+                self.resume_source(index);
+                return;
+            }
+        };
+        self.return_source_pcm(index, receipt);
+        let record = &mut self.decks.0[index].1;
+        if let Some(binding) = record.deck.source_binding() {
+            binding.retire();
+        }
+        record.deck.release();
+        record.pending_source = Some(pending);
+        let _ = request.completion.send(Ok(activation));
+    }
+
     /// Validates a prepared candidate against the incumbent it replaces.
     fn validate_replacement(
         &self,
@@ -474,7 +439,7 @@ where
         candidate: RegisteredSource<S>,
         workerless: bool,
     ) -> Result<RegisteredSource<S>, PlayError> {
-        self.validate_source_route(
+        Self::validate_source_route(
             candidate.layout,
             SourceFit {
                 sourced: candidate.prepared.is_some(),
@@ -485,15 +450,51 @@ where
         )?;
         Ok(candidate)
     }
+
+    /// Admits a prepared source onto the stream. An instrument MUST be a
+    /// prepared source without track slots; a player MUST hold slots and a
+    /// resource worker. No source can add uncompensated delay, and a
+    /// replacement MUST keep the bypass layout and fit the slot targets of
+    /// the incumbent.
+    pub(super) fn validate_source_route(
+        layout: SourceLayout,
+        fit: SourceFit,
+        current: Option<&Deck<S, D>>,
+    ) -> Result<(), PlayError> {
+        match (fit.sourced, fit.workerless, fit.slots) {
+            (true, _, 0) | (false, false, 1..) => {}
+            _ => return Err(PlayError::InvalidSource),
+        }
+        if layout.latency_frames.get() != 0 {
+            return Err(PlayError::RouteUnavailable {
+                reason: "the source adds uncompensated latency".into(),
+            });
+        }
+        let Some(current) = current else {
+            return Ok(());
+        };
+        if layout.bypass != current.layout.bypass {
+            return Err(PlayError::RouteUnavailable {
+                reason: "the replacement changes the bypass layout".into(),
+            });
+        }
+        if fit.slots > current.slot_capacity {
+            return Err(PlayError::RouteUnavailable {
+                reason: "the replacement needs more slot targets".into(),
+            });
+        }
+        Ok(())
+    }
 }
 
 fn activation_error(reason: Rejection<DeckRefusal>) -> PlayError {
     match reason {
-        Rejection::Refused(DeckRefusal::StaleGeneration) => PlayError::StaleGeneration,
+        Rejection::Refused(DeckRefusal::StaleGeneration) | Rejection::Stale => {
+            PlayError::StaleGeneration
+        }
         Rejection::Refused(DeckRefusal::InvalidSource) => PlayError::InvalidSource,
         Rejection::Refused(reason) => PlayError::Deck(reason),
         Rejection::Late => PlayError::Late,
-        Rejection::Stale => PlayError::StaleGeneration,
         Rejection::Aborted | Rejection::Unanswered => PlayError::Closed,
     }
 }

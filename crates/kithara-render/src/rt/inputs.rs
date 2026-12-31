@@ -58,6 +58,14 @@ impl MixerInputs {
         )
     }
 
+    /// The layout of the active source.
+    #[must_use]
+    pub fn source_layout(&self) -> SourceLayout {
+        self.source
+            .as_ref()
+            .map_or_else(SourceLayout::default, |prepared| prepared.layout)
+    }
+
     /// Attaches a prepared instrument source to this deck.
     #[must_use]
     pub fn with_source(self, source: PreparedSource) -> Self {
@@ -65,13 +73,5 @@ impl MixerInputs {
             source: Some(source),
             ..self
         }
-    }
-
-    /// The layout of the active source.
-    #[must_use]
-    pub fn source_layout(&self) -> SourceLayout {
-        self.source
-            .as_ref()
-            .map_or(SourceLayout::default(), |prepared| prepared.layout)
     }
 }

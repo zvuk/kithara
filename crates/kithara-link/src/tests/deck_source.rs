@@ -31,7 +31,10 @@ use super::{
 use crate::{LinkedHostDeck, LinkedPlayer, SyncStatus, TempoTrajectory};
 
 struct FixtureSource;
+
 impl DeckSource for FixtureSource {
+    fn release_notes(&mut self, _at: SessionFrame) {}
+
     fn render_stereo(
         &mut self,
         bus: [&mut [f32]; 2],
@@ -43,42 +46,51 @@ impl DeckSource for FixtureSource {
         bus[1][range].fill(0.25);
         true
     }
-    fn release_notes(&mut self, _at: SessionFrame) {}
 }
+
 #[derive(Default)]
 struct Instrument {
     binding: SourceBinding,
     log: Arc<AtomicU32>,
 }
+
 struct InstrumentControl {
     lifetime: SourceLifetime,
 }
+
 impl InstrumentControl {
     fn seek(&self) -> Result<(), PlayError> {
         self.lifetime.check()?;
         Err(PlayError::Unsupported)
     }
 }
+
 impl DeckControl for Instrument {
     type Control = InstrumentControl;
+
     fn control(&self) -> Self::Control {
         InstrumentControl {
             lifetime: self.binding.lifetime(),
         }
     }
 }
+
 impl HostedDeck<TestPools> for Instrument {
     fn accept_tempo(&mut self, _trajectory: &TempoTrajectory) {
         self.log.fetch_add(1, Ordering::Relaxed);
     }
+
     fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
         Ok(())
     }
+
     fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
     fn hold(&mut self, _waker: Waker) {}
+
     fn mixer_config(&self) -> DeckMixerConfig {
         DeckMixerConfig::builder().slots(0usize).build()
     }
+
     fn prepare_source(
         &mut self,
         _shape: StreamShape,
@@ -89,19 +101,25 @@ impl HostedDeck<TestPools> for Instrument {
             source: Box::new(FixtureSource),
         }))
     }
+
     fn release(&mut self) {}
     fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn source_binding(&mut self) -> Option<&mut SourceBinding> {
         Some(&mut self.binding)
     }
+
     fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
     fn wants_output(&self) -> bool {
         false
     }
+
     fn worker(&self) -> Option<&PlayWorker<TestPools>> {
         None
     }
 }
+
 fn mixed() -> (Host, Control, Probe, DeckId, Vec<Arc<AtomicU32>>) {
     let (mut host, _) = host();
     let (deck, control, _, _) = sounding();
@@ -116,6 +134,7 @@ fn mixed() -> (Host, Control, Probe, DeckId, Vec<Arc<AtomicU32>>) {
     }
     (host, control, probe, id, logs)
 }
+
 #[kithara::test]
 fn unlinked_instruments_forward_preparation_without_retime() {
     let instrument = Instrument::default();
@@ -181,7 +200,7 @@ fn gridless_player_does_not_gain_sync_from_shared_routing() {
     register_ordinary(&mut host, instrument);
     tempo(&mut host, 180.0, 48_000).expect("tempo");
     finish(&mut host);
-    let waiting = || probe.read(|observation| observation.snapshot.sync.clone());
+    let waiting = || probe.read(|observation| observation.snapshot.sync);
     let anchored = probe.trajectory().anchor_at(SessionFrame::new(48_000));
     assert_eq!(anchored.target_beats_per_second(), 3.0);
     assert!(matches!(waiting(), SyncStatus::WaitingForGrid { .. }));

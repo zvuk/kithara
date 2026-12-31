@@ -98,7 +98,7 @@ impl Clone for FxSnapshot {
 
 impl DeckSnapshot {
     #[must_use]
-    pub fn new(slots: impl Into<SlotCount>, eq_bands: usize) -> Self {
+    pub fn new<S: Into<SlotCount>>(slots: S, eq_bands: usize) -> Self {
         Self {
             slots: vec![SlotSnapshot::default(); slots.into().get()],
             eq: EqSnapshot {

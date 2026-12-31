@@ -31,9 +31,11 @@ use crate::{
         test_effects::{Scaled, TRANSITION as N, feedback_delay, heard},
     },
 };
+
 const DC: f32 = 1.0;
 const OLD: f32 = 0.25;
 const NEW: f32 = 0.75;
+
 struct FixtureSource {
     start: usize,
     end: usize,
@@ -41,6 +43,7 @@ struct FixtureSource {
     bypass: [f32; 2],
     drops: Option<Arc<AtomicUsize>>,
 }
+
 impl Drop for FixtureSource {
     fn drop(&mut self) {
         if let Some(drops) = &self.drops {
@@ -48,7 +51,10 @@ impl Drop for FixtureSource {
         }
     }
 }
+
 impl DeckSource for FixtureSource {
+    fn release_notes(&mut self, _at: SessionFrame) {}
+
     fn render_stereo(
         &mut self,
         bus: [&mut [f32]; 2],
@@ -75,8 +81,8 @@ impl DeckSource for FixtureSource {
         }
         sounded
     }
-    fn release_notes(&mut self, _at: SessionFrame) {}
 }
+
 fn source(start: usize, end: usize, dry: [f32; 2], bypass: [f32; 2]) -> FixtureSource {
     FixtureSource {
         start,
@@ -86,9 +92,11 @@ fn source(start: usize, end: usize, dry: [f32; 2], bypass: [f32; 2]) -> FixtureS
         drops: None,
     }
 }
+
 fn dc_source(value: f32) -> FixtureSource {
     source(0, usize::MAX, [value; 2], [0.0; 2])
 }
+
 fn prepared(source: FixtureSource, bypass: bool) -> PreparedSource {
     PreparedSource {
         layout: SourceLayout {
@@ -98,6 +106,7 @@ fn prepared(source: FixtureSource, bypass: bool) -> PreparedSource {
         source: Box::new(source),
     }
 }
+
 fn deck(
     config: DeckMixerConfig,
     fx: Vec<Box<dyn DeckEffect>>,
@@ -139,6 +148,7 @@ fn deck(
         TestEnds { ring, deck },
     )
 }
+
 fn swap_part(expected: SourceGeneration, value: f32, config: DeckMixerConfig) -> DeckPart {
     DeckPart::SwapSource {
         expected,
@@ -153,6 +163,7 @@ fn swap_part(expected: SourceGeneration, value: f32, config: DeckMixerConfig) ->
         .expect("swap pools"),
     }
 }
+
 fn planes(mixer: &mut TestMixer, start: usize, frames: usize, count: usize) -> Vec<Vec<f32>> {
     let mut channels = vec![vec![0.0; frames]; count];
     let inputs: [&[f32]; 0] = [];
@@ -165,23 +176,27 @@ fn planes(mixer: &mut TestMixer, start: usize, frames: usize, count: usize) -> V
     render_realtime(mixer, SessionEpoch::new(0), start, frames, &mut buffers);
     channels
 }
+
 fn route(unit: usize, value: f32) -> DeckPart {
     DeckPart::Fx(crate::bridge::DeckFxChange::Route {
         unit,
         value: RouteKnob::checked(value).expect("route"),
     })
 }
+
 fn refused(outcome: &Outcome<DeckProtocol>) -> bool {
     matches!(
         outcome,
         Outcome::Rejected(Rejection::Refused(DeckRefusal::StaleGeneration))
     )
 }
+
 fn same(left: &[Vec<f32>], right: &[Vec<f32>]) {
     for (left, right) in left.iter().zip(right) {
         assert_eq!(bits(left), bits(right));
     }
 }
+
 fn strip() -> Vec<DeckPart> {
     vec![
         DeckPart::Mix(DeckMixSettingsChange::Trim(
@@ -200,6 +215,7 @@ fn strip() -> Vec<DeckPart> {
         route(1, -0.6),
     ]
 }
+
 fn trim_program(ends: &mut TestEnds, start: usize, end: usize, right: f64) -> DeckPart {
     let snapshot = ends.deck.snapshot.read();
     DeckPart::Program {
@@ -217,6 +233,7 @@ fn trim_program(ends: &mut TestEnds, start: usize, end: usize, right: f64) -> De
         .expect("trim"),
     }
 }
+
 fn attach(slot: Slot) -> DeckPart {
     DeckPart::Attach {
         item_id: kithara_events::TrackId::allocate(),
@@ -225,6 +242,7 @@ fn attach(slot: Slot) -> DeckPart {
         segment: SegmentId::FIRST,
     }
 }
+
 fn process(mut mixer: TestMixer, start: usize, channels: &mut [Vec<f32>]) -> ProcessStatus {
     mixer.inbox.0.drain();
     let TestMixer {
@@ -268,6 +286,7 @@ fn process(mut mixer: TestMixer, start: usize, channels: &mut [Vec<f32>]) -> Pro
         &mut extra,
     )
 }
+
 #[kithara::test]
 fn zero_slots_prepare_and_render_offline() {
     let config = DeckMixerConfig::builder().slots(0usize).build();
@@ -282,6 +301,7 @@ fn zero_slots_prepare_and_render_offline() {
     );
     assert_eq!(ends.events.drain().count(), 16);
 }
+
 #[kithara::test]
 fn instrument_and_player_have_identical_strip_pcm() {
     let config = DeckMixerConfig::default();
@@ -309,6 +329,7 @@ fn instrument_and_player_have_identical_strip_pcm() {
         );
     }
 }
+
 #[kithara::test]
 fn dry_silence_finishes_tails_and_route_ramps() {
     let (mut mixer, mut ends) = deck(
@@ -330,6 +351,7 @@ fn dry_silence_finishes_tails_and_route_ramps() {
     render_frames(&mut mixer, 3 * BLOCK, N);
     assert_eq!(ends.deck.snapshot.read().fx[0].route.value(), Some(0.0));
 }
+
 #[kithara::test]
 fn missing_context_advances_strip_without_consuming_player_pcm() {
     let (mut mixer, mut ends) = mixer();
@@ -361,13 +383,14 @@ fn missing_context_advances_strip_without_consuming_player_pcm() {
             .is_some()
     );
 }
+
 #[kithara::test]
 fn short_outputs_do_not_consume_or_publish_partial_audio() {
     let (mut mixer, mut ends) = mixer();
     start_dc(&mut mixer, &mut ends, &[A]);
     let before = mixer.track(A).expect("track").position();
-    let mut left = vec![7.0; 8];
-    let mut right = vec![7.0; 8];
+    let mut left = [7.0; 8];
+    let mut right = [7.0; 8];
     let mut outputs = [&mut left[..], &mut right[..]];
     let mut buffers = ProcBuffers {
         inputs: &[],
@@ -397,6 +420,7 @@ fn short_outputs_do_not_consume_or_publish_partial_audio() {
             .all(|sample| sample.to_bits() != DC.to_bits())
     );
 }
+
 #[kithara::test]
 fn bypass_only_audio_survives_silent_dry_status() {
     let (mut mixer, mut ends) = deck(
@@ -423,6 +447,7 @@ fn bypass_only_audio_survives_silent_dry_status() {
             .all(|sample| sample.to_bits() == 0.4f32.to_bits())
     );
 }
+
 #[kithara::test]
 fn bypass_pair_follows_all_sends_and_respects_channel_limit() {
     const UNITS: usize = 2;
@@ -464,6 +489,7 @@ fn bypass_pair_follows_all_sends_and_respects_channel_limit() {
     let error = node.info(&EmptyConfig).expect_err("channel limit");
     assert!(error.0.to_string().contains("need more send outputs"));
 }
+
 #[kithara::test]
 #[case::interior(2 * BLOCK + 32)]
 #[case::boundary(2 * BLOCK)]
@@ -492,6 +518,7 @@ fn swap_changes_only_the_dry_source_at_the_applied_frame(#[case] at_frame: usize
     );
     assert_ne!(previous[0].to_bits(), block[BLOCK - 1].to_bits());
 }
+
 #[kithara::test]
 fn retired_source_returns_in_the_original_receipt() {
     let drops = Arc::new(AtomicUsize::new(0));
@@ -517,6 +544,7 @@ fn retired_source_returns_in_the_original_receipt() {
     drop(replies);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
+
 #[kithara::test]
 fn rejected_swap_returns_candidate_and_preserves_incumbent() {
     let config = DeckMixerConfig::default();
@@ -560,6 +588,7 @@ fn rejected_swap_returns_candidate_and_preserves_incumbent() {
     assert_eq!(bits(&after), bits(&incumbent));
     assert_eq!(mixer.mixer.deck.generation, live);
 }
+
 #[kithara::test]
 fn stale_attach_start_and_deferred_work_cannot_cross_a_swap() {
     let config = DeckMixerConfig::default();
@@ -604,6 +633,7 @@ fn stale_attach_start_and_deferred_work_cannot_cross_a_swap() {
             .all(|slot| *slot == SlotSnapshot::default())
     );
 }
+
 #[kithara::test]
 fn stale_starts_cannot_supersede_the_new_generation() {
     let (mut sender, _inbox) = kithara_command::channel::<DeckProtocol>(
@@ -659,6 +689,7 @@ fn stale_starts_cannot_supersede_the_new_generation() {
         (first, When::Next, &earlier)
     ));
 }
+
 #[kithara::test]
 fn source_swap_preserves_running_strip_programs_and_returns() {
     let config = DeckMixerConfig::default();
@@ -696,6 +727,7 @@ fn source_swap_preserves_running_strip_programs_and_returns() {
             .any(|part| matches!(part, DeckPart::Returned(Returned::Source(_))))
     }));
 }
+
 #[kithara::test]
 fn player_replacement_clears_obsolete_slot_snapshots() {
     let (mut mixer, mut ends) = mixer();
@@ -720,6 +752,7 @@ fn player_replacement_clears_obsolete_slot_snapshots() {
             .all(|slot| *slot == SlotSnapshot::default())
     );
 }
+
 #[kithara::test]
 fn zero_slot_offline_prepare_runs_without_a_worker() {
     let config = DeckMixerConfig::builder().slots(0usize).build();

@@ -47,12 +47,9 @@ where
         HostedDeck::wants_output(&self.inner)
     }
 
-    fn source_binding(&mut self) -> Option<&mut kithara_play::SourceBinding> {
-        self.inner.source_binding()
-    }
-
     delegate::delegate! {
         to self.inner {
+            fn source_binding(&mut self) -> Option<&mut kithara_play::SourceBinding>;
             fn worker(&self) -> Option<&PlayWorker<S>>;
             fn resource_prep(&self) -> Option<&kithara_play::ResourcePrep<S>>;
             fn mixer_config(&self) -> DeckMixerConfig;

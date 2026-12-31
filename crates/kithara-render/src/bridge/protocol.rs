@@ -39,6 +39,31 @@ impl SourceGeneration {
             None => None,
         }
     }
+
+    /// Admits a batch by the generation of the active source. A swap stands
+    /// alone and names the active generation. Any other source command MUST
+    /// carry the active guard, except before the deck's first swap.
+    pub(crate) fn validate(self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
+        if swaps_source(commands) {
+            let [DeckPart::SwapSource { expected, next, .. }] = commands else {
+                return Err(DeckRefusal::InvalidSource);
+            };
+            if *expected != self {
+                return Err(DeckRefusal::StaleGeneration);
+            }
+            if next.get() != self.get().saturating_add(1) {
+                return Err(DeckRefusal::InvalidSource);
+            }
+            return Ok(());
+        }
+        match source_guard(commands) {
+            Some(guard) if guard != self => Err(DeckRefusal::StaleGeneration),
+            None if self != Self::INITIAL && commands.iter().any(DeckPart::source_bound) => {
+                Err(DeckRefusal::StaleGeneration)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Protocol for DeckProtocol {
