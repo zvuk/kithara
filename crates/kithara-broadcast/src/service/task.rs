@@ -83,16 +83,6 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
         self.finish_window()
     }
 
-    fn finish_window(&mut self) -> TickResult {
-        if let Some(segment) = self.segmenter.flush() {
-            self.publish(segment);
-        }
-        self.window.finish();
-        self.publish_snapshot();
-        self.complete();
-        TickResult::Done
-    }
-
     fn finish_encoder(&mut self) -> BroadcastResult<()> {
         if self.has_pcm
             && let Some(encoder) = self.encoder.take()
@@ -101,6 +91,16 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
             self.package(encoder.finish()?)?;
         }
         Ok(())
+    }
+
+    fn finish_window(&mut self) -> TickResult {
+        if let Some(segment) = self.segmenter.flush() {
+            self.publish(segment);
+        }
+        self.window.finish();
+        self.publish_snapshot();
+        self.complete();
+        TickResult::Done
     }
 
     fn open_encoder(config: &BroadcastConfig<S>) -> BroadcastResult<StreamEncoder> {
@@ -223,4 +223,5 @@ impl<S: Send + Sync + 'static> Task for BroadcastTask<S> {
 }
 
 #[cfg(test)]
+#[path = "task_tests.rs"]
 mod tests;

@@ -59,8 +59,8 @@ impl MarkerWriter {
 impl Iterator for MarkerReader {
     type Item = (u64, Option<AudioSpec>);
 
+    /// Observe a publication before comparing the two ring heads.
     fn next(&mut self) -> Option<Self::Item> {
-        // Observe one publication before comparing the two ring heads.
         if self.formats.first().is_none() && self.positions.first().is_none() {
             return None;
         }

@@ -637,7 +637,7 @@ fn pending_cuts_keep_each_block_separate_through_output_drop(record_labels: Vec<
     assert_eq!(commits.lock().as_slice(), &[(0, 2), (1, 2), (2, 2)]);
     let recorded = parts.take();
     assert_eq!(recorded.len(), 3);
-    for (part, expected) in recorded.iter().zip(record_labels[..12].chunks_exact(4)) {
+    for (part, expected) in recorded.iter().zip(record_labels[..12].as_chunks::<4>().0) {
         assert_eq!(wav_samples(part), expected);
     }
     assert!(handle.take_result().is_none());

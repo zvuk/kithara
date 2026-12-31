@@ -2,11 +2,8 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use kithara_signal::AudioSpec;
 
+use super::LiveIntakeControl;
 use crate::LiveOutput;
-
-mod control;
-
-pub use control::LiveIntakeControl;
 
 type Channel<Tx, C, B, M> = (Tx, LiveReceiver<C, B, M>);
 
@@ -237,4 +234,5 @@ fn span_frames(available: usize, boundary: Option<u64>, limit: Option<NonZeroU64
 }
 
 #[cfg(test)]
+#[path = "tests.rs"]
 mod tests;
