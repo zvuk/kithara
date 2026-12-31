@@ -6,7 +6,7 @@ use masonry::{
 };
 use num_traits::cast::AsPrimitive;
 
-use super::built::BlockState;
+use super::built::StageSize;
 use crate::{
     atoms::painter::ControlPainter,
     backends::affine,
@@ -41,8 +41,6 @@ use crate::{
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Measured},
-    size::SizeSpec,
-    solve,
 };
 
 /// How one built-in control becomes a leaf of the retained tree.
@@ -786,62 +784,5 @@ mod owns {
             pointer_owner(InputOwner::Engine, &top_tab()),
             InputOwner::Engine
         );
-    }
-}
-
-/// A node's box: fixed at mount, or its stage's box at layout.
-#[derive(Clone, derive_more::From)]
-pub(crate) enum Natural {
-    #[from]
-    Fixed(Size<Length>),
-    Stage(Rc<StageSize>),
-}
-
-impl Natural {
-    pub(crate) fn now(&self) -> Size<Length> {
-        match self {
-            Self::Fixed(size) => *size,
-            Self::Stage(stage) => stage.now(),
-        }
-    }
-}
-
-/// One child of a stage: the block hiding it, whether it floats above the
-/// stage, and its box.
-pub(crate) type StageChild<T = Natural> = (Option<Rc<BlockState>>, bool, T);
-
-pub(crate) struct StageSize {
-    size: Option<SizeSpec>,
-    children: Vec<StageChild>,
-}
-
-impl StageSize {
-    pub(crate) const fn new(size: Option<SizeSpec>, children: Vec<StageChild>) -> Self {
-        Self { size, children }
-    }
-
-    pub(crate) fn in_flow(&self) -> impl Iterator<Item = bool> + '_ {
-        self.children
-            .iter()
-            .zip(self.shown())
-            .map(|((_, floats, _), shown)| shown && !floats)
-    }
-
-    pub(crate) fn now(&self) -> Size<Length> {
-        let first = self
-            .children
-            .iter()
-            .zip(self.in_flow())
-            .find_map(|((_, _, natural), on)| on.then(|| natural.now()));
-        self.size
-            .map(solve::declared)
-            .or(first)
-            .unwrap_or(solve::declared(SizeSpec::FILL))
-    }
-
-    pub(crate) fn shown(&self) -> impl Iterator<Item = bool> + '_ {
-        self.children
-            .iter()
-            .map(|(block, _, _)| !block.as_ref().is_some_and(|block| block.is_hidden()))
     }
 }

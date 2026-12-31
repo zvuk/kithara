@@ -29,9 +29,8 @@ RON layouts compile to `CompiledUi`.
   Arm the earliest deadline. Idle hosts wait for an event.
 - A skin can register its own TrueType/OpenType faces with
   `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
-  the declaring skin; a variable font can supply all weights in one file. The
-  declared families use these bytes for both measurement and painting without
-  replacing another skin's embedded fonts.
+  the skin. A variable font can supply all weights in one file. Each skin
+  uses its own fonts for measurement and paint.
 - A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
   Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
@@ -116,8 +115,9 @@ Use `Skin::resolve_for_layout` to validate the first layout and skin together.
 It reports the control path, state and backend for invalid control images.
 Standalone `Skin::resolve` checks all declarations without layout context.
 
-Set `UiConfig.art_backend` before compilation. Iced's `tree::try_render`
-returns `Unsupported` before mount for incompatible images.
+Set `UiConfig.art_backend` before compilation. `try_render` returns
+`AdmissionError::Image` for unsupported images or groups. Use WGPU and
+`try_present` for keys. Check `AdmissionError::Plan` on refusal.
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.

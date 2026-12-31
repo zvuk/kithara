@@ -4,7 +4,11 @@ use kithara_platform::time::Duration;
 use kithara_ui::{
     app::{App, Config, Ui},
     builtin,
-    registry::MapEndpoints,
+    registry::{
+        EndpointCategory::{Command, Model},
+        EndpointDesc, MapEndpoints,
+        ValueKind::{Bool, Trigger},
+    },
     render::{
         ReadValue, Reads, Skin, UiEvent,
         presentation::{InputPolicy, LayerKey, Role, Timing, Track, Transition},
@@ -52,6 +56,18 @@ impl App for Pages {
     }
 }
 
+pub(super) fn endpoints() -> MapEndpoints {
+    let mut map = MapEndpoints::default();
+    for (kind, key, value) in [
+        (Model, "fixture.hidden", Bool),
+        (Command, "fixture.fire", Trigger),
+        (Command, "fixture.next", Trigger),
+    ] {
+        map.insert(kind, key, EndpointDesc::new(value));
+    }
+    map
+}
+
 pub(super) fn documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     for (name, x) in [("first", 0), ("second", 40), ("bad", 10)] {
@@ -92,7 +108,7 @@ pub(super) fn mount<'a>(resolver: &'a MemResolver, endpoints: &'a MapEndpoints) 
             .tracks(vec![track])
             .build(),
     };
-    Ui::new(
+    let mut ui = Ui::new(
         pages,
         Config::builder()
             .resolver(resolver)
@@ -102,5 +118,8 @@ pub(super) fn mount<'a>(resolver: &'a MemResolver, endpoints: &'a MapEndpoints) 
         (128, 64),
         1.0,
     )
-    .expect("mount card stage")
+    .expect("mount card stage");
+    ui.render().unwrap();
+    ui.complete_frame();
+    ui
 }

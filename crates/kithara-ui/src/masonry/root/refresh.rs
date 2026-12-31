@@ -161,6 +161,9 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
                 let moved = node.widget.place(transform);
                 if moved {
                     node.ctx.set_transform(affine(transform));
+                    if node.widget.recording.is_some() {
+                        node.ctx.request_paint_only();
+                    }
                 }
                 moved
             });
@@ -190,7 +193,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         };
         self.blocks.iter().any(|block| {
             block.within.shown()
-                && covers(block.item.flow)
+                && covers(block.item.root)
                 && block.item.state.is_hidden() != hidden(&block.item, ctx)
         }) || self.watched.iter().any(|entry| {
             let Watched::Spot { id, binding } = &entry.item else {

@@ -236,6 +236,29 @@ impl HostedEngine {
         self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
+    pub(in crate::masonry) fn inherit_capture(&self, old: &Self) -> bool {
+        let Some(held) = old
+            .mounted()
+            .find(|t| t.recording.is_none() && old.engine.borrow().captures(t.plan.path()))
+        else {
+            return false;
+        };
+        let same = |t: &EngineTarget| {
+            t.recording.is_none()
+                && t.plan.path() == held.plan.path()
+                && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
+                && t.stood.shown() == held.stood.shown()
+        };
+        if !self.mounted().any(same) {
+            return false;
+        }
+        self.engine.swap(&old.engine);
+        self.engine
+            .borrow_mut()
+            .reconcile(descriptors(self.mounted()));
+        true
+    }
+
     pub(crate) fn captured_node(&self) -> Option<WidgetId> {
         let engine = self.engine.borrow();
         if !engine.captures_pointer() {
@@ -582,7 +605,15 @@ fn target_point(
                 || (matches!(target.plan, HostedControlPlan::Crossing { .. })
                     && crossing == Some(target.stood.node))
         })
-        .and_then(|at| target.stood.point(at))
+        .and_then(|at| {
+            target.stood.point(
+                target
+                    .recording
+                    .as_ref()
+                    .and_then(Recording::point)
+                    .unwrap_or(at),
+            )
+        })
 }
 
 struct EngineProjection {

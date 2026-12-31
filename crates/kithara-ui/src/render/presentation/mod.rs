@@ -1,5 +1,7 @@
 mod document;
-pub(crate) use document::{Group, Part, Recording};
+#[cfg(feature = "iced")]
+pub(crate) use document::Part;
+pub(crate) use document::{Group, Recording};
 mod flight;
 mod model;
 #[cfg(test)]

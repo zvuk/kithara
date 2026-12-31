@@ -29,9 +29,14 @@ use crate::{
 /// Checks a candidate before the host replaces its live document.
 ///
 /// # Errors
-/// Returns the first image operation that Iced cannot draw.
+/// Returns the first unsupported image or a group that requires a frame owner.
 pub fn admit(ui: &CompiledUi) -> Result<(), Unsupported> {
-    ui.art.assets.iced_refusal.map_or(Ok(()), Err)
+    ui.art.assets.iced_refusal.map_or(Ok(()), Err)?;
+    if ui.keyed {
+        Err(Unsupported::Group)
+    } else {
+        Ok(())
+    }
 }
 
 /// Draws the installed document or reports an initial mount failure.
@@ -53,7 +58,11 @@ pub fn try_render<'a>(
     ctx: Ctx<'a, '_>,
     skin: &'a Skin,
 ) -> Result<Element<'a, Published>, AdmissionError> {
-    try_present(node, ctx, skin, &Presentation::new(), None).map_err(|rejected| rejected.cause)
+    admit(ctx.ui)?;
+    Ok(drag_root(
+        document::render(node, ctx, IcedHost::new(ctx, skin)),
+        skin,
+    ))
 }
 
 pub(super) fn titlebar<'a>(
@@ -125,14 +134,6 @@ impl Operation for Semantics {
         self.next = Some((id.cloned(), bounds.into()));
     }
 
-    fn text(&mut self, id: Option<&Id>, _: Rectangle, text: &str) {
-        if let Some(id) = id.or(self.current.as_ref())
-            && let Some(control) = self.controls.get_mut(id)
-        {
-            control.value = Some(text.to_owned());
-        }
-    }
-
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         let Some((id, bounds)) = self.next.take() else {
             operate(self);
@@ -155,6 +156,14 @@ impl Operation for Semantics {
         self.parent = parent;
         self.current = current;
     }
+
+    fn text(&mut self, id: Option<&Id>, _: Rectangle, text: &str) {
+        if let Some(id) = id.or(self.current.as_ref())
+            && let Some(control) = self.controls.get_mut(id)
+        {
+            control.value = Some(text.to_owned());
+        }
+    }
 }
 
 /// Prepares a destination. Set [`Ctx::with_viewport`] for measured stages.
@@ -169,8 +178,11 @@ pub fn try_present<'a>(
     presentation: &Presentation,
     transition: Option<&Transition>,
 ) -> Result<Element<'a, Published>, Rejected> {
-    admit(ctx.ui).map_err(|error| Rejected::new(transition, error))?;
     presentation.reject_backend();
+    presentation.advance(ctx.clock.elapsed);
+    if let Some(error) = ctx.ui.art.assets.iced_refusal {
+        return Err(Rejected::new(transition, error));
+    }
     presentation.admit(node, ctx, crate::render::ArtBackend::Iced, transition)?;
     presentation.sync_input();
     let ctx = ctx.presenting(presentation);

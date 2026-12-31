@@ -15,9 +15,11 @@ impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
-    pub(crate) fn timestamp_input(&self, since_frame: Duration) {
+    pub(crate) fn timestamp_input(&self, since_frame: Duration) -> bool {
+        let pending = self.presentation.needs_frame();
         self.presentation
             .advance(self.clock.elapsed.saturating_add(since_frame));
+        !pending && self.presentation.needs_frame()
     }
 
     /// Tells the document that its window lost the focus.
@@ -93,8 +95,7 @@ where
         if self.root.take_pointer_reset() {
             self.pointers.retire();
         }
-        let mut input = input;
-        if let Input::Pointer(pointer) = &mut input
+        if let Input::Pointer(pointer) = input
             && !self.map_pointer(pointer)
         {
             return Handled::Yes;
@@ -132,19 +133,15 @@ where
         }
     }
 
-    fn map_pointer(&mut self, pointer: &mut PointerInput) -> bool {
-        let Some(at) = pointer.at else {
-            self.presentation.positionless(*pointer);
-            return true;
-        };
-        if self.root.covering_surface(Some(at)).is_some() {
-            self.presentation.positionless(*pointer);
-            return true;
-        }
-        let Some((point, preempt)) =
-            self.presentation
-                .route(logical_viewport(self.size, self.scale), at, Some(*pointer))
-        else {
+    fn map_pointer(&mut self, pointer: PointerInput) -> bool {
+        let Some(preempt) = self.presentation.pointer(pointer) else {
+            self.pointers.event(
+                PointerInput {
+                    id: pointer.id,
+                    ..PointerInput::cancel_every()
+                },
+                self.scale,
+            );
             return false;
         };
         if preempt {
@@ -153,7 +150,6 @@ where
                 self.pointers.retire();
             }
         }
-        pointer.at = Some(point);
         true
     }
 

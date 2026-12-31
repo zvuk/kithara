@@ -1,7 +1,4 @@
-use std::{
-    fmt,
-    sync::{OnceLock, Weak},
-};
+use std::{fmt, sync::OnceLock};
 
 use bytemuck::cast_slice;
 use iced::{
@@ -29,7 +26,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::iced_canvas::{layer_ranges, ordered};
 use crate::{
-    draw::{Rect, Transform, ink, union},
+    draw::{DrawCmd, Pt, Rect, Transform, ink, union},
     render::presentation::Part,
     shaping::TextResources,
 };
@@ -46,6 +43,7 @@ pub(crate) struct Composite {
     list: Arc<Vec<Part>>,
     resources: Arc<TextResources>,
     clip: Rectangle,
+    source: Rectangle,
     params: [f32; 8],
     prepared: OnceLock<(wgpu::BindGroup, Rectangle<u32>)>,
 }
@@ -67,20 +65,39 @@ impl Composite {
         pose: Transform,
         opacity: f32,
     ) -> Self {
+        let stage = Rectangle::with_size(bounds.size());
+        let source = list.iter().fold(Rect::from(stage), |area, part| {
+            let Some(mut region) = ink(&part.list) else {
+                return area;
+            };
+            region.x += part.bounds.x;
+            region.y += part.bounds.y;
+            union(area, region)
+        });
+        let (x, y) = (source.x.floor(), source.y.floor());
+        let w = (source.x + source.w).ceil() - x;
+        let h = (source.y + source.h).ceil() - y;
+        let origin = pose.apply(Pt { x, y });
         let params = [
-            pose.xx,
-            pose.xy * bounds.height / bounds.width,
-            pose.dx / bounds.width,
+            pose.xx * w / bounds.width,
+            pose.xy * h / bounds.width,
+            origin.x / bounds.width,
             opacity,
-            pose.yx * bounds.width / bounds.height,
-            pose.yy,
-            pose.dy / bounds.height,
+            pose.yx * w / bounds.height,
+            pose.yy * h / bounds.height,
+            origin.y / bounds.height,
             0.0,
         ];
         Self {
             list,
             resources,
             clip,
+            source: Rectangle {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
             params,
             prepared: OnceLock::new(),
             refused: Arc::default(),
@@ -88,11 +105,43 @@ impl Composite {
     }
 }
 
-struct Cached {
-    list: Weak<Vec<Part>>,
-    size: (u32, u32),
-    uniform: wgpu::Buffer,
-    binding: wgpu::BindGroup,
+fn supported(commands: &[DrawCmd], limit: u32) -> bool {
+    commands.iter().all(|cmd| match cmd {
+        DrawCmd::Image { image, .. } => {
+            image.rgba().is_some()
+                && [image.width(), image.height()]
+                    .into_iter()
+                    .all(|n| (1..=limit).contains(&n))
+        }
+        DrawCmd::Clip { list, .. } => supported(list.commands(), limit),
+        _ => true,
+    })
+}
+
+fn scissor(local: Rectangle, offset: Rect, clip: Rectangle, scale: f32) -> Option<Rectangle<u32>> {
+    (local.intersection(&(clip + iced::Vector::new(offset.x, offset.y)))? * scale).snap()
+}
+
+fn texture(
+    width: u32,
+    height: u32,
+    format: TextureFormat,
+    usage: TextureUsages,
+) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: usage | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    }
 }
 
 pub(crate) struct Program {
@@ -102,7 +151,6 @@ pub(crate) struct Program {
     image: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     format: TextureFormat,
-    cache: Vec<Cached>,
 }
 
 impl Pipeline for Program {
@@ -176,7 +224,6 @@ impl Pipeline for Program {
             gradient,
             image,
             format,
-            cache: Vec::new(),
             sampler: device.create_sampler(&SamplerDescriptor {
                 mag_filter: FilterMode::Linear,
                 min_filter: FilterMode::Linear,
@@ -185,9 +232,7 @@ impl Pipeline for Program {
         }
     }
 
-    fn trim(&mut self) {
-        self.cache.retain(|entry| entry.list.strong_count() > 0);
-    }
+    fn trim(&mut self) {}
 }
 
 impl Program {
@@ -197,13 +242,13 @@ impl Program {
         pipeline: &wgpu::RenderPipeline,
         view: &TextureView,
         params: &[f32; 8],
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> wgpu::BindGroup {
         let buffer = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("presentation"),
             contents: cast_slice(params),
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            usage: BufferUsages::UNIFORM,
         });
-        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("presentation"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
@@ -220,8 +265,7 @@ impl Program {
                     resource: buffer.as_entire_binding(),
                 },
             ],
-        });
-        (buffer, binding)
+        })
     }
 
     fn images(
@@ -251,14 +295,7 @@ impl Program {
             else {
                 continue;
             };
-            let Some(clip) = local
-                .intersection(&Rectangle {
-                    x: clip_bounds.x + offset.x,
-                    y: clip_bounds.y + offset.y,
-                    ..clip_bounds
-                })
-                .and_then(|rect| (rect * scale).snap())
-            else {
+            let Some(clip) = scissor(local, offset, clip_bounds, scale) else {
                 continue;
             };
             let format = if self.format.is_srgb() {
@@ -268,20 +305,7 @@ impl Program {
             };
             let texture = device.create_texture_with_data(
                 queue,
-                &wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage: TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
+                &texture(width, height, format, TextureUsages::empty()),
                 TextureDataOrder::LayerMajor,
                 &pixels,
             );
@@ -303,7 +327,7 @@ impl Program {
                 (offset.y + rect.center_y() - (yx + yy) * 0.5) / h,
                 1.0,
             ];
-            let (_, binding) = self.bind(
+            let binding = self.bind(
                 device,
                 &self.image,
                 &texture.create_view(&TextureViewDescriptor::default()),
@@ -327,20 +351,12 @@ impl Program {
     ) -> TextureView {
         let (width, height) = size;
         let view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("presentation"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: self.format,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
+            .create_texture(&texture(
+                width,
+                height,
+                self.format,
+                TextureUsages::RENDER_ATTACHMENT,
+            ))
             .create_view(&TextureViewDescriptor::default());
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -357,7 +373,9 @@ impl Program {
         });
         let local = Rectangle::with_size(bounds.size());
         for part in group.list.iter() {
-            let offset = part.bounds;
+            let mut offset = part.bounds;
+            offset.x -= bounds.x;
+            offset.y -= bounds.y;
             let leaf = Rect {
                 x: 0.0,
                 y: 0.0,
@@ -376,15 +394,7 @@ impl Program {
                     continue;
                 };
                 for mesh in meshes {
-                    let clip_bounds = mesh.clip_bounds();
-                    let Some(clip) = local
-                        .intersection(&Rectangle {
-                            x: clip_bounds.x + offset.x,
-                            y: clip_bounds.y + offset.y,
-                            ..clip_bounds
-                        })
-                        .and_then(|rect| (rect * scale).snap())
-                    else {
+                    let Some(clip) = scissor(local, offset, mesh.clip_bounds(), scale) else {
                         continue;
                     };
                     let buffer = |contents: &[u8], usage| {
@@ -477,33 +487,22 @@ impl Primitive for Composite {
             return;
         };
         let size: (u32, u32) = (
-            (bounds.width * scale).ceil().as_(),
-            (bounds.height * scale).ceil().as_(),
+            (self.source.width * scale).ceil().as_(),
+            (self.source.height * scale).ceil().as_(),
         );
-        if size.0.max(size.1) > device.limits().max_texture_dimension_2d {
+        let limit = device.limits().max_texture_dimension_2d;
+        if size.0.min(size.1) == 0
+            || size.0.max(size.1) > limit
+            || self
+                .list
+                .iter()
+                .any(|part| !supported(part.list.commands(), limit))
+        {
             self.refused.get_or_init(|| ());
             return;
         }
-        let list = Arc::downgrade(&self.list);
-        program
-            .cache
-            .retain(|entry| !entry.list.ptr_eq(&list) || entry.size == size);
-        let binding = if let Some(entry) =
-            program.cache.iter().find(|entry| entry.list.ptr_eq(&list))
-        {
-            queue.write_buffer(&entry.uniform, 0, cast_slice(&self.params));
-            entry.binding.clone()
-        } else {
-            let view = program.raster(device, queue, self, *bounds, scale, size);
-            let (uniform, binding) = program.bind(device, &program.pipeline, &view, &self.params);
-            program.cache.push(Cached {
-                list,
-                size,
-                uniform,
-                binding: binding.clone(),
-            });
-            binding
-        };
+        let view = program.raster(device, queue, self, self.source, scale, size);
+        let binding = program.bind(device, &program.pipeline, &view, &self.params);
         self.prepared.get_or_init(|| (binding, clip));
     }
 }

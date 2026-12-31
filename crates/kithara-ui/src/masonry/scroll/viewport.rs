@@ -64,7 +64,7 @@ where
         rebound
     }
 
-    pub(super) fn scroll_active(&self, item: &AlignedWindow) -> bool {
+    pub(in crate::masonry) fn scroll_active(&self, item: &AlignedWindow) -> bool {
         self.root
             .get_widget(item.target.node)
             .is_some_and(|widget| !widget.ctx().is_stashed())

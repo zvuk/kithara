@@ -22,8 +22,9 @@ pub(super) fn compile_document(
     config: &Config<'_>,
     doc: &UiConfig,
     view: &ViewState,
+    rule: Option<&crate::render::presentation::Transition>,
 ) -> Result<CompiledUi, RunError> {
-    Ok(compile(
+    compile(
         document,
         config.resolver,
         config.endpoints,
@@ -31,7 +32,15 @@ pub(super) fn compile_document(
         config.text,
         doc,
         view,
-    )?)
+    )
+    .map_err(|error| match rule {
+        Some(_) => Box::new(crate::render::presentation::Rejected::new(
+            rule,
+            Box::new(error),
+        ))
+        .into(),
+        None => RunError::Document(error),
+    })
 }
 
 pub(super) fn frame_ctx<'a, 'r>(

@@ -16,7 +16,6 @@ use iced::{
     },
     keyboard::{self, Modifiers},
     time::Instant,
-    touch,
 };
 
 use super::host::Zone;
@@ -178,6 +177,7 @@ impl Root {
 }
 
 struct DragOverlay<'a> {
+    presentation: Option<&'a Presentation>,
     overlay: overlay::Element<'a, Published, Theme, Renderer>,
     root: &'a mut Root,
 }
@@ -200,6 +200,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         let overlay = self.overlay.as_overlay_mut().overlay(layout, renderer)?;
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
+            presentation: self.presentation,
             root: &mut *self.root,
         })))
     }
@@ -214,6 +215,11 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         shell: &mut Shell<'_, Published>,
     ) {
         self.root.flush(shell);
+        if let Some(p) = self.presentation
+            && !DragRoot::mapped(p, event, cursor, shell, self.root, None)
+        {
+            return;
+        }
         let Some((cursor, before)) = self.root.dispatch(event, cursor, false, shell) else {
             shell.capture_event();
             return;
@@ -305,25 +311,22 @@ impl Operation for Hover<'_> {
 }
 
 impl DragRoot<'_> {
-    fn hover(&self, bounds: Rectangle, cursor: Cursor) -> Cursor {
+    fn hover(&self, cursor: Cursor) -> Cursor {
         let (Some(p), Some(at)) = (&self.presentation, cursor.position()) else {
             return cursor;
         };
-        p.route(bounds.into(), at.into(), None)
-            .map_or(Cursor::Unavailable, |(point, _)| {
-                Cursor::Available(point.into())
-            })
+        let _ = p.route(at.into(), None);
+        cursor
     }
 
     fn mapped(
         presentation: &Presentation,
         event: &Event,
         cursor: Cursor,
-        bounds: Rectangle,
         shell: &mut Shell<'_, Published>,
         root: &mut Root,
-        tree: &mut Tree,
-    ) -> Option<(Event, Cursor)> {
+        tree: Option<&mut Tree>,
+    ) -> bool {
         if presentation.animated_frame() {
             shell.request_redraw();
         } else if let Some(wait) = presentation.wait()
@@ -331,47 +334,33 @@ impl DragRoot<'_> {
         {
             shell.request_redraw_at(at);
         }
-        let mut mapped = event.clone();
-        let pointer = match iced_interact::input(event) {
-            Some(Input::Pointer(pointer)) => Some(pointer),
-            _ => None,
-        };
-        let at = match event {
-            Event::Mouse(_) => cursor.position(),
-            Event::Touch(_) => pointer.and_then(|p| p.at.map(Into::into)),
-            Event::Window(iced::window::Event::Unfocused) => {
-                presentation.reset_contacts();
-                None
-            }
-            _ => None,
-        };
-        let Some(at) = at else {
-            if let Some(pointer) = pointer {
-                presentation.positionless(pointer);
-            } else {
-                presentation.reset_selection();
-            }
-            return Some((mapped, cursor));
-        };
-        let Some((local, preempt)) = presentation.route(bounds.into(), at.into(), pointer) else {
-            shell.capture_event();
-            return None;
-        };
-        if preempt {
-            root.lead.admits(PointerInput::cancel_every());
-            super::host::cancel_captured(tree);
+        if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
+            presentation.reset_contacts();
         }
-        if let Event::Mouse(mouse::Event::CursorMoved { position })
-        | Event::Touch(
-            touch::Event::FingerPressed { position, .. }
-            | touch::Event::FingerMoved { position, .. }
-            | touch::Event::FingerLifted { position, .. }
-            | touch::Event::FingerLost { position, .. },
-        ) = &mut mapped
-        {
-            *position = local.into();
+        let Some(Input::Pointer(mut pointer)) = iced_interact::input(event) else {
+            return true;
+        };
+        if matches!(event, Event::Mouse(_)) {
+            pointer.at = cursor.position().map(Into::into);
         }
-        Some((mapped, Cursor::Available(local.into())))
+        match presentation.pointer(pointer) {
+            Some(false) => {}
+            Some(true) => {
+                root.lead.admits(PointerInput::cancel_every());
+                if let Some(tree) = tree {
+                    super::host::cancel_captured(tree);
+                }
+            }
+            None => {
+                root.lead.admits(PointerInput {
+                    id: pointer.id,
+                    ..PointerInput::cancel_every()
+                });
+                shell.capture_event();
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -396,7 +385,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         cursor: Cursor,
         viewport: &Rectangle,
     ) {
-        let hovered = self.hover(layout.bounds(), cursor);
+        let hovered = self.hover(cursor);
         if let Some(presentation) = &self.presentation {
             presentation.clear_immediate();
         }
@@ -488,7 +477,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         self.child.as_widget().mouse_interaction(
             &tree.children[0],
             layout,
-            self.hover(layout.bounds(), cursor),
+            self.hover(cursor),
             viewport,
             renderer,
         )
@@ -526,6 +515,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         )?;
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
+            presentation: self.presentation.as_ref(),
             root: state.downcast_mut::<Root>(),
         })))
     }
@@ -569,24 +559,17 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             root.retire(release.0);
         }
         root.flush(shell);
-        let mapped;
-        let mut event = event;
-        let mut cursor = cursor;
-        if let Some(presentation) = &self.presentation {
-            let Some((next, at)) = Self::mapped(
+        if let Some(presentation) = &self.presentation
+            && !Self::mapped(
                 presentation,
                 event,
                 cursor,
-                layout.bounds(),
                 shell,
                 root,
-                &mut children[0],
-            ) else {
-                return;
-            };
-            mapped = next;
-            event = &mapped;
-            cursor = at;
+                Some(&mut children[0]),
+            )
+        {
+            return;
         }
         let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
             iced_interact::input(event)

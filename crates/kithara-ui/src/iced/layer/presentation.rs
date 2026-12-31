@@ -16,6 +16,22 @@ use crate::{
     render::{Published, Skin, presentation::Presentation},
 };
 
+trait GroupRenderer {
+    fn supports_groups(&self) -> bool;
+}
+
+impl GroupRenderer for iced_wgpu::Renderer {
+    fn supports_groups(&self) -> bool {
+        true
+    }
+}
+
+impl<B> GroupRenderer for iced_renderer::fallback::Renderer<iced_wgpu::Renderer, B> {
+    fn supports_groups(&self) -> bool {
+        matches!(self, Self::Primary(_))
+    }
+}
+
 struct Layer<'skin> {
     presentation: Presentation,
     skin: &'skin Skin,
@@ -61,8 +77,12 @@ impl Widget<Published, Theme, Renderer> for Layer<'_> {
                 let Some(clip) = clip.intersection(viewport) else {
                     return;
                 };
+                if !renderer.supports_groups() {
+                    group.refused.get_or_init(|| ());
+                    return;
+                }
                 let mut primitive = Composite::new(
-                    group.picture(parent),
+                    group.picture.clone(),
                     self.skin.text_resources.clone(),
                     bounds,
                     clip,

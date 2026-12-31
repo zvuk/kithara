@@ -569,6 +569,11 @@ where
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
 
+    fn layer(&mut self, mut child: Self::Output, path: &str) -> Self::Output {
+        child.set_layer(self.ctx.presentation.and_then(|p| p.recording(path)));
+        child
+    }
+
     fn composite(
         &mut self,
         presentation: &crate::render::presentation::Presentation,
@@ -826,9 +831,10 @@ where
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
-        let path = self.ctx.ui.route(path);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
+        output.record(self.ctx, self.ctx.ui.resolve(path));
+        let path = self.ctx.ui.route(path);
         output.add_engine_control(
             HostedControlPlan::Activation {
                 path: path.to_owned(),

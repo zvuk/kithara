@@ -58,6 +58,11 @@ pub trait Host {
     /// them like out-of-room children.
     const MOUNTS_HIDDEN: bool = false;
 
+    /// Routes each keyed subtree through its displayed pose.
+    fn layer(&mut self, child: Self::Output, _path: &str) -> Self::Output {
+        child
+    }
+
     /// Inserts the isolated paint pass at the last participating slot.
     fn composite(
         &mut self,

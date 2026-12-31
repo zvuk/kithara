@@ -223,7 +223,9 @@ where
             return;
         };
         let elapsed = WallInstant::now().saturating_duration_since(live.frames.last);
-        live.ui.timestamp_input(elapsed);
+        if live.ui.timestamp_input(elapsed) && !matches!(event, WindowEvent::RedrawRequested) {
+            live.request_redraw();
+        }
         match event {
             WindowEvent::Resized(size) => live.resize(size),
             WindowEvent::ScaleFactorChanged { .. } => live.resize(live.window.inner_size()),
@@ -473,11 +475,6 @@ where
         self.request_redraw();
     }
 
-    /// The logical point of the pointer while the cursor is inside the window.
-    fn logical_pointer(&self) -> Option<Pt> {
-        scale_pointer(self.pointer, self.window.scale_factor(), self.pointer_known)
-    }
-
     fn modifiers_changed(&mut self, modifiers: WinitModifiers) {
         let state = modifiers.state();
         self.modifiers = Modifiers::new(
@@ -516,6 +513,11 @@ where
         close
     }
 
+    /// The logical point of the pointer while the cursor is inside the window.
+    fn logical_pointer(&self) -> Option<Pt> {
+        scale_pointer(self.pointer, self.window.scale_factor(), self.pointer_known)
+    }
+
     /// Turns the window's physical pointer position into the logical point the
     /// neutral input contract speaks in.
     fn point(&mut self, phase: PointerPhase) {
@@ -532,6 +534,20 @@ where
             Some(at),
             clicks,
         )));
+        self.request_redraw();
+    }
+
+    /// Hands one finger in as a pointer of its own.
+    fn touch(&mut self, touch: &Touch) {
+        let phase = match touch.phase {
+            TouchPhase::Started => PointerPhase::Down,
+            TouchPhase::Moved => PointerPhase::Move,
+            TouchPhase::Ended => PointerPhase::Up,
+            TouchPhase::Cancelled => PointerPhase::Cancel,
+        };
+        let at = logical_point(touch.location, self.window.scale_factor());
+        let finger = PointerInput::new(PointerId::finger(touch.id), None, phase, Some(at), 1);
+        self.ui.input(Input::Pointer(finger));
         self.request_redraw();
     }
 
@@ -652,20 +668,6 @@ where
         }
         self.ui
             .resize((size.width, size.height), self.window.scale_factor());
-        self.request_redraw();
-    }
-
-    /// Hands one finger in as a pointer of its own.
-    fn touch(&mut self, touch: &Touch) {
-        let phase = match touch.phase {
-            TouchPhase::Started => PointerPhase::Down,
-            TouchPhase::Moved => PointerPhase::Move,
-            TouchPhase::Ended => PointerPhase::Up,
-            TouchPhase::Cancelled => PointerPhase::Cancel,
-        };
-        let at = logical_point(touch.location, self.window.scale_factor());
-        let finger = PointerInput::new(PointerId::finger(touch.id), None, phase, Some(at), 1);
-        self.ui.input(Input::Pointer(finger));
         self.request_redraw();
     }
 

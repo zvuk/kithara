@@ -27,38 +27,20 @@ fn picture() -> DrawList {
         b: 1.0,
         a: 1.0,
     };
-    for x in [4.0, 20.0] {
-        list.fill_rect(
-            Rect {
-                x,
-                y: 4.0,
-                w: 36.0,
-                h: 16.0,
-            },
-            ink,
-        );
+    let rect = |x, y, w, h| Rect { x, y, w, h };
+    for x in [4., 20.] {
+        list.fill_rect(rect(x, 4., 36., 16.), ink);
     }
+    let stops = [0., 1.].map(|offset| Stop {
+        offset,
+        color: Rgba { a: offset, ..ink },
+    });
     list.fill_rect(
-        Rect {
-            x: 4.,
-            y: 50.,
-            w: 40.,
-            h: 8.,
-        },
+        rect(4., 50., 40., 8.),
         Paint::Linear {
             from: Pt { x: 4., y: 50. },
             to: Pt { x: 44., y: 50. },
-            stops: Stops::new(&[
-                Stop {
-                    offset: 0.,
-                    color: Rgba { a: 0., ..ink },
-                },
-                Stop {
-                    offset: 1.,
-                    color: ink,
-                },
-            ])
-            .expect("two gradient stops"),
+            stops: Stops::new(&stops).unwrap(),
         },
     );
     let skin = builtin::skin();
@@ -77,7 +59,6 @@ fn check(pixels: &[u8], scale: usize) {
     let width = 64 * scale;
     let alpha = |x: usize, y: usize| pixels[4 * (y * width + x) + 3];
     let interior = [12, 28, 44].map(|x| alpha(x * scale, 10 * scale));
-    eprintln!("scale={scale}, single/overlap/single={interior:?}");
     assert!(
         interior.iter().all(|a| matches!(a, 127 | 128)),
         "{interior:?}"
@@ -155,8 +136,11 @@ impl Program<()> for Picture {
     fn draw(&self, _: &(), _: Cursor, bounds: Rectangle) -> Composite {
         Composite::new(
             vec![crate::render::presentation::Part {
-                bounds: bounds.into(),
-                list: picture(),
+                bounds: Rect {
+                    x: -32.,
+                    ..bounds.into()
+                },
+                list: picture().into(),
                 axes: Transform::IDENTITY,
             }]
             .into(),
@@ -166,7 +150,7 @@ impl Program<()> for Picture {
                 width: 48.,
                 ..bounds
             },
-            Transform::IDENTITY,
+            Transform::translate(Pt { x: 32., y: 0. }),
             0.5,
         )
     }

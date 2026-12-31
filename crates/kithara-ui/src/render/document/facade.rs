@@ -350,6 +350,16 @@ fn mount_flow<H>(
 where
     H: Host,
 {
+    let (group, children) = flow(node, branch.round, ctx);
+    let children = expanded_group_children(children, group.axis, address, branch, &ctx, ctx, host);
+    host.group(group, children)
+}
+
+pub(super) fn flow<'a>(
+    node: &'a ExpandedNode,
+    round: FrameCorners,
+    ctx: Ctx<'_, '_>,
+) -> (Group<'a>, &'a [ExpandedNode]) {
     let snapshot: &dyn Snapshot = &ctx;
     let (axis, active, active_background, active_frame_color) = match node {
         ExpandedNode::Row {
@@ -418,11 +428,10 @@ where
             surface: surface.as_ref(),
             align: *align,
         },
-        branch.round,
+        round,
         ctx,
     );
-    let children = expanded_group_children(children, axis, address, branch, snapshot, ctx, host);
-    host.group(group, children)
+    (group, children)
 }
 
 fn mount_illustrated<H: Host>(
@@ -571,7 +580,7 @@ where
         ExpandedNode::Stage { id, children, .. } => {
             let scene = Scene::of(children, ctx);
             let mut mounted: Vec<StageMount<H::Output>> = Vec::with_capacity(children.len());
-            let mut slot = 0;
+            let (mut slot, mut keys) = (0, 0);
             let visible = children
                 .iter()
                 .enumerate()
@@ -583,15 +592,15 @@ where
                     output: mount_staged(child, &address.child(index), branch, &scene, ctx, host),
                 });
                 if Presentation::keyed(child) {
+                    keys += 1;
                     slot = mounted.len();
                 }
             }
-            if let Some(presentation) = ctx.presentation
-                && presentation.matches(ctx.ui.resolve(*id))
-                && let Some(output) = host.composite(presentation)
+            if let Some(presentation) = ctx.presentation.and_then(|p| p.stage(ctx.ui.resolve(*id)))
+                && let Some(output) = host.composite(&presentation)
             {
                 mounted.insert(
-                    presentation.slot(slot, mounted.len()),
+                    presentation.slot((slot, keys), mounted.len()),
                     StageMount {
                         output,
                         block: None,
@@ -755,7 +764,7 @@ fn block_of<N: BlockNode>(node: &N) -> Option<Binding> {
     node.block().map(|block| block.hidden.clone())
 }
 
-fn band_of(node: &ExpandedNode) -> Band {
+pub(super) fn band_of(node: &ExpandedNode) -> Band {
     match node {
         ExpandedNode::Reveal { from, until, .. } => Band::new(*from, *until),
         _ => Band::ALWAYS,
@@ -825,6 +834,11 @@ fn mount_object<H: Host>(
     }
     branch.decorative |= *decorative;
     let output = expanded(child, &address.child(0), branch, ctx, host);
+    let output = if layer.is_some() {
+        host.layer(output, ctx.ui.resolve(*path))
+    } else {
+        output
+    };
     let output = host.hit_region(
         output,
         *path,
@@ -918,7 +932,7 @@ where
     )
 }
 
-fn main_bounds(
+pub(super) fn main_bounds(
     node: &ExpandedNode,
     axis: Axis,
     skin: &SkinDoc,

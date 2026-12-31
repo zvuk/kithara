@@ -254,16 +254,14 @@ impl HostedLayout {
                     .collect(),
             },
             ExpandedNode::Object {
-                layer: Some(name),
+                layer: Some(_),
+                path,
                 child,
                 ..
             } => {
-                let key = ctx.ui.resolve(*name);
-                if ctx.presentation.is_some_and(|p| p.blocked(key)) {
-                    return Self::Control(None);
-                }
+                let path = ctx.ui.resolve(*path);
                 let child = Self::new(child, ctx, skin);
-                if let Some(member) = ctx.presentation.and_then(|p| p.member(key)) {
+                if let Some(member) = ctx.presentation.and_then(|p| p.recording(path)) {
                     Self::Layer {
                         member,
                         child: Box::new(child),
@@ -299,7 +297,7 @@ impl HostedLayout {
             },
             ExpandedNode::Stage { id, children, .. } => {
                 let mut layers: Vec<Self> = Vec::with_capacity(children.len());
-                let mut slot = 0;
+                let (mut slot, mut keys) = (0, 0);
                 let visible = [false, true]
                     .into_iter()
                     .flat_map(|floating| {
@@ -311,11 +309,12 @@ impl HostedLayout {
                 for child in visible {
                     layers.push(Self::new(child, ctx, skin));
                     if Presentation::keyed(child) {
+                        keys += 1;
                         slot = layers.len();
                     }
                 }
-                if let Some(p) = ctx.presentation.filter(|p| p.matches(ctx.ui.resolve(*id))) {
-                    layers.insert(p.slot(slot, layers.len()), Self::Control(None));
+                if let Some(p) = ctx.presentation.and_then(|p| p.stage(ctx.ui.resolve(*id))) {
+                    layers.insert(p.slot((slot, keys), layers.len()), Self::Control(None));
                 }
                 Self::Stage { children: layers }
             }
@@ -598,8 +597,12 @@ fn append_targets<'a>(
     visit(node);
     match node {
         HostedLayout::Layer { member, child } => {
-            if !member.excluded() || cursor.position().is_none() {
-                append_targets(child, layout, cursor, engine, targets, visit);
+            if !member.blocked() || cursor.position().is_none() {
+                let start = targets.len();
+                append_targets(child, layout, member.cursor(cursor), engine, targets, visit);
+                if member.blocked() {
+                    targets.truncate(start);
+                }
             }
         }
         HostedLayout::Chrome {

@@ -13,9 +13,13 @@ use super::{
     mount::{compile_document, frame_ctx, logical_viewport, mount, root_options},
 };
 use crate::{
+    compile::CompiledUi,
     error::UiDocError,
     layout::{GeometryError, Insets},
-    render::presentation::{AdmissionError, Presentation, Rejected},
+    render::{
+        ArtBackend,
+        presentation::{AdmissionError, Presentation, Rejected},
+    },
 };
 
 /// One mounted document, driven by whoever owns the window.
@@ -78,14 +82,14 @@ where
         app.resized(viewport.w, viewport.h);
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
-        doc.art_backend = crate::render::ArtBackend::Vello;
+        doc.art_backend = ArtBackend::Vello;
         doc.custom_kinds = config
             .kinds
             .map_or_else(Default::default, CustomKinds::names);
         let clock = Clock::default();
         let view = ViewState::default();
         let built_from = (app.document().to_owned(), app.skin().clone());
-        let ui = compile_document(&built_from, &config, &doc, &view)?;
+        let ui = compile_document(&built_from, &config, &doc, &view, app.transition())?;
         let presentation = Presentation::new();
         let root = mount(
             &app,
@@ -157,14 +161,19 @@ where
     /// # Errors
     /// Rejects invalid geometry before it reaches layout.
     pub fn try_resize(&mut self, size: (u32, u32), scale: f64) -> Result<(), RunError> {
-        let size = PhysicalSize::new(size.0, size.1);
-        self.root.resize(size, scale)?;
-        self.size = size;
+        GeometryError::scale(scale)?;
+        let old = (self.size, self.scale);
+        self.size = PhysicalSize::new(size.0, size.1);
         self.scale = scale;
-        let viewport = logical_viewport(size, scale);
+        let viewport = logical_viewport(self.size, scale);
         self.app.resized(viewport.w, viewport.h);
+        if let Err(error) = self.refresh_at(true) {
+            (self.size, self.scale) = old;
+            let viewport = logical_viewport(self.size, self.scale);
+            self.app.resized(viewport.w, viewport.h);
+            return Err(error);
+        }
         self.settle();
-        self.refresh();
         Ok(())
     }
 }
@@ -204,7 +213,9 @@ where
             next.set_access_tree(true)?;
         }
         self.root.replace_with(next)?;
-        self.pointers.retire();
+        if self.root.take_pointer_reset() {
+            self.pointers.retire();
+        }
         Ok(())
     }
 
@@ -215,7 +226,7 @@ where
     }
 
     pub(super) fn refresh(&mut self) {
-        if let Err(error) = self.try_refresh() {
+        if let Err(error) = self.refresh_at(false) {
             self.reject(error);
         }
     }
@@ -238,10 +249,8 @@ where
             .is_some_and(|((scope, revision), r)| r.scope == *scope && r.revision == *revision)
     }
 
-    fn remount(&mut self) -> Result<(), RunError> {
+    fn bind(&mut self, ui: &CompiledUi, skin: &Skin) -> Result<(), RunError> {
         let presentation = self.presentation.replacement();
-        let proposed = (self.app.document().to_owned(), self.app.skin().clone());
-        let ui = compile_document(&proposed, &self.config, &self.doc, &self.view)?;
         let mut view = self.view.clone();
         view.retain(ui.views().named());
         let state = self.state.for_remount();
@@ -250,15 +259,13 @@ where
             &self.app,
             &self.config,
             &state,
-            (&ui, &proposed.1),
+            (ui, skin),
             root_options(self.size, self.scale),
             self.clock,
             (&view, &presentation),
         )?;
         self.install(next)?;
         self.presentation = presentation;
-        self.screens.reset(ui);
-        self.built_from = proposed;
         self.view = view;
         self.state = state;
         Ok(())
@@ -286,44 +293,17 @@ where
         if !self.view.set(state, set) {
             return Ok(());
         }
-        let result = self.turn().and_then(|changed| {
-            if !changed {
-                self.try_refresh()?;
-                self.app.turned(&self.view);
-            }
-            Ok(())
-        });
-        if result.is_err() {
-            self.view = old;
-        }
-        result
+        self.change(old)
     }
 
-    /// Hands the application what the document published, then shows the new
-    /// state.
-    ///
-    /// Showing re-reads the mounted document's endpoints in place. Rebuilding
-    /// the widget tree would discard the gesture in progress, the pointer
-    /// capture that feeds it, and the clicks a double click is made of. The tree
-    /// is rebuilt only for another document or another skin, the cases where its
-    /// shape changed, and only then is the document compiled again. A knob
-    /// publishes an action per step, and compiling the page for each costs more
-    /// than drawing it. A turn can happen with nothing published, so every call
-    /// looks for one, not only the call after an action.
+    /// Apply source actions even when the last candidate failed.
     pub(super) fn settle(&mut self) {
         let old = self.view.clone();
         let acted = self.apply_actions();
-        if self.rejected() {
-            self.view = old;
-            return;
-        }
-        let result = if self.app.document() != self.built_from.0
-            || !self.app.skin().same_revision(&self.built_from.1)
-        {
+        let result = if !self.rejected() && self.replaced() {
             self.remount()
         } else if acted {
             self.turn()
-                .and_then(|changed| if changed { Ok(()) } else { self.try_refresh() })
         } else {
             Ok(())
         };
@@ -366,9 +346,15 @@ where
         }
         let old = self.view.clone();
         self.view.stand(state, page);
-        let result = self.turn().map(|_| ());
+        self.change(old)
+    }
+
+    fn change(&mut self, old: ViewState) -> Result<(), RunError> {
+        let result = self.turn();
         if result.is_err() {
             self.view = old;
+        } else {
+            self.app.turned(&self.view);
         }
         result
     }
@@ -378,16 +364,43 @@ where
         self.rejection.take()
     }
 
-    fn try_refresh(&mut self) -> Result<(), RunError> {
-        let viewport = logical_viewport(self.size, self.scale);
-        if self.rejected() {
-            self.presentation.sync_input();
-            return Ok(());
+    fn replaced(&self) -> bool {
+        self.app.document() != self.built_from.0
+            || !self.app.skin().same_revision(&self.built_from.1)
+    }
+
+    fn remount(&mut self) -> Result<(), RunError> {
+        let proposed = (self.app.document().to_owned(), self.app.skin().clone());
+        let ui = self.compile(&proposed)?;
+        self.bind(&ui, &proposed.1)?;
+        self.screens.reset(ui);
+        self.built_from = proposed;
+        Ok(())
+    }
+
+    fn compile(&self, source: &(String, Skin)) -> Result<CompiledUi, RunError> {
+        compile_document(
+            source,
+            &self.config,
+            &self.doc,
+            &self.view,
+            self.app.transition(),
+        )
+    }
+
+    fn refresh_at(&mut self, resize: bool) -> Result<(), RunError> {
+        let failed = self.rejected();
+        if !failed {
+            self.failed = None;
+            if self.replaced() {
+                return self.remount();
+            }
         }
-        self.failed = None;
+        let ui = self.screens.shown();
+        let viewport = logical_viewport(self.size, self.scale);
         let remount = self.app.reads(|reads| {
             let mut ctx = frame_ctx(
-                self.screens.shown(),
+                ui,
                 reads,
                 &self.view,
                 &self.built_from.1,
@@ -395,66 +408,46 @@ where
                 self.clock,
                 viewport,
             );
-            if self.app.document() == self.built_from.0
-                && self.app.skin().same_revision(&self.built_from.1)
-            {
-                if self.app.transition().is_none() && !ctx.ui.keyed && self.presentation.matches("")
-                {
-                    self.root.try_refresh(ctx)?;
-                    return Ok(false);
-                }
-                let candidate = self.presentation.candidate();
-                candidate
-                    .admit(
-                        &ctx.ui.root,
-                        ctx,
-                        crate::render::ArtBackend::Vello,
-                        self.app.transition(),
-                    )
+            let rule = self.app.transition();
+            let candidate = (!failed
+                && (ui.keyed || rule.is_some() || !self.presentation.matches("")))
+            .then(|| self.presentation.candidate());
+            if let Some(p) = &candidate {
+                p.admit(&ui.root, ctx, ArtBackend::Vello, rule)
                     .map_err(Box::new)?;
-                if self.presentation.needs_mount(&candidate) {
+                if self.presentation.needs_mount(p) {
                     return Ok(true);
                 }
-                ctx.presentation = Some(&candidate);
-                self.root.try_refresh(ctx)?;
-                self.presentation.commit(&candidate);
+            }
+            if resize {
+                self.root.resize(self.size, self.scale)?;
+            }
+            ctx.presentation = Some(candidate.as_ref().unwrap_or(&self.presentation));
+            self.root.try_refresh(ctx)?;
+            if let Some(p) = &candidate {
+                self.presentation.commit(p);
             }
             Ok::<_, RunError>(false)
         })?;
         if remount {
-            self.remount()?;
+            self.bind(&ui.clone(), &self.built_from.1.clone())?;
         }
         Ok(())
     }
 
-    fn turn(&mut self) -> Result<bool, RunError> {
-        let Some(ui) = self.screens.candidate(&self.view, || {
-            compile_document(&self.built_from, &self.config, &self.doc, &self.view)
-        })?
+    fn turn(&mut self) -> Result<(), RunError> {
+        if self.rejected() {
+            return self.refresh_at(false);
+        }
+        let Some(ui) = self
+            .screens
+            .candidate(&self.view, || self.compile(&self.built_from))?
         else {
-            return Ok(false);
+            return self.refresh_at(false);
         };
-        let mut view = self.view.clone();
-        view.retain(ui.views().named());
-        let state = self.state.for_remount();
-        state.remember_axes(&self.state, self.root.root());
-        let presentation = self.presentation.replacement();
-        let next = mount(
-            &self.app,
-            &self.config,
-            &state,
-            (&ui, &self.built_from.1),
-            root_options(self.size, self.scale),
-            self.clock,
-            (&view, &presentation),
-        )?;
-        self.install(next)?;
-        self.screens.install(&view, ui);
-        self.presentation = presentation;
-        self.view = view;
-        self.state = state;
-        self.app.turned(&self.view);
-        Ok(true)
+        self.bind(&ui, &self.built_from.1.clone())?;
+        self.screens.install(&self.view, ui);
+        Ok(())
     }
 
     /// The state the shown screen keeps for itself.

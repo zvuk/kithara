@@ -79,6 +79,7 @@ impl ViewControl for mount::label::text::host::Text<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::new(
             Text::builder()
+                .transform(cx.transform)
                 .maybe_recording(cx.ctx.presentation.and_then(|p| p.recording(cx.slot_path)))
                 .stretch(cx.stretch)
                 .align(self.align)

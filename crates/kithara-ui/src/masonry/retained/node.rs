@@ -67,6 +67,7 @@ pub(crate) struct ButtonAccess {
 pub(crate) struct Node {
     pub(crate) presentation: Option<crate::render::presentation::Presentation>,
     pub(crate) recording: Option<Recording>,
+    pub(crate) layer: Option<Recording>,
     pub(crate) background_gate: Option<Rc<super::built::BlockState>>,
     pub(crate) availability: Option<Rc<super::built::BlockState>>,
     pub(crate) button: Option<ButtonAccess>,
@@ -110,6 +111,7 @@ impl Node {
         Self {
             presentation: None,
             recording: None,
+            layer: None,
             layout,
             declared,
             children,
@@ -312,17 +314,15 @@ impl Node {
     ) -> Option<(Input<'static>, Hit)> {
         if let Some(position) = pointer_position(event) {
             let scale = ctx.get_scale_factor();
-            let local = ctx.local_position(position);
-            self.pointer = Some((
-                Pt {
+            let at = self
+                .recording
+                .as_ref()
+                .and_then(Recording::point)
+                .unwrap_or(Pt {
                     x: (position.x / scale).as_(),
                     y: (position.y / scale).as_(),
-                },
-                Pt {
-                    x: local.x.as_(),
-                    y: local.y.as_(),
-                },
-            ));
+                });
+            self.pointer = Some((at, local_point(ctx.window_transform(), at.into())?));
         }
         let pointer = match event {
             PointerEvent::Down(button) => {
@@ -609,6 +609,10 @@ impl Widget for Node {
         ctx: QueryCtx<'ctx>,
         pos: Point,
     ) -> Option<WidgetRef<'ctx, dyn Widget>> {
+        let pos = match &self.layer {
+            Some(layer) => layer.point()?.into(),
+            None => pos,
+        };
         if !admits_pointer(self, &ctx, pos) {
             return None;
         }
@@ -797,7 +801,7 @@ impl Widget for Node {
             presentation.paint(bounds, parent, |sample, group| {
                 let Some(clip) = sample.clip else { return };
                 let mut local = Scene::new();
-                for part in group.picture(parent).iter() {
+                for part in group.picture.iter() {
                     let mut piece = Scene::new();
                     replay(&part.list, &mut VelloBackend::new(&mut piece));
                     local.append(&piece, Some(affine(part.map())));

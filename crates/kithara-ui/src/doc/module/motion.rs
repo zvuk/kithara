@@ -140,6 +140,18 @@ impl Pose {
         self.validate(interactive)?;
         if let Some(to) = to {
             to.validate(interactive)?;
+            let peak = |a: f32, b: f32| f64::from(a.abs().max(b.abs()));
+            let x = peak(self.anchor.0, to.anchor.0);
+            let y = peak(self.anchor.1, to.anchor.1);
+            let sx = peak(self.scale.0, to.scale.0);
+            let sy = peak(self.scale.1, to.scale.1);
+            let offset = (x + peak(self.position.0, to.position.0))
+                .max(y + peak(self.position.1, to.position.1));
+            GeometryError::check(offset + x * sx + y * sy <= f64::from(f32::MAX), "transform")?;
+            GeometryError::check(
+                !interactive || sx * sy <= f64::from(f32::MAX),
+                "transform.scale",
+            )?;
             if interactive {
                 let same_side = |a: f32, b: f32| a.is_sign_negative() == b.is_sign_negative();
                 GeometryError::check(same_side(self.scale.0, to.scale.0), "transform.scale.x")?;

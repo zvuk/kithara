@@ -144,10 +144,11 @@ pub(crate) fn record<Key: PartialEq, Painter>(
     state: &PaintState<Key, Painter>,
     recording: &Recording,
     bounds: Rectangle,
+    transform: Transform,
 ) {
     state
         .marks
-        .drawn(|_, list| recording.keep(bounds.into(), list));
+        .drawn(|_, list| recording.keep_transformed(bounds.into(), list, transform));
 }
 
 impl<Key, Painter> Default for PaintState<Key, Painter>
@@ -387,7 +388,7 @@ where
             },
         );
         if let Some(recording) = &self.recording {
-            record(state, recording, bounds);
+            record(state, recording, bounds, self.transform);
         } else {
             self.replay_into(state, renderer, bounds);
         }
@@ -489,11 +490,7 @@ where
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let cursor = if self.recording.as_ref().is_some_and(Recording::excluded) {
-            Cursor::Unavailable
-        } else {
-            cursor
-        };
+        let cursor = self.recording.as_ref().map_or(cursor, |r| r.cursor(cursor));
         self.paint_visual_into(
             tree.state.downcast_ref::<ControlState<Painter>>(),
             renderer,
@@ -684,7 +681,17 @@ where
         if matches!(event, Event::Window(window::Event::Unfocused)) {
             state.press.clear_focus();
         }
-        let input = iced_interact::input(event)?;
+        let mut input = iced_interact::input(event)?;
+        let cursor = self
+            .paint
+            .recording
+            .as_ref()
+            .map_or(cursor, |r| r.cursor(cursor));
+        if let Input::Pointer(p) = &mut input
+            && p.at.is_some()
+        {
+            p.at = cursor.position().map(Into::into);
+        }
         let hit = iced_interact::hit(bounds, cursor);
         let mut repaint = false;
         if Painter::READS_POINTER && !matches!(&self.recognize, Recognize::Index { .. }) {
@@ -763,7 +770,13 @@ where
     Painter::Data: 'static,
 {
     fn diff(&self, tree: &mut Tree) {
-        if tree.state.downcast_ref::<GestureState<Painter>>().path != self.path {
+        if tree.state.downcast_ref::<GestureState<Painter>>().path != self.path
+            || self
+                .paint
+                .recording
+                .as_ref()
+                .is_some_and(Recording::blocked)
+        {
             tree.state = self.state();
         }
     }
@@ -807,6 +820,11 @@ where
         _renderer: &Renderer,
     ) -> Interaction {
         let state = tree.state.downcast_ref::<GestureState<Painter>>();
+        let cursor = self
+            .paint
+            .recording
+            .as_ref()
+            .map_or(cursor, |r| r.cursor(cursor));
         let hit = iced_interact::hit(layout.bounds(), cursor);
         if self
             .paint

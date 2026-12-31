@@ -5,13 +5,14 @@ use super::Band;
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Pt, Rect},
-    expand::{Binding, BindingKind, BlockSpec, ColorSpec, HintSpec},
+    expand::{Binding, BindingKind, BlockSpec, ColorSpec, ExpandedNode, HintSpec},
+    layout::FrameCorners,
     module::MeasureAxis,
     registry::SECONDS,
     render::{
         ArtFrame, ControlArt, DEFAULT_ZOOM, ReadValue, Reads, ScrollSnap, custom::CustomKinds,
     },
-    size::{Snapshot, compiled_node_size_with_hidden, is_hidden},
+    size::{Snapshot, compiled_node_size_with_hidden, compute_size, floats, is_hidden},
     skin::{ColorRole, SkinDoc},
     solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
     view::ViewState,
@@ -88,6 +89,7 @@ pub struct Ctx<'a: 'r, 'r> {
 }
 
 impl<'a, 'r> Ctx<'a, 'r> {
+    #[cfg(feature = "iced")]
     pub(crate) fn presenting<'frame>(
         self,
         presentation: &'frame crate::render::presentation::Presentation,
@@ -98,27 +100,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
         Ctx {
             presentation: Some(presentation),
             ..self
-        }
-    }
-
-    #[must_use]
-    pub const fn new(
-        ui: &'a CompiledUi,
-        reads: &'r dyn Reads,
-        view: &'r ViewState,
-        skin: &'a SkinDoc,
-        clock: Clock,
-    ) -> Self {
-        Self {
-            ui,
-            skin,
-            clock,
-            view,
-            reads,
-            presentation: None,
-            kinds: None,
-            viewport: None,
-            os_drop_zone: None,
         }
     }
 
@@ -149,6 +130,33 @@ impl<'a, 'r> Ctx<'a, 'r> {
         }
     }
 
+    /// Reads one illustrated control if its path is unambiguous.
+    #[must_use]
+    pub fn control_art(self, path: &str) -> Option<ArtFrame> {
+        Some(self.art_frame(self.ui.control_art(path)?, None))
+    }
+
+    #[must_use]
+    pub const fn new(
+        ui: &'a CompiledUi,
+        reads: &'r dyn Reads,
+        view: &'r ViewState,
+        skin: &'a SkinDoc,
+        clock: Clock,
+    ) -> Self {
+        Self {
+            ui,
+            skin,
+            clock,
+            view,
+            reads,
+            presentation: None,
+            kinds: None,
+            viewport: None,
+            os_drop_zone: None,
+        }
+    }
+
     /// Resolves a colour source for this frame.
     #[must_use]
     pub fn color_role(self, color: Option<&ColorSpec>) -> Option<ColorRole> {
@@ -159,12 +167,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
                 _ => *base,
             }),
         }
-    }
-
-    /// Reads one illustrated control if its path is unambiguous.
-    #[must_use]
-    pub fn control_art(self, path: &str) -> Option<ArtFrame> {
-        Some(self.art_frame(self.ui.control_art(path)?, None))
     }
 
     /// The instance of the module that takes drops and contains `at`.
@@ -271,27 +273,85 @@ impl<'a, 'r> Ctx<'a, 'r> {
         modules
     }
 
+    pub(crate) fn flow_rooms<'n>(
+        self,
+        node: &'n ExpandedNode,
+        room: Rect,
+    ) -> Option<Vec<(&'n ExpandedNode, Rect)>> {
+        let (group, children) = super::facade::flow(node, FrameCorners::EMPTY, self);
+        let measured = group.measure.map(|axis| extent(axis, room));
+        if measured.is_some_and(|n| n <= 0.0) {
+            return None;
+        }
+        let (mut output, mut cells) = (Vec::new(), Vec::new());
+        for child in children {
+            if is_hidden(child, &self)
+                || measured.is_some_and(|n| !super::facade::band_of(child).stands(n))
+            {
+                continue;
+            }
+            if floats(child) {
+                output.push((child, room));
+            } else {
+                cells.push(child);
+            }
+        }
+        let sizes: Vec<_> = cells
+            .iter()
+            .map(|n| compute_size(n, self.skin, &self))
+            .collect();
+        let items = cells
+            .iter()
+            .zip(&sizes)
+            .map(|(n, size)| {
+                let (min, max) = super::facade::main_bounds(n, group.axis, self.skin, &self);
+                Item::new(solve::declared(*size), min, max)
+            })
+            .collect();
+        let (x, y) = (group.padding_x, group.padding_y);
+        let layout = solve::resolve(
+            Input {
+                limits: &Limits::new(Size::ZERO, Size::new(room.w, room.h)),
+                axis: group.axis,
+                align_items: Alignment::Start,
+                width: Length::Fill,
+                height: Length::Fill,
+                items,
+                padding: Padding {
+                    left: x,
+                    right: x,
+                    top: y,
+                    bottom: y,
+                },
+                spacing: group.gap,
+            },
+            &mut Boxes(&sizes),
+        );
+        output.extend(cells.into_iter().zip(layout.items).map(|(n, item)| {
+            (
+                n,
+                Rect {
+                    w: item.size.width,
+                    h: item.size.height,
+                    ..room
+                },
+            )
+        }));
+        Some(output)
+    }
+
     pub(crate) fn visible_modules<'n>(
         self,
         node: &'n CompiledNode,
     ) -> Option<Vec<(&'n CompiledNode, Rect)>> {
         let mut modules: Vec<(&CompiledNode, Rect)> = Vec::new();
-        let viewport = self
-            .viewport
-            .or_else(|| {
-                self.ui.viewport.map(|v| Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: v.design_size.0,
-                    h: v.design_size.1,
-                })
-            })
-            .unwrap_or(Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 0.0,
-                h: 0.0,
-            });
+        let (w, h) = self.ui.viewport.map(|v| v.design_size).unwrap_or_default();
+        let viewport = self.viewport.unwrap_or(Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        });
         walk(
             node,
             viewport,

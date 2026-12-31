@@ -160,7 +160,36 @@ where
 
     pub(crate) fn replace_with(&mut self, mut next: Self) -> Result<(), MasonryRootError> {
         next.set_insets(self.reserved, Insets::default())?;
-        self.cancel_contact()?;
+        for index in 0..self.aligned.len() {
+            let old = &self.aligned[index];
+            let Some(id) = old.view.borrow().contact() else {
+                continue;
+            };
+            if !next.aligned.iter().any(|new| {
+                new.path == old.path
+                    && next.scroll_active(new)
+                    && new.view.borrow_mut().inherit_contact(&old.view.borrow())
+            }) {
+                self.scroll_pointer(crate::interact::PointerInput {
+                    id,
+                    ..crate::interact::PointerInput::cancel_every()
+                })?;
+            }
+        }
+        if let Some(contact) = &self.contact
+            && self.root.pointer_capture_target().is_none()
+            && self.engines.iter().any(|old| {
+                old.item.captures_pointer()
+                    && next
+                        .engines
+                        .iter()
+                        .any(|new| new.within.shown() && new.item.inherit_capture(&old.item))
+            })
+        {
+            next.contact = next.capture(contact.info);
+        } else {
+            self.cancel_owner()?;
+        }
         next.cancelled = self.cancelled;
         next.reset_pointers |= self.reset_pointers;
         next.actions.append(&mut self.actions);

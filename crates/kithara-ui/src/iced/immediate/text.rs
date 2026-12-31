@@ -15,7 +15,7 @@ use kithara_ui_shaping::Elision;
 
 use super::cache::{MarkReplay, mark_and_replay};
 use crate::{
-    draw::{DrawList, DrawListBuilder, Rect, Rgba},
+    draw::{DrawList, DrawListBuilder, Rect, Rgba, Transform},
     iced::{
         controls::{PaintState, Probe, record},
         paint::text::Text as TextAtom,
@@ -28,6 +28,8 @@ use crate::{
 
 #[derive(bon::Builder)]
 pub(crate) struct Text<'value, 'data, 'skin> {
+    #[builder(default)]
+    transform: Transform,
     recording: Option<crate::render::presentation::Recording>,
     elide: Option<Elision>,
     skin: &'skin Skin,
@@ -71,6 +73,7 @@ where
             content,
             padding_x,
             role,
+            transform: self.transform,
             recording: self.recording,
             align: self.align,
             hidden: self.active && self.hide_when_active,
@@ -86,6 +89,7 @@ where
 }
 
 struct Painted<'skin> {
+    transform: Transform,
     recording: Option<crate::render::presentation::Recording>,
     align: TextAlign,
     hidden: bool,
@@ -106,6 +110,7 @@ struct TextKey<Content> {
     align: TextAlign,
     content: Content,
     bounds: Rect,
+    transform: Transform,
     colour: Rgba,
     role: TextRoleSkin,
     padding_x: f32,
@@ -118,6 +123,7 @@ impl Words {
         TextKey {
             align: self.align,
             bounds: self.bounds,
+            transform: self.transform,
             colour: self.colour,
             content: &self.content,
             padding_x: self.padding_x,
@@ -137,6 +143,7 @@ impl Probe for TextKey<&str> {
         TextKey {
             align: self.align,
             bounds: self.bounds,
+            transform: self.transform,
             colour: self.colour,
             content: self.content.to_owned(),
             padding_x: self.padding_x,
@@ -150,6 +157,7 @@ impl Painted<'_> {
         TextKey {
             bounds,
             align: self.align,
+            transform: self.transform,
             colour: self.skin.rgba(self.role.color),
             content: &self.content,
             padding_x: self.padding_x,
@@ -160,12 +168,10 @@ impl Painted<'_> {
     fn list(&self, state: &PaintState<Words>, bounds: Rect) -> DrawList {
         state.shaped(self.skin.text_resources.as_ref(), |text| {
             let mut builder = DrawListBuilder::default();
-            TextAtom::new(&self.content, self.role, self.padding_x, self.skin).paint(
-                &mut builder,
-                text,
-                bounds,
-                self.align,
-            );
+            builder.transformed(self.transform, |list| {
+                TextAtom::new(&self.content, self.role, self.padding_x, self.skin)
+                    .paint(list, text, bounds, self.align)
+            });
             builder.finish()
         })
     }
@@ -185,10 +191,10 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
-        if self.hidden {
+        let bounds = layout.bounds();
+        if self.hidden || bounds.width < 1.0 || bounds.height < 1.0 {
             return;
         }
-        let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<PaintState<Words>>();
         if let Some(recording) = &self.recording {
             let local = Rect {
@@ -198,7 +204,7 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
                 h: bounds.height,
             };
             state.mark(self.key(local), || self.list(state, local));
-            record(state, recording, bounds);
+            record(state, recording, bounds, self.transform);
             return;
         }
         mark_and_replay(
@@ -274,6 +280,7 @@ mod cached {
 
     fn frame(state: &PaintState<Words>, content: &str, skin: &Skin) -> Marked {
         let painted = Painted {
+            transform: Transform::IDENTITY,
             recording: None,
             align: TextAlign::Start,
             hidden: false,

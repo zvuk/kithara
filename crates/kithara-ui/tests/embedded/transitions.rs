@@ -3,21 +3,32 @@ use kithara_test_utils::kithara;
 use kithara_ui::{
     draw::Pt,
     interact::{Input, PointerPhase, mouse},
-    registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
+    registry::MapEndpoints,
     render::presentation::{AdmissionError, TransitionError},
+    source::MemResolver,
 };
 
 #[path = "../support/transition.rs"]
 mod fixture;
 
+fn buttons() -> (MemResolver, MapEndpoints) {
+    let mut resolver = fixture::documents();
+    resolver.insert(
+        "first.module.ron",
+        r#"(schema:"kithara.module",version:1,id:"buttons",chrome:Plain,
+        root:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
+        Optional(id:"panel",hidden:Model(id:"fixture.hidden"),
+        child:Object(id:"card",layer:Some("art"),child:Button(id:"fire",label:"Go",
+        write:Command(id:"fixture.fire"),size:(w:Fixed(64.0),h:Fixed(48.0)))))]))"#,
+    );
+    (resolver, fixture::endpoints())
+}
+
 #[kithara::test(timeout(Long))]
 fn invalid_stage_preserves_the_visible_document_and_reports_once() {
-    let resolver = fixture::documents();
-    let endpoints = MapEndpoints::default();
+    let (resolver, endpoints) = buttons();
     let mut ui = fixture::mount(&resolver, &endpoints);
-    ui.render().unwrap();
-    ui.complete_frame();
-    let original = ui.rect_of("demo/title").unwrap();
+    let original = ui.rect_of("demo/fire").unwrap();
     ui.app().selected.set(2);
     ui.frame(Duration::ZERO);
     let rejected = ui.take_transition_error().unwrap();
@@ -29,7 +40,10 @@ fn invalid_stage_preserves_the_visible_document_and_reports_once() {
     ));
     ui.frame(Duration::ZERO);
     assert!(ui.take_transition_error().is_none());
-    assert_eq!(ui.rect_of("demo/title"), Some(original));
+    assert_eq!(ui.rect_of("demo/fire"), Some(original));
+    let at = Some(Pt { x: 6., y: 24. });
+    ui.input(Input::Pointer(mouse(PointerPhase::Down, at)));
+    assert_eq!(ui.app().last.as_deref(), Some("fixture.fire"));
 }
 
 #[kithara::test(timeout(Long))]
@@ -37,8 +51,6 @@ fn the_final_sample_survives_until_display_and_then_rests() {
     let resolver = fixture::documents();
     let endpoints = MapEndpoints::default();
     let mut ui = fixture::mount(&resolver, &endpoints);
-    ui.render().unwrap();
-    ui.complete_frame();
     ui.app().selected.set(1);
     ui.frame(Duration::from_secs(8));
     assert!(ui.take_transition_error().is_none());
@@ -58,29 +70,8 @@ fn the_final_sample_survives_until_display_and_then_rests() {
 
 #[kithara::test(timeout(Long))]
 fn visibility_changes_keep_the_stage_slot_and_ignore_a_late_release() {
-    let mut resolver = fixture::documents();
-    resolver.insert(
-        "first.module.ron",
-        r#"(schema:"kithara.module",version:1,id:"buttons",chrome:Plain,
-        root:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
-        Optional(id:"panel",hidden:Model(id:"fixture.hidden"),
-        child:Object(id:"card",layer:Some("art"),child:Button(id:"fire",label:"Go",
-        write:Command(id:"fixture.fire"),size:(w:Fixed(64.0),h:Fixed(48.0)))))]))"#,
-    );
-    let mut endpoints = MapEndpoints::default();
-    endpoints.insert(
-        EndpointCategory::Model,
-        "fixture.hidden",
-        EndpointDesc::new(ValueKind::Bool),
-    );
-    endpoints.insert(
-        EndpointCategory::Command,
-        "fixture.fire",
-        EndpointDesc::new(ValueKind::Trigger),
-    );
+    let (resolver, endpoints) = buttons();
     let mut ui = fixture::mount(&resolver, &endpoints);
-    ui.render().unwrap();
-    ui.complete_frame();
     let at = Some(Pt { x: 6., y: 24. });
     ui.input(Input::Pointer(mouse(PointerPhase::Down, at)));
     assert_eq!(ui.app().actions, 1);
@@ -119,24 +110,18 @@ fn a_keyed_stage_can_appear_in_the_wide_branch_after_mount() {
     resolver.insert(
         "first.module.ron",
         r#"(schema:"kithara.module",version:1,id:"wide",chrome:Plain,
-    root:Optional(id:"holder",hidden:Model(id:"fixture.hidden"),
+    root:Column(pad:0.0,gap:0.0,size:(w:Fill,h:Fill),children:[Optional(id:"holder",hidden:Model(id:"fixture.hidden"),
     child:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
     Object(id:"card",layer:Some("art"),transform:(position:(40.0,0.0)),
-    child:Text(id:"title",label:"Wide",size:(w:Fixed(64.0),h:Fixed(48.0))))])))"#,
+    child:Text(id:"title",label:"Wide",size:(w:Fixed(64.0),h:Fixed(48.0))))]))]))"#,
     );
-    let mut endpoints = MapEndpoints::default();
-    endpoints.insert(
-        EndpointCategory::Model,
-        "fixture.hidden",
-        EndpointDesc::new(ValueKind::Bool),
-    );
+    let endpoints = fixture::endpoints();
     let mut ui = fixture::mount(&resolver, &endpoints);
-    ui.render().unwrap();
-    ui.complete_frame();
     ui.app().hidden.set(true);
     ui.try_resize((200, 64), 1.0).unwrap();
     ui.render().unwrap();
     ui.complete_frame();
+    assert!(ui.rect_of("demo/title").is_none_or(|r| r.w == 0.));
     ui.app().hidden.set(false);
     ui.frame(Duration::ZERO);
     ui.render().unwrap();
@@ -144,16 +129,9 @@ fn a_keyed_stage_can_appear_in_the_wide_branch_after_mount() {
     assert!(ui.take_transition_error().is_none());
     let bounds = ui.rect_of("demo/title").unwrap();
     assert_eq!(bounds.x, 40.);
-    assert_eq!(
-        ui.local_point(
-            "demo/title",
-            Pt {
-                x: 46.,
-                y: bounds.y + 4.
-            }
-        )
-        .unwrap()
-        .x,
-        6.
-    );
+    let point = Pt {
+        x: 46.,
+        y: bounds.y + 4.,
+    };
+    assert_eq!(ui.local_point("demo/title", point).unwrap().x, 6.);
 }
