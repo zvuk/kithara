@@ -373,6 +373,7 @@ pub(crate) fn settle_receipt<T, S>(
 }
 
 pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved>) {
+    state.post_acks();
     for Moved {
         accepted,
         change,

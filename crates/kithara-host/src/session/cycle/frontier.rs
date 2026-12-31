@@ -57,7 +57,7 @@ impl Frontier {
                 (stepped && frame < limit).then_some((frame, anchor))
             });
         let expected = self
-            .sealed
+            .laws
             .iter()
             .copied()
             .filter(|(at, _)| *at >= start && *at < limit);
@@ -112,8 +112,6 @@ impl Frontier {
         let drifted = self
             .sealed_until
             .is_some_and(|until| self.drifts(end, until.min(bound)));
-        self.sealed.clear();
-        self.sealed.extend_from_slice(&self.laws);
         self.sealed_until = Some(bound);
         if drifted {
             return Err(CycleFault::SealedTempo);

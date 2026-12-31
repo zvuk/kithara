@@ -6,7 +6,7 @@ use kithara_sync::SessionAnchor;
 use triple_buffer::Input;
 
 use super::{
-    command::{EditHeader, Operation},
+    command::{Cutoff, EditHeader, Operation},
     event::{
         Binding, CycleFault, CycleId, CycleRevision, DestinationId, EventBatch, MusicalEvent,
         Pairing, PreparedEvent, ReleaseScope, ScheduledEvent,
@@ -161,7 +161,7 @@ pub(crate) struct CycleRuntime {
     pub(super) laws: Vec<(SessionFrame, SessionAnchor)>,
     pub(super) frontier: Frontier,
     pub(super) observation: Option<Input<CycleObservation>>,
-    pub(crate) cutoff: Option<triple_buffer::Output<u32>>,
+    pub(crate) cutoff: Option<triple_buffer::Output<Cutoff>>,
     pub(super) block: Option<(SessionEpoch, Range<SessionFrame>)>,
     pub(super) registrations: u32,
     pub(super) max_lead: u32,
@@ -170,10 +170,10 @@ pub(crate) struct CycleRuntime {
 }
 
 impl Bank {
-    const fn spare() -> Self {
+    fn spare() -> Self {
         Self {
-            events: Vec::new(),
-            bindings: Vec::new(),
+            events: Vec::with_capacity(CYCLE_MAX_EVENTS),
+            bindings: Vec::with_capacity(CYCLE_MAX_BINDINGS),
             revision: CycleRevision::first(),
             lead: 0,
         }
@@ -188,7 +188,7 @@ impl Bank {
 }
 
 impl Slot {
-    const fn empty() -> Self {
+    fn empty() -> Self {
         Self {
             state: SlotState::Empty,
             id: CycleId::new(0),
@@ -203,7 +203,7 @@ impl Slot {
             active: 0,
             sequence: None,
             next: None,
-            outstanding: Vec::new(),
+            outstanding: Vec::with_capacity(CYCLE_OUTSTANDING_EVENTS),
             faults: 0,
             last_fault: None,
         }
@@ -304,31 +304,18 @@ impl Occurrence {
 
 impl CycleRuntime {
     pub(crate) fn new(observation: Option<Input<CycleObservation>>, root_capacity: usize) -> Self {
-        let slots: Vec<Slot> = (0..CYCLE_MAX_CYCLES)
-            .map(|_| {
-                let mut slot = Slot::empty();
-                for bank in &mut slot.banks {
-                    bank.events = Vec::with_capacity(CYCLE_MAX_EVENTS);
-                    bank.bindings = Vec::with_capacity(CYCLE_MAX_BINDINGS);
-                }
-                slot.outstanding = Vec::with_capacity(CYCLE_OUTSTANDING_EVENTS);
-                slot
-            })
-            .collect();
         let outputs: Vec<Output> = (0..CYCLE_MAX_DESTINATIONS)
             .map(|_| Output {
-                destination: None,
-                lead: 0,
-                generation: 0,
                 scheduled: Vec::with_capacity(CYCLE_DESTINATION_EVENTS),
                 releases: Vec::with_capacity(CYCLE_DESTINATION_RELEASES),
+                ..Output::default()
             })
             .collect();
         let plans: Vec<Vec<(usize, usize)>> = (0..CYCLE_MAX_DESTINATIONS)
             .map(|_| Vec::with_capacity(CYCLE_DESTINATION_EVENTS))
             .collect();
         Self {
-            slots: slots.into_boxed_slice(),
+            slots: (0..CYCLE_MAX_CYCLES).map(|_| Slot::empty()).collect(),
             outputs: outputs.into_boxed_slice(),
             fences: Vec::with_capacity(4 * CYCLE_MAX_CYCLES),
             plans: plans.into_boxed_slice(),

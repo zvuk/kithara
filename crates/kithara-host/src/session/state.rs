@@ -350,6 +350,9 @@ pub(crate) struct SessionState<T, S> {
 impl<T, S> Drop for SessionState<T, S> {
     fn drop(&mut self) {
         self.stream.take();
+        if self.cycles.retained() {
+            self.retire_runtime();
+        }
         self.ctx.take();
         self.retired_contexts.clear();
     }

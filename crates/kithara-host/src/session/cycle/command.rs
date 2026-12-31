@@ -10,6 +10,13 @@ use crate::{
     session::queue::{HostPart, HostProtocol},
 };
 
+/// Generations below `interrupted` stop. Those below `retired` need no acknowledgement.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Cutoff {
+    pub(crate) interrupted: u32,
+    pub(crate) retired: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     Install,

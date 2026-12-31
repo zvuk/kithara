@@ -25,36 +25,28 @@ fn all<T>(events: &[PreparedEvent], project: impl Fn(&PreparedEvent) -> T) -> Ve
     events.iter().map(project).collect()
 }
 
-fn note_on(offset: f64, note: u8, id: NoteId) -> TimedEvent {
-    TimedEvent {
-        offset,
-        event: MusicalEvent::NoteOn {
-            note,
-            velocity: 100,
-            id,
-        },
-    }
+pub(crate) fn note_on(offset: f64, note: u8, id: NoteId) -> TimedEvent {
+    let event = MusicalEvent::NoteOn {
+        note,
+        velocity: 100,
+        id,
+    };
+    TimedEvent::new(offset, event)
 }
 
 fn note_off(offset: f64, id: NoteId) -> TimedEvent {
-    TimedEvent {
-        offset,
-        event: MusicalEvent::NoteOff { id },
-    }
+    TimedEvent::new(offset, MusicalEvent::NoteOff { id })
 }
 
 fn binding(destination: u16, lead: u32) -> Binding {
-    Binding {
-        destination: DestinationId::new(destination),
-        lead,
-    }
+    Binding::new(DestinationId::new(destination), lead)
 }
 
 fn whole_session() -> Range<SessionFrame> {
     SessionFrame::new(0)..SessionFrame::new(i64::MAX)
 }
 
-fn session_trajectory() -> TempoTrajectory {
+pub(crate) fn session_trajectory() -> TempoTrajectory {
     TempoTrajectory::new(
         TempoStep {
             frame: SessionFrame::new(0),

@@ -49,11 +49,9 @@ fn stride(grid: Option<f64>) -> Result<f64, CycleReject> {
 /// is bit-exact with `kithara_sync::entry`.
 ///
 /// # Errors
-/// Returns [`CycleReject::Grid`] for a grid that is not finite and positive
-/// or too fine for its frame, `CycleReject::NonFinite` for a non-finite
-/// origin, `CycleReject::Overflow` when a beat is not representable or the
-/// ordinal space runs out, and `CycleReject::Window` when no grid point lies
-/// inside the window.
+/// Returns [`CycleReject::Grid`] if the grid is nonpositive, non-finite or too fine.
+/// A non-finite origin gives `NonFinite`. An unrepresentable beat or ordinal
+/// gives `Overflow`. A window with no grid point gives `Window`.
 pub fn resolve_launch(
     trajectory: &TempoTrajectory,
     origin: f64,

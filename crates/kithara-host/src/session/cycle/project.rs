@@ -341,17 +341,20 @@ impl CycleRuntime {
         let Some(cutoff) = self.cutoff.as_mut().map(|output| *output.read()) else {
             return;
         };
-        if cutoff == 0 {
+        if cutoff.interrupted == 0 {
             return;
         }
         root.abort_scheduled(|parts| {
-            decode(parts).is_some_and(|header| header.generation < cutoff)
+            decode(parts).is_some_and(|header| header.generation < cutoff.interrupted)
         });
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];
-            let old = slot.taken() && slot.generation < cutoff && slot.state != SlotState::Clearing;
-            if old {
+            if slot.taken() && slot.generation < cutoff.interrupted {
+                let retired = slot.generation < cutoff.retired;
                 self.fault(index, CycleFault::Interrupted, at);
+                if retired {
+                    self.slots[index].recycle();
+                }
             }
         }
     }
@@ -359,12 +362,7 @@ impl CycleRuntime {
     pub(crate) fn restart(&mut self, at: SessionFrame) {
         self.frontier.reset();
         for index in 0..self.slots.len() {
-            let clearing = self.slots[index].state == SlotState::Clearing;
-            if clearing {
-                self.slots[index].recycle();
-            } else {
-                self.fault(index, CycleFault::AxisRestarted, at);
-            }
+            self.fault(index, CycleFault::AxisRestarted, at);
         }
         self.max_lead = 0;
     }
@@ -395,21 +393,11 @@ impl CycleRuntime {
         let slot = &self.slots[index];
         let limit = end + lead_frames(slot.banks[slot.active].lead);
         let mut work = 0usize;
-        loop {
-            let Some(staged) = self.slots[index]
-                .next
-                .filter(|staged| staged.target < limit)
-            else {
-                return self.advance_to(index, limit, &mut work);
-            };
-            while let Some(target) = self.next_target(index)?
-                && target < staged.target
-            {
-                bounded(&mut work)?;
-                self.capture(index, target)?;
-            }
+        if let Some(staged) = slot.next.filter(|staged| staged.target < limit) {
+            self.advance_to(index, staged.target, &mut work)?;
             self.handover(index, staged);
         }
+        self.advance_to(index, limit, &mut work)
     }
 
     fn advance_to(
@@ -659,20 +647,29 @@ impl CycleRuntime {
     }
 
     pub(super) fn fault(&mut self, index: usize, fault: CycleFault, at: SessionFrame) {
-        let live = self.slots[index].live();
-        if !self.slots[index].taken() || self.slots[index].state == SlotState::Faulted {
+        let slot = &mut self.slots[index];
+        if !slot.taken() || slot.state == SlotState::Faulted {
             return;
         }
-        let fence = self.slots[index].fence(at, true);
-        let slot = &mut self.slots[index];
+        let pending = self
+            .fences
+            .iter_mut()
+            .filter(|fence| fence.scope.cycle == slot.id);
+        for fence in pending {
+            fence.scope.frame = at;
+            fence.immediate = true;
+        }
+        let fence = (slot.state != SlotState::Clearing).then(|| slot.fence(at, true));
+        self.active = self.active.saturating_sub(usize::from(slot.live()));
         slot.faults = slot.faults.saturating_add(1);
         slot.last_fault = Some(fault);
         slot.sequence = None;
         slot.next = None;
         slot.outstanding.clear();
         slot.state = SlotState::Faulted;
-        self.active = self.active.saturating_sub(usize::from(live));
-        self.keep_fence(fence);
+        if let Some(fence) = fence {
+            self.keep_fence(fence);
+        }
         self.refresh_leads();
     }
 
@@ -681,8 +678,8 @@ impl CycleRuntime {
             slot.outstanding
                 .retain(|occurrence| occurrence.delivered != (1u8 << occurrence.bindings) - 1);
             if slot.state == SlotState::Clearing
-                && slot.sequence.is_none()
                 && slot.outstanding.is_empty()
+                && !self.fences.iter().any(|fence| fence.scope.cycle == slot.id)
             {
                 slot.recycle();
             } else if slot.state == SlotState::Launching && start >= slot.frame {

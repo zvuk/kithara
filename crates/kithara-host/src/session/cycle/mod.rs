@@ -14,7 +14,7 @@ pub(crate) mod runtime;
 pub(crate) mod snapshot;
 pub(crate) mod source;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub use capacity::CycleLimits;
 pub(crate) use control::CycleLedger;

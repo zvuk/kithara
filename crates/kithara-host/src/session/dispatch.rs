@@ -316,6 +316,9 @@ fn handle_terminal_restart_failure<T, S>(
         state.output_device.reroute_reason = Some(fallback_reason);
         state.publish_root();
     }
+    if state.output_phase == OutputPhase::Idle && state.cycles.retained() {
+        state.retire_runtime();
+    }
 }
 
 pub(crate) fn invalidate_audio_route<T, S>(

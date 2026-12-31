@@ -5,15 +5,19 @@ use super::{
 
 /// A source of cycle occurrences for one output block.
 pub trait EventSource {
+    /// Payload of each scheduled occurrence.
     type Event;
 
+    /// Borrow the releases and scheduled occurrences for this block and binding.
     fn events<'block>(&self, block: &CycleBlock<'block>) -> EventBatch<'block, Self::Event>;
 }
 
 /// A bound destination of cycle occurrences.
 pub trait EventSink<E> {
+    /// Apply the release fences to sustained notes before the attacks in this batch.
     fn handle_batch(&mut self, batch: EventBatch<'_, E>);
 
+    /// Release the sustained notes of the specified revisions outside a batch.
     fn release_revisions(&mut self, releases: &[ReleaseScope]);
 }
 

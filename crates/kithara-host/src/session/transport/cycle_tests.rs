@@ -1,16 +1,20 @@
-use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
+use std::{
+    num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
+};
 
 use kithara_command::{Batch, Port, Publication, PublicationState, ScopedSender, When};
 use kithara_events::{EventBus, EventReceiver};
 use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{SessionEpoch, SessionFrame};
-use kithara_sync::{SessionBeat, TempoStep, TempoTrajectory};
+use kithara_sync::{SessionBeat, TempoTrajectory};
 use kithara_test_utils::{bufpool::TestPools, kithara};
 use kithara_warp::BeatGridId;
 
 use super::{
     TransportObservation,
     node::SessionTransportProcessor,
+    observe_commits,
     process::{TransportState, process_transport},
     tests::{
         at, begin_pass_at, block_frame as bf, owned_session, proc_extra_for, proc_info_at,
@@ -18,14 +22,20 @@ use super::{
     },
 };
 use crate::{
-    Binding, CycleEdit, CycleEvent, CycleFault, CycleId, CycleReject, CycleRequest, CycleRevision,
-    CycleSnapshot, DestinationId, EventBatch, HostSettingsChange, HostSettingsExec, MusicalEvent,
-    NoteId, ReleaseScope, ScheduledEvent, TimedEvent,
+    Binding, CycleEdit, CycleEvent,
+    CycleEvent::Admitted,
+    CycleFault, CycleId, CycleReject, CycleRequest, CycleRevision, CycleSnapshot, DestinationId,
+    EventBatch, HostSettingsChange, HostSettingsExec, NoteId, ReleaseScope, ScheduledEvent,
+    TimedEvent,
     api::Tempo,
     consts::TRANSPORT_BLOCK_FRAMES as BLOCK,
     open_cycle_block,
     session::{
-        cycle::command::{EditHeader, Operation, encode},
+        cycle::{
+            command::{EditHeader, Operation, encode},
+            tests::{note_on, session_trajectory as law},
+        },
+        graph,
         queue::{HostPart, HostProtocol, settle_root_receipts},
         state::SessionState,
     },
@@ -45,24 +55,18 @@ type Events = EventReceiver<CycleEvent>;
 type Hit = ((u16, u32), ScheduledEvent);
 
 fn bind(lead: (u16, u32)) -> Binding {
-    Binding {
-        destination: DestinationId::new(lead.0),
-        lead: lead.1,
-    }
+    Binding::new(DestinationId::new(lead.0), lead.1)
+}
+
+fn chord(size: u16) -> Vec<(f64, u8, u16)> {
+    (1..=size).map(|id| (0.0, 60, id)).collect()
 }
 
 fn snap(period: f64, notes: &[(f64, u8, u16)]) -> CycleSnapshot {
     let notes: Vec<TimedEvent> = notes
         .iter()
-        .map(|&(offset, key, id)| TimedEvent {
-            offset,
-            event: MusicalEvent::NoteOn {
-                note: key,
-                velocity: 100,
-                id: NoteId::new(id),
-            },
-        })
-        .collect::<Vec<_>>();
+        .map(|&(offset, note, id)| note_on(offset, note, NoteId::new(id)))
+        .collect();
     CycleSnapshot::compile(period, &notes).expect("invariant: the snapshot compiles")
 }
 
@@ -77,39 +81,23 @@ fn req(edit: CycleEdit, bus: &EventBus) -> CycleRequest {
     CycleRequest::new(edit, EventBus::clone(bus))
 }
 
-fn ins(
-    period: f64,
-    notes: &[(f64, u8, u16)],
-    leads: &[(u16, u32)],
-    origin: f64,
-    bus: &EventBus,
-) -> CycleRequest {
-    let bindings: Vec<Binding> = leads.iter().map(|&lead| bind(lead)).collect();
-    req(
-        CycleEdit::Install {
-            snapshot: snap(period, notes),
-            bindings,
-            origin,
-            grid: None,
-        },
-        bus,
-    )
+fn ins((period, notes, leads, origin): Spec<'_>, bus: &EventBus) -> CycleRequest {
+    let edit = CycleEdit::Install {
+        snapshot: snap(period, notes),
+        bindings: leads.iter().copied().map(bind).collect(),
+        origin,
+        grid: None,
+    };
+    req(edit, bus)
 }
 
-fn new_revision(
-    cycle: CycleId,
-    expected: CycleRevision,
-    period: f64,
-    bus: &EventBus,
-) -> CycleRequest {
-    req(
-        CycleEdit::Replace {
-            cycle,
-            expected,
-            snapshot: snap(period, &[(0.0, 61, 1)]),
-        },
-        bus,
-    )
+fn replace(cycle: CycleId, expected: CycleRevision, period: f64, bus: &EventBus) -> CycleRequest {
+    let edit = CycleEdit::Replace {
+        cycle,
+        expected,
+        snapshot: snap(period, &[(0.0, 61, 1)]),
+    };
+    req(edit, bus)
 }
 
 fn later() -> CycleRevision {
@@ -135,15 +123,11 @@ fn take(events: &mut Events) -> Vec<CycleEvent> {
         .collect()
 }
 
-fn settled_all(events: &[CycleEvent], cycle: CycleId) -> Vec<Result<SessionFrame, CycleReject>> {
+fn settled_all(events: &[CycleEvent], id: CycleId) -> Vec<Result<SessionFrame, CycleReject>> {
     events
         .iter()
         .filter_map(|event| match event {
-            CycleEvent::Settled {
-                cycle: settled,
-                outcome,
-                ..
-            } if *settled == cycle => Some(*outcome),
+            CycleEvent::Settled { cycle, outcome, .. } if *cycle == id => Some(*outcome),
             _ => None,
         })
         .collect()
@@ -163,13 +147,9 @@ fn refused(events: &[CycleEvent]) -> Vec<CycleReject> {
         .collect()
 }
 
-fn faulted(events: &[CycleEvent], cycle: CycleId) -> Option<CycleFault> {
+fn faulted(events: &[CycleEvent], id: CycleId) -> Option<CycleFault> {
     events.iter().find_map(|event| match event {
-        CycleEvent::Faulted {
-            cycle: faulted,
-            fault,
-            ..
-        } if *faulted == cycle => Some(*fault),
+        CycleEvent::Faulted { cycle, fault, .. } if *cycle == id => Some(*fault),
         _ => None,
     })
 }
@@ -204,15 +184,11 @@ fn resume(cycle: CycleId, expected: CycleRevision, bus: &EventBus) -> CycleReque
 }
 
 fn launch(state: &mut Session, events: &mut Events, bus: &EventBus, spec: Spec<'_>) -> CycleId {
-    admit(state, bf(1), ins(spec.0, spec.1, spec.2, spec.3, bus));
+    let now = state.iteration_clock.map_or(bf(1), |pass| pass.now.into());
+    admit(state, now, ins(spec, bus));
     match take(events).as_slice() {
-        [
-            CycleEvent::Admitted {
-                cycle,
-                seq: Some(_),
-            },
-        ] => *cycle,
-        events => panic!("the owner admits the launch first, not {events:?}"),
+        [Admitted { cycle, seq }] if seq.is_some() => *cycle,
+        events => panic!("expected one timed admission, got {events:?}"),
     }
 }
 
@@ -288,18 +264,6 @@ fn scope(cycle: CycleId, revision: CycleRevision, at: SessionFrame) -> ReleaseSc
     }
 }
 
-fn law() -> TempoTrajectory {
-    TempoTrajectory::new(
-        TempoStep {
-            frame: frame(0),
-            beat: SessionBeat::default(),
-            tempo: tempo(120.0),
-        },
-        NonZeroU16::new(4).expect("invariant: four beats per bar"),
-        NonZeroU32::new(48_000).expect("invariant: the fixture rate"),
-    )
-}
-
 fn frame_of(law: &TempoTrajectory, beat: f64) -> SessionFrame {
     let beat = SessionBeat::new(beat).expect("invariant: the beat is finite");
     law.try_frame_at(beat)
@@ -328,14 +292,14 @@ fn sampler_bindings_remain_independent() {
     let second = launch(&mut state, &mut events, &bus, (1.0, OFF, &[B], 4.0));
     let third = launch(&mut state, &mut events, &bus, (2.0, HALF, &[B], 4.0));
     let before = run(&mut state, 1, 250, &[A, B]);
-    let swap = new_revision(first_cycle, rev(), 1.0, &bus);
+    let swap = replace(first_cycle, rev(), 1.0, &bus);
     admit(&mut state, bf(251), swap);
     let after = run(&mut state, 251, 100, &[A, B]);
     let foreign = CycleId::new(99);
     let edits = [
-        new_revision(first_cycle, later(), 2.0, &bus),
-        new_revision(first_cycle, rev(), 1.0, &bus),
-        new_revision(foreign, rev(), 1.0, &bus),
+        replace(first_cycle, later(), 2.0, &bus),
+        replace(first_cycle, rev(), 1.0, &bus),
+        replace(foreign, rev(), 1.0, &bus),
         clear(foreign, rev(), &bus),
     ];
     for edit in edits {
@@ -418,16 +382,20 @@ fn projection_is_partition_invariant() {
     }
 }
 
+fn root_batch(commands: Vec<HostPart>) -> Batch<HostProtocol> {
+    Batch {
+        basis: Vec::new(),
+        commands,
+    }
+}
+
 fn proposal(state: &mut Session, bpm: f64, staged: bool) -> Publication {
     let (decision, votes) = Publication::new(NonZeroUsize::MIN);
     let part = HostPart::TempoProposal {
         value: tempo(bpm),
         epoch: SessionEpoch::new(0),
     };
-    let batch = Batch {
-        basis: Vec::new(),
-        commands: vec![part],
-    };
+    let batch = root_batch(vec![part]);
     let queue = channel(state);
     let (_, reserved) = queue
         .reserve_root(batch)
@@ -445,10 +413,7 @@ fn proposal(state: &mut Session, bpm: f64, staged: bool) -> Publication {
 
 fn raw_step(state: &mut Session, bpm: f64, at: i64) {
     let part = HostPart::Settings(step(bpm));
-    let batch = Batch {
-        basis: Vec::new(),
-        commands: vec![part],
-    };
+    let batch = root_batch(vec![part]);
     let queue = channel(state);
     queue
         .send(When::At(frame(at)), batch)
@@ -494,7 +459,7 @@ fn committed_and_withdrawn_lookahead() {
     blk(&mut state, now);
     raw_step(&mut state, 110.0, now + 600);
     run(&mut state, 501, 2, &[A, LEAD]);
-    admit(&mut state, bf(503), new_revision(cycle, rev(), 1.0, &bus));
+    admit(&mut state, bf(503), replace(cycle, rev(), 1.0, &bus));
     let events = take(&mut events);
 
     assert_eq!(faulted(&events, cycle), Some(CycleFault::SealedTempo));
@@ -538,7 +503,7 @@ fn atomic_swap_fences_leaded_events() {
     let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[lead], 4.0));
     run(&mut state, 1, 297, &[lead]);
     let now = bf(298);
-    admit(&mut state, now, new_revision(cycle, rev(), 1.0, &bus));
+    admit(&mut state, now, replace(cycle, rev(), 1.0, &bus));
     let fence = frame(6 * BEAT);
 
     blk(&mut state, now);
@@ -580,7 +545,7 @@ fn lifecycle_fence_wins_same_frame() {
     blk(&mut state, 0);
     begin_pass_at(&mut state, 480);
     let restarted = fences(&mut state, 0, B);
-    admit(&mut state, 480, new_revision(kept, rev(), 1.0, &bus));
+    admit(&mut state, 480, replace(kept, rev(), 1.0, &bus));
     let events = take(&mut events);
 
     assert_eq!(releases, vec![scope(cleared, rev(), fence)]);
@@ -605,7 +570,7 @@ fn pause_resumes_next_unplayed() {
     blk(&mut state, 6 * BEAT);
     assert!(got(&mut state, 6 * BEAT, A).is_empty());
     let paused = run(&mut state, 301, 300, &[A, lead]);
-    admit(&mut state, bf(601), new_revision(cycle, rev(), 1.0, &bus));
+    admit(&mut state, bf(601), replace(cycle, rev(), 1.0, &bus));
     admit(&mut state, bf(601), resume(cycle, rev(), &bus));
     admit(&mut state, bf(601), resume(leaded, rev(), &bus));
     blk(&mut state, bf(601));
@@ -634,7 +599,7 @@ fn one_pending_edit_and_one_terminal_result() {
         render_at(&mut state, index);
         actual.extend(got(&mut state, bf(index), A));
     }
-    admit(&mut state, bf(301), new_revision(cycle, rev(), 1.0, &bus));
+    admit(&mut state, bf(301), replace(cycle, rev(), 1.0, &bus));
     let refused_events = take(&mut events);
     settle_root_receipts(&mut state);
     let settled_events = take(&mut events);
@@ -651,28 +616,31 @@ fn one_pending_edit_and_one_terminal_result() {
     assert!(hit(&paused, A, cycle).is_empty());
 }
 
+fn resolve_first(state: &mut Session, events: &mut Events) -> CycleId {
+    render(state, 0).expect("invariant: the first block renders");
+    observe_commits(state);
+    begin_pass_at(state, bf(1));
+    state.pump_cycles();
+    match take(events).as_slice() {
+        [Admitted { cycle, seq: None }, Admitted { cycle: id, seq }]
+            if cycle == id && seq.is_some() =>
+        {
+            *cycle
+        }
+        events => panic!("expected one deferred launch and its resolution, got {events:?}"),
+    }
+}
+
 #[kithara::test]
 fn midi_only_wakes_and_releases_output() {
     let mut state = owned_session();
     let bus = EventBus::new(256);
     let mut events = bus.subscribe::<CycleEvent>();
-    let install = ins(1.0, NOTE, &[A], 4.0, &bus);
+    let install = ins((1.0, NOTE, &[A], 4.0), &bus);
     state
         .apply_cycle(install)
         .expect("invariant: owner takes the request");
-    render(&mut state, 0).expect("invariant: the first block renders");
-    begin_pass_at(&mut state, bf(1));
-    state.pump_cycles();
-    let cycle = match take(&mut events).as_slice() {
-        [
-            CycleEvent::Admitted { seq: None, .. },
-            CycleEvent::Admitted {
-                cycle,
-                seq: Some(_),
-            },
-        ] => *cycle,
-        events => panic!("the owner defers and then resolves the launch, not {events:?}"),
-    };
+    let cycle = resolve_first(&mut state, &mut events);
     let delivered = run(&mut state, 1, 300, &[A]);
     begin_pass_at(&mut state, bf(301));
     assert!(state.exec(step(128.0), at(bf(302)), &mut ()).is_ok());
@@ -706,27 +674,172 @@ fn interrupt_before_install(#[case] origin: f64) {
 }
 
 #[kithara::test]
-#[case::interrupt(false, CycleFault::Interrupted)]
-#[case::clear_race(true, CycleFault::SealedTempo)]
-fn fault_ownership(#[case] clear_first: bool, #[case] expected: CycleFault) {
+fn launch_after_empty_restart() {
+    let (mut state, bus, mut events) = ses();
+    observe_commits(&mut state);
+    restart_axis(&mut state);
+    blk(&mut state, 0);
+    observe_commits(&mut state);
+    let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A], 4.0));
+    state.pump_cycles();
+    assert_eq!(state.cycles.demand(), 1);
+    let hits = run(&mut state, 1, 201, &[A]);
+    assert_eq!(hit(&hits, A, cycle), [frame(4 * BEAT - bf(1))]);
+    assert_eq!(
+        settled_all(&take(&mut events), cycle),
+        [ok(4 * BEAT - bf(1))]
+    );
+}
+
+#[kithara::test]
+#[case::idle(true, false)]
+#[case::dispose(true, true)]
+#[case::shutdown(false, false)]
+fn retire_paused_runtime(#[case] idle: bool, #[case] dispose: bool) {
+    let (mut state, bus, mut events) = ses();
+    let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A], 4.0));
+    run(&mut state, 1, 201, &[A]);
+    admit(&mut state, bf(202), pause(cycle, rev(), &bus));
+    run(&mut state, 202, 3, &[A]);
+    assert_eq!(state.cycles.demand(), 0);
+    assert!(state.cycles.retained());
+    assert_eq!(
+        settled_all(&take(&mut events), cycle),
+        [ok(96_000), ok(bf(203))]
+    );
+    if idle {
+        graph::idle(&mut state).expect("the stream stops");
+        assert!(state.stream.is_none());
+        assert!(!state.cycles.retained());
+        if dispose {
+            graph::drop_idle_context(&mut state).expect("dispose the stopped context");
+        }
+        let stopped = take(&mut events);
+        assert_eq!(faulted(&stopped, cycle), Some(CycleFault::AxisRestarted));
+        assert_eq!(stopped.len(), 1);
+        let fresh = ins((1.0, NOTE, &[A], 8.0), &bus);
+        state.apply_cycle(fresh).expect("fresh launch");
+        assert!(state.stream.is_some());
+        let next = resolve_first(&mut state, &mut events);
+        let rt = proc_store(&mut state)
+            .try_get::<TransportState>()
+            .expect("transport");
+        assert!(rt.cycles().is_empty());
+        let hits = run(&mut state, 1, 402, &[A]);
+        assert!(!hit(&hits, A, next).is_empty());
+        assert_ne!(cycle, next);
+    } else {
+        state.iteration_clock = None;
+        let pending = [
+            resume(cycle, rev(), &bus),
+            ins((1.0, NOTE, &[A], 8.0), &bus),
+        ];
+        for edit in pending {
+            state.apply_cycle(edit).expect("deferred edit");
+        }
+        drop(state);
+        let events = take(&mut events);
+        assert_eq!(faulted(&events, cycle), Some(CycleFault::AxisRestarted));
+        assert_eq!(refused(&events), [CycleReject::Aborted; 2]);
+        assert_eq!(events.len(), 5);
+    }
+}
+
+#[kithara::test]
+fn deferred_shape_change() {
+    let (mut state, bus, mut events) = ses();
+    state.requested_max_block_frames = NonZeroU32::new(128);
+    let request = ins((1.0 / 32.0, &chord(18), &[A], 4.0), &bus);
+    state.apply_cycle(request).expect("deferred install");
+    state.requested_max_block_frames = NonZeroU32::new(1024);
+    begin_pass_at(&mut state, bf(1));
+    state.pump_cycles();
+    let rejected = take(&mut events);
+    assert!(matches!(rejected.as_slice(), [
+        Admitted { cycle, seq: None },
+        CycleEvent::Refused {
+            cycle: Some(id),
+            reason: CycleReject::Capacity { required: 648, available: 512, .. }
+        }
+    ] if cycle == id));
+    assert!(!state.cycles.retained());
+    fill(&mut state, &bus, &mut events, 1..203, 4);
+}
+
+fn fill(state: &mut Session, bus: &EventBus, events: &mut Events, blocks: Range<usize>, beat: i32) {
+    let notes = chord(31);
+    let cycles: Vec<_> = (0..8)
+        .map(|_| launch(state, events, bus, (1.0, &notes, &[A], f64::from(beat))))
+        .collect();
+    let hits = run(state, blocks.start, blocks.len(), &[A]);
+    let applied = take(events);
+    let target = i64::from(beat) * BEAT;
+    for cycle in cycles {
+        assert_eq!(hit(&hits, A, cycle), [frame(target); 31]);
+        assert_eq!(settled_all(&applied, cycle), [ok(target)]);
+    }
+}
+
+#[kithara::test]
+fn full_channel_retirement_and_refill() {
+    let (mut state, bus, mut events) = ses();
+    fill(&mut state, &bus, &mut events, 1..203, 4);
+    state.interrupt_cycles();
+    let queue = channel(&mut state);
+    let room = queue.available();
+    for _ in 0..room {
+        queue
+            .send(When::Next, root_batch(Vec::new()))
+            .expect("root credit");
+    }
+    publish(&mut state);
+    render_at(&mut state, 203);
+    state.pump_cycles();
+    assert_eq!(channel(&mut state).available(), 0);
+    settle_root_receipts(&mut state);
+    assert_eq!(channel(&mut state).available(), room - 8);
+    blk(&mut state, bf(204));
+    assert!(!state.cycles.retained());
+    let retired = take(&mut events);
+    assert!(
+        !retired
+            .iter()
+            .any(|e| matches!(e, CycleEvent::Settled { .. }))
+    );
+    fill(&mut state, &bus, &mut events, 205..403, 8);
+}
+
+#[kithara::test]
+#[case::interrupt(None, CycleFault::Interrupted)]
+#[case::clear_race(Some(249), CycleFault::SealedTempo)]
+#[case::clearing(Some(248), CycleFault::Interrupted)]
+fn fault_ownership(#[case] clear_at: Option<usize>, #[case] expected: CycleFault) {
     let (mut state, bus, mut events) = ses();
     let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A, LEAD], 4.0));
-    run(&mut state, 1, 248, &[A, LEAD]);
-    if clear_first {
-        admit(&mut state, bf(249), clear(cycle, rev(), &bus));
+    let mut outcomes = vec![ok(4 * BEAT)];
+    run(&mut state, 1, 247, &[A, LEAD]);
+    for index in 248..=249 {
+        if clear_at == Some(index) {
+            admit(&mut state, bf(index), clear(cycle, rev(), &bus));
+            outcomes.push(ok(bf(index + 1) + i64::from(LEAD.1)));
+        }
+        blk(&mut state, bf(index));
     }
-    blk(&mut state, bf(249));
-    if clear_first {
+    if clear_at == Some(248) {
+        assert_eq!(fences(&mut state, bf(249), LEAD).len(), 1);
+    }
+    if expected == CycleFault::SealedTempo {
         raw_step(&mut state, 90.0, bf(250) + 1);
     } else {
         state.interrupt_cycles();
     }
     blk(&mut state, bf(250));
-    let quiet = got(&mut state, bf(250), A).is_empty() && got(&mut state, bf(250), LEAD).is_empty();
-    let mut outcomes = vec![ok(4 * BEAT)];
-    if clear_first {
-        outcomes.push(ok(bf(250) + i64::from(LEAD.1)));
+    if clear_at == Some(248) {
+        let expedited = scope(cycle, rev(), frame(bf(250)));
+        assert_eq!(fences(&mut state, bf(250), A), [expedited]);
+        assert!(fences(&mut state, bf(250), LEAD).is_empty());
     }
+    let quiet = got(&mut state, bf(250), A).is_empty() && got(&mut state, bf(250), LEAD).is_empty();
     let before = take(&mut events);
     assert!(quiet);
     assert_eq!(settled_all(&before, cycle), outcomes);

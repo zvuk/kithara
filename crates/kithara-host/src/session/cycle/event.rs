@@ -16,8 +16,7 @@ impl CycleId {
         Self { scope: 0, value }
     }
 
-    /// The `index`th cycle of the Host whose beat grid identity is `scope`.
-    /// A cycle of another Host never shares the identity.
+    /// Cycle number `index` on the Host with beat grid identity `scope`.
     #[must_use]
     pub(crate) fn scoped(scope: u64, index: u32) -> Self {
         Self {
@@ -124,9 +123,8 @@ impl TimedEvent {
     }
 }
 
-/// The note an occurrence belongs to: `ordinal` is the input ordinal of its
-/// note-on inside the snapshot, and `back` counts the iterations back to that
-/// note-on. A sink pairs a note-off with its note-on by these two values.
+/// A sink pairs each note-off with the note-on at input `ordinal` in the
+/// snapshot. `back` counts the iterations back to that note-on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Pairing {
@@ -380,7 +378,7 @@ pub enum CycleEvent {
     /// The owner accepted a request. `seq` is `None` while a launch or a
     /// resume waits for a session clock.
     Admitted { cycle: CycleId, seq: Option<Seq> },
-    /// The owner refused a request. `cycle` is `None` for an install.
+    /// Only an install refused before identity assignment has `cycle` set to `None`.
     Refused {
         cycle: Option<CycleId>,
         reason: CycleReject,

@@ -27,7 +27,7 @@ use crate::{
     rt::{applied_spans, install_applied_spans},
     session::{
         context::SessionGraph,
-        cycle::{CycleObservation, CycleRuntime},
+        cycle::{CycleObservation, CycleRuntime, command::Cutoff},
         queue::HostProtocol,
     },
     settings::HostSettings,
@@ -45,7 +45,7 @@ pub(crate) fn install(
     session_grid: SessionGridGeneration,
     settings: HostSettings,
     config: ScopedConfig,
-    cutoff: Output<u32>,
+    cutoff: Output<Cutoff>,
 ) -> Result<InstalledTransport, &'static str> {
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);

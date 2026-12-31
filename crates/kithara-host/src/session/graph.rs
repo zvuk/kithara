@@ -11,7 +11,6 @@ use tracing::{debug, warn};
 
 use super::{
     SessionError,
-    queue::settle_root_receipts,
     state::{
         DeckNode, OutputPhase, RetiredDeck, SessionState, TapSlot, add_graph_node, ensure_ctx,
     },
@@ -347,7 +346,10 @@ pub(crate) fn flush_retired<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
 /// Stops the stream while retaining its context, scopes and applied settings.
 /// A session that retains its output keeps its live stream while idle.
 pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
-    if state.retains_output || state.ctx.is_none() {
+    if state.retains_output
+        || state.ctx.is_none()
+        || (state.stream.is_some() && state.cycles.demand() > 0)
+    {
         return Ok(());
     }
     let observed = state
@@ -385,6 +387,9 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
         .ok_or(SessionError::NoContext)?
         .request_deactivate();
     state.output_phase = OutputPhase::Idle;
+    if state.cycles.retained() {
+        state.retire_runtime();
+    }
     state.publish_root();
     Ok(())
 }
@@ -392,7 +397,7 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
 /// Detaches an empty, stopped context after every scope is Closed and its owner
 /// has settled the root receipts. Processor return gates physical reclamation.
 pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
-    if state.retains_output {
+    if state.retains_output || (state.stream.is_some() && state.cycles.demand() > 0) {
         return Ok(());
     }
     if !state.deck_nodes.is_empty() || state.stream.is_some() {
@@ -403,8 +408,7 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     if state.ctx.is_none() {
         return Ok(());
     }
-    settle_root_receipts(state);
-    state.end_cycles();
+    state.retire_runtime();
     state.settings.abandon();
     let abandoned = state.timeline.abandon();
     state.settled.extend(abandoned);
