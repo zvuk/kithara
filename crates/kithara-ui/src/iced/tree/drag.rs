@@ -133,8 +133,9 @@ impl Root {
         }
     }
 
-    /// Iced sends the batch to overlays before base widgets. Each pass needs
-    /// the last move before the press, independent of the batch's final cursor.
+    /// Iced gives overlays and base widgets the final cursor of the batch.
+    /// Each pass keeps the last move across releases for the next press.
+    /// Hosts must send `CursorMoved` when the pointer changes position.
     fn event_cursor(last: &mut Option<Point>, event: &Event, cursor: Cursor) -> Cursor {
         match (event, cursor) {
             (Event::Mouse(mouse::Event::CursorMoved { position }), Cursor::Available(_)) => {
