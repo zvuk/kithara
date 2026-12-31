@@ -126,7 +126,6 @@ mod tests {
         task::Waker,
     };
 
-    use kithara_command::Ticket;
     use kithara_platform::{
         sync::{Arc, Mutex},
         time,
@@ -149,7 +148,7 @@ mod tests {
         Host, HostCommand, HostCore, HostOwned, consts,
         session::{
             offline::mock,
-            protocol::{HostDispatchError, HostDispatcher, HostPostbox, not_taken},
+            protocol::{HostDispatchError, HostDispatcher, HostPostbox, HostTicket, not_taken},
             tests::graph::state_for,
             web::{HostRoute, WebSessionState},
         },
@@ -262,7 +261,7 @@ mod tests {
     }
 
     impl HostDispatcher<Command> for Dispatcher {
-        fn dispatch(&self, cmd: Command) -> Result<Ticket<PlayError>, HostDispatchError> {
+        fn dispatch(&self, cmd: Command) -> Result<HostTicket, HostDispatchError> {
             let ticket = self.postbox.post(cmd).map_err(not_taken)?;
             self.route
                 .drain::<TestPools, HostCore<TestPools>>(&self.state);
@@ -288,7 +287,7 @@ mod tests {
         let session = state_for(sample_rate, mock::start);
         let root_view = session.root_view.clone();
         let id = session.root.id();
-        let (postbox, mailbox) = kithara_command::mailbox();
+        let (postbox, mailbox) = kithara_command::answering_mailbox();
         let route = Arc::new(HostRoute::new(postbox.clone(), mailbox));
         let state = Arc::new(Mutex::new(Some(HostCore::new(session, route.wake.clone()))));
         let owner = Arc::new(Dispatcher {

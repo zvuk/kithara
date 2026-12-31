@@ -139,7 +139,7 @@ impl ViewCache {
                 .refresh(deck, runtime);
         }
 
-        self.master_bpm = format!("{:.2}", f64::from(snapshot.tempo));
+        self.master_bpm = format!("{:.2}", f64::from(snapshot.host_settings.tempo()));
         self.crossfade_duration = match snapshot.mix.crossfade_length {
             CrossfadeLength::Seconds(seconds) => seconds.to_string(),
             CrossfadeLength::Bars(bars) => bars.to_string(),

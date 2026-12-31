@@ -100,9 +100,9 @@ impl Stage for Immediate {
     fn tick(&mut self) {}
 
     fn turn(&mut self, page: &Page) -> Result<(), String> {
-        let compiled = ui::compile_ui(page.0)
-            .map_err(|error| format!("compile {}: {error}", self.package.document(page.0)))?;
-        let reads = Fixture::new(page.0, Rc::clone(&self.package))?;
+        let compiled = ui::compile_ui(page.layout)
+            .map_err(|error| format!("compile {}: {error}", self.package.document(page.layout)))?;
+        let reads = Fixture::new(*page, Rc::clone(&self.package))?;
         self.open = Some((*page, compiled, reads));
         Ok(())
     }

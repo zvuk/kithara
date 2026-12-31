@@ -41,6 +41,14 @@ impl Dim {
     pub fn min(self) -> f32 {
         Bounds::from(self).min
     }
+
+    /// The size of the content for [`Dim::Shrink`], and this rule otherwise.
+    pub(crate) const fn or_content(self, content: Self) -> Self {
+        match self {
+            Self::Shrink => content,
+            _ => self,
+        }
+    }
 }
 
 /// Intrinsic size of a control or module on both axes.

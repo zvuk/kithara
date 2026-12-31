@@ -391,6 +391,29 @@ mod tests {
     }
 
     #[kithara::test(native)]
+    fn a_master_volume_outside_zero_to_one_is_refused_at_start_and_on_change() {
+        let host_at = |volume| {
+            let settings = HostSettings::builder().master_volume(volume).build();
+            Host::<TestPools>::new(HostConfig::offline(pools()).settings(settings).build())
+        };
+        let refuses = |error: Option<PlayError>| matches!(error, Some(PlayError::InvalidParameter { name, .. }) if name == "master_volume");
+        let host = host_at(0.5).expect("a volume in range starts");
+        assert_eq!(host.master_volume(), 0.5);
+        for volume in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+            assert!(refuses(host_at(volume).err()), "{volume} at start");
+            assert!(
+                refuses(host.set_master_volume(volume).err()),
+                "{volume} on change"
+            );
+            assert_eq!(host.master_volume(), 0.5);
+        }
+        for volume in [0.0, 1.0] {
+            host.set_master_volume(volume).expect("a bound is accepted");
+            assert_eq!(host.master_volume(), volume);
+        }
+    }
+
+    #[kithara::test(native)]
     fn realtime_host_rejects_offline_rendering() {
         let mut host = Host::<TestPools>::new(HostConfig::builder(pools()).build())
             .expect("fixture realtime Host");

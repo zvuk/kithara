@@ -204,6 +204,9 @@ pub enum ControlNode {
         /// Shown while the pointer rests on the target.
         #[serde(default)]
         hint: Option<HintSource>,
+        /// Fill behind the child while the pointer is over the target.
+        #[serde(default)]
+        hover_background: Option<ColorRole>,
         child: Box<Self>,
     },
     /// Poses its child in local space without changing its layout.

@@ -362,6 +362,7 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
         When::Next
     };
     let seq = tempo(&mut state, 180.0, when).expect("root");
+    assert_eq!(state.root_view.unsettled(), [seq]);
     ready(&mut lanes);
     state.owner.pass();
     let before = state.owner.transport().expect("axis").session_epoch();
@@ -389,6 +390,7 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
         assert_eq!(answers.iter().filter(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Err(_), .. } if *actual == seq)).count(), 1);
         assert_eq!(applied_tempo(&state), 120.0);
     } else {
+        assert_eq!(state.root_view.unsettled(), [seq]);
         assert!(!answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, .. } if *actual == seq)));
         let at = ready(&mut lanes);
         state.owner.pass();
@@ -397,6 +399,7 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
         assert_eq!(answers.iter().filter(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(_), .. } if *actual == seq)).count(), 1);
         assert_eq!(applied_tempo(&state), 180.0);
     }
+    assert!(state.root_view.unsettled().is_empty());
 }
 
 #[kithara::test]

@@ -1,6 +1,6 @@
 use js_sys::{Array, Object, Promise, Reflect, futures::future_to_promise};
 use kithara::{host::HostCommand, play::PlayError};
-use kithara_command::{Ticket, When};
+use kithara_command::{Seq, Ticket, When};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 use crate::{
@@ -66,7 +66,7 @@ fn refusal(error: PlayError) -> JsValue {
     JsValue::from_str(&FfiError::from(error).to_string())
 }
 
-fn post(edits: JsValue) -> Result<Ticket<PlayError>, JsValue> {
+fn post(edits: JsValue) -> Result<Ticket<PlayError, Option<Seq>>, JsValue> {
     let edits = edits
         .dyn_into::<Array>()
         .map_err(|_| JsValue::from_str("expected master edit array"))?;

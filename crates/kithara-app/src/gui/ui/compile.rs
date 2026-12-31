@@ -18,6 +18,7 @@ use kithara::{
 use super::{
     cache::{DeckLayout, ViewCache},
     events::requested_layout,
+    modules::{Modules, States},
     package::Package,
     window,
 };
@@ -92,7 +93,7 @@ impl AppUi {
         }
     }
 
-    pub(in crate::gui) fn module_states(&self) -> [super::modules::Visibility; 4] {
+    pub(in crate::gui) fn module_states(&self) -> States {
         let size = self.cache.window.size();
         let ctx = Ctx::new(
             self.compiled(self.cache.layout()),
@@ -107,18 +108,39 @@ impl AppUi {
             w: size.width,
             h: size.height,
         });
-        [
-            ("ov", "overview"),
-            ("mix", "mixer"),
-            ("lib", "library"),
-            ("cpu", "bar"),
-        ]
-        .map(|(key, instance)| {
+        Modules::ALL.map(|key| {
+            let instance = match key {
+                "ov" => "overview",
+                "mix" => "mixer",
+                "lib" => "library",
+                "master" => "band",
+                _ => "bar",
+            };
             let shown = placed.iter().any(|(name, bounds)| {
                 *name == instance && (key != "cpu" || cpu_visible(&ctx.ui.root, ctx, bounds.w))
             });
             self.cache.modules.state(key, shown)
         })
+    }
+
+    pub(in crate::gui) fn resize(&mut self, size: Size) {
+        self.cache.window.set_size(size);
+        let ui = screen(&self.single, &self.dual, self.cache.layout());
+        ui.views().dismiss_unplaced(&mut self.view, |view| {
+            Ctx::new(
+                ui,
+                &self.cache.modules,
+                view,
+                self.package.skin().document(),
+                self.clock,
+            )
+            .modules_at(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: size.width,
+                h: size.height,
+            })
+        });
     }
 
     pub(crate) fn window_min(&self) -> Size {

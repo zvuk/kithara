@@ -4,7 +4,7 @@ use std::{
 };
 
 use kithara_bufpool::HasPool;
-use kithara_command::{Live, ScopedConfig, Ticket, mailbox};
+use kithara_command::{Live, ScopedConfig, answering_mailbox};
 use kithara_platform::{
     maybe_send::MaybeSend,
     sync::{Arc, Mutex, Notify},
@@ -20,8 +20,8 @@ use crate::{
         decks::{DeckInbox, DeckMsg},
         dispatch::OwnerPosts,
         protocol::{
-            HostDispatchError, HostDispatcher, HostMailbox, HostPostbox, StreamStartError,
-            not_taken,
+            HostDispatchError, HostDispatcher, HostMailbox, HostPostbox, HostTicket,
+            StreamStartError, not_taken,
         },
         queue::HostProtocol,
         state::{
@@ -155,7 +155,7 @@ impl<S, O: HostOwner<S>> HostDispatcher<O::Command> for SessionClient<S, O> {
         !is_main_thread()
     }
 
-    fn dispatch(&self, command: O::Command) -> Result<Ticket<PlayError>, HostDispatchError> {
+    fn dispatch(&self, command: O::Command) -> Result<HostTicket, HostDispatchError> {
         let ticket = self.postbox.post(command).map_err(not_taken)?;
         if let SessionHost::Local { state, route } = &self.host {
             route.drain::<S, O>(state);
@@ -194,7 +194,7 @@ where
     O: HostOwner<S>,
 {
     assert_main_thread("host web spawn");
-    let (postbox, mailbox) = mailbox();
+    let (postbox, mailbox) = answering_mailbox();
     let route = Arc::new(HostRoute::new(postbox.clone(), mailbox));
     let mut session = SessionState::new(
         root,

@@ -60,10 +60,11 @@ fn registration_projects_the_canonical_member_grid() {
     let model = grid(24_000, 0, Some((4, 0)), 960_000);
     let (deck, control, mut rig, _) = loaded(model.clone());
     let (id, probe) = register(&mut host, deck, &control);
-    let synced = host
-        .apply(LinkedHostCommand::Sync { deck: id, on: true })
-        .expect("synchronize canonical grid")
-        .expect("grid cue sequence");
+    assert!(matches!(
+        host.apply(LinkedHostCommand::Sync { deck: id, on: true }),
+        Ok(None)
+    ));
+    let synced = control.commands()[0].0;
     assert_eq!(
         control.commands(),
         vec![
@@ -157,12 +158,13 @@ fn registration_projects_the_canonical_member_grid() {
     sound(&control, &mut rig, 96_000, 0);
     clock.at(96_000);
     host.begin_pass();
-    let enabled = host
-        .apply(LinkedHostCommand::Sync { deck: id, on: true })
-        .expect("retained canonical grid")
-        .expect("retained grid alignment sequence");
+    assert!(matches!(
+        host.apply(LinkedHostCommand::Sync { deck: id, on: true }),
+        Ok(None)
+    ));
     let alignment = control.commands();
     assert_eq!(alignment.len(), 2);
+    let enabled = alignment[0].0;
     assert_eq!(
         alignment[0].1,
         Command::Speed(
@@ -177,7 +179,6 @@ fn registration_projects_the_canonical_member_grid() {
             Command::Jump(position(128), SessionFrame::new(96_128))
         )
     );
-    assert_eq!(alignment[0].0, enabled);
     settle_deck(&mut host, id, enabled, 96_128);
     control.clear();
     assert!(matches!(
@@ -311,10 +312,11 @@ fn tempo_retargets_a_waiting_start_and_obsolete_receipts_do_not_start_it() {
     let (mut host, clock) = host();
     let (deck, control, _, _) = loaded(grid(24_000, 0, Some((4, 0)), 960_000));
     let (id, probe) = register(&mut host, deck, &control);
-    let prepared = host
-        .apply(LinkedHostCommand::Sync { deck: id, on: true })
-        .expect("sync")
-        .expect("prepared segment");
+    assert!(matches!(
+        host.apply(LinkedHostCommand::Sync { deck: id, on: true }),
+        Ok(None)
+    ));
+    let prepared = control.commands()[0].0;
     settle_deck(&mut host, id, prepared, 0);
     control.clear();
     probe.send(TrackCommand::Play {

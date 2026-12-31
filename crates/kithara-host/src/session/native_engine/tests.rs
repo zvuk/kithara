@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use std::task::Waker;
 
 #[cfg(feature = "offline")]
-use kithara_command::{Live, mailbox};
+use kithara_command::{Live, answering_mailbox};
 #[cfg(feature = "offline")]
 use kithara_command::{Seq, When};
 #[cfg(feature = "offline")]
@@ -171,7 +171,7 @@ impl HostOwner<TestPools> for RigOwner {
 fn deck_session() -> (Arc<SessionClient<Command>>, JoinHandle<()>, RootView) {
     let sample_rate = NonZeroU32::new(48_000).expect("test sample rate");
     let (cmd_tx, cmd_rx) = mpsc::channel();
-    let (postbox, mut mailbox) = mailbox();
+    let (postbox, mut mailbox) = answering_mailbox();
     mailbox.hold(Waker::from(Arc::new(SessionWake(Mutex::new(
         cmd_tx.clone(),
     )))));
@@ -228,7 +228,9 @@ fn shut_down(client: &SessionClient<Command>, worker: JoinHandle<()>) {
 
 #[cfg(feature = "offline")]
 fn ask(client: &SessionClient<Command>, command: Command) -> Result<(), &'static str> {
-    dispatch(client, command).map_err(|_| "native command refused")
+    dispatch(client, command)
+        .map(drop)
+        .map_err(|_| "native command refused")
 }
 
 #[cfg(feature = "offline")]

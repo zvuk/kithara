@@ -666,6 +666,9 @@ where
         if hint.is_some() || button.is_some() {
             output.describe(self.ctx, hint, button);
         }
+        if let Some(role) = about.hover() {
+            output.set_hover_fill(self.skin.rgba(role));
+        }
         output
     }
 
@@ -800,7 +803,7 @@ where
         let surface = (
             popover.path(),
             popover.is_open(),
-            SurfaceKind::popover(),
+            SurfaceKind::popover(popover.choices.map(|rows| rows.count)),
             popover.flag(),
         );
         let (at, align, skin) = (popover.at(), popover.align(), self.skin);

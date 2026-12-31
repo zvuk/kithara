@@ -162,6 +162,21 @@ where
         let viewport = logical_viewport(size, scale);
         self.app.resized(viewport.w, viewport.h);
         self.settle();
+        let ui = self.screens.shown();
+        ui.views().dismiss_unplaced(&mut self.view, |view| {
+            self.app.reads(|reads| {
+                frame_ctx(
+                    ui,
+                    reads,
+                    view,
+                    self.app.skin(),
+                    &self.config,
+                    self.clock,
+                    viewport,
+                )
+                .modules_at(viewport)
+            })
+        });
         self.refresh();
         Ok(())
     }

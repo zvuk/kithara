@@ -1,5 +1,6 @@
+use super::Ctx;
 use crate::{
-    expand::Binding,
+    expand::{Binding, BindingKind, ExpandedNode},
     ids::InternId,
     module::{PopoverAlign, PopoverAt},
     size::SizeSpec,
@@ -9,12 +10,57 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Popover<'a> {
+    pub(crate) choices: Option<Choices>,
     pub(super) flag: &'a Binding,
     pub(super) path: InternId,
     pub(super) size: Option<SizeSpec>,
     pub(super) align: PopoverAlign,
     pub(super) at: PopoverAt,
     pub(super) open: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Choices {
+    pub(crate) count: usize,
+    pub(crate) selected: Option<InternId>,
+}
+
+impl Choices {
+    pub(super) fn detect(content: &ExpandedNode, ctx: Ctx<'_, '_>, open: bool) -> Option<Self> {
+        let ExpandedNode::Column { children, .. } = content else {
+            return None;
+        };
+        let mut group = None;
+        let mut rows = Self::default();
+        for child in children {
+            let ExpandedNode::Pressable {
+                path,
+                press,
+                button,
+                art,
+                ..
+            } = child
+            else {
+                continue;
+            };
+            let active = button.as_ref()?.active.as_ref()?;
+            let pair = (press.id, active.id);
+            if art.is_some()
+                || press.kind != BindingKind::Command
+                || press.with.is_empty()
+                || press.with != active.with
+                || *group.get_or_insert(pair) != pair
+                || !ctx.ui.views().closes_on_press(ctx.ui.route(*path))
+            {
+                return None;
+            }
+            rows.count += 1;
+            if open && rows.selected.is_none() && ctx.flag(Some(active)) {
+                rows.selected = Some(*path);
+            }
+        }
+        (rows.count > 1).then_some(rows)
+    }
 }
 
 impl<'a> Popover<'a> {

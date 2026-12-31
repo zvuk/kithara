@@ -19,7 +19,7 @@ use kithara::{
 use crate::{
     Batch, RunError,
     analysis::{self, Engine, OpenError},
-    input::Track,
+    input::{self, Track},
     sink::Sink,
 };
 
@@ -73,7 +73,7 @@ impl Batch {
         let sink = Sink::try_new(self.args.out.clone(), writer)?;
         let jobs = analysis::jobs(&self.args)?;
         let (output, records) = mpsc::channel(jobs.get());
-        let writer = task::spawn(sink.consume(records, format));
+        let writer = task::spawn(sink.consume(records, format, input::decoder_backend(&self.args)));
         let analyzed = self.analyze(jobs, cancel.clone(), output).await;
         let (success, writer) = writer.await??;
         analyzed?;

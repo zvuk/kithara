@@ -8,7 +8,7 @@ use std::{
 
 use firewheel::{FirewheelConfig, node::NodeID};
 use kithara_bufpool::PoolRegion;
-use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
+use kithara_command::{Outcome, Rejection, Seq, When};
 use kithara_config::Configure;
 use kithara_effects::{Ceiling, LimiterConfig, LookaheadMs};
 use kithara_output::{
@@ -49,6 +49,7 @@ use crate::{
         SessionError,
         context::GraphError,
         graph::{abandon_scope, install_deck, install_sampler},
+        protocol::HostTicket,
         state::{OutputPhase, ensure_ctx},
         tests::{
             graph::GraphSession,
@@ -130,10 +131,10 @@ fn immediate(control: &mut HostedSampler) -> Result<Seq, SamplerError> {
     batch.submit_next()
 }
 
-fn wait_for(ticket: Ticket<PlayError>) {
+fn wait_for(ticket: HostTicket) {
     assert!(matches!(
         ticket.wait_until(Instant::now() + Duration::from_secs(2)),
-        Ok(Ok(()))
+        Ok(Ok(None))
     ));
 }
 

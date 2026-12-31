@@ -9,6 +9,7 @@ use iced::{
     mouse::{
         self,
         Button::Right,
+        Cursor,
         Event::{ButtonPressed, ButtonReleased},
     },
 };
@@ -252,6 +253,7 @@ pub(super) fn retained<R>(
     let mut at = aim;
     for act in [Travel(0.0, 0.0)].iter().chain(acts) {
         play(&mut ui, &mut at, *act);
+        ui.scene().expect("the window draws after each act");
     }
     check(&mut ui, aim)
 }
@@ -403,6 +405,35 @@ pub(super) fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[
     });
     let rebuilt = immediate(resolver, desk, aim, acts, |h| h.app().published.clone());
     [("retained", kept), ("immediate", rebuilt)]
+}
+
+pub(super) fn painted(
+    resolver: &MemResolver,
+    path: &str,
+    acts: &[Act],
+    inks: [ColorRole; 2],
+) -> [Vec<ColorRole>; 2] {
+    let palette = &builtin::skin().palette;
+    let (kept, aim) = retained(resolver, Desk::at(0.5), path, acts, |ui, aim| {
+        let word = |ink| paint_color(palette[ink]).premultiply().to_rgba8().to_u32();
+        let scene = ui.scene().expect("the retained host draws");
+        let drawn = scene.encoding().draw_data.iter();
+        let kept = drawn.filter_map(|drawn| inks.into_iter().find(|ink| word(*ink) == *drawn));
+        (kept.collect(), aim)
+    });
+    let at = acts.iter().fold(aim, |at, act| match *act {
+        Travel(across, up) => super::rack::pt(at.x + across, at.y - up),
+        _ => at,
+    });
+    let rebuilt = immediate(resolver, Desk::at(0.5), aim, acts, |host| {
+        let drawn = host.quads_at(Cursor::Available(at.into())).into_iter();
+        let find = |drawn| {
+            inks.into_iter()
+                .find(|ink| iced::Background::Color(palette[*ink].into()) == drawn)
+        };
+        drawn.filter_map(|(.., drawn)| find(drawn)).collect()
+    });
+    [kept, rebuilt]
 }
 
 pub(super) fn rings(resolver: &MemResolver, path: &str, acts: &[Act]) -> [usize; 2] {
@@ -821,6 +852,24 @@ fn range_drag(#[case] doc: MemResolver, #[case] acts: &[Act], #[case] lows: &[f6
             let wrote = range(Some(event), "fixture.range", *low, 0.8);
             assert!(wrote, "{host}: {events:?}");
         }
+    }
+}
+
+#[kithara::test]
+#[case::unfocused(&[DOWN, ENTER], 0)]
+#[case::reset(&[Press, Release, ENTER, UP, SPACE], 3)]
+fn mixed_popover_keeps_command_focus(#[case] acts: &[Act], #[case] resets: usize) {
+    let menu = r#"Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start,
+        anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))),
+        content: Column(size: (w: Fixed(80.0), h: Shrink), gap: 0.0, children: [
+            Pressable(id: "a", press: Command(id: "fixture.show0"), button: (name: "A", active: Model(id: "fixture.front0")), child: Spacer(id: "first", size: Some((w: Fill, h: Fixed(24.0))))),
+            Pressable(id: "b", press: Command(id: "fixture.show1"), button: (name: "B", active: Model(id: "fixture.front1")), child: Spacer(id: "second", size: Some((w: Fill, h: Fixed(24.0))))),
+            Pressable(id: "reset", press: Command(id: "fixture.reset"), button: (name: "Reset"), child: Spacer(id: "face", size: Some((w: Fill, h: Fixed(24.0))))),
+        ]))"#;
+    for module in MODULES {
+        let doc = row(module, 0.0, 10.0, menu);
+        let expected = vec![trigger("fixture.reset"); resets];
+        check(&doc, "demo/face", acts, &expected);
     }
 }
 

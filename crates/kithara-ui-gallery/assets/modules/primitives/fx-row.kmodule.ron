@@ -1,0 +1,36 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-fx-row",
+    parameters: ["choice", "label"],
+    root: Pressable(
+        id: "row",
+        press: Command(id: "gallery.fx.select", with: { "choice": "$choice" }),
+        button: Some((name: "$label", active: Model(id: "gallery.fx.stands", with: { "choice": "$choice" }))),
+        hover_background: BgSelect,
+        child: Row(
+            size: (w: Fill, h: Fixed(26.0)),
+            gap: Some(8.0),
+            pad_x: 10.0,
+            active: Model(id: "gallery.fx.stands", with: { "choice": "$choice" }),
+            active_background: BgSelect,
+            children: [
+                Row(
+                    size: (w: Fixed(6.0), h: Fixed(6.0)),
+                    background: Line,
+                    active: Model(id: "gallery.fx.stands", with: { "choice": "$choice" }),
+                    active_background: Accent,
+                    children: [],
+                ),
+                Text(
+                    id: "name",
+                    size: (w: Fill, h: Shrink),
+                    style: Mono,
+                    label: "$label",
+                    active: Model(id: "gallery.fx.stands", with: { "choice": "$choice" }),
+                    active_color: Text,
+                ),
+            ],
+        ),
+    ),
+)

@@ -256,7 +256,11 @@ async fn take(processed: bool, outputs: Option<OutputGroup>) -> Vec<f32> {
                 .expect("reference master"),
         )
     };
-    let samples = render_blocks(&harness, 64).await;
+    let mut samples = render_blocks(&harness, 32).await;
+    host.with(|host| host.set_master_volume(0.0))
+        .await
+        .expect("mute both feeds");
+    samples.extend(render_blocks(&harness, 32).await);
     if let Some(master) = &mut tap {
         assert_eq!(master.drain(), samples);
     }
@@ -330,6 +334,7 @@ async fn master_fanout_records_and_broadcasts_the_processed_sum_without_the_clic
         .buffer_frames(capacity)
         .build();
     let (broadcast, stream) = Broadcast::start(config).expect("loopback broadcast");
+    recording.set_pre_gain(0.5);
     let mut group = OutputGroup::new();
     group.push(record);
     let matched = Arc::new(AtomicUsize::new(0));
@@ -348,6 +353,8 @@ async fn master_fanout_records_and_broadcasts_the_processed_sum_without_the_clic
         .count();
     assert!((1..reference.len()).contains(&clicks));
 
+    let muted = reference.len() * 3 / 4;
+    assert!(reference[muted..].iter().all(|s| *s == 0.0));
     let frames = reference.len() / usize::from(CHANNELS);
     assert_eq!(matched.load(Ordering::Relaxed), frames);
     spawn_blocking(move || {
@@ -374,7 +381,9 @@ async fn master_fanout_records_and_broadcasts_the_processed_sum_without_the_clic
     let recorded = wav_samples(&reader);
     assert_eq!(recorded.len(), reference.len());
     assert!(
-        recorded.iter().eq(&reference),
-        "recorded mix differs from the click-free master"
+        recorded
+            .into_iter()
+            .eq(reference.iter().map(|sample| sample * 0.5)),
+        "only the file takes the recorder gain"
     );
 }

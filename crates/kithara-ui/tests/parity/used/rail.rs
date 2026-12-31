@@ -1,9 +1,10 @@
 use kithara_test_utils::kithara;
-use kithara_ui::{render::UiEvent, source::MemResolver};
+use kithara_ui::{render::UiEvent, skin::ColorRole, source::MemResolver};
 
 use super::{
     dial::{
-        Act, CLICK, Desk, ENTER, MODULES, SPACE, check, documents, immediate, retained, rings, row,
+        Act, CLICK, Desk, ENTER, MODULES, SPACE, check, documents, immediate, painted, retained,
+        rings, row,
     },
     modal::centre,
 };
@@ -99,4 +100,90 @@ pub(super) fn entry_rows(body: &str) -> MemResolver {
         .replace("{field}", field)
         .replace("{next}", &field.replace("first", "next"));
     row("page", 0.0, 0.0, &children)
+}
+
+const FILL: ColorRole = ColorRole::Danger;
+const MARK: ColorRole = ColorRole::Success;
+const AWAY: Act = Act::Travel(50.0, 0.0);
+const BACK: Act = Act::Travel(-50.0, 0.0);
+const COVER: [Act; 2] = [Act::Disable, Act::Enable];
+
+fn cell(fields: &str) -> String {
+    format!(
+        r#"Pressable(id: "cell", press: Command(id: "fixture.show1"), {fields}
+            child: Row(size: (w: Fixed(40.0), h: Fixed(18.0)), gap: 0.0, pad: 0.0, children: [
+                Row(size: (w: Fixed(4.0), h: Fill), background: Success, children: []),
+                Spacer(id: "face", size: Some((w: Fill, h: Fill))),
+            ]))"#
+    )
+}
+
+#[kithara::test]
+#[case::at_rest("{cell}", &[], &[FILL, MARK])]
+#[case::pressed("{cell}", &CLICK, &[FILL, MARK])]
+#[case::over_an_opaque_child("{cell}", &[Act::Travel(-20.0, 0.0)], &[FILL, MARK])]
+#[case::left("{cell}", &[AWAY], &[MARK])]
+#[case::entered_again("{cell}", &[AWAY, BACK], &[FILL, MARK])]
+#[case::under_a_menu(MENU, &COVER[..1], &[MARK])]
+#[case::after_a_menu(MENU, &COVER, &[FILL, MARK])]
+#[case::under_a_window(SCRIM, &COVER[..1], &[MARK])]
+#[case::after_a_window(SCRIM, &COVER, &[FILL, MARK])]
+#[case::hidden(SHUT, &COVER[..1], &[])]
+#[case::shown_again(SHUT, &COVER, &[FILL, MARK])]
+#[case::on_a_nested_target(NESTED, &[], &[FILL, MARK])]
+#[case::beside_a_nested_target(NESTED, &[Act::Travel(30.0, 0.0)], &[FILL])]
+fn a_hover_background_stands_behind_its_target_only_under_the_pointer(
+    #[case] root: &str,
+    #[case] acts: &[Act],
+    #[case] inks: &[ColorRole],
+) {
+    let root = root.replace("{cell}", &cell("hover_background: Danger,"));
+    for module in MODULES {
+        let drawn = painted(
+            &row(module, 0.0, 10.0, &root),
+            "demo/face",
+            acts,
+            [FILL, MARK],
+        );
+        assert_eq!(drawn, [inks; 2], "in {module}");
+    }
+}
+
+const MENU: &str = r#"Column(gap: 0.0, pad: 0.0, children: [
+    Popover(id: "menu", open: Model(id: "fixture.disabled"), align: Start,
+        anchor: Spacer(id: "anchor", size: Some((w: Fixed(40.0), h: Fixed(10.0)))),
+        content: Spacer(id: "body", size: Some((w: Fixed(80.0), h: Fixed(60.0))))),
+    {cell},
+])"#;
+const SCRIM: &str = r#"{cell}, Modal(id: "settings", open: Model(id: "fixture.disabled"),
+    close: Command(id: "fixture.show2"),
+    content: Spacer(id: "body", size: Some((w: Fixed(50.0), h: Fixed(40.0)))))"#;
+const SHUT: &str = r#"Optional(id: "shut", hidden: Model(id: "fixture.disabled"), child: {cell})"#;
+const NESTED: &str = r#"Pressable(id: "outer", press: Command(id: "fixture.show0"), hover_background: Danger,
+    child: Row(size: (w: Fixed(80.0), h: Fixed(18.0)), gap: 0.0, pad: 0.0, children: [
+        Pressable(id: "inner", press: Command(id: "fixture.show1"), hover_background: Success,
+            child: Spacer(id: "face", size: Some((w: Fixed(20.0), h: Fill)))),
+    ]))"#;
+
+#[kithara::test]
+fn a_hover_background_keeps_the_box_and_the_command_of_its_target() {
+    for module in MODULES {
+        let [plain, filled] =
+            ["", "hover_background: Danger,"].map(|fields| row(module, 0.0, 10.0, &cell(fields)));
+        assert_eq!(
+            painted(&plain, "demo/face", &[], [FILL, MARK]),
+            [[MARK]; 2],
+            "in {module}"
+        );
+        let [bare, lit] = [&plain, &filled].map(|resolver| {
+            retained(resolver, Desk::at(0.5), "demo/face", &[], |ui, aim| {
+                (ui.rect_of("demo/face"), aim)
+            })
+        });
+        assert_eq!(bare, lit, "in {module}");
+        check(&filled, "demo/face", &CLICK, &[show(1)]);
+        let [inside, left] = [&[][..], &[AWAY]]
+            .map(|acts| immediate(&filled, Desk::at(0.5), lit.1, acts, |host| host.frames()));
+        assert!(inside < left, "the fill goes in {module}");
+    }
 }

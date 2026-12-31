@@ -659,3 +659,44 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
         })
     ));
 }
+
+#[kithara::test]
+fn a_pager_picks_the_pad_at_the_press_before_the_next_move() {
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Direct), 300.0);
+    let position = Point::new(50.0, 50.0);
+    let end = Cursor::Available(Point::new(95.0, 50.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    assert!(rig.send(&moved, end).is_empty());
+    assert_eq!(rig.send(&down, end), [write("preview")]);
+}
+
+#[kithara::test]
+fn presses_share_the_last_move_only_while_the_cursor_is_available() {
+    let mut last = None;
+    let mut cursor_at = |event: &Event, cursor| Root::event_cursor(&mut last, event, cursor);
+    let position = Point::new(10.0, 20.0);
+    let start = Cursor::Available(position);
+    let end = Cursor::Available(Point::new(10.0, 55.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let up = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    assert_eq!(cursor_at(&moved, end), start);
+    assert_eq!(cursor_at(&down, start), start);
+    assert_eq!(cursor_at(&up, start), start);
+    assert_eq!(cursor_at(&down, end), start);
+    for cursor in [Cursor::Unavailable, Cursor::Levitating(position)] {
+        cursor_at(&moved, start);
+        assert_eq!(cursor_at(&down, cursor), cursor);
+        assert_eq!(cursor_at(&down, end), end);
+    }
+    for event in [
+        Event::Mouse(mouse::Event::CursorLeft),
+        Event::Window(window::Event::Unfocused),
+    ] {
+        cursor_at(&moved, start);
+        cursor_at(&event, start);
+        assert_eq!(cursor_at(&down, end), end);
+    }
+}

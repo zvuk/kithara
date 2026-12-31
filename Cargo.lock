@@ -4879,11 +4879,14 @@ version = "0.0.1-alpha5"
 dependencies = [
  "axum",
  "clap",
+ "hex",
  "kithara",
+ "kithara-integration-tests",
  "kithara-test-fixtures",
  "kithara-test-utils",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -5145,6 +5148,8 @@ dependencies = [
 name = "kithara-audio-cache"
 version = "0.0.1-alpha5"
 dependencies = [
+ "assert_no_alloc",
+ "criterion",
  "delegate",
  "fieldwork",
  "kithara-assets",
@@ -5154,6 +5159,7 @@ dependencies = [
  "kithara-signal",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "metabench",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -6361,6 +6367,7 @@ dependencies = [
  "kithara",
  "kithara-app",
  "kithara-app-library",
+ "kithara-audio-cache",
  "kithara-derive",
  "kithara-devtools-trace-format",
  "kithara-events",
