@@ -84,6 +84,7 @@ pub(super) enum Act {
     Enable,
     Secondary,
     RightUp,
+    Middle,
     /// The second click of a pair, by the secondary button.
     RightAgain,
     /// A click of a button that Masonry cannot name.
@@ -304,8 +305,9 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
             }
             ui.frame(Duration::ZERO);
         }
-        Act::RightAgain | Act::Unnamed => {
+        Act::RightAgain | Act::Middle | Act::Unnamed => {
             let (button, clicks) = match act {
+                Act::Middle => (PointerButton::Auxiliary, 1),
                 Act::Unnamed => (PointerButton::Other(6), 1),
                 _ => (PointerButton::Secondary, 2),
             };
@@ -359,11 +361,11 @@ pub(super) fn immediate<R>(
             Act::Zero => host.key_at(at, Character("0".into()), Code::Digit0),
             Act::RightUp => host.play(at.into(), &iced::Event::Mouse(ButtonReleased(Right))),
             Act::Secondary => host.play(at.into(), &iced::Event::Mouse(ButtonPressed(Right))),
-            Act::RightAgain | Act::Unnamed => {
-                let button = if matches!(act, Act::Unnamed) {
-                    mouse::Button::Other(6)
-                } else {
-                    Right
+            Act::RightAgain | Act::Middle | Act::Unnamed => {
+                let button = match act {
+                    Act::Middle => mouse::Button::Middle,
+                    Act::Unnamed => mouse::Button::Other(6),
+                    _ => Right,
                 };
                 [ButtonPressed(button), ButtonReleased(button)]
                     .into_iter()

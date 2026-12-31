@@ -34,7 +34,9 @@ use crate::{
         text_input::{blur_field, sync_text_input},
         tree::{engine as engine_event, measure},
     },
-    interact::{Hit, Input, PointerPhase, iced as iced_interact},
+    interact::{
+        Hit, Input, MOUSE, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
+    },
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
     skin::ColorRole,
@@ -552,11 +554,16 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .then(|| crate::iced::text_input::paste(event, clipboard))
             .flatten();
         let event = pasted.as_ref().unwrap_or(event);
-        let input = iced_interact::input_at(event, cursor);
         let focus_before = state.engine.focused_path().map(ToOwned::to_owned);
         let outlined_before = state.engine.outlined_path().map(ToOwned::to_owned);
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
+        let menu_open = picker_before.iter().any(|(_, snapshot)| snapshot.open);
+        let input = if menu_open {
+            document_input(event, cursor)
+        } else {
+            iced_interact::input_at(event, cursor)
+        };
         let text_before = state.engine.text_input_snapshots();
         let room = (*viewport).into();
         let targets = match input {
@@ -567,12 +574,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             }
             Some(_) => self.layout.targets_in(room, layout, cursor, &state.engine),
         };
-        let child_first = self.child_first(
-            input,
-            &targets,
-            &state.engine,
-            picker_before.iter().any(|(_, snapshot)| snapshot.open),
-        );
+        let child_first = self.child_first(input, &targets, &state.engine, menu_open);
         if child_first {
             let mut messages = Vec::new();
             let mut child = Shell::new(&mut messages);
@@ -676,6 +678,30 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
     }
 }
 
+pub(super) fn document_input(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
+    let (button, phase) = match event {
+        Event::Mouse(mouse::Event::ButtonPressed(button)) => (button, PointerPhase::Down),
+        Event::Mouse(mouse::Event::ButtonReleased(button)) => (button, PointerPhase::Up),
+        _ => return iced_interact::input_at(event, cursor),
+    };
+    let button = match *button {
+        mouse::Button::Left | mouse::Button::Right => {
+            return iced_interact::input_at(event, cursor);
+        }
+        mouse::Button::Middle => PointerButton::Auxiliary,
+        mouse::Button::Back => PointerButton::Back,
+        mouse::Button::Forward => PointerButton::Forward,
+        mouse::Button::Other(id) => PointerButton::Other(u32::from(id)),
+    };
+    Some(Input::Pointer(PointerInput::new(
+        MOUSE,
+        Some(button),
+        phase,
+        cursor.position().map(Into::into),
+        1,
+    )))
+}
+
 fn route_open_picker(
     layout_tree: &HostedLayout,
     engine: &mut Engine,
@@ -683,9 +709,7 @@ fn route_open_picker(
     event: &Event,
     shell: &mut Shell<'_, Published>,
 ) -> bool {
-    let Some(input @ (Input::Pointer(_) | Input::Wheel(_))) =
-        iced_interact::input_at(event, cursor)
-    else {
+    let Some(input @ (Input::Pointer(_) | Input::Wheel(_))) = document_input(event, cursor) else {
         return false;
     };
     if let Input::Pointer(pointer) = input

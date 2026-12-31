@@ -260,6 +260,114 @@ fn routing_menu_choice_and_dismissal_leave_the_keys_on_the_dial() {
 }
 
 #[kithara::test]
+#[case::dial("Menu", -60.0)]
+#[case::nested("Scroll", 0.0)]
+fn a_menu_dismissal_keeps_the_press_until_release(#[case] kind: &str, #[case] up: f32) {
+    check(
+        kind,
+        1,
+        &[
+            Act::Resize((240, 320)),
+            Travel(0.0, up),
+            Press,
+            Release,
+            Press,
+            RING,
+            Press,
+            Travel(0.0, 14.0),
+            Release,
+            UP,
+            Travel(0.0, -14.0),
+            Press,
+            Travel(0.0, 14.0),
+            Release,
+        ],
+        &[Scalar(0.55), Scalar(0.65)],
+    );
+}
+
+#[kithara::test]
+fn an_outside_press_dismisses_the_menu_while_the_opening_button_is_down() {
+    for kind in ["Menu", "Scroll"] {
+        check(
+            kind,
+            1,
+            &[
+                WIDE,
+                Press,
+                Travel(120.0, 0.0),
+                Secondary,
+                Release,
+                RightUp,
+                END,
+            ],
+            &[Scalar(1.0)],
+        );
+        check(
+            kind,
+            1,
+            &[
+                WIDE,
+                Press,
+                Travel(120.0, 0.0),
+                Secondary,
+                RightUp,
+                Travel(-103.0, 0.0),
+                Press,
+                Travel(0.0, 14.0),
+                Release,
+                END,
+            ],
+            &[Scalar(1.0)],
+        );
+        check(
+            kind,
+            1,
+            &[WIDE, Press, Travel(120.0, 0.0), Act::Middle, Release, HOME],
+            &[Scalar(0.0)],
+        );
+    }
+}
+
+#[kithara::test]
+fn a_middle_click_can_dismiss_a_menu_but_cannot_select_a_row() {
+    check(
+        "Scroll",
+        1,
+        &[
+            WIDE,
+            Press,
+            Release,
+            Travel(42.0, 7.0),
+            Act::Middle,
+            DOWN,
+            ENTER,
+        ],
+        &[Index(2)],
+    );
+    check(
+        "Scroll",
+        1,
+        &[
+            WIDE,
+            Press,
+            Travel(42.0, 7.0),
+            Act::Middle,
+            Release,
+            DOWN,
+            ENTER,
+        ],
+        &[Index(2)],
+    );
+    check(
+        "Menu",
+        1,
+        &[WIDE, Press, Release, Travel(120.0, 0.0), Act::Middle, END],
+        &[Scalar(1.0)],
+    );
+}
+
+#[kithara::test]
 fn a_secondary_press_outside_the_menu_dismisses_it_without_a_write() {
     check(
         "Menu",
@@ -274,6 +382,16 @@ fn a_secondary_press_outside_the_menu_dismisses_it_without_a_write() {
             END,
         ],
         &[Scalar(1.0)],
+    );
+}
+
+#[kithara::test]
+fn a_repeated_press_keeps_the_selected_bar_button_focused() {
+    check(
+        "Bar",
+        1,
+        &[Travel(45.0, 0.0), Press, Press, Release, SPACE],
+        &[Index(2), Index(2)],
     );
 }
 

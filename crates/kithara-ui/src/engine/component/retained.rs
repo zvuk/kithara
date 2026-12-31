@@ -158,6 +158,14 @@ impl RetainedComponent {
         self.component_mut().handle_key(input)
     }
 
+    pub(in crate::engine) fn holds_selection(&self) -> bool {
+        match self {
+            Self::Activation(component) => component.captures_pointer(),
+            Self::Route(component) => component.holds_selection(),
+            _ => false,
+        }
+    }
+
     pub(in crate::engine) fn input_method(&self, area: Rect) -> Option<InputMethodRequest<'_>> {
         if let Self::TextInput(component) = self {
             Some(component.input_method(area))

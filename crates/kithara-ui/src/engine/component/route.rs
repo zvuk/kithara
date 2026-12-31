@@ -108,6 +108,10 @@ impl RouteComponent {
         }
     }
 
+    pub(super) const fn holds_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
     fn is_open(&self) -> bool {
         self.menu.snapshot().open
     }
@@ -193,7 +197,7 @@ impl Component for RouteComponent {
     }
 
     fn captures_pointer(&self) -> bool {
-        self.selection.is_some()
+        self.holds_selection()
             || self.finger.is_some()
             || self
                 .amount
@@ -202,7 +206,7 @@ impl Component for RouteComponent {
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {
-        if self.selection.is_some()
+        if self.holds_selection()
             || self.is_open()
             || (self.on_disc(hit) && !self.captures_pointer())
         {
@@ -227,12 +231,16 @@ impl Component for RouteComponent {
         if let Input::Pointer(pointer) = input
             && follow_selection(&mut self.selection, pointer)
         {
+            if self.is_open() && pointer.phase == PointerPhase::Down && pointer.is_other_button() {
+                return self.menu.handle(input, hit, index, now);
+            }
             return (Outcome::captured(), None);
         }
         if self.is_open() {
             let result = self.menu.handle(input, hit, index, now);
             if let Input::Pointer(pointer) = input
-                && result.0.has_value()
+                && pointer.presses_primary()
+                && result.0.is_captured()
             {
                 self.selection = Some(pointer);
             }

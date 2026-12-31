@@ -191,8 +191,12 @@ fn check_routing_bindings(site: ControlSite<'_>, origin: &SourceUri) -> Result<(
     let Some((items, off)) = modes else {
         return Ok(());
     };
-    let key =
-        |binding: &BindingRef| binding_parts(binding).map(|(_, id, with)| scoped_key(&id.0, with));
+    let key = |binding: Option<&BindingRef>| {
+        binding
+            .and_then(binding_parts)
+            .map(|(_, id, with)| scoped_key(&id.0, with))
+    };
+    let amount = [key(site.read), key(site.write)];
     let (field, detail) = if items.is_empty() {
         ("items", "names no mode".to_owned())
     } else if let Some(off) = off.filter(|off| *off >= items.len()) {
@@ -200,12 +204,12 @@ fn check_routing_bindings(site: ControlSite<'_>, origin: &SourceUri) -> Result<(
             "off_index",
             format!("{off} is outside the {} modes", items.len()),
         )
-    } else if site.mode.and_then(key) == site.read.and_then(key) {
+    } else if amount.contains(&key(site.mode)) {
         (
             "mode",
             "must read a separate endpoint from the amount".to_owned(),
         )
-    } else if site.writes.mode.and_then(key) == site.write.and_then(key) {
+    } else if amount.contains(&key(site.writes.mode)) {
         (
             "write_mode",
             "must write a separate endpoint from the amount".to_owned(),

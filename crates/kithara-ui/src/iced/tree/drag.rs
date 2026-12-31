@@ -73,7 +73,7 @@ impl Root {
             }
             _ => {}
         }
-        let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
+        let Some(Input::Pointer(pointer)) = super::host::document_input(event, cursor) else {
             return Some((cursor, None));
         };
         let at = if matches!(event, Event::Touch(_)) {

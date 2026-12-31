@@ -137,8 +137,20 @@ impl Router {
             .iter()
             .position(RetainedComponent::captures_pointer)
         {
-            self.focus_on_press(components, input, targets);
-            return Self::handle_captured(&mut components[index], input, targets, now);
+            let held_press = pointer_down(input) && components[index].holds_selection();
+            if !held_press {
+                self.focus_on_press(components, input, targets);
+            }
+            let component = &mut components[index];
+            let mut own = targets
+                .iter()
+                .filter(|target| target.path == component.path());
+            let target = if held_press {
+                own.rfind(|target| target.index.is_none() || target.hit.over())
+            } else {
+                own.next()
+            }?;
+            return Self::handle_captured(component, input, target, now);
         }
         if matches!(input, Input::ModifiersChanged(_)) {
             return None;
@@ -149,12 +161,9 @@ impl Router {
     fn handle_captured(
         component: &mut RetainedComponent,
         input: Input<'_>,
-        targets: &[Target<'_>],
+        target: &Target<'_>,
         now: Instant,
     ) -> Option<Emission> {
-        let target = targets
-            .iter()
-            .find(|target| target.path == component.path())?;
         let hit = match input {
             Input::Pointer(p) if p.phase == PointerPhase::Move && target.hit.at().is_none() => {
                 Hit::new(p.at, target.hit.area())

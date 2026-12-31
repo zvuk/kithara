@@ -878,6 +878,29 @@ fn a_control_of_a_mode_refuses_modes_it_cannot_select(
 }
 
 #[kithara::test]
+#[case::mode_reads_amount_write(
+    r#"read: Parameter(id: "player.output.volume"), write: Parameter(id: "deck.tempo.rate"),
+        mode: Parameter(id: "deck.tempo.rate"), write_mode: Command(id: "library.select_scope")"#,
+    "mode"
+)]
+#[case::mode_writes_amount_read(
+    r#"read: Parameter(id: "deck.tempo.rate"), write: Parameter(id: "player.output.volume"),
+        mode: Model(id: "ui.measure"), write_mode: Command(id: "deck.tempo.rate")"#,
+    "write_mode"
+)]
+fn a_mode_cannot_share_either_amount_endpoint(#[case] fields: &str, #[case] named: &str) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(module_root(&format!(
+            r#"{kind}(id: "route", items: ["OFF", "SND"], {fields})"#
+        )));
+        assert!(
+            matches!(&error, UiDocError::InvalidModes { field, .. } if *field == named),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
 fn routing_reads_distinguish_scopes_of_the_same_endpoint() {
     for kind in ["DualRingKnob", "RouteBar"] {
         let control = |deck: &str| {
