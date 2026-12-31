@@ -90,13 +90,16 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
     pub fn abort_undecided(&mut self, bound: P::Clock) -> usize {
         let mut aborted = 0;
         for sent in self.docket.schedule.iter_mut() {
+            if !matches!(sent.when, When::At(at) if at < bound) {
+                continue;
+            }
             let undecided = sent.publication.as_ref().is_some_and(|participant| {
                 !matches!(
                     participant.state(),
                     PublicationState::Aborted | PublicationState::Published
                 ) && participant.abort()
             });
-            if matches!(sent.when, When::At(at) if at < bound) && undecided {
+            if undecided {
                 aborted += 1;
             }
         }
