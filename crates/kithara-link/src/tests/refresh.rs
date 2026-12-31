@@ -1,8 +1,8 @@
 use kithara_command::{Rejection, Seq, When};
-use kithara_host::{HostOwner, api::Tempo};
+use kithara_host::{HostOwner, ResolvedLaunch, api::Tempo, resolve_launch};
 use kithara_play::{
-    Bound, HostedDeck, PlayError, Player, Settled, Track, TrackClock, TrackCommand, TrackReceipt,
-    TrackStatus,
+    Bound, HostedDeck, PlayError, Player, Position, Settled, Track, TrackClock, TrackCommand,
+    TrackReceipt, TrackStatus,
 };
 use kithara_render::bridge::{DeckEvent, Slot};
 use kithara_signal::{FrameCount, SessionFrame};
@@ -12,11 +12,11 @@ use kithara_test_utils::{bufpool::TestPools, kithara};
 use super::{
     fixtures::{
         Command, Control, Deck, Rig, answer, deck, grid, load, position, provisional, sound,
-        sounding, synced, trajectory,
+        sounding, source_grid, synced, trajectory,
     },
     host_fixture::{host, register, tempo},
 };
-use crate::{LinkedPlayer, SyncStatus};
+use crate::{LinkedPlayer, SourceGrid, SyncStatus, TempoTrajectory, entry};
 
 fn pending(beat_frames: u32, cue: u32, start: i64) -> (Deck, Control, Rig, Seq, Seq) {
     let (mut deck, control) = deck(trajectory(120.0, 4));
@@ -428,4 +428,171 @@ fn output_demand_is_forwarded_through_link_decorators() {
     assert!(!HostedDeck::wants_output(&hosted));
     control.edit(|script| script.snapshot.pending_lane = true);
     assert!(HostedDeck::wants_output(&hosted));
+}
+
+#[kithara::test]
+fn launch_matches_link_entry() {
+    fn shared_period(host_bars: u16, meter_bars: Option<u16>) -> f64 {
+        let mut period = host_bars;
+        let mut remainder = meter_bars.unwrap_or(1);
+        while remainder != 0 {
+            (period, remainder) = (remainder, period % remainder);
+        }
+        f64::from(period)
+    }
+
+    fn phase(host: &TempoTrajectory, source: &SourceGrid, cue: Position, period: f64) -> f64 {
+        let rate = f64::from(host.sample_rate().get());
+        let beat = source
+            .beat_at_frame(cue.as_secs_f64() * rate)
+            .expect("invariant: the cue lies on the answered grid");
+        beat.rem_euclid(period)
+    }
+
+    fn launched(
+        host: &TempoTrajectory,
+        origin: f64,
+        period: f64,
+        start: SessionFrame,
+    ) -> SessionFrame {
+        match kithara_host::resolve_launch(
+            host,
+            origin,
+            Some(period),
+            start..SessionFrame::new(i64::MAX),
+        ) {
+            Ok(ResolvedLaunch { frame, .. }) => frame,
+            Err(reject) => panic!("the window admits a launch: {reject}"),
+        }
+    }
+
+    let constant = trajectory(120.0, 4);
+    let source = source_grid(&grid(24_000, 0, None, 480_000));
+    let period = shared_period(4, None);
+    let cue = position(30_000);
+    let origin = phase(&constant, &source, cue, period);
+    assert_eq!(
+        entry(
+            &constant,
+            &source,
+            cue,
+            Bound::AtOrAfter(SessionFrame::new(48_000))
+        ),
+        Some(SessionFrame::new(54_000))
+    );
+    assert_eq!(
+        launched(&constant, origin, period, SessionFrame::new(48_000)),
+        SessionFrame::new(54_000)
+    );
+
+    let mut stepped = trajectory(120.0, 4);
+    stepped
+        .push(
+            SessionFrame::new(36_000),
+            Tempo::new(150.0).expect("invariant: the fixture tempo is a positive rate"),
+        )
+        .expect("invariant: the step frame is free after the anchor");
+    let cue = position(48_000);
+    let origin = phase(&stepped, &source, cue, period);
+    assert_eq!(
+        entry(
+            &stepped,
+            &source,
+            cue,
+            Bound::AtOrAfter(SessionFrame::new(36_000))
+        ),
+        Some(SessionFrame::new(45_648))
+    );
+    assert_eq!(
+        launched(&stepped, origin, period, SessionFrame::new(36_000)),
+        SessionFrame::new(45_648)
+    );
+
+    let mut ramped = trajectory(120.0, 4);
+    ramped
+        .push(
+            SessionFrame::new(47_400),
+            Tempo::new(150.0).expect("invariant: the fixture tempo is a positive rate"),
+        )
+        .expect("invariant: the step frame is free after the anchor");
+    let origin = phase(&ramped, &source, cue, period);
+    let mid_ramp = launched(&ramped, origin, period, SessionFrame::new(45_000));
+    assert_eq!(
+        Some(mid_ramp),
+        entry(
+            &ramped,
+            &source,
+            cue,
+            Bound::AtOrAfter(SessionFrame::new(45_000))
+        )
+    );
+    let tempo = ramped.tempo_at(mid_ramp).beats_per_minute();
+    assert!((120.0..150.0).contains(&tempo));
+
+    let mut slowed = trajectory(120.0, 4);
+    slowed
+        .push(
+            SessionFrame::new(36_000),
+            Tempo::new(90.0).expect("invariant: the fixture tempo is a positive rate"),
+        )
+        .expect("invariant: the step frame is free after the anchor");
+    let origin = phase(&slowed, &source, cue, period);
+    assert_eq!(
+        entry(
+            &slowed,
+            &source,
+            cue,
+            Bound::AtOrAfter(SessionFrame::new(36_000))
+        ),
+        Some(SessionFrame::new(51_920))
+    );
+    assert_eq!(
+        launched(&slowed, origin, period, SessionFrame::new(36_000)),
+        SessionFrame::new(51_920)
+    );
+    assert_eq!(
+        entry(
+            &slowed,
+            &source,
+            cue,
+            Bound::AtOrAfter(SessionFrame::new(24_000))
+        ),
+        Some(SessionFrame::new(24_000))
+    );
+    assert_eq!(
+        launched(&slowed, origin, period, SessionFrame::new(24_000)),
+        SessionFrame::new(24_000)
+    );
+
+    let metered_source = source_grid(&grid(24_000, 0, Some((4, 0)), 480_000));
+    let bar_period = shared_period(4, Some(4));
+    let origin = phase(&stepped, &metered_source, cue, bar_period);
+    assert_eq!(
+        entry(
+            &stepped,
+            &metered_source,
+            cue,
+            Bound::AtOrAfter(SessionFrame::new(36_000))
+        ),
+        Some(SessionFrame::new(45_648))
+    );
+    assert_eq!(
+        launched(&stepped, origin, bar_period, SessionFrame::new(36_000)),
+        SessionFrame::new(45_648)
+    );
+
+    let origin = phase(&constant, &source, position(30_000), period) - period;
+    assert_eq!(
+        entry(
+            &constant,
+            &source,
+            position(30_000),
+            Bound::AtOrAfter(SessionFrame::new(30_000))
+        ),
+        Some(SessionFrame::new(30_000))
+    );
+    assert_eq!(
+        launched(&constant, origin, period, SessionFrame::new(30_000)),
+        SessionFrame::new(30_000)
+    );
 }
