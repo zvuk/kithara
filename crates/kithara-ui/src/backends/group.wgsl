@@ -6,9 +6,9 @@ struct Params {
     x: vec4f,
     y: vec4f,
 }
-@group(0) @binding(0) var picture: texture_2d<f32>;
-@group(0) @binding(1) var filtering: sampler;
-@group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(1) var picture: texture_2d<f32>;
+@group(0) @binding(2) var filtering: sampler;
+@group(0) @binding(0) var<uniform> params: Params;
 
 @vertex fn vertex(@builtin(vertex_index) n: u32) -> Vertex {
     let uv = vec2f(f32(n & 1u), f32(n >> 1u));
@@ -19,6 +19,6 @@ struct Params {
 
 @fragment fn fragment(in: Vertex) -> @location(0) vec4f {
     let texel = textureSample(picture, filtering, in.uv);
-    let rgb = select(texel.rgb * params.x.w, texel.rgb, params.y.w > 0.);
-    return vec4f(rgb, texel.a * params.x.w);
+    let alpha = texel.a * params.x.w;
+    return vec4f(texel.rgb * select(params.x.w, alpha, params.y.w > 0.), alpha);
 }

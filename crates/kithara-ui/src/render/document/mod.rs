@@ -16,7 +16,7 @@ pub(crate) use ctx::extent;
 pub use ctx::{Clock, Ctx};
 pub use facade::render;
 #[cfg(any(feature = "iced", feature = "masonry"))]
-pub(crate) use facade::{Masks, Track as ObjectTrack};
+pub(crate) use facade::{flow, object_pose};
 pub use group::{Group, Lit};
 pub use host::{About, Host, Presses};
 pub use modal::Modal;

@@ -87,7 +87,7 @@ pub struct Ctx<'a: 'r, 'r> {
     #[cfg(any(feature = "iced", feature = "masonry"))]
     #[field(with, option_set_some, vis = "pub")]
     pub(crate) presentation: Option<&'r crate::render::presentation::Presentation>,
-    view: &'r ViewState,
+    pub(crate) view: &'r ViewState,
     reads: &'r dyn Reads,
     #[field(with, vis = "pub")]
     viewport: Option<Rect>,
@@ -208,6 +208,61 @@ impl<'a, 'r> Ctx<'a, 'r> {
         )
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn flow_rooms(
+        self,
+        node: &ExpandedNode,
+        room: Rect,
+    ) -> Option<Vec<(&ExpandedNode, Rect)>> {
+        let (group, children) = super::facade::flow(node, FrameCorners::EMPTY, self);
+        let measured = group.measure.map(|a| extent(a, room));
+        let (axis, x, y) = (group.axis, group.padding_x, group.padding_y);
+        if measured.is_some_and(|n| n <= 0.0) {
+            return None;
+        }
+        let (mut output, mut cells) = (Vec::new(), Vec::new());
+        let (mut sizes, mut items) = (Vec::new(), Vec::new());
+        for child in children {
+            if is_hidden(child, &self)
+                || measured.is_some_and(|n| !super::facade::band_of(child).stands(n))
+            {
+                continue;
+            }
+            if floats(child) {
+                output.push((child, room));
+            } else {
+                let size = compute_size(child, self.skin, &self);
+                let (min, max) = super::facade::main_bounds(child, axis, self.skin, &self);
+                items.push(Item::new(solve::declared(size), min, max));
+                sizes.push(size);
+                cells.push(child);
+            }
+        }
+        let layout = solve::resolve(
+            Input {
+                limits: &Limits::new(Size::ZERO, Size::new(room.w, room.h)),
+                axis,
+                align_items: Alignment::Start,
+                width: Length::Fill,
+                height: Length::Fill,
+                items,
+                padding: Padding {
+                    left: x,
+                    right: x,
+                    top: y,
+                    bottom: y,
+                },
+                spacing: group.gap,
+            },
+            &mut Boxes(&sizes),
+        );
+        for (node, item) in cells.into_iter().zip(layout.items) {
+            let (w, h) = (item.size.width, item.size.height);
+            output.push((node, Rect { w, h, ..room }));
+        }
+        Some(output)
+    }
+
     /// The value at one endpoint, with the host's own answered before the
     /// application is asked.
     #[must_use]
@@ -250,109 +305,20 @@ impl<'a, 'r> Ctx<'a, 'r> {
     /// This is a read of this frame, never a second visibility state.
     #[must_use]
     pub fn modules_at(self, viewport: Rect) -> Vec<(&'a str, Rect)> {
-        let mut modules: Vec<(&str, Rect)> = Vec::new();
+        let mut modules = Vec::new();
         if viewport.w > 0.0 && viewport.h > 0.0 && viewport.w.is_finite() && viewport.h.is_finite()
         {
-            let _ = walk(
-                &self.ui.root,
-                viewport,
-                self.with_viewport(None),
-                &mut |node, rect| {
-                    if let CompiledNode::Module { instance, .. } = node {
-                        modules.push((self.ui.resolve(*instance), rect));
-                    }
-                },
-            );
+            modules = self
+                .visible_modules(&self.ui.root, viewport)
+                .unwrap_or_default();
         }
         modules
-    }
-
-    #[cfg(any(feature = "iced", feature = "masonry"))]
-    pub(crate) fn flow_rooms<'n>(
-        self,
-        node: &'n ExpandedNode,
-        room: Rect,
-    ) -> Option<Vec<(&'n ExpandedNode, Rect)>> {
-        let (group, children) = super::facade::flow(node, FrameCorners::EMPTY, self);
-        let measured = group.measure.map(|a| extent(a, room));
-        let (axis, x, y) = (group.axis, group.padding_x, group.padding_y);
-        if measured.is_some_and(|n| n <= 0.0) {
-            return None;
-        }
-        let (mut output, mut cells) = (Vec::new(), Vec::new());
-        for child in children {
-            if is_hidden(child, &self)
-                || measured.is_some_and(|n| !super::facade::band_of(child).stands(n))
-            {
-                continue;
-            }
-            if floats(child) {
-                output.push((child, room));
-            } else {
-                cells.push(child);
-            }
-        }
-        let sizes: Vec<_> = cells
-            .iter()
-            .map(|n| compute_size(n, self.skin, &self))
-            .collect();
-        let items = cells
-            .iter()
-            .zip(&sizes)
-            .map(|(n, size)| {
-                let (min, max) = super::facade::main_bounds(n, axis, self.skin, &self);
-                Item::new(solve::declared(*size), min, max)
+            .into_iter()
+            .filter_map(|(node, rect)| match node {
+                CompiledNode::Module { instance, .. } => Some((self.ui.resolve(*instance), rect)),
+                _ => None,
             })
-            .collect();
-        let layout = solve::resolve(
-            Input {
-                limits: &Limits::new(Size::ZERO, Size::new(room.w, room.h)),
-                axis,
-                align_items: Alignment::Start,
-                width: Length::Fill,
-                height: Length::Fill,
-                items,
-                padding: Padding {
-                    left: x,
-                    right: x,
-                    top: y,
-                    bottom: y,
-                },
-                spacing: group.gap,
-            },
-            &mut Boxes(&sizes),
-        );
-        for (node, item) in cells.into_iter().zip(layout.items) {
-            let (w, h) = (item.size.width, item.size.height);
-            output.push((node, Rect { w, h, ..room }));
-        }
-        Some(output)
-    }
-
-    #[cfg(any(feature = "iced", feature = "masonry"))]
-    pub(crate) fn stage_room(self) -> Rect {
-        let (w, h) = self.ui.viewport.map(|v| v.design_size).unwrap_or_default();
-        self.viewport.unwrap_or(Rect {
-            x: 0.0,
-            y: 0.0,
-            w,
-            h,
-        })
-    }
-
-    #[cfg(any(feature = "iced", feature = "masonry"))]
-    pub(crate) fn visible_modules<'n>(
-        self,
-        node: &'n CompiledNode,
-    ) -> Option<Vec<(&'n CompiledNode, Rect)>> {
-        let mut modules: Vec<(&CompiledNode, Rect)> = Vec::new();
-        walk(
-            node,
-            self.stage_room(),
-            self.with_viewport(None),
-            &mut |node, rect| modules.push((node, rect)),
-        )?;
-        Some(modules)
+            .collect()
     }
 
     /// Module instance highlighted by an active OS file drag, if any.
@@ -416,6 +382,27 @@ impl<'a, 'r> Ctx<'a, 'r> {
             let id_len = self.ui.resolve(binding.id).len();
             key.get(id_len..).unwrap_or("")
         })
+    }
+
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn stage_room(self) -> Rect {
+        let (w, h) = self.ui.viewport.map_or((0.0, 0.0), |v| v.design_size);
+        self.viewport.unwrap_or(Rect {
+            w,
+            h,
+            x: 0.0,
+            y: 0.0,
+        })
+    }
+
+    pub(crate) fn visible_modules(
+        self,
+        node: &CompiledNode,
+        room: Rect,
+    ) -> Option<Vec<(&CompiledNode, Rect)>> {
+        let mut modules = Vec::new();
+        walk(node, room, self.with_viewport(None), &mut modules)?;
+        Some(modules)
     }
 
     /// The zoom a waveform is drawn at, or the default when nothing answers.
@@ -485,21 +472,21 @@ fn walk<'n>(
     node: &'n CompiledNode,
     rect: Rect,
     ctx: Ctx<'_, '_>,
-    out: &mut impl FnMut(&'n CompiledNode, Rect),
+    out: &mut Vec<(&'n CompiledNode, Rect)>,
 ) -> Option<()> {
     if is_hidden(node, &ctx) {
         return Some(());
     }
     match node {
         CompiledNode::Optional { child, .. } => walk(child, rect, ctx, out)?,
-        CompiledNode::Module { .. } => out(node, rect),
+        CompiledNode::Module { .. } => out.push((node, rect)),
         CompiledNode::Adaptive {
             axis, base, steps, ..
         } => {
             if extent(*axis, rect) <= 0.0 {
                 return None;
             }
-            out(node, rect);
+            out.push((node, rect));
             let branch = steps
                 .iter()
                 .rev()

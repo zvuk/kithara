@@ -15,13 +15,6 @@ impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
-    pub(crate) fn timestamp_input(&self, since_frame: Duration) -> bool {
-        let pending = self.presentation.needs_frame();
-        self.presentation
-            .advance(self.clock.elapsed.saturating_add(since_frame));
-        !pending && self.presentation.needs_frame()
-    }
-
     /// Tells the document that its window lost the focus.
     pub fn blur(&mut self) {
         self.text(TextEvent::WindowFocusChange(false));
@@ -96,9 +89,10 @@ where
             self.pointers.retire();
         }
         if let Input::Pointer(pointer) = input
-            && !self.map_pointer(pointer)
+            && pointer.presses_primary()
+            && let Some(at) = pointer.at
         {
-            return Handled::Yes;
+            self.presentation.hover(at);
         }
         let handled = match input {
             Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
@@ -107,6 +101,7 @@ where
                 }
                 Handled::Yes
             }
+            Input::Pointer(pointer) if !self.map_pointer(pointer) => Handled::Yes,
             Input::Pointer(pointer) => self
                 .pointers
                 .event(pointer, self.scale)
@@ -134,20 +129,14 @@ where
     }
 
     fn map_pointer(&mut self, pointer: PointerInput) -> bool {
-        if pointer.presses_primary()
-            && let Some(at) = pointer.at
-        {
-            let _ = self.presentation.route(at, None);
-            self.root.claim_layer(at);
-        }
-        let Some(preempt) = self.presentation.pointer(pointer) else {
+        let Some(preempt) = self
+            .presentation
+            .pointer(pointer, |at| self.root.claim_layer(at))
+        else {
             return false;
         };
         if preempt {
-            self.root.cancel_for_layout();
-            if self.root.take_pointer_reset() {
-                self.pointers.retire();
-            }
+            self.retire_layers();
         }
         true
     }
@@ -181,6 +170,12 @@ where
             })
     }
 
+    pub(super) fn retire_layers(&mut self) {
+        if self.presentation.release_retired(&mut self.pointers.lead) {
+            self.root.cancel_for_layout();
+        }
+    }
+
     pub(super) fn scroll_pointer(&mut self, pointer: PointerInput) -> bool {
         self.root.scroll_pointer(pointer).unwrap_or_else(|error| {
             tracing::error!(%error, "scroll pointer");
@@ -200,12 +195,19 @@ where
         handled
     }
 
+    pub(crate) fn timestamp_input(&self, since_frame: Duration) -> bool {
+        let pending = self.presentation.needs_frame();
+        self.presentation
+            .advance(self.clock.elapsed.saturating_add(since_frame));
+        !pending && self.presentation.needs_frame()
+    }
+
     delegate::delegate! {
         to self.root {
             /// Acknowledge both the widget tree and the displayed layers.
             #[expr({
                 let pending = $ | self.presentation.complete_frame();
-                self.presentation.release_retired(&mut self.pointers.lead);
+                self.retire_layers();
                 pending
             })]
             pub fn complete_frame(&mut self) -> bool;

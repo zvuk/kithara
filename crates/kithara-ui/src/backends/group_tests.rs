@@ -1,27 +1,27 @@
-use iced::{
-    Color, Length, Rectangle, Theme,
-    mouse::Cursor,
-    widget::{Shader, shader::Program},
-};
+use iced::{Color, Theme};
+use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
-use vello::{
-    Scene,
-    kurbo::{Affine, Rect as Clip},
-    peniko::{Color as Clear, Mix},
-};
+use vello::{Scene, kurbo::Affine, peniko::Color as Clear};
 
-use super::{VelloBackend, conformance::Rasteriser, iced_group::Composite};
+use super::{VelloBackend, conformance::Rasteriser};
 use crate::{
     builtin,
     capture::{Geometry, Photographer},
-    draw::{DrawList, DrawListBuilder, Paint, Pt, Rect, Rgba, Stop, Stops, Transform, replay},
+    draw::{DrawList, DrawListBuilder, Paint, Pt, Rect, Rgba, Stop, Stops, Transform},
+    render::{
+        ArtBackend,
+        presentation::{Endpoint, LayerKey, LayerState, Presentation},
+    },
     shaping::TextContext,
 };
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
 
 fn picture() -> DrawList {
     let mut list = DrawListBuilder::default();
     let ink = Rgba::from(Color::WHITE);
-    let rect = |x, y, w, h| Rect { x, y, w, h };
     for x in [4., 20.] {
         list.fill_rect(rect(x, 4., 36., 16.), ink);
     }
@@ -34,7 +34,7 @@ fn picture() -> DrawList {
         Paint::Linear {
             from: Pt { x: 4., y: 50. },
             to: Pt { x: 44., y: 50. },
-            stops: Stops::new(&stops).unwrap(),
+            stops: Stops::new(&stops).expect("two ordered stops"),
         },
     );
     let skin = builtin::skin();
@@ -44,6 +44,7 @@ fn picture() -> DrawList {
     list.text(&run, text, origin, ink);
     list.finish()
 }
+
 fn check(pixels: &[u8], scale: usize) {
     let width = 64 * scale;
     let alpha = |x: usize, y: usize| pixels[4 * (y * width + x) + 3];
@@ -60,66 +61,42 @@ fn check(pixels: &[u8], scale: usize) {
 }
 
 #[kithara::test(timeout(Long))]
-fn vello_isolates_overlaps_and_clips_glyphs() {
+fn both_renderers_isolate_overlaps_and_clip_glyphs() {
     let mut raster = Rasteriser::new().expect("Vello device");
-    let mut local = Scene::new();
-    replay(&picture(), &mut VelloBackend::new(&mut local));
-    let mut group = Scene::new();
-    let clip = Clip::new(0., 0., 48., 64.);
-    group.push_layer(Mix::Normal, 0.5, Affine::IDENTITY, &clip);
-    group.append(&local, None);
-    group.pop_layer();
-    for scale in [1_u16, 2] {
-        let mut scene = Scene::new();
-        scene.append(&group, Some(Affine::scale(f64::from(scale))));
-        let side = 64 * u32::from(scale);
-        let pixels = raster
-            .rasterise_at(&scene, (side, side), Clear::TRANSPARENT)
-            .unwrap();
-        check(&pixels, scale.into());
-    }
-}
-
-#[kithara::test(timeout(Long))]
-fn iced_isolates_overlaps_and_clips_glyphs() {
     let mut camera = Photographer::new().expect("camera");
     let mut palette = Theme::Dark.palette();
     palette.background = Color::TRANSPARENT;
     let theme = Theme::custom("Clear", palette);
+    let p = Presentation::new();
+    let key = LayerKey::try_new("card").unwrap();
+    let clip = rect(0., 0., 48., 64.);
+    let mut state = LayerState::builder().opacity(0.5).clip(clip).build();
+    state.pose.position.0 = 32.;
+    let layer = Endpoint::new(key.clone(), state, false);
+    p.submit("deck", vec![layer], None, Duration::ZERO).unwrap();
+    p.reconcile([(key, vec!["x".into()])].into(), &[], ArtBackend::Iced, 1);
+    let bounds = rect(-32., 0., 64., 64.);
+    p.recording("x")
+        .unwrap()
+        .keep_transformed(bounds, &picture(), Transform::IDENTITY);
+    let mut scene = Scene::new();
+    VelloBackend::new(&mut scene).composite(&p, rect(0., 0., 64., 64.), Transform::IDENTITY);
     for scale in [1_u16, 2] {
         let side = 64 * u32::from(scale);
-        let widget = Shader::new(Picture)
-            .width(Length::Fill)
-            .height(Length::Fill);
+        let mut scaled = Scene::new();
+        scaled.append(&scene, Some(Affine::scale(f64::from(scale))));
+        let vello = raster
+            .rasterise_at(&scaled, (side, side), Clear::TRANSPARENT)
+            .unwrap();
+        check(&vello, scale.into());
+        let widget = crate::iced::layer::layer(&p, builtin::skin());
         let size = Geometry {
             width: side,
             height: side,
             scale: scale.into(),
         };
-        let pixels = camera.shoot(widget.into(), &theme, size).unwrap();
+        let pixels = camera.shoot(widget, &theme, size).unwrap();
+        assert!(!p.try_complete_frame().unwrap());
         check(&pixels, usize::from(scale));
-    }
-}
-
-struct Picture;
-
-impl Program<()> for Picture {
-    type Primitive = Composite;
-    type State = ();
-
-    fn draw(&self, _: &(), _: Cursor, bounds: Rectangle) -> Composite {
-        let mut part = crate::render::presentation::Part {
-            slot: 0,
-            masks: Vec::new(),
-            bounds: bounds.into(),
-            list: picture().into(),
-            axes: Transform::IDENTITY,
-        };
-        part.bounds.x = -32.;
-        let text = builtin::skin().text_resources.clone();
-        let mut clip = bounds;
-        clip.width = 48.;
-        let pose = Transform::translate(Pt { x: 32., y: 0. });
-        Composite::new(vec![part].into(), text, bounds, clip, pose, 0.5)
     }
 }

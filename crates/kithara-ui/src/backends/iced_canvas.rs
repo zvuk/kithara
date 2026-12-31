@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Range};
 use iced::{
     Color, Font, Point, Radians, Rectangle, Size,
     advanced::{
-        graphics::{Gradient, geometry::frame::Backend as FrameBackend, gradient::Linear},
+        graphics::{Gradient, geometry::Renderer as Geometry, gradient::Linear},
         image::{FilterMethod, Handle, Image as IcedImage},
     },
     font::{Family, Stretch, Style, Weight},
@@ -15,7 +15,6 @@ use iced::{
         stroke::{LineCap as IcedCap, LineJoin as IcedJoin},
     },
 };
-use iced_wgpu::geometry::Frame as RawFrame;
 use skrifa::{
     FontRef, GlyphId,
     instance::{LocationRef, NormalizedCoord, Size as FontSize},
@@ -32,13 +31,13 @@ use crate::{
     skin::{FontFamily, FontWeight},
 };
 
-struct IcedBackend<'frame, F = Frame> {
-    frame: &'frame mut F,
+struct IcedBackend<'frame, R: Geometry = iced::Renderer> {
+    frame: &'frame mut Frame<R>,
     resources: &'frame TextResources,
 }
 
-impl<'frame, F> IcedBackend<'frame, F> {
-    pub(crate) const fn new(frame: &'frame mut F, resources: &'frame TextResources) -> Self {
+impl<'frame, R: Geometry> IcedBackend<'frame, R> {
+    pub(crate) const fn new(frame: &'frame mut Frame<R>, resources: &'frame TextResources) -> Self {
         Self { frame, resources }
     }
 }
@@ -137,7 +136,7 @@ fn command_has(command: &DrawCmd, content: CommandContent) -> bool {
 
 pub(super) fn ordered(
     commands: &[DrawCmd],
-    frame: &mut impl Canvas,
+    frame: &mut Frame<impl Geometry>,
     resources: &TextResources,
     bounds: Rect,
 ) {
@@ -159,7 +158,7 @@ pub(super) fn ordered(
 
 fn flush(
     run: &mut Vec<&DrawCmd>,
-    frame: &mut impl Canvas,
+    frame: &mut Frame<impl Geometry>,
     resources: &TextResources,
     bounds: Rect,
 ) {
@@ -208,7 +207,7 @@ pub(crate) const fn rect_rectangle(region: Rect) -> Rectangle {
     }
 }
 
-impl<F: Canvas> Backend for IcedBackend<'_, F> {
+impl<R: Geometry> Backend for IcedBackend<'_, R> {
     /// iced 0.14 only supports linear gradients; `iced_core` leaves radial
     /// undecided. No lower layer offers them, so radial ramps are refused
     /// instead of approximated flat.
@@ -475,50 +474,6 @@ fn stroke(color: Rgba, pen: Pen) -> IcedStroke<'static> {
             LineJoin::Miter => IcedJoin::Miter,
             LineJoin::Round => IcedJoin::Round,
         })
-}
-
-pub(super) trait Canvas: Sized {
-    fn draw_image(&mut self, rect: Rectangle, image: IcedImage);
-    fn fill(&mut self, path: &Path, fill: impl Into<Fill>);
-    fn fill_rectangle(&mut self, point: Point, size: Size, color: Color);
-    fn stroke(&mut self, path: &Path, stroke: IcedStroke<'static>);
-    fn with_clip(&mut self, bounds: Rectangle, paint: impl FnOnce(&mut Self));
-}
-
-impl Canvas for Frame {
-    delegate::delegate! {
-        to self {
-            fn draw_image(&mut self, rect: Rectangle, image: IcedImage);
-            fn fill(&mut self, path: &Path, fill: impl Into<Fill>);
-            fn fill_rectangle(&mut self, point: Point, size: Size, color: Color);
-            fn stroke(&mut self, path: &Path, stroke: IcedStroke<'static>);
-            fn with_clip(&mut self, bounds: Rectangle, paint: impl FnOnce(&mut Self));
-        }
-    }
-}
-
-impl Canvas for RawFrame {
-    fn draw_image(&mut self, rect: Rectangle, image: IcedImage) {
-        FrameBackend::draw_image(self, rect, image);
-    }
-
-    fn fill(&mut self, path: &Path, fill: impl Into<Fill>) {
-        FrameBackend::fill(self, path, fill);
-    }
-
-    fn fill_rectangle(&mut self, point: Point, size: Size, color: Color) {
-        FrameBackend::fill_rectangle(self, point, size, color);
-    }
-
-    fn stroke(&mut self, path: &Path, stroke: IcedStroke<'static>) {
-        FrameBackend::stroke(self, path, stroke);
-    }
-
-    fn with_clip(&mut self, bounds: Rectangle, paint: impl FnOnce(&mut Self)) {
-        let mut child = self.draft(bounds);
-        paint(&mut child);
-        self.paste(child);
-    }
 }
 
 #[cfg(test)]

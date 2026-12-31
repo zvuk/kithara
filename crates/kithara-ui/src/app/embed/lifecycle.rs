@@ -174,6 +174,22 @@ where
             return Err(error);
         }
         self.settle();
+        let ui = self.screens.shown();
+        ui.views().dismiss_unplaced(&mut self.view, |view| {
+            self.app.reads(|reads| {
+                frame_ctx(
+                    ui,
+                    reads,
+                    view,
+                    self.app.skin(),
+                    &self.config,
+                    self.clock,
+                    viewport,
+                )
+                .modules_at(viewport)
+            })
+        });
+        self.refresh();
         Ok(())
     }
 }
@@ -206,22 +222,50 @@ where
         acted
     }
 
-    fn install(
-        &mut self,
-        mut next: MasonryRoot<Published>,
-        state: &MasonryState,
-    ) -> Result<(), RunError> {
+    fn bind(&mut self, ui: &CompiledUi, skin: &Skin) -> Result<(), RunError> {
+        let presentation = self.presentation.replacement();
+        let mut view = self.view.clone();
+        view.retain(ui.views().named());
+        let state = self.state.for_remount();
+        state.remember_axes(&self.state, self.root.root());
+        let mut next = mount(
+            &self.app,
+            &self.config,
+            &state,
+            (ui, skin),
+            root_options(self.size, self.scale),
+            self.clock,
+            (&view, &presentation, self.rule()),
+        )?;
         next.handle_window_event(WindowEvent::Resize(self.size))
             .map_err(|error| RunError::Host(error.to_string()))?;
         if self.access_tree {
             next.set_access_tree(true)?;
         }
-        let transfer = self.rule().is_some().then_some((&self.state, state));
+        let transfer = self.rule().is_some().then_some((&self.state, &state));
         self.root.replace_with(next, transfer)?;
         if self.root.take_pointer_reset() {
             self.pointers.retire();
         }
+        self.presentation = presentation;
+        self.retire_layers();
+        self.view = view;
+        self.state = state;
         Ok(())
+    }
+
+    fn change(&mut self, old: ViewState) -> Result<(), RunError> {
+        let result = self.turn();
+        if result.is_err() {
+            self.view = old;
+        } else {
+            self.app.turned(&self.view);
+        }
+        result
+    }
+
+    fn compile(&self, source: &(String, Skin)) -> Result<CompiledUi, RunError> {
+        compile_document(source, &self.config, &self.doc, &self.view, self.rule())
     }
 
     /// Earliest delayed start on the UI clock.
@@ -234,6 +278,55 @@ where
         if let Err(error) = self.refresh_at(false) {
             self.reject(error);
         }
+    }
+
+    fn refresh_at(&mut self, resize: bool) -> Result<(), RunError> {
+        let failed = self.rejected();
+        if !failed {
+            self.failed = None;
+            if self.replaced() {
+                return self.remount();
+            }
+        }
+        let ui = self.screens.shown();
+        let viewport = logical_viewport(self.size, self.scale);
+        let remount = self.app.reads(|reads| {
+            let mut ctx = frame_ctx(
+                ui,
+                reads,
+                &self.view,
+                &self.built_from.1,
+                &self.config,
+                self.clock,
+                viewport,
+            );
+            let rule = self.app.transition().filter(|_| !failed);
+            let candidate = (ui.has_layers || rule.is_some() || !self.presentation.matches(""))
+                .then(|| self.presentation.candidate());
+            if let Some(p) = &candidate {
+                let active = failed.then(|| p.active_rule()).flatten();
+                p.admit(&ui.root, ctx, ArtBackend::Vello, rule.or(active.as_ref()))
+                    .map_err(Box::new)?;
+                if self.presentation.needs_mount(p) {
+                    return Ok(true);
+                }
+            }
+            ctx.presentation = Some(candidate.as_ref().unwrap_or(&self.presentation));
+            let poses = crate::masonry::poses::placements(ctx)?;
+            if resize {
+                self.root.resize(self.size, self.scale)?;
+            }
+            self.root.refresh_placed(ctx, &poses);
+            if let Some(p) = &candidate {
+                self.presentation.commit(p);
+            }
+            Ok::<_, RunError>(false)
+        })?;
+        if remount {
+            self.bind(&ui.clone(), &self.built_from.1.clone())?;
+        }
+        self.retire_layers();
+        Ok(())
     }
 
     fn reject(&mut self, error: RunError) {
@@ -254,30 +347,22 @@ where
             .is_some_and(|((scope, revision), r)| r.scope == *scope && r.revision == *revision)
     }
 
-    fn rule(&self) -> Option<&crate::render::presentation::Transition> {
-        self.app.transition().filter(|_| !self.rejected())
+    fn remount(&mut self) -> Result<(), RunError> {
+        let proposed = (self.app.document().to_owned(), self.app.skin().clone());
+        let ui = self.compile(&proposed)?;
+        self.bind(&ui, &proposed.1)?;
+        self.screens.reset(ui);
+        self.built_from = proposed;
+        Ok(())
     }
 
-    fn bind(&mut self, ui: &CompiledUi, skin: &Skin) -> Result<(), RunError> {
-        let presentation = self.presentation.replacement();
-        let mut view = self.view.clone();
-        view.retain(ui.views().named());
-        let state = self.state.for_remount();
-        state.remember_axes(&self.state, self.root.root());
-        let next = mount(
-            &self.app,
-            &self.config,
-            &state,
-            (ui, skin),
-            root_options(self.size, self.scale),
-            self.clock,
-            (&view, &presentation, self.rule()),
-        )?;
-        self.install(next, &state)?;
-        self.presentation = presentation;
-        self.view = view;
-        self.state = state;
-        Ok(())
+    fn replaced(&self) -> bool {
+        self.app.document() != self.built_from.0
+            || !self.app.skin().same_revision(&self.built_from.1)
+    }
+
+    fn rule(&self) -> Option<&crate::render::presentation::Transition> {
+        self.app.transition().filter(|_| !self.rejected())
     }
 
     /// Turns one flag the screen keeps for itself, and shows what that changed.
@@ -358,96 +443,19 @@ where
         self.change(old)
     }
 
-    fn change(&mut self, old: ViewState) -> Result<(), RunError> {
-        let result = self.turn();
-        if result.is_err() {
-            self.view = old;
-        } else {
-            self.app.turned(&self.view);
-        }
-        result
-    }
-
     /// Takes the last rejection from an infallible event.
     pub fn take_transition_error(&mut self) -> Option<Rejected> {
         self.rejection.take()
     }
 
-    fn replaced(&self) -> bool {
-        self.app.document() != self.built_from.0
-            || !self.app.skin().same_revision(&self.built_from.1)
-    }
-
-    fn remount(&mut self) -> Result<(), RunError> {
-        let proposed = (self.app.document().to_owned(), self.app.skin().clone());
-        let ui = self.compile(&proposed)?;
-        self.bind(&ui, &proposed.1)?;
-        self.screens.reset(ui);
-        self.built_from = proposed;
-        Ok(())
-    }
-
-    fn compile(&self, source: &(String, Skin)) -> Result<CompiledUi, RunError> {
-        compile_document(source, &self.config, &self.doc, &self.view, self.rule())
-    }
-
-    fn refresh_at(&mut self, resize: bool) -> Result<(), RunError> {
-        let failed = self.rejected();
-        if !failed {
-            self.failed = None;
-            if self.replaced() {
-                return self.remount();
-            }
-        }
-        let ui = self.screens.shown();
-        let viewport = logical_viewport(self.size, self.scale);
-        let remount = self.app.reads(|reads| {
-            let mut ctx = frame_ctx(
-                ui,
-                reads,
-                &self.view,
-                &self.built_from.1,
-                &self.config,
-                self.clock,
-                viewport,
-            );
-            let rule = self.app.transition().filter(|_| !failed);
-            let candidate = (ui.keyed || rule.is_some() || !self.presentation.matches(""))
-                .then(|| self.presentation.candidate());
-            if let Some(p) = &candidate {
-                let active = failed.then(|| p.active_rule()).flatten();
-                p.admit(&ui.root, ctx, ArtBackend::Vello, rule.or(active.as_ref()))
-                    .map_err(Box::new)?;
-                if self.presentation.needs_mount(p) {
-                    return Ok(true);
-                }
-            }
-            ctx.presentation = Some(candidate.as_ref().unwrap_or(&self.presentation));
-            let poses = crate::masonry::poses::placements(ctx)?;
-            if resize {
-                self.root.resize(self.size, self.scale)?;
-            }
-            self.root.refresh_placed(ctx, &poses);
-            if let Some(p) = &candidate {
-                self.presentation.commit(p);
-            }
-            Ok::<_, RunError>(false)
-        })?;
-        if remount {
-            self.bind(&ui.clone(), &self.built_from.1.clone())?;
-        }
-        Ok(())
-    }
-
     fn turn(&mut self) -> Result<(), RunError> {
-        let Some(ui) = self
-            .screens
-            .candidate(&self.view, || self.compile(&self.built_from))?
-        else {
-            return self.refresh_at(false);
+        let ui = match self.screens.candidate(&self.view) {
+            Some(ui) if std::ptr::eq(ui, self.screens.shown()) => return self.refresh_at(false),
+            Some(ui) => ui.clone(),
+            None => self.compile(&self.built_from)?,
         };
         self.bind(&ui, &self.built_from.1.clone())?;
-        self.screens.install(&self.view, ui);
+        self.screens.show(&self.view, || Ok::<_, RunError>(ui))?;
         Ok(())
     }
 

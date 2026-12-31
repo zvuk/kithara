@@ -22,6 +22,7 @@ fn fits(view: &ViewState, ui: &CompiledUi) -> bool {
 /// its compiled screen. The cache stores whole screens, including the
 /// active one. Revisiting a cached page is free; full caches drop the
 /// least recently shown screen.
+#[derive(Clone)]
 pub struct Screens {
     shown: CompiledUi,
     kept: Vec<CompiledUi>,
@@ -39,32 +40,10 @@ impl Screens {
     }
 
     #[cfg(feature = "masonry")]
-    pub(crate) fn candidate<E>(
-        &self,
-        view: &ViewState,
-        build: impl FnOnce() -> Result<CompiledUi, E>,
-    ) -> Result<Option<CompiledUi>, E> {
-        if fits(view, &self.shown) {
-            return Ok(None);
-        }
-        self.kept
-            .iter()
+    pub(crate) fn candidate(&self, view: &ViewState) -> Option<&CompiledUi> {
+        std::iter::once(&self.shown)
+            .chain(&self.kept)
             .find(|ui| fits(view, ui))
-            .cloned()
-            .map_or_else(|| build().map(Some), |ui| Ok(Some(ui)))
-    }
-
-    #[cfg(feature = "masonry")]
-    pub(crate) fn install(&mut self, view: &ViewState, ui: CompiledUi) {
-        self.kept.retain(|kept| !fits(view, kept));
-        self.replace(ui);
-    }
-
-    fn replace(&mut self, ui: CompiledUi) {
-        self.kept.push(mem::replace(&mut self.shown, ui));
-        while self.kept.len() > self.limit.saturating_sub(1) {
-            self.kept.remove(0);
-        }
     }
 
     /// Shows one screen and drops every page kept for the one before it.
@@ -93,7 +72,10 @@ impl Screens {
             Some(index) => self.kept.remove(index),
             None => build()?,
         };
-        self.replace(ui);
+        self.kept.push(mem::replace(&mut self.shown, ui));
+        while self.kept.len() > self.limit.saturating_sub(1) {
+            self.kept.remove(0);
+        }
         Ok(true)
     }
 

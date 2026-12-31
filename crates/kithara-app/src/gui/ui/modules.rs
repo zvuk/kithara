@@ -19,21 +19,37 @@ impl Visibility {
     }
 }
 
+/// The state of each pane, in the order of [`Modules::ALL`].
+pub(in crate::gui) type States = [Visibility; Modules::ALL.len()];
+
 /// Panes the menu can switch off. The bar and the decks carry the controls the
-/// app cannot run without, so only these three leave the layout.
+/// app cannot run without, so only these leave the layout.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(in crate::gui) struct Modules {
     off: BTreeSet<&'static str>,
+    requested: &'static str,
     #[field(get, vis = "pub(in crate::gui)")]
     count: String,
 }
 
 impl Modules {
-    const ALL: [&'static str; 4] = ["ov", "mix", "lib", "cpu"];
+    pub(in crate::gui) const ALL: [&'static str; 5] = ["ov", "mix", "lib", "cpu", "master"];
+    /// The members of the overview band, in the order of its tabs.
+    const BAND: [&'static str; 2] = ["ov", "master"];
 
     fn count_label(on: usize) -> String {
         format!("{on} OF {}", Self::ALL.len())
+    }
+
+    /// The member the band shows while MASTER has room: the requested tab, or
+    /// MASTER when the overview is off.
+    pub(in crate::gui) fn front(&self) -> &'static str {
+        if self.is_on(Self::BAND[0]) {
+            self.requested
+        } else {
+            Self::BAND[1]
+        }
     }
 
     pub(in crate::gui) fn is_on(&self, module: &str) -> bool {
@@ -46,6 +62,12 @@ impl Modules {
 
     pub(in crate::gui) fn on(&self) -> usize {
         Self::ALL.len() - self.off.len()
+    }
+
+    pub(in crate::gui) fn request_front(&mut self, module: &str) {
+        if let Some(member) = Self::BAND.into_iter().find(|member| *member == module) {
+            self.requested = member;
+        }
     }
 
     pub(in crate::gui) fn state(&self, module: &str, placed: bool) -> Visibility {
@@ -73,6 +95,7 @@ impl Default for Modules {
     fn default() -> Self {
         Self {
             off: BTreeSet::new(),
+            requested: Self::BAND[0],
             count: Self::count_label(Self::ALL.len()),
         }
     }

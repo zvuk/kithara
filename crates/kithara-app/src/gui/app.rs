@@ -98,7 +98,7 @@ impl Kithara {
 
     pub(crate) fn refresh(&mut self) {
         self.published = self.snapshots.load_full();
-        self.overlay.retire(self.published.applied_seq);
+        self.overlay.retire(&self.published);
         self.snapshot = self.overlay.over(&self.published);
         if let Some(failure_msg) = self.ui.cache.open_url.observe_snapshot(&self.snapshot) {
             self.ui.cache.set_notice(Some(failure_msg));
@@ -114,6 +114,7 @@ impl Kithara {
             seq: self.seq,
         };
         if let Err(error) = self.commands.send(envelope) {
+            self.overlay.forget(error.0.seq);
             warn!(seq = error.0.seq, "the engine stopped taking commands");
         }
     }

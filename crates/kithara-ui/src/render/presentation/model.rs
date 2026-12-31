@@ -14,6 +14,11 @@ use crate::{
 pub struct LayerKey(String);
 
 impl LayerKey {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// # Errors
     /// Returns an error for an empty name.
     pub fn try_new<S: Into<String>>(value: S) -> Result<Self, TransitionError> {
@@ -22,10 +27,6 @@ impl LayerKey {
             return Err(TransitionError::EmptyKey);
         }
         Ok(Self(name))
-    }
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 }
 
@@ -137,6 +138,7 @@ pub enum AdmissionError {
     #[error("{reason}")]
     Mount { reason: String },
 }
+
 impl Rejected {
     pub(crate) fn new(rule: Option<&Transition>, cause: impl Into<AdmissionError>) -> Self {
         Self {

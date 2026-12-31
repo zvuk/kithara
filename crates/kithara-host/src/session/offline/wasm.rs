@@ -205,7 +205,7 @@ mod tests {
             .clone()
             .start(pending, |_| WaitingTask)
             .expect("start task");
-        let (postbox, _mailbox) = kithara_command::mailbox::<(), PlayError>();
+        let (postbox, _mailbox) = kithara_command::answering_mailbox::<(), PlayError, _>();
         let (sender, receiver) = mpsc::channel();
         let _position = Arc::new(AtomicU64::new(0));
         let position_view = Arc::downgrade(&_position);
@@ -264,7 +264,7 @@ mod tests {
                 ticks: task_ticks,
             })
             .expect("start task");
-        let (postbox, _mailbox) = kithara_command::mailbox::<(), PlayError>();
+        let (postbox, _mailbox) = kithara_command::answering_mailbox::<(), PlayError, _>();
         let (sender, receiver) = mpsc::channel();
         let _position = Arc::new(AtomicU64::new(0));
         let position_view = Arc::downgrade(&_position);

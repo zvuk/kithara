@@ -10,7 +10,7 @@ use crate::{
     expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides, GeometryError},
-    module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
+    module::{ChromeStyle, MeasureAxis, PopoverAlign, PopoverAt, Pose, TextAlign},
     render::{InputOwner, ReadValue},
     size::{
         BlockNode, Dim, SizeSpec, Snapshot, branch as adaptive_branch,
@@ -355,7 +355,7 @@ where
     host.group(group, children)
 }
 
-pub(super) fn flow<'a>(
+pub(crate) fn flow<'a>(
     node: &'a ExpandedNode,
     round: FrameCorners,
     ctx: Ctx<'_, '_>,
@@ -467,6 +467,7 @@ fn mount_illustrated<H: Host>(
             art: Some(occurrence),
             button,
             hint,
+            hover_background,
             ..
         } => (
             *path,
@@ -475,6 +476,7 @@ fn mount_illustrated<H: Host>(
             About {
                 button: button.as_ref(),
                 hint: hint.clone(),
+                hover: *hover_background,
             },
         ),
         _ => return None,
@@ -597,14 +599,12 @@ where
                 })
                 .collect();
             if let Some((slot, output)) = host.composite(*id, mounted.len()) {
-                mounted.insert(
-                    slot,
-                    StageMount {
-                        output,
-                        block: None,
-                        floats: false,
-                    },
-                );
+                let layer = StageMount {
+                    output,
+                    block: None,
+                    floats: false,
+                };
+                mounted.insert(slot, layer);
             }
             host.stage(mounted, effective_size(node, ctx.skin, snapshot))
         }
@@ -651,6 +651,7 @@ where
         double,
         button,
         hint,
+        hover_background,
         child,
         ..
     } = node
@@ -675,6 +676,7 @@ where
         About {
             button: button.as_ref(),
             hint: hint.clone(),
+            hover: *hover_background,
         },
     )
 }
@@ -682,7 +684,7 @@ where
 fn mount_popover<H>(
     node: PopoverNode<'_>,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
 ) -> H::Output
@@ -691,18 +693,22 @@ where
 {
     let anchor = expanded(node.anchor, &address.child(0), branch, ctx, host);
     let content = address.child(1);
-    host.popover(
-        Popover {
-            path: node.path,
-            at: node.at,
-            align: node.align,
-            open: ctx.flag(Some(node.open)),
-            flag: node.open,
-            size: node.size,
-        },
-        anchor,
-        &mut |host| expand_overlay(host, node.content, &content, (branch, ctx)),
-    )
+    let open = ctx.flag(Some(node.open));
+    let popover = Popover {
+        choices: super::popover::Choices::detect(node.content, ctx, open),
+        path: node.path,
+        at: node.at,
+        align: node.align,
+        open,
+        flag: node.open,
+        size: node.size,
+    };
+    if popover.choices.is_some() {
+        branch.input_owner = InputOwner::Engine;
+    }
+    host.popover(popover, anchor, &mut |host| {
+        expand_overlay(host, node.content, &content, (branch, ctx))
+    })
 }
 
 fn expanded_group_children<H>(
@@ -769,25 +775,25 @@ pub(super) fn band_of(node: &ExpandedNode) -> Band {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Track<'doc> {
-    pub(crate) motion: Option<&'doc Motion<Binding>>,
-    pub(crate) phase: Option<&'doc Binding>,
-    pub(crate) to: Option<&'doc Pose>,
-    pub(crate) from: Pose,
-}
-
-impl Track<'_> {
-    pub(crate) fn resolve(self, ctx: Ctx<'_, '_>) -> Pose {
-        let along = match (self.phase, self.motion) {
-            (Some(phase), None) => scalar(ctx, phase),
-            (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
-            (None, None) | (Some(_), Some(_)) => None,
-        };
-        match (self.to, along) {
-            (Some(to), Some(along)) => self.from.between(to, along),
-            _ => self.from,
-        }
+pub(crate) fn object_pose(node: &ExpandedNode, ctx: Ctx<'_, '_>) -> Pose {
+    let ExpandedNode::Object {
+        pose,
+        to,
+        phase,
+        motion,
+        ..
+    } = node
+    else {
+        unreachable!("only objects have a track")
+    };
+    let along = match (phase, motion) {
+        (Some(phase), None) => scalar(ctx, phase),
+        (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
+        _ => None,
+    };
+    match (to, along) {
+        (Some(to), Some(along)) => pose.between(to, along),
+        _ => *pose,
     }
 }
 
@@ -797,8 +803,6 @@ fn scalar(ctx: Ctx<'_, '_>, binding: &Binding) -> Option<f32> {
         _ => None,
     }
 }
-
-pub(crate) type Masks = Vec<(Transform, Option<crate::module::HitRegion>)>;
 
 /// The child and this object's hit region share the same composed pose.
 fn mount_object<H: Host>(
@@ -813,43 +817,19 @@ fn mount_object<H: Host>(
         layer,
         hit_region,
         decorative,
-        pose,
-        to,
-        phase,
-        motion,
         child,
         ..
     } = node
     else {
         unreachable!("only objects have a track")
     };
-    let track = Track {
-        from: *pose,
-        to: to.as_ref(),
-        phase: phase.as_ref(),
-        motion: motion.as_ref(),
-    };
-    let masks: Option<&std::cell::RefCell<Masks>> = match ctx {
+    branch.transform = match layer {
         #[cfg(any(feature = "iced", feature = "masonry"))]
-        Ctx {
-            presentation: Some(p),
-            ..
-        } => Some(&p.masks),
-        _ => None,
+        Some(_) if ctx.presentation.is_some() => branch.transform,
+        _ => object_pose(node, ctx).matrix().then(branch.transform),
     };
-    if layer.is_none() || masks.is_none() {
-        branch.transform = track.resolve(ctx).matrix().then(branch.transform);
-    }
     branch.decorative |= *decorative;
-    let mask = masks.filter(|_| *decorative || hit_region.is_some());
-    if let Some(p) = mask {
-        let region = hit_region.as_deref().filter(|_| !*decorative).cloned();
-        p.borrow_mut().push((branch.transform, region));
-    }
     let output = expanded(child, &address.child(0), branch, ctx, host);
-    if let Some(p) = mask {
-        p.borrow_mut().pop();
-    }
     let output = if layer.is_some() {
         host.layer(output, ctx.ui.resolve(*path))
     } else {

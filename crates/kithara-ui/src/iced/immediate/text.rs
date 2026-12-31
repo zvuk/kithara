@@ -170,7 +170,7 @@ impl Painted<'_> {
             let mut builder = DrawListBuilder::default();
             builder.transformed(self.transform, |list| {
                 TextAtom::new(&self.content, self.role, self.padding_x, self.skin)
-                    .paint(list, text, bounds, self.align)
+                    .paint(list, text, bounds, self.align);
             });
             builder.finish()
         })
@@ -197,12 +197,7 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
         }
         let state = tree.state.downcast_ref::<PaintState<Words>>();
         if let Some(recording) = &self.recording {
-            let local = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: bounds.width,
-                h: bounds.height,
-            };
+            let local = Rectangle::with_size(bounds.size()).into();
             state.mark(self.key(local), || self.list(state, local));
             record(state, recording, bounds, self.transform);
             return;

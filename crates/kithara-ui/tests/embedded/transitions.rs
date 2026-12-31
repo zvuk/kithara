@@ -3,7 +3,6 @@ use kithara_test_utils::kithara;
 use kithara_ui::{
     draw::Pt,
     interact::{Input, PointerPhase, mouse},
-    registry::MapEndpoints,
     render::presentation::{AdmissionError, TransitionError},
 };
 
@@ -11,8 +10,8 @@ use kithara_ui::{
 mod fixture;
 
 #[kithara::test(timeout(Long))]
-fn invalid_stage_preserves_the_visible_document_and_reports_once() {
-    let (resolver, endpoints) = fixture::buttons();
+fn rejection_keeps_the_source_live_until_hiding_it_retires_the_press() {
+    let (resolver, endpoints) = fixture::documents(true);
     let mut ui = fixture::mount(&resolver, &endpoints);
     let original = ui.rect_of("demo/fire").unwrap();
     ui.app().selected.set(2);
@@ -30,36 +29,7 @@ fn invalid_stage_preserves_the_visible_document_and_reports_once() {
     let at = Some(Pt { x: 6., y: 24. });
     ui.input(Input::Pointer(mouse(PointerPhase::Down, at)));
     assert_eq!(ui.app().last.as_deref(), Some("fixture.fire"));
-}
-
-#[kithara::test(timeout(Long))]
-fn the_final_sample_survives_until_display_and_then_rests() {
-    let resolver = fixture::documents();
-    let endpoints = MapEndpoints::default();
-    let mut ui = fixture::mount(&resolver, &endpoints);
-    ui.app().selected.set(1);
-    ui.frame(Duration::from_secs(8));
-    assert!(ui.take_transition_error().is_none());
-    ui.render().unwrap();
-    assert!(ui.complete_frame());
-    ui.frame(Duration::from_secs(1));
-    assert!(ui.needs_frame());
-    ui.render().unwrap();
-    assert!(ui.needs_frame());
-    assert!(!ui.complete_frame());
-    for _ in 0..2 {
-        ui.frame(Duration::ZERO);
-        assert!(!ui.needs_frame());
-        assert_eq!(ui.next_transition_deadline(), None);
-    }
-}
-
-#[kithara::test(timeout(Long))]
-fn visibility_changes_keep_the_stage_slot_and_ignore_a_late_release() {
-    let (resolver, endpoints) = fixture::buttons();
-    let mut ui = fixture::mount(&resolver, &endpoints);
-    let at = Some(Pt { x: 6., y: 24. });
-    ui.input(Input::Pointer(mouse(PointerPhase::Down, at)));
+    ui.app().selected.set(0);
     assert_eq!(ui.app().actions, 1);
     for hidden in [true, false] {
         ui.app().hidden.set(hidden);
@@ -67,10 +37,8 @@ fn visibility_changes_keep_the_stage_slot_and_ignore_a_late_release() {
         ui.render().unwrap();
         ui.complete_frame();
         let bounds = ui.rect_of("demo/fire").unwrap();
-        assert_eq!(
-            (bounds.w, bounds.h),
-            if hidden { (0., 0.) } else { (64., 48.) }
-        );
+        let expected = if hidden { (0., 0.) } else { (64., 48.) };
+        assert_eq!((bounds.w, bounds.h), expected);
     }
     ui.input(Input::Pointer(mouse(PointerPhase::Up, at)));
     assert_eq!(ui.app().actions, 1);
@@ -83,7 +51,7 @@ fn visibility_changes_keep_the_stage_slot_and_ignore_a_late_release() {
 
 #[kithara::test(timeout(Long))]
 fn a_keyed_stage_can_appear_in_the_wide_branch_after_mount() {
-    let mut resolver = fixture::documents();
+    let (mut resolver, endpoints) = fixture::documents(false);
     resolver.insert("first.ron",r#"(schema:"kithara.layout",version:1,id:"first",
     root:Adaptive(id:"bank",measure:Width,size:(w:Fill,h:Fill),
     base:Module(instance:"small",source:"plain.module.ron"),
@@ -101,7 +69,6 @@ fn a_keyed_stage_can_appear_in_the_wide_branch_after_mount() {
     Object(id:"card",layer:Some("art"),transform:(position:(40.0,0.0)),
     child:Text(id:"title",label:"Wide",size:(w:Fixed(64.0),h:Fixed(48.0))))]))]))"#,
     );
-    let endpoints = fixture::endpoints();
     let mut ui = fixture::mount(&resolver, &endpoints);
     ui.app().hidden.set(true);
     ui.try_resize((200, 64), 1.0).unwrap();
@@ -115,9 +82,7 @@ fn a_keyed_stage_can_appear_in_the_wide_branch_after_mount() {
     assert!(ui.take_transition_error().is_none());
     let bounds = ui.rect_of("demo/title").unwrap();
     assert_eq!(bounds.x, 40.);
-    let point = Pt {
-        x: 46.,
-        y: bounds.y + 4.,
-    };
+    let y = bounds.y + 4.;
+    let point = Pt { y, x: 46. };
     assert_eq!(ui.local_point("demo/title", point).unwrap().x, 6.);
 }

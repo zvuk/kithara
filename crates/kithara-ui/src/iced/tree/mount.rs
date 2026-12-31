@@ -236,7 +236,6 @@ where
     .posed(cx.transform);
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)
-            .map_or_else(Paint::view, Gesture::view)
     } else if !cx.takes_focus && matches!(grip, Grip::None) {
         paint.view()
     } else {

@@ -230,14 +230,15 @@ where
             return self.exec_unaffected_tempo(value, when);
         }
         let epoch = self.tempo_epoch().ok_or(PlayError::Untimed)?;
-        let (caller, reserved) = self.reserve_tempo(value, epoch)?;
+        let (batch, reserved) = self.reserve_tempo(value, epoch)?;
+        let caller = self.session.edit_seq(batch);
         self.supersede_tempo(when);
         self.session.tempo_admission.insert(Request {
             caller,
             value,
             when,
             epoch,
-            reserved: Some((caller, reserved)),
+            reserved: Some((batch, reserved)),
             prepared: None,
         });
         self.poll_tempo();

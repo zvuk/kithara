@@ -9,8 +9,8 @@ use masonry::{
         PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
         WidgetId, WidgetMut, WidgetPod, WidgetRef, find_widget_under_pointer,
     },
-    kurbo::{Affine, Point, Rect as Clip, Size as MasonrySize},
-    vello::{Scene, peniko::Mix},
+    kurbo::{Point, Size as MasonrySize},
+    vello::Scene,
 };
 use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
@@ -81,6 +81,8 @@ pub(crate) struct Node {
     pub(super) hint: Option<String>,
     #[field(get(copy), vis = "pub(crate)")]
     hovered: bool,
+    /// The ground of this node while the pointer is over it or a child.
+    pub(super) hover_fill: Option<Rgba>,
     pub(super) limits: Option<Limits>,
     /// The columns that the rails of the window around this node leave clear.
     /// `None` when the node is not the content of a window.
@@ -125,6 +127,7 @@ impl Node {
             masks: Vec::new(),
             decorative: false,
             hovered: false,
+            hover_fill: None,
             limits: None,
             clear: None,
             primary: None,
@@ -152,24 +155,6 @@ impl Node {
 
     pub(crate) fn blocked(&self) -> bool {
         self.recording.as_ref().is_some_and(Recording::blocked)
-    }
-
-    pub(in crate::masonry) fn inherit(&mut self, old: &mut Self) -> bool {
-        if !Recording::same_owner(old.recording.as_ref(), self.recording.as_ref()) {
-            return false;
-        }
-        match (&mut self.layout, &mut old.layout) {
-            (NodeLayout::Scroll(a), NodeLayout::Scroll(b)) => a.view.swap(&b.view),
-            (NodeLayout::Leaf(Leaf::Control(a)), NodeLayout::Leaf(Leaf::Control(b)))
-                if a.control_type() == b.control_type() =>
-            {
-                std::mem::swap(a, b)
-            }
-            _ => return false,
-        }
-        self.leaf_holds = old.leaf_holds.take();
-        self.reclaim = true;
-        true
     }
 
     fn bubbles_press(&self) -> bool {
@@ -234,6 +219,26 @@ impl Node {
             background: self.background,
             frame: self.frame,
         }
+    }
+
+    pub(in crate::masonry) fn inherit(&mut self, old: &mut Self) -> bool {
+        if !Recording::same_owner(old.recording.as_ref(), self.recording.as_ref()) {
+            return false;
+        }
+        match (&mut self.layout, &mut old.layout) {
+            (NodeLayout::Scroll(a), NodeLayout::Scroll(b)) => {
+                a.view.borrow_mut().inherit_grab(&mut b.view.borrow_mut());
+            }
+            (NodeLayout::Leaf(Leaf::Control(a)), NodeLayout::Leaf(Leaf::Control(b))) => {
+                if !a.inherit(&mut **b) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        self.leaf_holds = old.leaf_holds.take();
+        self.reclaim = true;
+        true
     }
 
     #[cfg(feature = "capture")]
@@ -338,7 +343,7 @@ impl Node {
                 .recording
                 .as_ref()
                 .and_then(Recording::point)
-                .unwrap_or(Pt {
+                .unwrap_or_else(|| Pt {
                     x: (position.x / scale).as_(),
                     y: (position.y / scale).as_(),
                 });
@@ -812,57 +817,33 @@ impl Widget for Node {
             return;
         }
         let bounds = own_box(size);
-        if let Some(presentation) = &self.presentation {
-            let map = ctx.window_transform();
-            let [xx, yx, xy, yy, dx, dy] = map.as_coeffs().map(AsPrimitive::as_);
-            let parent = Transform {
+        let map = || {
+            let [xx, yx, xy, yy, dx, dy] = ctx.window_transform().as_coeffs().map(AsPrimitive::as_);
+            Transform {
                 xx,
                 yx,
                 xy,
                 yy,
                 dx,
                 dy,
-            };
-            presentation.paint(bounds, parent, |sample, group| {
-                let Some(clip) = sample.clip else { return };
-                let mut local = Scene::new();
-                for part in group.picture.iter() {
-                    let mut piece = Scene::new();
-                    replay(&part.list, &mut VelloBackend::new(&mut piece));
-                    local.append(&piece, Some(affine(part.map())));
-                }
-                let mask = Clip::new(
-                    clip.x.into(),
-                    clip.y.into(),
-                    (clip.x + clip.w).into(),
-                    (clip.y + clip.h).into(),
-                );
-                scene.push_layer(Mix::Normal, sample.state.opacity, Affine::IDENTITY, &mask);
-                scene.append(&local, Some(affine(sample.state.pose.matrix())));
-                scene.pop_layer();
-            });
-
+            }
+        };
+        if let Some(presentation) = &self.presentation {
+            VelloBackend::new(scene).composite(presentation, bounds, map());
             return;
         }
         let scale: f32 = ctx.get_scale_factor().as_();
         let mut list = DrawListBuilder::default();
-        paint_node_background(bounds, self.background, self.round, self.radius, &mut list);
+        let hover = self.hover_fill.filter(|_| ctx.has_hovered());
+        let ground = hover.or(self.background);
+        paint_node_background(bounds, ground, self.round, self.radius, &mut list);
         replay(&list.finish(), &mut VelloBackend::new(scene));
         if let Some(leaf) = self.layout.leaf() {
             let recording = self.recording.as_ref().map(|rec| {
-                let [xx, yx, xy, yy, x, y] =
-                    ctx.window_transform().as_coeffs().map(AsPrimitive::as_);
-                (
-                    rec,
-                    Rect { x, y, ..bounds },
-                    Transform {
-                        xx,
-                        yx,
-                        xy,
-                        yy,
-                        ..Transform::IDENTITY
-                    },
-                )
+                let mut frame = map();
+                let (x, y) = (frame.dx, frame.dy);
+                (frame.dx, frame.dy) = (0.0, 0.0);
+                (rec, Rect { x, y, ..bounds }, frame)
             });
             leaf.paint(bounds, scale, scene, recording);
         }
@@ -904,18 +885,7 @@ impl Widget for Node {
         {
             leaf.added(ctx);
         }
-        if let Update::HoveredChanged(hovered) = event {
-            self.hovered = *hovered;
-            let leaf_changed = self.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered));
-            if leaf_changed || self.hint.is_some() {
-                ctx.request_render();
-            }
-        }
-        if matches!(
-            event,
-            Update::HoveredChanged(_) | Update::ChildHoveredChanged(_)
-        ) && self.layout.thumb_animating().is_some()
-        {
+        if hover_changed(self, event) {
             ctx.request_render();
         }
         if matches!(event, Update::FocusChanged(false)) {
@@ -928,6 +898,19 @@ impl Widget for Node {
             }
         }
     }
+}
+
+/// Updates the leaf and reports whether the node needs a repaint.
+fn hover_changed(node: &mut Node, event: &Update) -> bool {
+    let direct = match event {
+        Update::HoveredChanged(hovered) => {
+            node.hovered = *hovered;
+            node.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered)) || node.hint.is_some()
+        }
+        Update::ChildHoveredChanged(_) => false,
+        _ => return false,
+    };
+    direct || node.hover_fill.is_some() || node.layout.thumb_animating().is_some()
 }
 
 pub(super) fn own_box(size: MasonrySize) -> Rect {

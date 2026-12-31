@@ -109,15 +109,6 @@ where
         Ok(())
     }
 
-    /// Apply a source revision before the next read.
-    ///
-    /// # Errors
-    /// Returns an error if the new key or timeline is invalid.
-    pub fn apply_discontinuity(&mut self, change: SourceDiscontinuity) -> CacheRes {
-        let var = self.abr_variant().or(self.variant);
-        self.reset_generation(Some(change), *change.spec(), var)
-    }
-
     pub(super) fn cache_cursor(&self) -> Option<usize> {
         if matches!(
             self.decoder,

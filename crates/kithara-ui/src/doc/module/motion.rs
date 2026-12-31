@@ -307,6 +307,7 @@ pub struct LayerClip {
     pub w: f32,
     pub h: f32,
 }
+
 impl LayerClip {
     pub(crate) fn valid(self) -> bool {
         let Self { x, y, w, h } = self;

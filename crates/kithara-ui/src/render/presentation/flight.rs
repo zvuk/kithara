@@ -1,4 +1,8 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use kithara_platform::{sync::Arc, time::Duration};
 use num_traits::cast::AsPrimitive;
@@ -10,19 +14,19 @@ use super::{
 use crate::{
     compile::CompiledUi,
     draw::{Pt, Rect, Transform},
-    interact::{PointerId, PointerInput, PointerPhase},
+    interact::{PointerId, PointerInput},
     module::{Easing, LayerClip},
     render::{ArtBackend, Ctx},
 };
 
+#[path = "members.rs"]
+mod members;
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
+
 mod consts {
     pub(super) const KEY_LIMIT: usize = 64;
-    pub(super) const EMPTY: super::Rect = super::Rect {
-        x: 0.,
-        y: 0.,
-        w: 0.,
-        h: 0.,
-    };
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +35,7 @@ pub(crate) struct Endpoint {
     pub(crate) state: LayerState,
     pub(crate) decorative: bool,
 }
+
 impl Endpoint {
     pub(crate) const fn new(key: LayerKey, state: LayerState, decorative: bool) -> Self {
         Self {
@@ -39,12 +44,14 @@ impl Endpoint {
             decorative,
         }
     }
+
     fn invalid(&self, field: &'static str) -> TransitionError {
         TransitionError::InvalidState {
             field,
             key: self.key.clone(),
         }
     }
+
     fn validate(&self) -> Result<(), TransitionError> {
         let state = self.state;
         if !(0.0..=1.0).contains(&state.opacity) {
@@ -54,11 +61,9 @@ impl Endpoint {
             return Err(self.invalid("clip"));
         }
         let m = state.pose.matrix();
-        if state.pose.validate_track(None, !self.decorative).is_err()
-            || ![m.xx, m.xy, m.yx, m.yy, m.dx, m.dy]
-                .into_iter()
-                .all(f32::is_finite)
-        {
+        let matrix = [m.xx, m.xy, m.yx, m.yy, m.dx, m.dy];
+        let valid = state.pose.validate_track(None, !self.decorative).is_ok();
+        if !valid || !matrix.into_iter().all(f32::is_finite) {
             return Err(self.invalid("pose"));
         }
         Ok(())
@@ -74,10 +79,8 @@ struct Motion {
     input: InputPolicy,
     exit: bool,
 }
+
 impl Motion {
-    fn done(&self, at: Duration) -> bool {
-        at.saturating_sub(self.timing.delay) >= self.timing.duration
-    }
     fn at(&self, elapsed: Duration, viewport: Rect) -> LayerState {
         let t = self.timing;
         let dt = elapsed.saturating_sub(t.delay);
@@ -108,16 +111,12 @@ impl Motion {
             clip,
         }
     }
-    fn end(&self) -> Result<Duration, TransitionError> {
-        if self.timing.duration.is_zero() {
-            return Ok(Duration::ZERO);
-        }
-        self.timing
-            .duration
-            .checked_add(self.timing.delay)
-            .ok_or_else(|| self.layer.invalid("duration"))
+
+    fn done(&self, at: Duration) -> bool {
+        at.saturating_sub(self.timing.delay) >= self.timing.duration
     }
-    fn validate(&self) -> Result<(), TransitionError> {
+
+    fn validate(&self) -> Result<Duration, TransitionError> {
         let interactive = !self.layer.decorative && self.input != InputPolicy::Blocked;
         for state in [self.from, self.to] {
             Endpoint::new(self.layer.key.clone(), state, !interactive).validate()?;
@@ -126,55 +125,67 @@ impl Motion {
             .pose
             .validate_track(Some(&self.to.pose), interactive)
             .map_err(|e| self.layer.invalid(e.field))?;
+        let outside = |n: f32| !(0.0..=1.0).contains(&n);
         if let Easing::Cubic { x1, x2, y1, y2 } = self.timing.easing
-            && ![x1, x2, y1, y2]
-                .into_iter()
-                .all(|n| (0.0..=1.0).contains(&n))
+            && [x1, x2, y1, y2].into_iter().any(outside)
         {
             return Err(self.layer.invalid("easing"));
         }
-        Ok(())
+        let t = self.timing;
+        if t.duration.is_zero() {
+            return Ok(Duration::ZERO);
+        }
+        t.duration
+            .checked_add(t.delay)
+            .ok_or_else(|| self.layer.invalid("duration"))
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Sample {
-    pub(crate) key: LayerKey,
-    pub(crate) state: LayerState,
-    pub(crate) input: InputPolicy,
-    decorative: bool,
-    pub(crate) clip: Option<Rect>,
+struct Sample {
+    layer: Endpoint,
+    input: InputPolicy,
+    clip: Option<Rect>,
 }
+
 impl Sample {
-    fn endpoint(&self) -> Endpoint {
-        Endpoint::new(self.key.clone(), self.state, self.decorative)
-    }
-    pub(crate) fn local(&self, at: Pt) -> Option<Pt> {
-        if self.input == InputPolicy::Blocked || !self.clip?.contains(at) {
-            return None;
-        }
-        self.state.pose.matrix().unapply(at)
+    fn hit<'a>(
+        &self,
+        at: Pt,
+        scope: &str,
+        capture: Option<&'a Contact>,
+    ) -> Option<(Pt, Option<&'a str>)> {
+        let path = match capture {
+            Some(Contact::Layer(id, path)) if id.0 == scope && id.1 == self.layer.key => {
+                Some(path.as_str())
+            }
+            Some(_) => return None,
+            None if self.input == InputPolicy::Blocked || !self.clip?.contains(at) => return None,
+            None => None,
+        };
+        Some((self.layer.state.pose.matrix().unapply(at)?, path))
     }
 }
 
 #[derive(Clone, Debug)]
 enum Contact {
     Outside,
-    Layer(LayerKey, usize),
+    Layer(Rc<(String, LayerKey)>, String),
     Retired,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Timeline {
-    ready: Rc<std::cell::Cell<bool>>,
+    ready: Rc<Cell<bool>>,
+    stale: usize,
     contacts: HashMap<PointerId, (PointerInput, Contact)>,
     parent: Transform,
     backend: ArtBackend,
     branches: Vec<usize>,
     document: Option<Rc<CompiledUi>>,
+    view: crate::view::ViewState,
     others: Vec<Presentation>,
     recordings: HashMap<String, Recording>,
-    hidden: Vec<Recording>,
     groups: HashMap<LayerKey, Group>,
     target: Vec<Endpoint>,
     tracks: Vec<Motion>,
@@ -189,86 +200,100 @@ struct Timeline {
     revisions: HashMap<String, Transition>,
     current: Option<u64>,
 }
+
 impl Timeline {
-    fn refused(&self) -> Option<(String, u64, LayerKey)> {
-        let revision = self.current.unwrap_or_default();
-        self.groups
-            .iter()
-            .find(|(_, g)| g.refused.get().is_some())
-            .map(|(key, _)| (self.scope.clone(), revision, key.clone()))
-            .or_else(|| {
-                self.others
-                    .iter()
-                    .find_map(|p| p.prepared.borrow().as_ref()?.refused())
-            })
-    }
     fn elapsed(&self) -> Duration {
         self.now.saturating_sub(self.started)
     }
-    fn samples(&self, viewport: Rect) -> Vec<Sample> {
-        let at = self.elapsed();
-        let sample = |e: &Endpoint, state: LayerState, input| Sample {
-            key: e.key.clone(),
-            state,
-            decorative: e.decorative,
-            input: if e.decorative || state.opacity <= 0.0 {
-                InputPolicy::Blocked
-            } else {
-                input
-            },
-            clip: viewport.intersect(state.clip.unwrap_or(viewport)),
-        };
-        let enabled = InputPolicy::Destination;
-        if self.tracks.is_empty() {
-            return self
-                .target
-                .iter()
-                .map(|e| sample(e, e.state, enabled))
-                .collect();
-        }
-        self.tracks
-            .iter()
-            .filter_map(|m| {
-                let state = m.at(at, viewport);
-                if m.exit && (state.opacity == 0.0 || m.done(at)) {
-                    return None;
-                }
-                let policy = if m.exit {
-                    InputPolicy::Blocked
-                } else if m.done(at) {
-                    enabled
-                } else {
-                    m.input
-                };
-                Some(sample(&m.layer, state, policy))
-            })
-            .collect()
-    }
+
     fn moving(&self) -> bool {
         let at = self.elapsed();
         self.tracks
             .iter()
             .any(|m| at >= m.timing.delay && !m.done(at))
     }
-    fn retire(&mut self, keep: impl Fn(&LayerKey) -> bool) -> bool {
+
+    fn refused(&self) -> Option<(String, u64, LayerKey)> {
+        if let Some((key, _)) = self.groups.iter().find(|(_, g)| g.refused.get().is_some()) {
+            let revision = self.current.unwrap_or_default();
+            return Some((self.scope.clone(), revision, key.clone()));
+        }
+        self.others
+            .iter()
+            .find_map(|p| p.prepared.borrow().as_ref()?.refused())
+    }
+
+    fn repeats(
+        &self,
+        scope: &str,
+        target: &[Endpoint],
+        rule: Option<&Transition>,
+    ) -> Result<bool, TransitionError> {
+        let revision = rule.map(|r| r.revision);
+        let same = self.scope == scope && self.target == target && self.current == revision;
+        let Some(rule) = rule else { return Ok(same) };
+        if scope.trim().is_empty() || rule.scope != scope {
+            return Err(TransitionError::InvalidScope);
+        }
+        match self.revisions.get(scope) {
+            Some(old) if old.revision < rule.revision => Ok(false),
+            Some(old) if same && old == rule => Ok(true),
+            Some(_) => Err(TransitionError::StaleRevision),
+            None => Ok(false),
+        }
+    }
+
+    fn retire(&mut self, all: bool) -> bool {
         let mut retired = false;
         for (_, owner) in self.contacts.values_mut() {
-            let Contact::Layer(key, _) = owner else {
+            let Contact::Layer(id, path) = owner else {
                 continue;
             };
-            if !keep(key) {
+            let live = self
+                .recordings
+                .get(path)
+                .cloned()
+                .or_else(|| self.others.iter().find_map(|p| p.recording(path)));
+            if all || !live.is_some_and(|r| r.owner.as_ref() == Some(id) && !r.blocked()) {
                 *owner = Contact::Retired;
                 retired = true;
             }
         }
         retired
     }
-}
 
-fn blocked(live: &[Sample], key: &LayerKey) -> bool {
-    !live
-        .iter()
-        .any(|s| s.key == *key && s.input != InputPolicy::Blocked)
+    fn samples(&self, viewport: Rect) -> Vec<Sample> {
+        let at = self.elapsed();
+        let mut samples: Vec<Sample> = Vec::with_capacity(self.tracks.len().max(self.target.len()));
+        let mut push = |layer: &Endpoint, state: LayerState, mut input| {
+            if layer.decorative || state.opacity <= 0.0 {
+                input = InputPolicy::Blocked;
+            }
+            samples.push(Sample {
+                layer: Endpoint::new(layer.key.clone(), state, layer.decorative),
+                input,
+                clip: viewport.intersect(state.clip.unwrap_or(viewport)),
+            });
+        };
+        if self.tracks.is_empty() {
+            for layer in &self.target {
+                push(layer, layer.state, InputPolicy::Destination);
+            }
+        }
+        for m in &self.tracks {
+            let state = m.at(at, viewport);
+            if m.exit && (state.opacity == 0.0 || m.done(at)) {
+                continue;
+            }
+            let input = match (m.exit, m.done(at)) {
+                (true, _) => InputPolicy::Blocked,
+                (_, true) => InputPolicy::Destination,
+                _ => m.input,
+            };
+            push(&m.layer, state, input);
+        }
+        samples
+    }
 }
 
 /// One host clock and the last acknowledged layer states.
@@ -280,47 +305,19 @@ pub struct Presentation {
     displayed: Rc<RefCell<Option<Timeline>>>,
     prepared: Rc<RefCell<Option<Timeline>>>,
 }
+
 impl Presentation {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
-    pub(crate) fn advance(&self, now: Duration) {
-        let mut t = self.inner.borrow_mut();
-        if now <= t.now {
-            return;
-        }
-        let before = t.elapsed();
-        t.now = now;
-        let after = t.elapsed();
-        t.dirty |= t.tracks.iter().any(|m| {
-            before.saturating_sub(m.timing.delay).min(m.timing.duration)
-                != after.saturating_sub(m.timing.delay).min(m.timing.duration)
-        });
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn active_rule(&self) -> Option<Transition> {
+        let t = self.inner.borrow();
+        t.current.and_then(|_| t.revisions.get(&t.scope).cloned())
     }
-    pub(super) fn peer(&self, name: &str) -> Self {
-        let Some(old) = self.stage(name) else {
-            return Self::new();
-        };
-        let mut p = old.candidate();
-        if self.matches(name) {
-            p.inner.borrow_mut().others.clear();
-            let mut shown = self.displayed.borrow().clone();
-            if let Some(t) = &mut shown {
-                t.others.clear();
-            }
-            p.displayed = Rc::new(RefCell::new(shown));
-        }
-        p
-    }
-    pub(crate) fn candidate(&self) -> Self {
-        Self {
-            inner: Rc::new(RefCell::new(self.inner.borrow().clone())),
-            masks: Rc::default(),
-            prepared: Rc::new(RefCell::new(self.prepared.borrow().clone())),
-            displayed: Rc::clone(&self.displayed),
-        }
-    }
+
     pub(super) fn admit_stage(
         &self,
         ctx: Ctx<'_, '_>,
@@ -331,60 +328,60 @@ impl Presentation {
         (branches, others): (Vec<usize>, Vec<Self>),
     ) -> Result<(), TransitionError> {
         let t = self.inner.borrow();
+        let same_doc = t.document.as_deref() == Some(ctx.ui);
         let repeated = rule.is_some_and(|r| t.scope == scope && t.current == Some(r.revision));
-        if repeated
-            && (t.document.as_deref() != Some(ctx.ui)
-                || t.branches != branches
-                || stage.parts.iter().any(|(key, names)| {
-                    t.groups
-                        .get(key)
-                        .is_none_or(|g| g.parts.iter().map(|(name, _)| name).ne(names))
-                }))
-        {
+        let changed_parts = || {
+            stage
+                .parts
+                .iter()
+                .any(|(key, names)| t.groups.get(key).is_none_or(|g| &g.parts != names))
+        };
+        if repeated && (!same_doc || t.branches != branches || changed_parts()) {
             return Err(TransitionError::StaleRevision);
         }
-        let moved = others.iter().any(|p| p.matches(&t.scope));
+        let changed = backend == ArtBackend::Iced && (!same_doc || t.view != *ctx.view);
         drop(t);
         self.submit(scope, stage.layers, rule, ctx.clock.elapsed)?;
         self.reconcile(stage.parts, &stage.hidden, backend, stage.slot);
         let mut t = self.inner.borrow_mut();
-        if moved {
-            t.contacts.clear();
+        if changed {
+            t.view.clone_from(ctx.view);
+            self.invalidate(&mut t);
         }
-        if !repeated {
-            t.document = rule.map(|_| Rc::new(ctx.ui.clone()));
+        if changed || t.document.is_none() {
+            t.document =
+                (rule.is_some() || backend == ArtBackend::Iced).then(|| Rc::new(ctx.ui.clone()));
         }
         t.branches = branches;
         t.others = others;
         if scope.is_empty() {
+            t.viewport = None;
             self.prepared.replace(Some(t.clone()));
         }
         Ok(())
     }
-    pub(crate) fn stage(&self, name: &str) -> Option<Self> {
-        let t = self.inner.borrow();
-        std::iter::once(self)
-            .chain(&t.others)
-            .find(|p| p.matches(name))
-            .cloned()
-    }
-    #[cfg(feature = "masonry")]
-    pub(crate) fn needs_mount(&self, candidate: &Self) -> bool {
-        let old = self.inner.borrow();
-        let next = candidate.inner.borrow();
-        old.scope != next.scope
-            || old.branches != next.branches
-            || old.others.len() != next.others.len()
-            || old
-                .others
+
+    pub(crate) fn advance(&self, now: Duration) {
+        let mut t = self.inner.borrow_mut();
+        let before = t.elapsed();
+        t.now = t.now.max(now);
+        let after = t.elapsed();
+        t.dirty |= after > before
+            && t.tracks
                 .iter()
-                .zip(&next.others)
-                .any(|(a, b)| a.needs_mount(b))
-            || next
-                .recordings
-                .keys()
-                .any(|name| !old.recordings.contains_key(name))
+                .any(|m| after > m.timing.delay && !m.done(before));
     }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn candidate(&self) -> Self {
+        Self {
+            inner: Rc::new(self.inner.borrow().clone().into()),
+            masks: Rc::default(),
+            prepared: Rc::new(self.prepared.borrow().clone().into()),
+            displayed: Rc::clone(&self.displayed),
+        }
+    }
+
     #[cfg(feature = "masonry")]
     pub(crate) fn commit(&self, candidate: &Self) {
         let mut a = self.inner.borrow_mut();
@@ -399,7 +396,12 @@ impl Presentation {
         std::mem::swap(&mut *a, &mut *b);
         self.prepared.swap(&candidate.prepared);
     }
+
     pub(crate) fn complete_frame(&self) -> bool {
+        if self.inner.borrow().stale > 0 {
+            self.inner.borrow_mut().stale -= 1;
+            return true;
+        }
         for other in &self.inner.borrow().others {
             other.complete_frame();
         }
@@ -407,13 +409,6 @@ impl Presentation {
             return self.needs_frame();
         };
         let mut t = self.inner.borrow_mut();
-        let live = frame.samples(frame.viewport.unwrap_or(consts::EMPTY));
-        let same = self
-            .displayed
-            .borrow()
-            .as_ref()
-            .is_some_and(|s| s.scope == frame.scope);
-        t.retire(|key| same && !blocked(&live, key));
         if frame.elapsed() >= frame.end {
             frame.tracks.clear();
             frame
@@ -435,30 +430,40 @@ impl Presentation {
         self.needs_frame()
     }
 
-    /// Check the device result before accepting the prepared frame.
-    ///
-    /// # Errors
-    /// Returns the refused candidate and keeps the last displayed frame.
-    pub fn try_complete_frame(&self) -> Result<bool, Rejected> {
-        self.take_error()
-            .map_or_else(|| Ok(self.complete_frame()), Err)
+    fn invalidate(&self, t: &mut Timeline) {
+        t.stale += usize::from(self.prepared.take().is_some_and(|f| f.viewport.is_some()));
+        t.ready = Rc::default();
+        t.dirty = true;
     }
-    #[cfg(feature = "iced")]
-    pub(crate) fn ready(&self) -> Rc<std::cell::Cell<bool>> {
-        self.inner.borrow().ready.clone()
-    }
+
     pub(crate) fn matches(&self, scope: &str) -> bool {
         self.inner.borrow().scope == scope
     }
-    #[cfg(feature = "iced")]
-    pub(crate) fn animated_frame(&self) -> bool {
-        self.inner.borrow().moving()
-    }
+
     #[must_use]
     pub fn needs_frame(&self) -> bool {
         let t = self.inner.borrow();
-        t.dirty || t.moving() || t.others.iter().any(|p| p.needs_frame())
+        t.dirty || t.moving() || t.others.iter().any(Self::needs_frame)
     }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn needs_mount(&self, candidate: &Self) -> bool {
+        let old = self.inner.borrow();
+        let next = candidate.inner.borrow();
+        old.scope != next.scope
+            || old.branches != next.branches
+            || old.others.len() != next.others.len()
+            || old
+                .others
+                .iter()
+                .zip(&next.others)
+                .any(|(a, b)| a.needs_mount(b))
+            || next
+                .recordings
+                .keys()
+                .any(|name| !old.recordings.contains_key(name))
+    }
+
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         let t = self.inner.borrow();
@@ -468,11 +473,12 @@ impl Presentation {
             .map(|m| t.started + m.timing.delay)
             .min()
     }
+
     pub(crate) fn paint(
         &self,
         viewport: Rect,
         parent: Transform,
-        mut draw: impl FnMut(Sample, &Group),
+        mut draw: impl FnMut(LayerState, Rect, &Group),
     ) {
         let mut pending = self.prepared.borrow_mut();
         let frame = pending.get_or_insert_with(|| {
@@ -481,164 +487,58 @@ impl Presentation {
             t.viewport = Some(viewport);
             for group in t.groups.values_mut() {
                 group.refused = Arc::default();
-                group.record(parent);
+                group.record(parent, &t.recordings);
             }
             t
         });
         for sample in frame.samples(frame.viewport.unwrap_or(viewport)) {
-            if sample.state.opacity <= 0.0 || sample.clip.is_none() {
+            let Some(clip) = sample.clip.filter(|_| sample.layer.state.opacity > 0.0) else {
                 continue;
-            }
-            if let Some(group) = frame.groups.get(&sample.key) {
-                draw(sample, group);
+            };
+            if let Some(group) = frame.groups.get(&sample.layer.key) {
+                draw(sample.layer.state, clip, group);
             }
         }
     }
-    fn pick(&self, at: Pt, capture: Option<Contact>) -> Option<(Pt, Contact, bool)> {
-        let displayed = self.displayed.borrow();
-        let Some((t, viewport)) = displayed.as_ref().and_then(|t| Some((t, t.viewport?))) else {
-            return Some((at, Contact::Outside, false));
+
+    pub(super) fn peer(&self, name: &str) -> Self {
+        let Some(old) = self.stage(name) else {
+            return Self::new();
         };
-        let parent = t.parent.unapply(at)?;
-        for s in t.samples(viewport).into_iter().rev() {
-            let Some(group) = t.groups.get(&s.key) else {
-                continue;
-            };
-            let parts = &group.picture;
-            let (mut point, index) = match &capture {
-                Some(Contact::Layer(key, i)) if *key == s.key => {
-                    (s.state.pose.matrix().unapply(parent)?, *i)
-                }
-                Some(Contact::Retired) => return None,
-                Some(_) => continue,
-                None => {
-                    let Some(point) = s.local(parent) else {
-                        continue;
-                    };
-                    let Some(index) = parts.iter().rposition(|part| part.contains(point)) else {
-                        continue;
-                    };
-                    (point, index)
-                }
-            };
-            if t.backend == ArtBackend::Iced {
-                let part = parts.get(index)?;
-                point = part.map().unapply(point)?;
-                point.x += part.bounds.x;
-                point.y += part.bounds.y;
-            }
-            return Some((
-                t.parent.apply(point),
-                Contact::Layer(s.key, index),
-                s.input == InputPolicy::Navigation,
-            ));
-        }
-        (!matches!(capture, Some(Contact::Retired | Contact::Layer(..)))).then_some((
-            at,
-            Contact::Outside,
-            false,
-        ))
-    }
-    #[cfg(feature = "masonry")]
-    pub(crate) fn geometry(&self, path: &str) -> Option<(Transform, Transform)> {
-        let frame = self.displayed.borrow();
-        let t = frame.as_ref()?;
-        if let Some(pair) = t.others.iter().find_map(|p| p.geometry(path)) {
-            return Some(pair);
-        }
-        let (key, _) = t
-            .groups
-            .iter()
-            .find(|(_, group)| group.parts.iter().any(|(name, _)| name == path))?;
-        let sample = t.samples(t.viewport?).into_iter().find(|s| &s.key == key)?;
-        Some((t.parent, sample.state.pose.matrix()))
-    }
-    fn select(&self, owner: &Contact, at: Pt, reset: bool) -> bool {
-        let mut claimed = false;
-        let shown = self.displayed.borrow();
-        for (key, group) in &self.inner.borrow().groups {
-            let picture = shown
-                .as_ref()
-                .and_then(|t| t.groups.get(key))
-                .map(|g| &g.picture);
-            for (slot, (_, rec)) in group.parts.iter().enumerate() {
-                let active = matches!(owner, Contact::Layer(k, i) if k == key && picture.is_some_and(|parts|
-                    parts.get(*i).is_some_and(|p| p.slot == slot) || !parts.iter().any(|p| p.slot == slot)));
-                rec.selected.set(active.then_some(at));
-                if reset {
-                    rec.claimed.set(false);
-                }
-                claimed |= active && rec.claimed.get();
-            }
-        }
-        claimed
-    }
-    #[cfg(any(feature = "iced", test))]
-    pub(crate) fn clear_immediate(&self) {
-        for other in &self.inner.borrow().others {
-            other.clear_immediate();
-        }
-        for rec in self.inner.borrow().recordings.values() {
-            rec.clear();
+        let detach = |mut t: Timeline| {
+            t.document = None;
+            t.stale = 0;
+            t.contacts.clear();
+            t.others.clear();
+            t
+        };
+        Self {
+            inner: Rc::new(detach(old.inner.borrow().clone()).into()),
+            displayed: Rc::new(old.displayed.borrow().clone().map(detach).into()),
+            ..Self::default()
         }
     }
-    pub(crate) fn slot(&self, count: usize) -> usize {
-        self.inner.borrow().slot.min(count)
+
+    #[cfg(feature = "iced")]
+    pub(crate) fn ready(&self) -> Rc<Cell<bool>> {
+        self.inner.borrow().ready.clone()
     }
-    pub(crate) fn reconcile(
-        &self,
-        paths: HashMap<LayerKey, Vec<String>>,
-        hidden: &[String],
-        backend: ArtBackend,
-        slot: usize,
-    ) {
+
+    pub(crate) fn reject_backend(&self) {
         let mut t = self.inner.borrow_mut();
-        let data = &mut *t;
-        data.backend = backend;
-        if slot > 0 {
-            data.slot = slot;
-        }
-        data.groups.retain(|key, _| {
-            paths.contains_key(key) || data.tracks.iter().any(|m| m.exit && m.layer.key == *key)
-        });
-        let mut previous = std::mem::take(&mut data.recordings);
-        if backend == ArtBackend::Iced {
-            previous.clear();
-        }
-        let mut register = |name: String, owner| {
-            let mut r = previous.remove(&name).unwrap_or_default();
-            r.owner = owner;
-            data.recordings.insert(name.clone(), r.clone());
-            (name, r)
+        let refusal = self.prepared.borrow().as_ref().and_then(Timeline::refused);
+        let Some(refusal) = refusal.filter(|_| t.stale == 0) else {
+            return;
         };
-        data.hidden = hidden.iter().map(|n| register(n.clone(), None).1).collect();
-        for (key, names) in paths {
-            let owner = Rc::new((data.scope.clone(), key.clone()));
-            let group = data.groups.entry(key).or_default();
-            group.picture = Arc::default();
-            group.parts = names
-                .into_iter()
-                .map(|name| register(name, Some(owner.clone())))
-                .collect();
-        }
+        self.prepared.take();
+        let contacts = std::mem::take(&mut t.contacts);
+        *t = self.displayed.borrow().clone().unwrap_or_default();
+        t.contacts = contacts;
+        t.refusal = Some(refusal);
+        drop(t);
+        self.sync_input();
     }
-    pub(crate) fn recording(&self, path: &str) -> Option<Recording> {
-        let t = self.inner.borrow();
-        let mut r = t
-            .recordings
-            .get(path)
-            .cloned()
-            .or_else(|| t.others.iter().find_map(|p| p.recording(path)))?;
-        if t.backend == ArtBackend::Iced {
-            r.masks.clone_from(&self.masks.borrow());
-        }
-        Some(r)
-    }
-    #[cfg(feature = "masonry")]
-    pub(crate) fn active_rule(&self) -> Option<Transition> {
-        let t = self.inner.borrow();
-        t.current.and_then(|_| t.revisions.get(&t.scope).cloned())
-    }
+
     #[cfg(feature = "masonry")]
     pub(crate) fn replacement(&self) -> Self {
         let next = self.candidate();
@@ -652,80 +552,19 @@ impl Presentation {
         }
         next
     }
-    pub(crate) fn release_retired(&self, lead: &mut crate::interact::LeadPointer) {
+
+    pub(crate) fn slot(&self, count: usize) -> usize {
+        self.inner.borrow().slot.min(count)
+    }
+
+    pub(crate) fn stage(&self, name: &str) -> Option<Self> {
         let t = self.inner.borrow();
-        for p in &t.others {
-            p.release_retired(lead);
-        }
-        for (&id, (_, owner)) in &t.contacts {
-            if !matches!(owner, Contact::Retired) {
-                continue;
-            }
-            lead.admits(PointerInput {
-                id,
-                ..PointerInput::cancel_every()
-            });
-        }
+        std::iter::once(self)
+            .chain(&t.others)
+            .find(|p| p.matches(name))
+            .cloned()
     }
-    pub(crate) fn reset_contacts(&self) {
-        for other in &self.inner.borrow().others {
-            other.reset_contacts();
-        }
-        self.inner.borrow_mut().contacts.clear();
-    }
-    fn finish_contact(&self, pointer: PointerInput) -> Option<Contact> {
-        let mut t = self.inner.borrow_mut();
-        if pointer.id == PointerInput::cancel_every().id {
-            t.contacts.clear();
-            return None;
-        }
-        let (press, owner) = t.contacts.get(&pointer.id)?;
-        if !press.owns(pointer) {
-            return None;
-        }
-        let owner = owner.clone();
-        if pointer.releases(press.button) || pointer.phase == PointerPhase::Cancel {
-            t.contacts.remove(&pointer.id);
-        }
-        Some(owner)
-    }
-    pub(crate) fn pointer(&self, pointer: PointerInput) -> Option<bool> {
-        if pointer.at.is_none() {
-            for other in &self.inner.borrow().others {
-                other.pointer(pointer)?;
-            }
-            return (!matches!(self.finish_contact(pointer), Some(Contact::Retired)))
-                .then_some(false);
-        }
-        let at = pointer.at?;
-        self.route(at, Some(pointer)).map(|(_, preempt)| preempt)
-    }
-    pub(crate) fn route(&self, at: Pt, pointer: Option<PointerInput>) -> Option<(Pt, bool)> {
-        for p in &self.inner.borrow().others {
-            p.route(at, pointer)?;
-        }
-        let capture = pointer
-            .filter(|p| !p.presses_primary())
-            .and_then(|p| self.finish_contact(p));
-        let (local, mut owner, navigation) = self.pick(at, capture)?;
-        let claimed = self.select(&owner, local, pointer.is_none());
-        let Some(pointer) = pointer.filter(PointerInput::presses_primary) else {
-            return Some((local, false));
-        };
-        let mut t = self.inner.borrow_mut();
-        let preempt = claimed && navigation && t.retire(|_| false);
-        if !claimed {
-            owner = Contact::Outside;
-        }
-        if !t.groups.is_empty() {
-            t.contacts.insert(pointer.id, (pointer, owner));
-        }
-        Some((local, preempt))
-    }
-    #[cfg(test)]
-    pub(crate) fn samples(&self, viewport: Rect) -> Vec<Sample> {
-        self.inner.borrow().samples(viewport)
-    }
+
     pub(crate) fn submit(
         &self,
         scope: &str,
@@ -738,8 +577,12 @@ impl Presentation {
             target.sort_by_key(|layer| rule.tracks.iter().position(|m| m.key == layer.key));
         }
         let mut t = self.inner.borrow_mut();
-        let mut tracks = Vec::new();
-        let mut end = Duration::ZERO;
+        if t.repeats(scope, &target, rule)? {
+            drop(t);
+            self.advance(now);
+            return Ok(());
+        }
+        let (mut tracks, mut end) = (Vec::new(), Duration::ZERO);
         let start = now.max(t.now);
         let displayed = self.displayed.borrow();
         let peer = displayed
@@ -751,23 +594,6 @@ impl Presentation {
             .filter(|f| f.scope == scope)
             .or_else(|| peer.as_deref()?.as_ref());
         if let Some(rule) = rule {
-            if scope.trim().is_empty() || rule.scope != scope {
-                return Err(TransitionError::InvalidScope);
-            }
-            if let Some(old) = t.revisions.get(scope)
-                && old.revision >= rule.revision
-            {
-                if old != rule
-                    || t.scope != scope
-                    || t.target != target
-                    || t.current != Some(rule.revision)
-                {
-                    return Err(TransitionError::StaleRevision);
-                }
-                drop(t);
-                self.advance(now);
-                return Ok(());
-            }
             let source = previous
                 .and_then(|f| Some(f.samples(f.viewport?)))
                 .unwrap_or_default();
@@ -776,15 +602,13 @@ impl Presentation {
                 .checked_add(end)
                 .ok_or(TransitionError::InvalidScope)?;
             t.revisions.insert(scope.to_owned(), rule.clone());
-        } else if t.scope == scope && t.target == target && t.current.is_none() {
-            return Ok(());
         }
-        self.prepared.take();
+        self.invalidate(&mut t);
         if let Some(frame) = previous {
             t.slot = frame.slot.saturating_sub(frame.target.len());
             let exits = tracks.iter().filter(|m| m.exit);
-            for m in exits {
-                let key = &m.layer.key;
+            for motion in exits {
+                let key = &motion.layer.key;
                 if let Some(group) = frame.groups.get(key) {
                     let frozen = t.groups.entry(key.clone()).or_default();
                     frozen.parts.clear();
@@ -792,55 +616,19 @@ impl Presentation {
                 }
             }
         }
-        t.ready = Rc::default();
+        t.document = None;
         t.scope = scope.to_owned();
         t.target = target;
         t.current = rule.map(|r| r.revision);
         t.started = start;
         t.now = start;
-        t.dirty = true;
         t.end = end;
         t.tracks = if end.is_zero() { Vec::new() } else { tracks };
         Ok(())
     }
-    pub(crate) fn sync_input(&self) {
-        let t = self.inner.borrow();
-        for p in &t.others {
-            p.sync_input();
-        }
-        for rec in &t.hidden {
-            rec.blocked.set(true);
-            rec.clear();
-        }
-        let shown = self.displayed.borrow();
-        let policy = shown
-            .as_ref()
-            .filter(|s| t.current.is_some() && s.current == t.current && s.scope == t.scope)
-            .unwrap_or(&t);
-        let live = policy.samples(policy.viewport.unwrap_or(consts::EMPTY));
-        for (key, group) in &t.groups {
-            let blocked = blocked(&live, key);
-            for (_, recording) in &group.parts {
-                recording.blocked.set(blocked);
-            }
-        }
-    }
-    pub(crate) fn reject_backend(&self) -> bool {
-        let Some(refusal) = self.prepared.borrow().as_ref().and_then(Timeline::refused) else {
-            return false;
-        };
-        let mut t = self.inner.borrow_mut();
-        self.prepared.take();
-        let contacts = std::mem::take(&mut t.contacts);
-        *t = self.displayed.borrow().clone().unwrap_or_default();
-        t.contacts = contacts;
-        t.refusal = Some(refusal);
-        drop(t);
-        self.sync_input();
-        true
-    }
 
     /// Take a preparation failure if the host skipped acknowledgment.
+    #[must_use]
     pub fn take_error(&self) -> Option<Rejected> {
         self.reject_backend();
         let (scope, revision, key) = self.inner.borrow_mut().refusal.take()?;
@@ -854,10 +642,24 @@ impl Presentation {
             cause: cause.into(),
         })
     }
+
+    /// Check the device result before accepting the prepared frame.
+    ///
+    /// # Errors
+    /// Returns the refused candidate and keeps the last displayed frame.
+    pub fn try_complete_frame(&self) -> Result<bool, Rejected> {
+        self.take_error()
+            .map_or_else(|| Ok(self.complete_frame()), Err)
+    }
+
     #[cfg(feature = "iced")]
     pub(crate) fn wait(&self) -> Option<Duration> {
+        let t = self.inner.borrow();
+        if t.moving() {
+            return Some(Duration::ZERO);
+        }
         self.next_deadline()
-            .map(|deadline| deadline.saturating_sub(self.inner.borrow().now))
+            .map(|deadline| deadline.saturating_sub(t.now))
     }
 }
 
@@ -873,9 +675,9 @@ fn plan(
         if tracks.iter().any(|m: &Motion| m.layer.key == *key) {
             return Err(TransitionError::Duplicate { key: key.clone() });
         }
-        let old = source.iter().find(|e| e.key == *key).map(Sample::endpoint);
+        let old = source.iter().map(|s| &s.layer).find(|e| e.key == *key);
         let new = target.iter().find(|e| e.key == *key);
-        let (layer, from, to) = match (track.role, old.as_ref(), new) {
+        let (layer, from, to) = match (track.role, old, new) {
             (Role::Shared, Some(a), Some(b)) => (b, a.state, b.state),
             (Role::Enter { from }, None, Some(b)) => (b, from, b.state),
             (Role::Exit { to }, Some(a), None) => (a, a.state, to),
@@ -890,11 +692,10 @@ fn plan(
             timing: track.timing,
             exit: new.is_none(),
         };
-        motion.validate()?;
-        end = end.max(motion.end()?);
+        end = end.max(motion.validate()?);
         tracks.push(motion);
     }
-    for (index, layer) in source.iter().enumerate() {
+    for (index, Sample { layer, .. }) in source.iter().enumerate() {
         if tracks.iter().any(|m| m.layer.key == layer.key)
             || target.iter().any(|e| e.key == layer.key)
         {
@@ -905,13 +706,10 @@ fn plan(
         tracks.insert(
             index.min(tracks.len()),
             Motion {
-                layer: layer.endpoint(),
+                layer: layer.clone(),
                 from: layer.state,
                 to,
-                timing: Timing {
-                    duration: end,
-                    ..Timing::default()
-                },
+                timing: Timing::builder().duration(end).build(),
                 input: InputPolicy::Blocked,
                 exit: true,
             },
@@ -935,6 +733,7 @@ fn check_capacity(count: usize) -> Result<(), TransitionError> {
     }
     Ok(())
 }
+
 fn validate_target(target: &[Endpoint]) -> Result<(), TransitionError> {
     check_capacity(target.len())?;
     for (i, layer) in target.iter().enumerate() {

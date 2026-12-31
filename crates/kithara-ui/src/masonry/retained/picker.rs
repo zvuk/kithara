@@ -5,6 +5,7 @@ use std::{
 
 use kithara_platform::time::Instant;
 use masonry::{
+    app::RenderRoot,
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
     ui_events::pointer::{PointerInfo, PointerType},
@@ -14,6 +15,7 @@ use num_traits::cast::AsPrimitive;
 use super::{
     built::{NodeBox, Within},
     custom::HostAction,
+    node::Node,
 };
 use crate::{
     atoms::{bar::context::Context, table::face::Drawn},
@@ -100,20 +102,6 @@ impl EngineTarget {
             .picker_snapshot(path)
             .filter(|snapshot| snapshot.open)
     }
-}
-
-pub(crate) struct OpenPicker {
-    pub(crate) highlighted: Option<usize>,
-    pub(crate) anchor: Rect,
-    pub(crate) map: Affine,
-    pub(crate) items: Vec<String>,
-}
-
-pub(crate) struct Routed {
-    pub(crate) outcome: Outcome<HostAction>,
-    pub(crate) drag: Option<Published>,
-    pub(crate) repaint: Vec<WidgetId>,
-    pub(crate) focused: bool,
 }
 
 /// The face one control an engine drives shows right now.
@@ -236,29 +224,6 @@ impl HostedEngine {
         self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
-    pub(in crate::masonry) fn inherit_capture(&self, old: &Self) -> bool {
-        let Some(held) = old
-            .mounted()
-            .find(|t| old.engine.borrow().captures(t.plan.path()))
-        else {
-            return false;
-        };
-        let same = |t: &EngineTarget| {
-            Recording::same_owner(held.recording.as_ref(), t.recording.as_ref())
-                && t.plan.path() == held.plan.path()
-                && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
-                && t.stood.shown() == held.stood.shown()
-        };
-        if !self.mounted().any(same) {
-            return false;
-        }
-        self.engine.swap(&old.engine);
-        self.engine
-            .borrow_mut()
-            .reconcile(descriptors(self.mounted()));
-        true
-    }
-
     pub(crate) fn captured_node(&self) -> Option<WidgetId> {
         let engine = self.engine.borrow();
         if !engine.captures_pointer() {
@@ -344,6 +309,28 @@ impl HostedEngine {
             .map(|target| target.stood.node)
             .filter(|id| *id != self.owner)
     }
+}
+
+pub(crate) struct OpenPicker {
+    pub(crate) highlighted: Option<usize>,
+    pub(crate) anchor: Rect,
+    pub(crate) map: Affine,
+    pub(crate) items: Vec<String>,
+}
+
+impl HostedEngine {
+    pub(crate) fn focus_choices(&self, root: &RenderRoot, count: usize) -> bool {
+        self.standing().any(|target| {
+            root.get_widget(target.stood.node)
+                .and_then(|widget| widget.downcast::<Node>())
+                .and_then(|node| node.inner().button.as_ref()?.pressed)
+                == Some(true)
+                && self
+                    .engine
+                    .borrow_mut()
+                    .focus_choices(target.plan.path(), count)
+        })
+    }
 
     pub(crate) fn has_open_picker(&self) -> bool {
         let engine = self.engine.borrow();
@@ -395,7 +382,16 @@ impl HostedEngine {
         let area = stood.area.get();
         (stood.shown() == area).then_some((area, self.focus_color))
     }
+}
 
+pub(crate) struct Routed {
+    pub(crate) outcome: Outcome<HostAction>,
+    pub(crate) drag: Option<Published>,
+    pub(crate) repaint: Vec<WidgetId>,
+    pub(crate) focused: bool,
+}
+
+impl HostedEngine {
     pub(super) fn press_target(&self, child: WidgetId) -> WidgetId {
         if self.activation().is_some() {
             self.owner
@@ -587,6 +583,28 @@ pub(crate) fn crossing_node(engine: &HostedEngine) -> Option<WidgetId> {
         .standing()
         .find(|target| matches!(target.plan, HostedControlPlan::Crossing { .. }))
         .map(|target| target.stood.node)
+}
+
+pub(in crate::masonry) fn inherit_capture(next: &HostedEngine, old: &HostedEngine) -> bool {
+    let Some(held) = old
+        .mounted()
+        .find(|t| old.engine.borrow().captures(t.plan.path()))
+    else {
+        return false;
+    };
+    let same = |t: &EngineTarget| {
+        Recording::same_owner(held.recording.as_ref(), t.recording.as_ref())
+            && t.plan.path() == held.plan.path()
+            && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
+            && t.stood.shown() == held.stood.shown()
+    };
+    if !next.mounted().any(same) {
+        return false;
+    }
+    next.engine.swap(&old.engine);
+    let plans = descriptors(next.mounted());
+    next.engine.borrow_mut().reconcile(plans);
+    true
 }
 
 fn target_point(

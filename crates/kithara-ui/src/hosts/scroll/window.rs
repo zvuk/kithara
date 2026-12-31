@@ -108,6 +108,11 @@ impl Window {
         bar.draw(bounds, position, self.thumb_use(over, Instant::now()), list);
     }
 
+    #[cfg(feature = "masonry")]
+    pub(crate) fn inherit_grab(&mut self, old: &mut Self) {
+        self.grab = old.grab.take();
+    }
+
     fn key(&mut self, key: Key<'_>) -> Outcome<f32> {
         let next = match key {
             Key::ArrowDown => self.offset + consts::STEP,

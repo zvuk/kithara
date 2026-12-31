@@ -176,14 +176,12 @@ pub fn registry() -> impl EndpointRegistry {
         "vis.preset",
         "gallery.sprite.scrub",
         "gallery.lottie.scrub",
-        "demo.knob.26",
-        "demo.knob.28",
-        "demo.knob.34",
-        "demo.knob.38",
-        "demo.knob.start",
         "demo.levels.volume",
         "demo.volume",
-    ] {
+    ]
+    .into_iter()
+    .chain(consts::KNOBS)
+    {
         registry.insert(
             EndpointCategory::Parameter,
             id,
@@ -202,15 +200,13 @@ pub fn registry() -> impl EndpointRegistry {
     insert_page_endpoints(&mut registry);
     for id in [
         "deck.view.zoom",
-        "demo.knob.26",
-        "demo.knob.28",
-        "demo.knob.34",
-        "demo.knob.38",
-        "demo.knob.start",
         "demo.volume",
         "demo.cells.segmented",
         "vis.preset",
-    ] {
+    ]
+    .into_iter()
+    .chain(consts::KNOBS)
+    {
         registry.insert(
             EndpointCategory::Model,
             id,
@@ -235,6 +231,8 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
         "demo.track.title",
         "demo.track.artist",
         "gallery.footer.tokens_anatomy",
+        "gallery.fx.name",
+        "gallery.fx.caption",
         "vis.preset_index",
         "vis.preset_name",
     ] {
@@ -335,6 +333,7 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
         ("gallery.font.select", "choice"),
         ("gallery.module.collapse", "module"),
         ("gallery.rail.open", "tab"),
+        ("gallery.fx.select", "choice"),
     ] {
         registry.insert(
             EndpointCategory::Command,
@@ -346,6 +345,16 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
         EndpointCategory::Model,
         "gallery.rail.open",
         EndpointDesc::new(ValueKind::Bool).with_scope("tab"),
+    );
+    registry.insert(
+        EndpointCategory::Model,
+        "gallery.fx.eq.hidden",
+        EndpointDesc::new(ValueKind::Bool),
+    );
+    registry.insert(
+        EndpointCategory::Model,
+        "gallery.fx.stands",
+        EndpointDesc::new(ValueKind::Bool).with_scope("choice"),
     );
     for skin in builtin::skins() {
         registry.insert(

@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use kithara_platform::sync::{Arc, Weak};
 
 use crate::draw::{Image, ImageId};
+#[cfg(any(feature = "iced", feature = "masonry"))]
+use crate::render::ArtBackend;
 
 struct Uploaded<Handle> {
     pixels: Weak<[u8]>,
@@ -17,13 +19,6 @@ pub(crate) struct Uploads<Handle> {
 }
 
 impl<Handle: Clone> Uploads<Handle> {
-    pub(crate) fn trim(&mut self) {
-        self.images.retain(|_, entries| {
-            entries.retain(|entry| entry.pixels.strong_count() > 0);
-            !entries.is_empty()
-        });
-    }
-
     pub(crate) fn get(
         &mut self,
         image: &Image,
@@ -51,19 +46,22 @@ impl<Handle: Clone> Uploads<Handle> {
             });
         Some(handle)
     }
+
+    pub(crate) fn trim(&mut self) {
+        self.images.retain(|_, entries| {
+            entries.retain(|entry| entry.pixels.strong_count() > 0);
+            !entries.is_empty()
+        });
+    }
 }
 
 #[cfg(any(feature = "iced", feature = "masonry"))]
-pub(crate) fn trim(backend: crate::render::ArtBackend) {
+pub(crate) fn trim(backend: ArtBackend) {
     match backend {
         #[cfg(feature = "iced")]
-        crate::render::ArtBackend::Iced => {
-            super::iced_canvas::UPLOADED.with_borrow_mut(|c| c.trim())
-        }
+        ArtBackend::Iced => super::iced_canvas::UPLOADED.with_borrow_mut(Uploads::trim),
         #[cfg(feature = "vello")]
-        crate::render::ArtBackend::Vello => {
-            super::vello::backend::UPLOADED.with_borrow_mut(|c| c.trim())
-        }
+        ArtBackend::Vello => super::vello::backend::UPLOADED.with_borrow_mut(Uploads::trim),
         #[cfg(not(all(feature = "iced", feature = "vello")))]
         _ => {}
     }

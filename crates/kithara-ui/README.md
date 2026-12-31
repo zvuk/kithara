@@ -115,9 +115,9 @@ Use `Skin::resolve_for_layout` to validate the first layout and skin together.
 It reports the control path, state and backend for invalid control images.
 Standalone `Skin::resolve` checks all declarations without layout context.
 
-Set `UiConfig.art_backend` before compilation. For keys use WGPU with
-`try_present` or `Ctx::with_presentation`. Check `AdmissionError::Image`
-for unsupported images or groups and `AdmissionError::Plan` for invalid tracks.
+Set `UiConfig.art_backend` before compilation and use WGPU for keys.
+`AdmissionError::Image` reports image errors. Unsupported groups and device
+refusals return `AdmissionError::Plan(TransitionError::Unsupported)`.
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.

@@ -32,9 +32,9 @@ pub(in crate::gui) struct FolderPicker {
 impl FolderPicker {
     pub(super) const fn new(found: UnboundedSender<Found>, runtime: Handle, wake: UiWake) -> Self {
         Self {
+            wake,
             found,
             runtime,
-            wake,
         }
     }
 

@@ -569,11 +569,6 @@ where
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
 
-    fn layer(&mut self, mut child: Self::Output, path: &str) -> Self::Output {
-        child.set_layer(self.ctx.presentation.and_then(|p| p.recording(path)));
-        child
-    }
-
     fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
         let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
         Some((p.slot(count), MasonryNode::composite(&p)))
@@ -673,6 +668,9 @@ where
         if hint.is_some() || button.is_some() {
             output.describe(self.ctx, hint, button);
         }
+        if let Some(role) = about.hover() {
+            output.set_hover_fill(self.skin.rgba(role));
+        }
         output
     }
 
@@ -724,6 +722,11 @@ where
 
     fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
         child.reject_geometry(error);
+        child
+    }
+
+    fn layer(&mut self, mut child: Self::Output, path: &str) -> Self::Output {
+        child.set_layer(self.ctx.presentation.and_then(|p| p.recording(path)));
         child
     }
 
@@ -808,7 +811,7 @@ where
         let surface = (
             popover.path(),
             popover.is_open(),
-            SurfaceKind::popover(),
+            SurfaceKind::popover(popover.choices.map(|rows| rows.count)),
             popover.flag(),
         );
         let (at, align, skin) = (popover.at(), popover.align(), self.skin);
@@ -832,14 +835,8 @@ where
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
         output.record(self.ctx, self.ctx.ui.resolve(path));
-        let path = self.ctx.ui.route(path);
-        output.add_engine_control(
-            HostedControlPlan::Activation {
-                path: path.to_owned(),
-                presses,
-            },
-            true,
-        );
+        let path = self.ctx.ui.route(path).to_owned();
+        output.add_engine_control(HostedControlPlan::Activation { path, presses }, true);
         if owner == InputOwner::Leaf {
             output.host_engine(Rc::clone(&self.map_event), self.skin);
         }

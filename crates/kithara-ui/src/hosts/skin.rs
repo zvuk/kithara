@@ -256,6 +256,38 @@ mod tests {
     }
 
     #[kithara::test]
+    fn effect_unit_roles_dispatch_to_their_skin_fields() {
+        const SPACING: f32 = 0.37;
+        const KNOB_CAPTION: f32 = 31.0;
+        const PICKER: f32 = 37.0;
+        const STATE: f32 = 43.0;
+        let mut skin = builtin::skin().clone();
+        let sentinel = |size| TextRoleSkin {
+            color: ColorRole::Accent,
+            font: FontFamily::Mono,
+            weight: FontWeight::Normal,
+            size,
+            spacing: SPACING,
+            case: TextCase::Upper,
+            elide: None,
+        };
+        skin.text.knob_caption = sentinel(KNOB_CAPTION);
+        skin.text.picker = sentinel(PICKER);
+        skin.text.state = sentinel(STATE);
+        for (style, expected) in [
+            (TextStyle::KnobCaption, skin.text.knob_caption),
+            (TextStyle::Picker, skin.text.picker),
+            (TextStyle::State, skin.text.state),
+        ] {
+            assert_eq!(
+                skin.text_role(style, None, None, false),
+                expected,
+                "{style:?}"
+            );
+        }
+    }
+
+    #[kithara::test]
     fn a_style_declaring_no_active_colour_ignores_the_flag() {
         let skin = builtin::skin();
 
@@ -271,6 +303,9 @@ mod tests {
             TextStyle::PivotTitle,
             TextStyle::PivotValue,
             TextStyle::Caption,
+            TextStyle::KnobCaption,
+            TextStyle::Picker,
+            TextStyle::State,
             TextStyle::VisFooter,
             TextStyle::VisMeta,
             TextStyle::VisTitle,

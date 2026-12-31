@@ -550,18 +550,11 @@ impl<Action> MasonryNode<Action> {
     }
 
     pub(crate) fn composite(presentation: &crate::render::presentation::Presentation) -> Self {
-        let mut node = Self::chrome(
-            NodeLayout::Stack,
-            solve::declared(SizeSpec::FILL),
-            Vec::new(),
-            None,
-            None,
-        );
+        let mut node = Self::furniture(NodeLayout::Stack, solve::declared(SizeSpec::FILL), None);
         node.widget.widget.presentation = Some(presentation.clone());
         node.widget.widget.constrain_input(None, true);
-        node.registrations.watch(Watched::Composite {
-            id: node.widget.id(),
-        });
+        let id = node.widget.id();
+        node.registrations.watch(Watched::Composite { id });
         node
     }
 
@@ -701,9 +694,8 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn record(&mut self, ctx: Ctx<'_, '_>, path: &str) {
         if let Some(recording) = ctx.presentation.and_then(|p| p.recording(path)) {
             self.widget.widget.recording = Some(recording);
-            self.registrations.watch(Watched::Composite {
-                id: self.widget.id(),
-            });
+            let id = self.widget.id();
+            self.registrations.watch(Watched::Composite { id });
         }
     }
 
@@ -850,6 +842,7 @@ impl<Action> MasonryNode<Action> {
             pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
             pub(crate) fn set_detent(&mut self, detent: Detent);
             pub(crate) fn set_faces(&mut self, faces: Faces);
+            pub(crate) fn set_hover_fill(&mut self, fill: Rgba);
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }
         to self.layers {

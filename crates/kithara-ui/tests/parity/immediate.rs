@@ -25,7 +25,7 @@ use kithara_ui::{
     compile::CompiledUi,
     draw::{Pt, Unsupported},
     interact::PointerPhase,
-    render::{Clock, Ctx, Published, Skin, fonts::load_once, tree},
+    render::{Clock, Ctx, Published, Skin, fonts::load_once, presentation::Presentation, tree},
     view::ViewState,
 };
 use num_traits::cast::AsPrimitive;
@@ -40,6 +40,8 @@ pub(crate) struct Immediate<'a, A> {
     skin: &'a Skin,
     #[field(get, vis = "pub(crate)")]
     app: A,
+    pub(crate) presentation: Presentation,
+    pub(crate) clock: Clock,
     /// What the interface kept of the tree it built last time. An immediate
     /// host forgets the tree between frames. Widget gesture state (a started
     /// press or latched surface) lives only here.
@@ -79,32 +81,15 @@ impl<'a, A: App> Immediate<'a, A> {
         events: &[Event],
         semantics: Option<&mut tree::Semantics>,
     ) -> (Vec<Published>, bool) {
+        let element = self.element();
         let Self {
-            app,
             cache,
             hand,
             renderer,
             size,
-            skin,
             state,
-            ui,
-            view,
             ..
         } = self;
-        let element = app.reads(|reads| {
-            tree::render(
-                &ui.root,
-                Ctx::new(ui, reads, view, skin.document(), Clock::default()).with_viewport(Some(
-                    kithara_ui::geom::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: size.width,
-                        h: size.height,
-                    },
-                )),
-                skin,
-            )
-        });
         let mut interface = UserInterface::build(element, *size, std::mem::take(cache), renderer);
         let mut published: Vec<Published> = Vec::new();
         let (settled, statuses) = interface.update(
@@ -161,34 +146,21 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     pub(crate) fn draw(&mut self) -> &mut iced_tiny_skia::Renderer {
+        self.draw_at(Cursor::Unavailable)
+    }
+
+    fn draw_at(&mut self, cursor: Cursor) -> &mut iced_tiny_skia::Renderer {
+        let element = self.element();
         let Self {
-            app,
             cache,
             renderer,
             size,
-            skin,
-            ui,
-            view,
             ..
         } = self;
-        let element = app.reads(|reads| {
-            tree::render(
-                &ui.root,
-                Ctx::new(ui, reads, view, skin.document(), Clock::default()).with_viewport(Some(
-                    kithara_ui::geom::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: size.width,
-                        h: size.height,
-                    },
-                )),
-                skin,
-            )
-        });
         let mut interface = UserInterface::build(element, *size, std::mem::take(cache), renderer);
         drop(interface.update(
             &[],
-            Cursor::Unavailable,
+            cursor,
             renderer,
             &mut clipboard::Null,
             &mut Vec::<Published>::new(),
@@ -199,7 +171,7 @@ impl<'a, A: App> Immediate<'a, A> {
             &Style {
                 text_color: Color::WHITE,
             },
-            Cursor::Unavailable,
+            cursor,
         );
         *cache = interface.into_cache();
         let FallbackRenderer::Secondary(software) = renderer else {
@@ -208,8 +180,28 @@ impl<'a, A: App> Immediate<'a, A> {
         software
     }
 
+    pub(crate) fn element(&self) -> iced::Element<'a, Published> {
+        let (ui, skin) = (self.ui, self.skin);
+        self.app.reads(|reads| {
+            let frame = Rectangle::with_size(self.size);
+            let ctx = Ctx::new(ui, reads, &self.view, skin.document(), self.clock)
+                .with_viewport(Some(frame.into()));
+            if ui.has_layers {
+                let rule = self.app.transition();
+                tree::try_present(&ui.root, ctx, skin, &self.presentation, rule)
+                    .expect("valid stage")
+            } else {
+                tree::render(&ui.root, ctx, skin)
+            }
+        })
+    }
+
     pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
-        self.draw()
+        self.quads_at(Cursor::Unavailable)
+    }
+
+    pub(crate) fn quads_at(&mut self, cursor: Cursor) -> Vec<(Rectangle, Quad, Background)> {
+        self.draw_at(cursor)
             .layers()
             .iter()
             .flat_map(|layer| {
@@ -332,6 +324,8 @@ impl<'a, A: App> Immediate<'a, A> {
             skin,
             ui,
             cache: Cache::default(),
+            clock: Clock::default(),
+            presentation: Presentation::new(),
             hand: Interaction::None,
             frames: 0,
             renderer: renderer(),

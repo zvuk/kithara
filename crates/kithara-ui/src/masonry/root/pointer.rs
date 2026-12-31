@@ -70,6 +70,17 @@ where
         Ok(())
     }
 
+    pub(crate) fn claim_layer(&self, at: Pt) -> bool {
+        if !self.window_owns(at.into())
+            && let Some(hit) = self.picked(at, self.covering_surface(Some(at)))
+            && let Some(rec) = self.read_widget(hit, |n: &Node| n.recording.clone())
+        {
+            rec.claimed.set(true);
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
         let at = at?;
         let point = Point::new(at.x.into(), at.y.into());
@@ -238,15 +249,6 @@ where
                     layer.ctx.request_paint_only();
                 });
             }
-        }
-    }
-
-    pub(crate) fn claim_layer(&self, at: Pt) {
-        if !self.window_owns(at.into())
-            && let Some(hit) = self.picked(at, self.covering_surface(Some(at)))
-            && let Some(rec) = self.read_widget(hit, |n: &Node| n.recording.clone())
-        {
-            rec.claimed.set(true);
         }
     }
 

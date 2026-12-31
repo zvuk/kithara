@@ -76,16 +76,6 @@ where
         Ok(handled)
     }
 
-    pub(crate) fn set_access_tree(&mut self, enabled: bool) -> Result<(), MasonryRootError> {
-        let event = if enabled {
-            WindowEvent::EnableAccessTree
-        } else {
-            WindowEvent::DisableAccessTree
-        };
-        self.handle_window_event(event)?;
-        Ok(())
-    }
-
     pub(crate) fn handle_access_event(
         &mut self,
         request: ActionRequest,
@@ -115,6 +105,42 @@ where
             WindowEvent::Resize(size) => self.resize(size, self.scale),
             other => self.forward_window_event(other),
         }
+    }
+
+    fn handoff(
+        &mut self,
+        next: &mut Self,
+        states: (&MasonryState, &MasonryState),
+    ) -> Option<Contact> {
+        let c = self.contact.as_ref()?;
+        if self.root.pointer_capture_target().is_some() {
+            let at = picker::pressed_at(&c.press)?;
+            let id = states.0.replacement_id(c.owner, states.1, &next.root)?;
+            let widget = next.root.get_widget(id)?;
+            if widget.ctx().window_transform() != c.map
+                || widget.ctx().size() != c.size
+                || next.picked(at, next.covering_surface(Some(at))) != Some(id)
+                || !self.root.edit_widget(c.owner, |mut a| {
+                    next.root.edit_widget(id, |mut b| {
+                        b.downcast::<Node>()
+                            .widget
+                            .inherit(a.downcast::<Node>().widget)
+                    })
+                })
+            {
+                return None;
+            }
+            next.root.handle_pointer_event(c.press.clone());
+        } else if !self.engines.iter().any(|old| {
+            old.item.captures_pointer()
+                && next
+                    .engines
+                    .iter()
+                    .any(|new| new.within.shown() && picker::inherit_capture(&new.item, &old.item))
+        }) {
+            return None;
+        }
+        next.capture(c.info, c.press.clone())
     }
 
     pub(in crate::masonry) fn has_contact(&self) -> bool {
@@ -158,42 +184,6 @@ where
             node.ctx.request_layout();
         });
         Ok(())
-    }
-
-    fn handoff(
-        &mut self,
-        next: &mut Self,
-        states: (&MasonryState, &MasonryState),
-    ) -> Option<Contact> {
-        let c = self.contact.as_ref()?;
-        if self.root.pointer_capture_target().is_some() {
-            let at = picker::pressed_at(&c.press)?;
-            let id = states.0.replacement_id(c.owner, states.1, &next.root)?;
-            let widget = next.root.get_widget(id)?;
-            if widget.ctx().window_transform() != c.map
-                || widget.ctx().size() != c.size
-                || next.picked(at, next.covering_surface(Some(at))) != Some(id)
-                || !self.root.edit_widget(c.owner, |mut a| {
-                    next.root.edit_widget(id, |mut b| {
-                        b.downcast::<Node>()
-                            .widget
-                            .inherit(a.downcast::<Node>().widget)
-                    })
-                })
-            {
-                return None;
-            }
-            next.root.handle_pointer_event(c.press.clone());
-        } else if !self.engines.iter().any(|old| {
-            old.item.captures_pointer()
-                && next
-                    .engines
-                    .iter()
-                    .any(|new| new.within.shown() && new.item.inherit_capture(&old.item))
-        }) {
-            return None;
-        }
-        next.capture(c.info, c.press.clone())
     }
 
     pub(crate) fn replace_with(
@@ -244,6 +234,16 @@ where
             self.root.handle_window_event(WindowEvent::Rescale(scale));
         }
         self.forward_window_event(WindowEvent::Resize(size))
+    }
+
+    pub(crate) fn set_access_tree(&mut self, enabled: bool) -> Result<(), MasonryRootError> {
+        let event = if enabled {
+            WindowEvent::EnableAccessTree
+        } else {
+            WindowEvent::DisableAccessTree
+        };
+        self.handle_window_event(event)?;
+        Ok(())
     }
 
     /// Updates host occlusion in logical points.

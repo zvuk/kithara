@@ -580,15 +580,13 @@ fn append_targets<'a>(
     visit(node);
     match node {
         HostedLayout::Layer { member, child } => {
-            if !member.blocked() || cursor.position().is_none() {
-                let start = targets.len();
-                append_targets(child, layout, member.cursor(cursor), engine, targets, visit);
-                if member.blocked() {
-                    targets.truncate(start);
-                } else {
-                    for target in &mut targets[start..] {
-                        target.claimed.get_or_insert(&member.claimed);
-                    }
+            let start = targets.len();
+            append_targets(child, layout, member.cursor(cursor), engine, targets, visit);
+            if member.blocked() {
+                targets.truncate(start);
+            } else {
+                for target in &mut targets[start..] {
+                    target.claimed.get_or_insert(&member.claimed);
                 }
             }
         }
@@ -890,6 +888,7 @@ mod tests {
             double: None,
             button: None,
             hint: None,
+            hover_background: None,
             child: Box::new(ExpandedNode::Adaptive {
                 measure: MeasureSpec::Read(model(
                     interner.intern("deck.eq.bands", &origin).unwrap(),
@@ -962,6 +961,7 @@ mod tests {
             double: None,
             button: None,
             hint: None,
+            hover_background: None,
             child: Box::new(control(&mut interner, &origin, "cell", content)),
         };
 

@@ -10,8 +10,9 @@ pub(crate) fn finish(geometry: Geometry) -> Geometry {
     Renderer::linearize(geometry)
 }
 
-trait LinearGeometry: GeometryRenderer {
+pub(crate) trait LinearGeometry: GeometryRenderer {
     fn linearize(geometry: Self::Geometry) -> Self::Geometry;
+    fn primary(&self) -> Option<&GpuRenderer>;
 }
 
 impl LinearGeometry for GpuRenderer {
@@ -23,6 +24,10 @@ impl LinearGeometry for GpuRenderer {
         }
         geometry
     }
+
+    fn primary(&self) -> Option<&GpuRenderer> {
+        Some(self)
+    }
 }
 
 impl<Other: GeometryRenderer> LinearGeometry for EitherRenderer<GpuRenderer, Other> {
@@ -33,6 +38,13 @@ impl<Other: GeometryRenderer> LinearGeometry for EitherRenderer<GpuRenderer, Oth
                 Either::<Other>::Primary(GpuRenderer::linearize(geometry))
             }
             Either::<Other>::Secondary(geometry) => Either::<Other>::Secondary(geometry),
+        }
+    }
+
+    fn primary(&self) -> Option<&GpuRenderer> {
+        match self {
+            Self::Primary(r) => Some(r),
+            Self::Secondary(_) => None,
         }
     }
 }

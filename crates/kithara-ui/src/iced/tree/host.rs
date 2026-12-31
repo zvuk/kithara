@@ -60,20 +60,30 @@ pub(super) fn module_host<'a>(
     })
 }
 
-pub(super) fn cancel_captured(tree: &mut Tree) {
-    if tree.tag == Tag::of::<State>() {
-        let engine = &mut tree.state.downcast_mut::<State>().engine;
-        if engine.captures_pointer() {
-            engine.retain_visible_input(&[]);
+#[derive(Clone, Copy, Default)]
+pub(in crate::iced) struct Probe(pub Option<Cursor>);
+
+impl Operation for Probe {
+    fn custom(&mut self, _: Option<&widget::Id>, _: Rectangle, state: &mut dyn Any) {
+        if let Some(probe) = state.downcast_mut::<Self>() {
+            *probe = *self;
         }
     }
-    for child in &mut tree.children {
-        cancel_captured(child);
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
     }
 }
 
 pub(super) fn blur_tree(tree: &mut Tree) {
     blur(tree, None);
+}
+
+pub(in crate::iced) fn focus_choices(tree: &mut Tree, selected: &str, count: usize) {
+    if tree.tag == Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        state.engine.focus_choices(selected, count);
+    }
 }
 
 pub(in crate::iced) fn blur_skipped(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
@@ -498,11 +508,25 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.custom(
-            None,
-            layout.bounds(),
-            &mut tree.state.downcast_mut::<State>().zone,
-        );
+        let state = tree.state.downcast_mut::<State>();
+        let mut probe = Probe::default();
+        operation.custom(None, layout.bounds(), &mut probe);
+        let engine = &mut state.engine;
+        if let Some(cursor) = probe.0 {
+            if cursor == Cursor::Unavailable {
+                if engine.captures_pointer() {
+                    engine.retain_visible_input(&[]);
+                }
+            } else if let Some(hit) = engine.active_hit(&self.layout.targets_with_engine(
+                layout,
+                cursor,
+                Some(engine),
+            )) && let Some(claimed) = hit.claimed
+            {
+                claimed.set(true);
+            }
+        }
+        operation.custom(None, layout.bounds(), &mut state.zone);
         self.child
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
@@ -608,14 +632,6 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             );
         }
         if captured.event && pointer_down(input) {
-            if let Some(claimed) = targets
-                .iter()
-                .rev()
-                .find(|t| t.hit.over())
-                .and_then(|t| t.claimed)
-            {
-                claimed.set(true);
-            }
             blur_tree(&mut tree.children[0]);
             shell.request_redraw();
         }

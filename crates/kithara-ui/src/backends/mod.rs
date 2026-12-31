@@ -26,7 +26,7 @@ pub(crate) mod uploads;
 mod vello;
 
 #[cfg(feature = "iced")]
-pub(crate) use geometry::finish;
+pub(crate) use geometry::{LinearGeometry, finish};
 #[cfg(feature = "iced")]
 pub(crate) use iced_canvas::{
     font, layer_ranges, path, rect_rectangle, replay_ordered, replay_slice_ordered_in,

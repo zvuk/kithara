@@ -19,7 +19,9 @@ impl Control for Text {
             }
             TextStyle::BrandSmall
             | TextStyle::Caption
+            | TextStyle::KnobCaption
             | TextStyle::Mono
+            | TextStyle::Picker
             | TextStyle::PivotArrow
             | TextStyle::PivotDuration
             | TextStyle::PivotFooter
@@ -29,7 +31,8 @@ impl Control for Text {
             | TextStyle::PivotTitle
             | TextStyle::PivotTrackArtist
             | TextStyle::PivotTrackTitle
-            | TextStyle::PivotValue => SizeSpec::new(Dim::Shrink, Dim::Shrink),
+            | TextStyle::PivotValue
+            | TextStyle::State => SizeSpec::new(Dim::Shrink, Dim::Shrink),
             TextStyle::Body
             | TextStyle::Brand
             | TextStyle::Cell

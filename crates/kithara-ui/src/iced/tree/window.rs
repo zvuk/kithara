@@ -40,7 +40,17 @@ pub fn admit(ui: &CompiledUi) -> Result<(), Unsupported> {
 pub fn render<'a>(node: &CompiledNode, ctx: Ctx<'a, '_>, skin: &'a Skin) -> Element<'a, Published> {
     try_render(node, ctx, skin).unwrap_or_else(|error| {
         tracing::error!(%error, "Iced refused the initial document");
-        widget::text(error.to_string()).into()
+        let child = widget::text(error.to_string()).into();
+        if ctx.presentation.is_none() {
+            return child;
+        }
+        Element::new(DragRoot {
+            child,
+            skin,
+            presentation: None,
+            ticket: None,
+            automatic: true,
+        })
     })
 }
 
@@ -54,11 +64,10 @@ pub fn try_render<'a>(
     skin: &'a Skin,
 ) -> Result<Element<'a, Published>, AdmissionError> {
     if let Some(p) = ctx.presentation {
-        p.try_complete_frame().map_err(|e| e.cause)?;
-        if ctx.ui.keyed || !p.matches("") {
+        if ctx.ui.has_layers || !p.matches("") {
             return try_present(node, ctx, skin, p, None).map_err(|e| e.cause);
         }
-    } else if ctx.ui.keyed {
+    } else if ctx.ui.has_layers {
         return Err(Unsupported::Group.into());
     }
     admit(ctx.ui)?;
@@ -191,7 +200,7 @@ pub fn try_present<'a>(
     let automatic = ctx.presentation.is_some();
     let ctx = ctx.with_presentation(presentation);
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
-    if presentation.matches("") {
+    if presentation.matches("") && !automatic {
         return Ok(drag_root(child, skin));
     }
     Ok(Element::new(DragRoot {

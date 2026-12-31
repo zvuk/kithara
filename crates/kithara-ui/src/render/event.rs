@@ -103,6 +103,8 @@ pub enum WindowEdge {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Published {
+    /// Iced accepted or refused the staged document.
+    Presented(bool),
     /// A hand operated the control at `path`.
     Gesture { path: String, action: ControlAction },
     /// The toolkit follows a carried row on its own.

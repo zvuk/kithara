@@ -1,23 +1,26 @@
-use std::{fmt, sync::OnceLock};
+use std::sync::OnceLock;
 
 use bytemuck::cast_slice;
 use iced::{
-    Rectangle,
+    Point, Rectangle, Size, Vector,
     advanced::{
-        graphics::{Image, Viewport, geometry::frame::Backend as _, mesh::Mesh},
+        graphics::{
+            Image, Viewport,
+            mesh::{Mesh, SolidVertex2D},
+        },
         image::Handle,
     },
+    widget::canvas::Frame,
 };
 use iced_wgpu::{
-    Primitive,
-    geometry::{Frame, Geometry},
+    Geometry, Primitive, Renderer,
     primitive::Pipeline,
     wgpu::{
-        self, BindingResource, BlendState, BufferUsages, Color, ColorWrites,
-        CommandEncoderDescriptor, Device, FilterMode, IndexFormat, LoadOp, MultisampleState,
-        PipelineCompilationOptions, PrimitiveState, PrimitiveTopology, Queue, RenderPassDescriptor,
-        SamplerDescriptor, StoreOp, TextureDimension, TextureFormat, TextureUsages, TextureView,
-        TextureViewDescriptor, VertexStepMode,
+        self, BindingResource, BlendState, BufferUsages, ColorWrites, CommandEncoderDescriptor,
+        Device, FilterMode, IndexFormat, MultisampleState, Operations, PipelineCompilationOptions,
+        PrimitiveState, PrimitiveTopology, Queue, RenderPassDescriptor, SamplerDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+        VertexStepMode,
         util::{BufferInitDescriptor, DeviceExt as _, TextureDataOrder},
     },
 };
@@ -26,43 +29,39 @@ use num_traits::cast::AsPrimitive;
 
 use super::iced_canvas::{layer_ranges, ordered};
 use crate::{
-    draw::{DrawCmd, Pt, Rect, Transform, ink, union},
-    render::presentation::Part,
+    draw::{DrawCmd, Pt, Rect, ink, union},
+    render::presentation::{Group, LayerState},
     shaping::TextResources,
 };
 
 mod consts {
-    pub(super) const UNIFORM_BINDING: u32 = 2;
+    pub(super) const SAMPLER_BINDING: u32 = 2;
     pub(super) const QUAD_VERTICES: u32 = 4;
 }
 
+#[derive(Debug)]
 pub(crate) struct Composite {
-    pub(crate) refused: Arc<OnceLock<()>>,
-    list: Arc<Vec<Part>>,
-    resources: Arc<TextResources>,
+    refused: Arc<OnceLock<()>>,
+    runs: Vec<(Rect, Vec<Mesh>, Vec<Image>)>,
+    largest: u32,
     clip: Rectangle,
     source: Rectangle,
     params: [f32; 8],
     prepared: OnceLock<(wgpu::BindGroup, Rectangle<u32>)>,
 }
-impl fmt::Debug for Composite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Composite")
-            .field("clip", &self.clip)
-            .finish_non_exhaustive()
-    }
-}
+
 impl Composite {
     pub(crate) fn new(
-        list: Arc<Vec<Part>>,
-        resources: Arc<TextResources>,
+        renderer: &Renderer,
+        group: &Group,
+        resources: &TextResources,
         bounds: Rectangle,
         clip: Rectangle,
-        pose: Transform,
-        opacity: f32,
+        state: LayerState,
     ) -> Self {
+        let pose = state.pose.matrix();
         let stage = Rectangle::with_size(bounds.size());
-        let source = list.iter().fold(Rect::from(stage), |area, part| {
+        let source = group.picture.iter().fold(Rect::from(stage), |area, part| {
             let Some(mut region) = ink(&part.list) else {
                 return area;
             };
@@ -78,40 +77,58 @@ impl Composite {
             pose.xx * w / bounds.width,
             pose.xy * h / bounds.width,
             origin.x / bounds.width,
-            opacity,
+            state.opacity,
             pose.yx * w / bounds.height,
             pose.yy * h / bounds.height,
             origin.y / bounds.height,
             0.0,
         ];
+        let mut runs: Vec<(Rect, Vec<Mesh>, Vec<Image>)> = Vec::new();
+        let mut largest = 0;
+        for part in group.picture.iter() {
+            let mut offset = part.bounds;
+            offset.x -= x;
+            offset.y -= y;
+            let leaf = Rect::from(Rectangle::with_size(Size::new(offset.w, offset.h)));
+            let region = ink(&part.list).map_or(leaf, |ink| union(leaf, ink));
+            largest = largest.max(image_limit(part.list.commands()));
+            for range in layer_ranges(&part.list) {
+                let mut frame = Frame::new(renderer, Size::new(w, h));
+                ordered(&part.list.commands()[range], &mut frame, resources, region);
+                if let Geometry::Live {
+                    mut meshes, images, ..
+                } = frame.into_geometry()
+                {
+                    meshes.iter_mut().for_each(super::linear::linearize);
+                    runs.push((offset, meshes, images));
+                }
+            }
+        }
         Self {
-            list,
-            resources,
+            runs,
+            largest,
             clip,
-            source: Rectangle {
-                x,
-                y,
-                width: w,
-                height: h,
-            },
+            source: Rectangle::new(Point::new(x, y), Size::new(w, h)),
             params,
             prepared: OnceLock::new(),
-            refused: Arc::default(),
+            refused: group.refused.clone(),
         }
     }
 }
 
-fn supported(commands: &[DrawCmd], limit: u32) -> bool {
-    commands.iter().all(|cmd| match cmd {
-        DrawCmd::Image { image, .. } => {
-            image.rgba().is_some()
-                && [image.width(), image.height()]
-                    .into_iter()
-                    .all(|n| (1..=limit).contains(&n))
-        }
-        DrawCmd::Clip { list, .. } => supported(list.commands(), limit),
-        _ => true,
-    })
+fn image_limit(commands: &[DrawCmd]) -> u32 {
+    commands
+        .iter()
+        .map(|cmd| match cmd {
+            DrawCmd::Image { image, .. } if image.rgba().is_some() => {
+                image.width().max(image.height())
+            }
+            DrawCmd::Image { .. } => u32::MAX,
+            DrawCmd::Clip { list, .. } => image_limit(list.commands()),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or_default()
 }
 
 fn buffer(device: &Device, contents: &[u8], usage: BufferUsages) -> wgpu::Buffer {
@@ -121,8 +138,9 @@ fn buffer(device: &Device, contents: &[u8], usage: BufferUsages) -> wgpu::Buffer
         usage,
     })
 }
+
 fn scissor(local: Rectangle, offset: Rect, clip: Rectangle, scale: f32) -> Option<Rectangle<u32>> {
-    (local.intersection(&(clip + iced::Vector::new(offset.x, offset.y)))? * scale).snap()
+    (local.intersection(&(clip + Vector::new(offset.x, offset.y)))? * scale).snap()
 }
 
 fn texture(
@@ -150,14 +168,13 @@ fn texture(
 pub(crate) struct Program {
     pipeline: wgpu::RenderPipeline,
     mesh: wgpu::RenderPipeline,
-    gradient: wgpu::RenderPipeline,
-    image: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     format: TextureFormat,
 }
+
 impl Pipeline for Program {
     fn new(device: &Device, _: &Queue, format: TextureFormat) -> Self {
-        let make = |source, buffers: &[wgpu::VertexBufferLayout<'_>], blend| {
+        let make = |source, buffers: &[wgpu::VertexBufferLayout<'_>]| {
             let topology = if buffers.is_empty() {
                 PrimitiveTopology::TriangleStrip
             } else {
@@ -169,7 +186,7 @@ impl Pipeline for Program {
                 layout: None,
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vertex"),
+                    entry_point: None,
                     buffers,
                     compilation_options: PipelineCompilationOptions::default(),
                 },
@@ -181,11 +198,11 @@ impl Pipeline for Program {
                 multisample: MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fragment"),
+                    entry_point: None,
                     compilation_options: PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(blend),
+                        blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: ColorWrites::ALL,
                     })],
                 }),
@@ -193,30 +210,14 @@ impl Pipeline for Program {
                 cache: None,
             })
         };
-        let quad = |blend| make(wgpu::include_wgsl!("group.wgsl"), &[], blend);
-        let mesh = |source, attributes: &[wgpu::VertexAttribute], blend| {
-            let array_stride = attributes.iter().map(|a| a.format.size()).sum();
-            make(
-                source,
-                &[wgpu::VertexBufferLayout {
-                    array_stride,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes,
-                }],
-                blend,
-            )
+        let solid = wgpu::VertexBufferLayout {
+            array_stride: size_of::<SolidVertex2D>().as_(),
+            step_mode: VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x4],
         };
-        let solid = &wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x4];
-        let ramp = &wgpu::vertex_attr_array![0=>Float32x2,1=>Uint32x4,2=>Uint32x4,3=>Uint32x4,4=>Uint32x4,5=>Uint32x4,6=>Float32x4];
-        let alpha = BlendState::ALPHA_BLENDING;
-        let fill = wgpu::include_wgsl!("mesh.wgsl");
-        let gradient = wgpu::include_wgsl!("gradient.wgsl");
-        let premultiplied = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         Self {
-            pipeline: quad(premultiplied),
-            mesh: mesh(fill, solid, alpha),
-            gradient: mesh(gradient, ramp, premultiplied),
-            image: quad(alpha),
+            pipeline: make(wgpu::include_wgsl!("group.wgsl"), &[]),
+            mesh: make(wgpu::include_wgsl!("mesh.wgsl"), &[solid]),
             format,
             sampler: device.create_sampler(&SamplerDescriptor {
                 mag_filter: FilterMode::Linear,
@@ -225,34 +226,40 @@ impl Pipeline for Program {
             }),
         }
     }
+
     fn trim(&mut self) {}
 }
+
 impl Program {
-    fn bind(
-        &self,
-        device: &Device,
-        pipeline: &wgpu::RenderPipeline,
-        view: &TextureView,
-        params: &[f32; 8],
-    ) -> wgpu::BindGroup {
+    fn bind(&self, device: &Device, view: Option<&TextureView>, params: &[f32]) -> wgpu::BindGroup {
         let buffer = buffer(device, cast_slice(params), BufferUsages::UNIFORM);
         let binding = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let uniform = binding(0, buffer.as_entire_binding());
+        let sampler = BindingResource::Sampler(&self.sampler);
+        let (pipeline, entries): (_, &[_]) = match view {
+            None => (&self.mesh, &[uniform]),
+            Some(view) => (
+                &self.pipeline,
+                &[
+                    uniform,
+                    binding(1, BindingResource::TextureView(view)),
+                    binding(consts::SAMPLER_BINDING, sampler),
+                ],
+            ),
+        };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("presentation"),
+            label: None,
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                binding(0, BindingResource::TextureView(view)),
-                binding(1, BindingResource::Sampler(&self.sampler)),
-                binding(consts::UNIFORM_BINDING, buffer.as_entire_binding()),
-            ],
+            entries,
         })
     }
+
     fn images(
         &self,
         device: &Device,
         queue: &Queue,
         pass: &mut wgpu::RenderPass<'_>,
-        images: Vec<Image>,
+        images: &[Image],
         placement: (Rectangle, Rect, f32),
     ) {
         let (local, offset, scale) = placement;
@@ -270,11 +277,11 @@ impl Program {
                 height,
                 pixels,
                 ..
-            } = image.handle
+            } = &image.handle
             else {
                 continue;
             };
-            let Some(clip) = scissor(local, offset, clip_bounds, scale) else {
+            let Some(clip) = scissor(local, offset, *clip_bounds, scale) else {
                 continue;
             };
             let format = if self.format.is_srgb() {
@@ -284,9 +291,9 @@ impl Program {
             };
             let texture = device.create_texture_with_data(
                 queue,
-                &texture(width, height, format, TextureUsages::empty()),
+                &texture(*width, *height, format, TextureUsages::empty()),
                 TextureDataOrder::LayerMajor,
-                &pixels,
+                pixels,
             );
             let (sin, cos) = image.rotation.0.sin_cos();
             let (w, h) = (local.width, local.height);
@@ -303,22 +310,23 @@ impl Program {
                 1.0,
             ];
             let view = texture.create_view(&TextureViewDescriptor::default());
-            let binding = self.bind(device, &self.image, &view, &params);
-            pass.set_pipeline(&self.image);
+            let binding = self.bind(device, Some(&view), &params);
+            pass.set_pipeline(&self.pipeline);
             pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
             pass.set_bind_group(0, &binding, &[]);
             pass.draw(0..consts::QUAD_VERTICES, 0..1);
         }
     }
+
     fn raster(
         &self,
         device: &Device,
         queue: &Queue,
         group: &Composite,
-        bounds: Rectangle,
         scale: f32,
         size: (u32, u32),
     ) -> TextureView {
+        let bounds = group.source;
         let (width, height) = size;
         let desc = texture(width, height, self.format, TextureUsages::RENDER_ATTACHMENT);
         let view = device
@@ -330,81 +338,44 @@ impl Program {
                 view: &view,
                 resolve_target: None,
                 depth_slice: None,
-                ops: wgpu::Operations {
-                    load: LoadOp::Clear(Color::TRANSPARENT),
-                    store: StoreOp::Store,
-                },
+                ops: Operations::default(),
             })],
             ..RenderPassDescriptor::default()
         });
         let local = Rectangle::with_size(bounds.size());
-        for part in group.list.iter() {
-            let mut offset = part.bounds;
-            offset.x -= bounds.x;
-            offset.y -= bounds.y;
-            let leaf = Rect {
-                x: 0.0,
-                y: 0.0,
-                ..offset
-            };
-            let region = ink(&part.list).map_or(leaf, |bounds| union(leaf, bounds));
-            for range in layer_ranges(&part.list) {
-                let mut frame = Frame::new(local);
-                let commands = &part.list.commands()[range];
-                ordered(commands, &mut frame, &group.resources, region);
-                let Geometry::Live { meshes, images, .. } = frame.into_geometry() else {
+        for &(offset, ref meshes, ref images) in &group.runs {
+            let placement = [offset.x, offset.y, bounds.width, bounds.height];
+            let bind = self.bind(device, None, &placement);
+            for mesh in meshes {
+                let Some(clip) = scissor(local, offset, mesh.clip_bounds(), scale) else {
                     continue;
                 };
-                for mesh in meshes {
-                    let Some(clip) = scissor(local, offset, mesh.clip_bounds(), scale) else {
-                        continue;
-                    };
-                    let upload = |bytes: &[u8]| buffer(device, bytes, BufferUsages::VERTEX);
-                    let (vertices, indices) = match mesh {
-                        Mesh::Solid { mut buffers, .. } => {
-                            for vertex in &mut buffers.vertices {
-                                vertex.position[0] = (vertex.position[0] + offset.x) / bounds.width;
-                                vertex.position[1] =
-                                    (vertex.position[1] + offset.y) / bounds.height;
-                            }
-                            pass.set_pipeline(&self.mesh);
-                            (upload(cast_slice(&buffers.vertices)), buffers.indices)
-                        }
-                        Mesh::Gradient { buffers, .. } => {
-                            let params = [offset.x, offset.y, bounds.width, bounds.height];
-                            let uniform =
-                                buffer(device, cast_slice(&params), BufferUsages::UNIFORM);
-                            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                                label: None,
-                                layout: &self.gradient.get_bind_group_layout(0),
-                                entries: &[wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: uniform.as_entire_binding(),
-                                }],
-                            });
-                            pass.set_pipeline(&self.gradient);
-                            pass.set_bind_group(0, &bind, &[]);
-                            (upload(cast_slice(&buffers.vertices)), buffers.indices)
-                        }
-                    };
-                    if indices.is_empty() {
-                        continue;
-                    }
-                    let count = indices.len().as_();
-                    let indices = buffer(device, cast_slice(&indices), BufferUsages::INDEX);
-                    pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
-                    pass.set_vertex_buffer(0, vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-                    pass.draw_indexed(0..count, 0, 0..1);
+                let Mesh::Solid { buffers, .. } = mesh else {
+                    unreachable!("linearized mesh")
+                };
+                let indices = mesh.indices();
+                if indices.is_empty() {
+                    continue;
                 }
-                self.images(device, queue, &mut pass, images, (local, offset, scale));
+                let vertices = cast_slice(&buffers.vertices);
+                let count = indices.len().as_();
+                let vertices = buffer(device, vertices, BufferUsages::VERTEX);
+                let indices = buffer(device, cast_slice(indices), BufferUsages::INDEX);
+                pass.set_pipeline(&self.mesh);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed(0..count, 0, 0..1);
             }
+            self.images(device, queue, &mut pass, images, (local, offset, scale));
         }
         drop(pass);
         queue.submit([encoder.finish()]);
         view
     }
 }
+
 impl Primitive for Composite {
     type Pipeline = Program;
 
@@ -420,6 +391,7 @@ impl Primitive for Composite {
         }
         true
     }
+
     fn prepare(
         &self,
         program: &mut Program,
@@ -440,18 +412,12 @@ impl Primitive for Composite {
             (self.source.height * scale).ceil().as_(),
         );
         let limit = device.limits().max_texture_dimension_2d;
-        if size.0.min(size.1) == 0
-            || size.0.max(size.1) > limit
-            || self
-                .list
-                .iter()
-                .any(|part| !supported(part.list.commands(), limit))
-        {
+        if size.0.min(size.1) == 0 || size.0.max(size.1).max(self.largest) > limit {
             self.refused.get_or_init(|| ());
             return;
         }
-        let view = program.raster(device, queue, self, self.source, scale, size);
-        let binding = program.bind(device, &program.pipeline, &view, &self.params);
+        let view = program.raster(device, queue, self, scale, size);
+        let binding = program.bind(device, Some(&view), &self.params);
         self.prepared.get_or_init(|| (binding, clip));
     }
 }

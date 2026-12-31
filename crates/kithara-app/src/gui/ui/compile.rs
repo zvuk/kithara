@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use iced::{Element, Size};
+use iced::{Element, Rectangle, Size};
 use kithara::{
     platform::{time::Duration, tokio::runtime::Handle},
     ui::{
@@ -18,8 +18,9 @@ use kithara::{
 use super::{
     cache::{DeckLayout, ViewCache},
     events::requested_layout,
+    modules::{Modules, States},
     package::Package,
-    window,
+    window::consts::SETTINGS_SIZE_MIN,
 };
 use crate::gui::{app::Kithara, message::Message, reads::ReadRoot};
 
@@ -31,6 +32,7 @@ pub(crate) struct AppUi {
     pub(in crate::gui) package: Rc<Package>,
     clock: Clock,
     presentation: Presentation,
+    staged: Option<(DeckLayout, ViewState, Option<UiEvent>)>,
     dual: CompiledUi,
     single: CompiledUi,
     #[field(get, vis = "pub(in crate::gui)")]
@@ -50,6 +52,7 @@ impl AppUi {
             cache: ViewCache::default(),
             clock: Clock::default(),
             presentation: Presentation::new(),
+            staged: None,
             package,
             runtime,
             view,
@@ -94,7 +97,7 @@ impl AppUi {
         }
     }
 
-    pub(in crate::gui) fn module_states(&self) -> [super::modules::Visibility; 4] {
+    pub(in crate::gui) fn module_states(&self) -> States {
         let size = self.cache.window.size();
         let ctx = Ctx::new(
             self.compiled(self.cache.layout()),
@@ -109,18 +112,39 @@ impl AppUi {
             w: size.width,
             h: size.height,
         });
-        [
-            ("ov", "overview"),
-            ("mix", "mixer"),
-            ("lib", "library"),
-            ("cpu", "bar"),
-        ]
-        .map(|(key, instance)| {
+        Modules::ALL.map(|key| {
+            let instance = match key {
+                "ov" => "overview",
+                "mix" => "mixer",
+                "lib" => "library",
+                "master" => "band",
+                _ => "bar",
+            };
             let shown = placed.iter().any(|(name, bounds)| {
                 *name == instance && (key != "cpu" || cpu_visible(&ctx.ui.root, ctx, bounds.w))
             });
             self.cache.modules.state(key, shown)
         })
+    }
+
+    pub(in crate::gui) fn resize(&mut self, size: Size) {
+        self.cache.window.set_size(size);
+        let ui = screen(&self.single, &self.dual, self.cache.layout());
+        ui.views().dismiss_unplaced(&mut self.view, |view| {
+            Ctx::new(
+                ui,
+                &self.cache.modules,
+                view,
+                self.package.skin().document(),
+                self.clock,
+            )
+            .modules_at(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: size.width,
+                h: size.height,
+            })
+        });
     }
 
     pub(crate) fn window_min(&self) -> Size {
@@ -129,8 +153,8 @@ impl AppUi {
             self.single.min.h.min().max(self.dual.min.h.min()),
         );
         Size::new(
-            laid.width.max(window::consts::SETTINGS_SIZE_MIN.width),
-            laid.height.max(window::consts::SETTINGS_SIZE_MIN.height),
+            laid.width.max(SETTINGS_SIZE_MIN.width),
+            laid.height.max(SETTINGS_SIZE_MIN.height),
         )
     }
 }
@@ -214,12 +238,12 @@ fn compile_screen(
 }
 
 pub(crate) fn settle(state: &mut Kithara, published: Published) -> Option<UiEvent> {
-    let restricted = tree::admit(&state.ui.single).is_err() || tree::admit(&state.ui.dual).is_err();
-    let mut view = if restricted {
-        state.ui.view.clone()
-    } else {
-        std::mem::take(&mut state.ui.view)
-    };
+    if let Published::Presented(accepted) = published {
+        let (_, view, event) = state.ui.staged.take().filter(|_| accepted)?;
+        state.ui.view = view;
+        return event;
+    }
+    let mut view = state.ui.view.clone();
     let event = {
         let root = ReadRoot::new(state);
         state.ui.compiled(state.ui.cache.layout()).views().settle(
@@ -228,14 +252,22 @@ pub(crate) fn settle(state: &mut Kithara, published: Published) -> Option<UiEven
             &mut view,
         )
     };
-    if restricted && let Some(UiEvent::Write { key, value }) = &event {
-        let (id, scope) = Scope::split(key);
-        if let Some(layout) = requested_layout(id, scope, value)
-            && let Err(error) = tree::admit(state.ui.compiled(layout))
-        {
-            tracing::error!(%error, "Iced refused the layout change");
-            return None;
+    let current = state.ui.cache.layout();
+    let layout = match &event {
+        Some(UiEvent::Write { key, value }) => {
+            let (id, scope) = Scope::split(key);
+            requested_layout(id, scope, value).unwrap_or(current)
         }
+        _ => current,
+    };
+    let next = state.ui.compiled(layout);
+    if let Err(error) = tree::admit(next) {
+        tracing::error!(%error, "Iced refused the layout change");
+        return None;
+    }
+    if next.has_layers && (current != layout || view != state.ui.view) {
+        state.ui.staged = Some((layout, view, event));
+        return None;
     }
     state.ui.view = view;
     event
@@ -244,26 +276,19 @@ pub(crate) fn settle(state: &mut Kithara, published: Published) -> Option<UiEven
 pub(crate) fn view(state: &Kithara) -> Element<'_, Message> {
     let root = ReadRoot::new(state);
     let reads = Walk::new(&root);
-    let compiled = state.ui.compiled(state.ui.cache.layout());
+    let ui = &state.ui;
+    let current = (ui.cache.layout(), &ui.view);
+    let (layout, view) = ui.staged.as_ref().map_or(current, |(l, v, _)| (*l, v));
+    let compiled = ui.compiled(layout);
     let size = state.ui.cache.window.size();
     let skin = state.ui.package.skin();
-    let ctx = Ctx::new(
-        compiled,
-        &reads,
-        &state.ui.view,
-        skin.document(),
-        state.ui.clock,
-    )
-    .with_presentation(&state.ui.presentation)
-    .with_viewport(Some(Rect {
-        x: 0.0,
-        y: 0.0,
-        w: size.width,
-        h: size.height,
-    }))
-    .with_os_drop_zone(state.ui.cache.os_drop_hover().map(|letter| match letter {
-        "b" => "deck-b",
-        _ => "deck-a",
-    }));
+    let viewport = Rectangle::with_size(size);
+    let ctx = Ctx::new(compiled, &reads, view, skin.document(), ui.clock)
+        .with_presentation(&ui.presentation)
+        .with_viewport(Some(viewport.into()))
+        .with_os_drop_zone(ui.cache.os_drop_hover().map(|letter| match letter {
+            "b" => "deck-b",
+            _ => "deck-a",
+        }));
     tree::render(&compiled.root, ctx, skin).map(Message::Ui)
 }
