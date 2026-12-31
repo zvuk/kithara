@@ -409,6 +409,7 @@ impl Alignment {
 }
 
 impl Window {
+    #[cfg(feature = "iced")]
     pub(crate) fn slot_identity(&self, path: &str) -> Option<(String, u64)> {
         let snap = self.snap.as_ref()?;
         let key = snap.binding.slot_key(path)?;
@@ -648,12 +649,9 @@ impl Window {
 
     pub(crate) fn watched(&self) -> Option<&str> {
         let snap = self.snap.as_ref()?;
-        let Motion::Contact(press) = snap.motion else {
-            return None;
-        };
-        snap.anchor
-            .as_deref()
-            .filter(|_| press.child == PressTarget::Child)
+        snap.anchor.as_deref().filter(
+            |_| matches!(snap.motion, Motion::Contact(press) if press.child == PressTarget::Child),
+        )
     }
 
     delegate::delegate! {
@@ -673,9 +671,10 @@ impl Window {
             #[expr($.map(|snap| snap.path.as_str()))]
             #[call(as_ref)]
             pub(crate) fn snap_path(&self) -> Option<&str>;
-            #[expr($.is_some_and(|s|matches!(s.motion,Motion::Contact(c) if c.child!=PressTarget::Child)))]
+            #[expr($.is_some_and(|s| matches!(s.motion, Motion::Contact(c) if c.child != PressTarget::Child)))]
             #[call(as_ref)]
-            pub(crate) fn dragging(&self)->bool;
+            pub(crate) fn dragging(&self) -> bool;
+            #[cfg(feature = "masonry")]
             #[expr($.map(|snap| &snap.binding))]
             #[call(as_ref)]
             pub(crate) fn binding(&self) -> Option<&ScrollSnap>;
