@@ -953,6 +953,121 @@ async fn a_tap_armed_before_playback_reaches_the_graph_it_waits_for() {
     harness.close().await;
 }
 
+#[kithara::test(tokio, timeout(Heavy), cfg(not(target_os = "android")))]
+async fn live_outputs_record_both_rates_while_broadcast_drops_excess_pcm() {
+    use std::{
+        env,
+        num::{NonZeroU32, NonZeroUsize},
+    };
+
+    use kithara::{
+        assets::{AssetResource, AssetScope, AssetSource, ReadSide, ResourceKey},
+        broadcast::{Broadcast, BroadcastConfig},
+        encode::EncodeConfig,
+        output::OutputGroup,
+        platform::{time::Duration, tokio::task::spawn_blocking},
+        record::{
+            LiveRecorder, LiveRecordingConfig, PartSinkFactory, RecordingConfig,
+            assets::{AssetPartSink, AssetPartSinkError},
+        },
+        worker::{Worker, WorkerConfig},
+    };
+    use kithara_integration_tests::{
+        bufpool_ext::{TestPools, pools},
+        memory_asset_store,
+    };
+    use kithara_test_utils::wait_until_blocking;
+
+    struct Parts(AssetScope<TestPools>);
+
+    fn key(scope: &AssetScope<TestPools>, part: u64) -> ResourceKey {
+        scope
+            .key(&AssetResource::Named {
+                namespace: "mix-tap".to_owned(),
+                name: format!("{part}.wav"),
+            })
+            .expect("part key")
+    }
+
+    impl PartSinkFactory for Parts {
+        type Sink = AssetPartSink<TestPools>;
+
+        fn open(&mut self, part: u64) -> Result<Self::Sink, AssetPartSinkError> {
+            AssetPartSink::acquire(self.0.store(), &key(&self.0, part))
+        }
+    }
+
+    let harness = playing_harness().await;
+    let store = memory_asset_store();
+    let scope = store
+        .scope::<Parts>(&AssetSource::Local {
+            path: env::temp_dir().join("mix-tap"),
+        })
+        .expect("recording scope");
+    let worker = Worker::new(WorkerConfig::new());
+    let encode = EncodeConfig::builder()
+        .sample_rate(SAMPLE_RATE)
+        .channels(2)
+        .build();
+    let config = LiveRecordingConfig::builder(worker.clone(), pools(), Parts(scope.clone()))
+        .recording(RecordingConfig::builder().encode(encode).build())
+        .buffer_frames(NonZeroUsize::new(ROOMY_CAPACITY).expect("recording capacity"))
+        .build();
+    let (record, recording) = LiveRecorder::start(config).expect("recorder");
+    let config = BroadcastConfig::builder(worker, pools())
+        .sample_rate(SAMPLE_RATE)
+        .buffer_frames(NonZeroUsize::MIN)
+        .build();
+    let (broadcast, stream) = Broadcast::start(config).expect("broadcast");
+    let mut group = OutputGroup::new();
+    group.push(broadcast);
+    group.push(record);
+    let host = harness.host();
+    host.attach_outputs(Tap::Master, group)
+        .await
+        .expect("attach");
+    let before = render_blocks(&harness, 2).await;
+    let rate = NonZeroU32::new(48_000).expect("new rate");
+    host.set_sample_rate(rate).await.expect("change rate");
+    let after = render_blocks(&harness, 2).await;
+    host.detach_tap(Tap::Master).await.expect("detach");
+    assert!(before.iter().any(|sample| sample.abs() > 0.0));
+    let frames = u64::try_from((before.len() + after.len()) / 2).expect("frames");
+    spawn_blocking(move || {
+        stream.stop();
+        let status = stream.status();
+        assert!(status.dropped_samples > 0);
+        assert!(!status.is_live && status.last_error.is_none(), "{status:?}");
+        wait_until_blocking(Duration::from_secs(10), "commit both rates", || {
+            let Some(result) = recording.finish() else {
+                return false;
+            };
+            let report = result.expect("recording");
+            assert_eq!((report.frames, report.parts), (frames, 2));
+            true
+        })
+        .expect("drain recording");
+        assert_eq!(recording.status().sample_rate, rate.get());
+    })
+    .await
+    .expect("drain both outputs");
+    for (part, hz, expected) in [(1, SAMPLE_RATE, before), (2, rate.get(), after)] {
+        let reader = store
+            .open_resource(&key(&scope, part), None)
+            .expect("committed WAV");
+        let mut wav = pools().get::<u8>();
+        reader.read_into(&mut wav).expect("read WAV");
+        assert_eq!(&wav[24..28], &hz.to_le_bytes());
+        assert!(
+            wav[44..]
+                .iter()
+                .copied()
+                .eq(expected.into_iter().flat_map(f32::to_le_bytes))
+        );
+    }
+    harness.close().await;
+}
+
 #[kithara::test(tokio, platform = all)]
 async fn the_tap_keeps_feeding_across_a_device_route_restart() {
     let harness = playing_harness().await;

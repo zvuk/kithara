@@ -14,25 +14,21 @@
 
 # kithara-pcm-intake
 
-Bounded stereo PCM intake shared by live outputs. A format ring carries deferred spec boundaries, and `LiveIntakeControl` gates RT writes without blocking the caller.
+Bounded stereo PCM and marker rings for live outputs. The producer queues
+format changes and split positions on the same frame timeline.
 
 ## Usage
 
 ```rust
 use std::num::NonZeroU32;
 
-use kithara_pcm_intake::{FormatChange, LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS};
+use kithara_pcm_intake::MarkerWriter;
 use kithara_signal::AudioSpec;
-use ringbuf::{HeapRb, traits::Split};
 
-let control = LiveIntakeControl::new();
-let (mut formats, _consumer) = HeapRb::<FormatChange>::new(2).split();
+let (mut writer, mut reader) = MarkerWriter::channel(2, 4);
 let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("sample rate"));
-let change = FormatChange { spec, frame: 0 };
-assert!(control.reconfigure(&mut formats, change, ReconfigurePolicy::Finish));
-assert_eq!(STEREO_CHANNELS, 2);
+writer.try_format(0, spec).expect("format slot");
+writer.try_split(2).expect("split slot");
+assert_eq!(reader.next(), Some((0, Some(spec))));
+assert_eq!(reader.next(), Some((2, None)));
 ```
-
-## Integration
-
-See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-pcm-intake) for lifecycle invariants.
