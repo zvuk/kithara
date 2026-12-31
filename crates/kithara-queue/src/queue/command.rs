@@ -694,6 +694,7 @@ where
         let eq = &self.deck.mixer.eq;
         let observed = eq.layout().ok_or(PlayError::NotReady)?;
         let (layout, bands) = self
+            .deck
             .pending_eq_layout
             .filter(|(layout, _)| layout.scope() == observed.scope())
             .unwrap_or((observed, eq.bands()));
@@ -720,7 +721,7 @@ where
         let prep = self.config.prep.as_ref().ok_or(PlayError::NotReady)?;
         let layout = self.deck.mixer.eq.layout().ok_or(PlayError::NotReady)?;
         let sent = out.eq_layout(prep.worker.pools(), bands, self.config.mixer.sample_rate())?;
-        self.pending_eq_layout = sent.map(|seq| (layout.after(seq), bands.len()));
+        self.deck.pending_eq_layout = sent.map(|seq| (layout.after(seq), bands.len()));
         Ok(sent)
     }
 

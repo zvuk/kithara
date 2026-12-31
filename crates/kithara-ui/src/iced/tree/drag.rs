@@ -7,7 +7,8 @@ use iced::{
         clipboard::Null,
         layout::{self, Layout},
         mouse::{self, Cursor},
-        overlay, renderer,
+        overlay::{self, Nested},
+        renderer,
         widget::{
             self, Operation, Tree,
             operation::focusable,
@@ -15,34 +16,63 @@ use iced::{
         },
     },
     keyboard::{self, Modifiers},
+    time::Instant,
+    window::Event::RedrawRequested,
 };
 
-use super::host::Zone;
+use super::{
+    geometry::{Pick, Probe},
+    host::{Zone, blur_skipped},
+};
 use crate::{
     hosts::{
         drag::{Carried, DragSession},
         window::DragGhost,
     },
     iced::{
-        immediate::{Admission, Release, Retired, cancel_captures, captured, reconcile_captures},
+        immediate::{
+            Admission, Pressed, Release, Retired, cancel_captures, captured, reconcile_captures,
+        },
         layer::draw_host_layer,
         table::carried,
     },
-    interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
-    render::{Published, Skin, UiEvent},
+    interact::{
+        Input, LeadPointer, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
+    },
+    render::{Published, Skin, UiEvent, presentation::Presentation},
     shaping::TextContext,
 };
 
-pub(super) struct DragRoot<'a> {
+struct DragRoot<'a> {
     child: Element<'a, Published>,
     skin: &'a Skin,
+    presentation: Option<Presentation>,
+    ticket: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+    automatic: bool,
+    skipped: usize,
 }
 
 pub(super) fn drag_root<'a>(
     child: Element<'a, Published>,
     skin: &'a Skin,
 ) -> Element<'a, Published> {
-    Element::new(DragRoot { child, skin })
+    frame_root(child, skin, None, false)
+}
+
+pub(super) fn frame_root<'a>(
+    child: Element<'a, Published>,
+    skin: &'a Skin,
+    presentation: Option<&Presentation>,
+    automatic: bool,
+) -> Element<'a, Published> {
+    Element::new(DragRoot {
+        child,
+        skin,
+        presentation: presentation.cloned(),
+        ticket: presentation.map(Presentation::ready),
+        automatic,
+        skipped: 0,
+    })
 }
 
 pub(super) struct Root {
@@ -52,7 +82,12 @@ pub(super) struct Root {
     lead: LeadPointer,
     origin: Point,
     pending: Vec<Published>,
+    deferred: Vec<(Event, Cursor)>,
+    refused: bool,
+    presentation: Option<Presentation>,
     modifiers: Modifiers,
+    mouse: Option<Point>,
+    overlay_mouse: Option<Point>,
     text: RefCell<Option<TextContext>>,
 }
 
@@ -73,9 +108,12 @@ impl Root {
             }
             _ => {}
         }
-        let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
+        let Some(Input::Pointer(pointer)) = super::event::document_input(event, cursor) else {
             return Some((cursor, None));
         };
+        if matches!(pointer.button, Some(PointerButton::Other(_))) {
+            return self.lead.can_route(pointer.id).then_some((cursor, None));
+        }
         let at = if matches!(event, Event::Touch(_)) {
             pointer
                 .at
@@ -97,6 +135,10 @@ impl Root {
             shell.invalidate_layout();
             shell.request_redraw();
         }
+        let presentation = self.presentation.as_ref();
+        if let Some(p) = presentation.filter(|_| allowed && !independent) {
+            p.admitted(pointer);
+        }
         allowed.then_some((at, before))
     }
 
@@ -104,6 +146,29 @@ impl Root {
         for message in self.pending.drain(..) {
             shell.publish(message);
         }
+    }
+
+    /// Iced gives overlays and base widgets the final cursor of the batch.
+    /// Each pass keeps the last move across releases for the next press.
+    /// Hosts must send `CursorMoved` when the pointer changes position.
+    fn event_cursor(last: &mut Option<Point>, event: &Event, cursor: Cursor) -> Cursor {
+        match (event, cursor) {
+            (Event::Mouse(mouse::Event::CursorMoved { position }), Cursor::Available(_)) => {
+                *last = Some(*position);
+                return Cursor::Available(*position);
+            }
+            (Event::Mouse(mouse::Event::ButtonPressed(_)), Cursor::Available(_)) => {
+                return last.map_or(cursor, Cursor::Available);
+            }
+            (Event::Mouse(mouse::Event::CursorLeft | mouse::Event::CursorEntered), _)
+            | (
+                Event::Window(iced::window::Event::Unfocused | iced::window::Event::Resized(_)),
+                _,
+            )
+            | (_, Cursor::Unavailable | Cursor::Levitating(_)) => *last = None,
+            _ => {}
+        }
+        cursor
     }
 
     fn follow(
@@ -167,6 +232,8 @@ impl Root {
 }
 
 struct DragOverlay<'a> {
+    pending: bool,
+    skipped: Option<&'a mut usize>,
     overlay: overlay::Element<'a, Published, Theme, Renderer>,
     root: &'a mut Root,
 }
@@ -189,6 +256,8 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         let overlay = self.overlay.as_overlay_mut().overlay(layout, renderer)?;
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
+            pending: self.pending,
+            skipped: None,
             root: &mut *self.root,
         })))
     }
@@ -202,7 +271,20 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
+        if self.pending {
+            if let Some(count) = &mut self.skipped {
+                **count += 1;
+            }
+            return;
+        }
         self.root.flush(shell);
+        let cursor = Root::event_cursor(&mut self.root.overlay_mouse, event, cursor);
+        let overlay = self.overlay.as_overlay_mut();
+        if !DragRoot::mapped(event, cursor, shell, self.root, |probe| {
+            overlay.operate(layout, renderer, probe);
+        }) {
+            return;
+        }
         let Some((cursor, before)) = self.root.dispatch(event, cursor, false, shell) else {
             shell.capture_event();
             return;
@@ -226,6 +308,9 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
                     .operate(layout, renderer, operation);
             },
         );
+        if shell.is_event_captured() && matches!(event, Event::Mouse(_)) {
+            self.root.mouse = None;
+        }
     }
 
     delegate::delegate! {
@@ -246,6 +331,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
                 layout: Layout<'_>,
                 cursor: Cursor,
             );
+            #[expr(if self.pending { mouse::Interaction::None } else { $ })]
             fn mouse_interaction(
                 &self,
                 layout: Layout<'_>,
@@ -293,13 +379,169 @@ impl Operation for Hover<'_> {
     }
 }
 
+impl DragRoot<'_> {
+    fn hover(&self, cursor: Cursor) -> Cursor {
+        if let (Some(p), Some(at)) = (&self.presentation, cursor.position()) {
+            p.hover(at.into());
+        }
+        cursor
+    }
+
+    fn mapped(
+        event: &Event,
+        cursor: Cursor,
+        shell: &mut Shell<'_, Published>,
+        root: &mut Root,
+        mut visit: impl FnMut(&mut dyn Operation),
+    ) -> bool {
+        let Some(presentation) = &root.presentation else {
+            return true;
+        };
+        if let Some(wait) = presentation.wait()
+            && let Some(at) = Instant::now().checked_add(wait)
+        {
+            shell.request_redraw_at(at);
+        }
+        let retire =
+            |id| super::widget_state_sync("", id, |r: &mut super::Retire, _, id| r.0 = Some(id));
+        if let Some(id) = presentation.release_retired(&mut root.lead) {
+            visit(&mut retire(id));
+        }
+        let pointer = match iced_interact::input_at(event, cursor) {
+            Some(Input::Pointer(p)) => p,
+            Some(Input::Wheel(_)) => {
+                crate::interact::mouse(PointerPhase::Move, cursor.position().map(Into::into))
+            }
+            _ => return true,
+        };
+        let accepted = presentation.pointer(pointer, |at| {
+            let mut pick = Pick::new(Probe {
+                pointer: crate::interact::mouse(PointerPhase::Down, Some(at)),
+                clip: Rectangle::INFINITE,
+            });
+            visit(&mut pick);
+            pick.target
+                .and_then(|t| t.route)
+                .and_then(|path| presentation.recording(path.split("//").next()?))
+                .is_some_and(|r| !r.excluded())
+        });
+        if let Some(id) = presentation.release_retired(&mut root.lead) {
+            visit(&mut retire(id));
+        }
+        if !accepted {
+            shell.capture_event();
+        }
+        accepted
+    }
+
+    fn pending(&self) -> bool {
+        let ticket = self.ticket.as_ref();
+        ticket.map_or(self.automatic, |ready| !ready.get())
+    }
+
+    fn replay(
+        &mut self,
+        tree: &mut Tree,
+        (event, cursor): (&Event, Cursor),
+        (layout, viewport): (Layout<'_>, &Rectangle),
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Published>,
+    ) -> bool {
+        let staged = self.pending() || tree.children.len() > 1 || self.skipped > 0;
+        self.skipped = self.skipped.saturating_sub(1);
+        if !self.settle(tree, shell) {
+            if let Some(prior) = tree.children.get_mut(1)
+                && !matches!(event, Event::Window(RedrawRequested(_)))
+            {
+                let root = prior.state.downcast_mut::<Root>();
+                root.deferred.push((event.clone(), cursor));
+            }
+            return true;
+        }
+        let mut events = std::mem::take(&mut tree.state.downcast_mut::<Root>().deferred);
+        let remaining = std::mem::take(&mut self.skipped);
+        let current = events.len();
+        if staged || current > 0 {
+            events.push((event.clone(), cursor));
+        }
+        for (i, (input, at)) in events.into_iter().enumerate() {
+            let mut messages = Vec::new();
+            let mut local = Shell::new(&mut messages);
+            if let Some(overlay) = self.overlay(tree, layout, renderer, viewport, Vector::ZERO) {
+                let mut overlay = Nested::new(overlay);
+                let node = overlay.layout(renderer, viewport.size());
+                let surface = Layout::new(&node);
+                overlay.update(&input, surface, at, renderer, clipboard, &mut local);
+            }
+            if !local.is_event_captured() {
+                self.update(
+                    tree, &input, layout, at, renderer, clipboard, &mut local, viewport,
+                );
+            }
+            if i == current {
+                self.skipped = remaining;
+                shell.merge(local, std::convert::identity);
+                return true;
+            }
+            super::host::absorb_effects(shell, &local);
+            for m in messages {
+                shell.publish(m);
+            }
+        }
+        false
+    }
+
+    fn settle(&mut self, tree: &mut Tree, shell: &mut Shell<'_, Published>) -> bool {
+        let pending = self.pending();
+        let root = tree.state.downcast_mut::<Root>();
+        if self.automatic {
+            let frame = self.presentation.as_ref();
+            if let Some(Err(error)) = frame.map(Presentation::try_complete_frame) {
+                tracing::error!(%error, "Iced refused the frame");
+                self.ticket.take_if(|ready| !ready.get());
+            }
+            if pending && (!self.pending() || (self.ticket.is_none() && !root.refused)) {
+                shell.publish(Published::Presented(self.ticket.is_some()));
+            }
+            root.refused = self.pending() && (root.refused || self.ticket.is_none());
+        }
+        if self.pending() {
+            if self.ticket.is_some() {
+                shell.request_redraw();
+            }
+            return false;
+        }
+        if tree.children.len() > 1 {
+            self.diff(tree);
+            shell.invalidate_layout();
+        }
+        true
+    }
+}
+
 impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.child)]
     }
 
     fn diff(&self, tree: &mut Tree) {
+        let refused = tree.state.downcast_ref::<Root>().refused;
+        if tree.children.len() > 1 {
+            *tree = tree.children.remove(1);
+        }
+        if self.pending() {
+            let widget: &dyn IcedWidget<Published, Theme, Renderer> = self;
+            let prior = std::mem::replace(tree, Tree::new(widget));
+            tree.state.downcast_mut::<Root>().refused = refused;
+            if !prior.state.downcast_ref::<Root>().refused {
+                tree.children.push(prior);
+            }
+            return;
+        }
         let root = tree.state.downcast_mut::<Root>();
+        root.refused = false;
+        root.presentation.clone_from(&self.presentation);
         root.ghost = DragGhost::new(root.session.label(), self.skin);
         root.retire(reconcile_captures(&mut tree.children[0], &self.child));
     }
@@ -314,13 +556,17 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         cursor: Cursor,
         viewport: &Rectangle,
     ) {
+        let hovered = self.hover(cursor);
+        if let Some(presentation) = &self.presentation {
+            presentation.clear_immediate();
+        }
         self.child.as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
             style,
             layout,
-            cursor,
+            hovered,
             viewport,
         );
         let root = tree.state.downcast_ref::<Root>();
@@ -402,7 +648,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         self.child.as_widget().mouse_interaction(
             &tree.children[0],
             layout,
-            cursor,
+            self.hover(cursor),
             viewport,
             renderer,
         )
@@ -431,16 +677,24 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         let Tree {
             state, children, ..
         } = tree;
-        let overlay = self.child.as_widget_mut().overlay(
+        let root = state.downcast_mut::<Root>();
+        let pending = self.pending() || children.len() > 1 || !root.deferred.is_empty();
+        let Some(overlay) = self.child.as_widget_mut().overlay(
             &mut children[0],
             layout,
             renderer,
             viewport,
             translation,
-        )?;
+        ) else {
+            root.overlay_mouse = None;
+            return None;
+        };
+        root.overlay_mouse = root.overlay_mouse.or(root.mouse);
         Some(overlay::Element::new(Box::new(DragOverlay {
+            pending,
+            skipped: Some(&mut self.skipped),
             overlay,
-            root: state.downcast_mut::<Root>(),
+            root,
         })))
     }
 
@@ -452,7 +706,12 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             lead: LeadPointer::default(),
             origin: Point::ORIGIN,
             pending: Vec::new(),
+            deferred: Vec::new(),
+            refused: false,
+            presentation: self.presentation.clone(),
             modifiers: Modifiers::default(),
+            mouse: None,
+            overlay_mouse: None,
             text: RefCell::new(None),
         })
     }
@@ -472,6 +731,11 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
+        let input = (event, cursor);
+        let area = (layout, viewport);
+        if self.replay(tree, input, area, renderer, clipboard, shell) {
+            return;
+        }
         let Tree {
             state, children, ..
         } = tree;
@@ -484,26 +748,25 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             root.retire(release.0);
         }
         root.flush(shell);
-        let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
-            iced_interact::input(event)
-            && (matches!(event, Event::Touch(_)) || pointer.presses_primary())
-        {
-            let mut admission = Admission {
-                shell,
-                pointer,
-                claimed: false,
-                preserve_focus: None,
-            };
-            child.operate(&mut children[0], layout, renderer, &mut admission);
-            if admission.shell.is_event_captured() {
-                return;
-            }
-            (
-                matches!(event, Event::Touch(_)) && admission.claimed,
-                admission.preserve_focus,
-            )
-        } else {
-            (false, None)
+        let cursor = Root::event_cursor(&mut root.mouse, event, cursor);
+        if !Self::mapped(event, cursor, shell, root, |probe| {
+            child.operate(&mut children[0], layout, renderer, probe);
+        }) {
+            return;
+        }
+        let mut walk = Walk {
+            child: &mut *child,
+            children: &mut children[..],
+            layout,
+            renderer,
+            viewport,
+        };
+        let (independent, preserve_focus) = match admit(root, &mut walk, event, cursor, shell) {
+            Routed::Consumed => return,
+            Routed::Open {
+                independent,
+                preserve_focus,
+            } => (independent, preserve_focus),
         };
         let Some((cursor, before)) = root.dispatch(event, cursor, independent, shell) else {
             shell.capture_event();
@@ -560,6 +823,160 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             fn size_hint(&self) -> Size<Length>;
         }
     }
+}
+
+/// What the document pre-pass did with one event.
+enum Routed {
+    /// The pre-pass took the event, so the document must not hear it.
+    Consumed,
+    /// The event goes on, on its own or through the lead.
+    Open {
+        independent: bool,
+        preserve_focus: Option<widget::Id>,
+    },
+}
+
+impl Routed {
+    /// The event goes on through the lead, which is what every other event does.
+    fn open() -> Self {
+        Self::Open {
+            independent: false,
+            preserve_focus: None,
+        }
+    }
+}
+
+/// The traversal one pre-pass walks.
+struct Walk<'a, 'widget> {
+    child: &'a mut (dyn IcedWidget<Published, Theme, Renderer> + 'widget),
+    children: &'a mut [Tree],
+    layout: Layout<'a>,
+    renderer: &'a Renderer,
+    viewport: &'a Rectangle,
+}
+
+/// Offers the pointer to every window before the document routes it.
+fn admit(
+    root: &mut Root,
+    walk: &mut Walk<'_, '_>,
+    event: &Event,
+    cursor: Cursor,
+    shell: &mut Shell<'_, Published>,
+) -> Routed {
+    let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
+        return Routed::open();
+    };
+    if pointer.is_other_button()
+        || !matches!(
+            pointer.phase,
+            PointerPhase::Down | PointerPhase::Move | PointerPhase::Up | PointerPhase::Cancel
+        )
+    {
+        return Routed::open();
+    }
+    let mut admission = Admission {
+        shell,
+        pointer,
+        claimed: false,
+        preserve_focus: None,
+        target: None,
+        contact: false,
+        started: false,
+        holder: None,
+    };
+    walk.child.operate(
+        &mut walk.children[0],
+        walk.layout,
+        walk.renderer,
+        &mut admission,
+    );
+    if admission.contact {
+        if matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel) {
+            root.lead.routes(pointer);
+        }
+        return Routed::Consumed;
+    }
+    if pointer.presses_primary() && admission.holder == Some(pointer.id) {
+        return Routed::Consumed;
+    }
+    pick_and_start(walk, pointer, &mut admission)
+}
+
+/// Picks the destination of a primary press and starts its contact.
+fn pick_and_start(
+    walk: &mut Walk<'_, '_>,
+    pointer: PointerInput,
+    admission: &mut Admission<'_, '_>,
+) -> Routed {
+    if pointer.presses_primary()
+        && !admission.claimed
+        && pointer
+            .at
+            .is_some_and(|at| walk.viewport.contains(at.into()))
+    {
+        let mut pick = Pick::new(Probe {
+            pointer,
+            clip: *walk.viewport,
+        });
+        walk.child
+            .operate(&mut walk.children[0], walk.layout, walk.renderer, &mut pick);
+        if let Some(target) = pick.target
+            && target.viewport.is_some()
+            && !target.vetoes()
+        {
+            admission.target = Some(target);
+            walk.child
+                .operate(&mut walk.children[0], walk.layout, walk.renderer, admission);
+        }
+    }
+    if admission.started {
+        return settle_started(walk, pointer, admission);
+    }
+    if admission.shell.is_event_captured() {
+        return Routed::Consumed;
+    }
+    Routed::Open {
+        independent: admission.claimed,
+        preserve_focus: admission.preserve_focus.take(),
+    }
+}
+
+/// Gives a started contact the focus it owns and ends the event.
+fn settle_started(
+    walk: &mut Walk<'_, '_>,
+    pointer: PointerInput,
+    admission: &mut Admission<'_, '_>,
+) -> Routed {
+    let at = pointer
+        .at
+        .map_or(Cursor::Unavailable, |point| Cursor::Available(point.into()));
+    if admission.preserve_focus.is_none() {
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
+            &mut focusable::unfocus(),
+        );
+    }
+    blur_skipped(&mut walk.children[0], admission.shell);
+    if let Some(mut pressed) = Pressed::of(Some(Input::Pointer(pointer)), at) {
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
+            &mut pressed,
+        );
+    }
+    if let Some(id) = admission.preserve_focus.take() {
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
+            &mut focusable::focus::<()>(id),
+        );
+    }
+    admission.shell.request_redraw();
+    Routed::Consumed
 }
 
 #[cfg(test)]

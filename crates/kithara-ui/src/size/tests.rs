@@ -354,7 +354,14 @@ fn a_shrinking_text_role_is_one_line_tall() {
         )
     };
 
-    for style in [TextStyle::Mono, TextStyle::Caption, TextStyle::BrandSmall] {
+    for style in [
+        TextStyle::Mono,
+        TextStyle::Caption,
+        TextStyle::BrandSmall,
+        TextStyle::KnobCaption,
+        TextStyle::Picker,
+        TextStyle::State,
+    ] {
         assert_eq!(
             text(style),
             SizeSpec::new(Dim::Shrink, Dim::Shrink),

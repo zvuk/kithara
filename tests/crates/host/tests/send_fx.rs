@@ -211,8 +211,8 @@ fn right(take: &[f32]) -> Vec<f32> {
 
 #[kithara::test(tokio, platform = all)]
 async fn the_send_tail_sounds_in_the_master_after_the_deck_fader_closes() {
-    let dry = closed_take(RouteKnob::DEFAULT, SessionDuckingMode::default()).await;
-    let sent = closed_take(RouteKnob::MIN, SessionDuckingMode::default()).await;
+    let dry = closed_take(RouteKnob::DEFAULT, SessionDuckingMode::default(), 1.0).await;
+    let sent = closed_take(RouteKnob::MIN, SessionDuckingMode::default(), 1.0).await;
     let settled = DELAY / 2;
     assert!(
         dry[settled..].iter().all(|sample| *sample == 0.0),
@@ -232,8 +232,9 @@ async fn the_send_tail_sounds_in_the_master_after_the_deck_fader_closes() {
 
 #[kithara::test(tokio, platform = all)]
 async fn the_master_gain_scales_the_send_return() {
-    let open = closed_take(RouteKnob::MIN, SessionDuckingMode::default()).await;
-    let ducked = closed_take(RouteKnob::MIN, SessionDuckingMode::Hard).await;
+    let open = closed_take(RouteKnob::MIN, SessionDuckingMode::default(), 1.0).await;
+    let ducked = closed_take(RouteKnob::MIN, SessionDuckingMode::Hard, 1.0).await;
+    let half = closed_take(RouteKnob::MIN, SessionDuckingMode::Hard, 0.5).await;
     let window = DELAY / 2..DELAY - 512;
     let share = ducked[window.start] / open[window.start];
     assert!(
@@ -241,6 +242,10 @@ async fn the_master_gain_scales_the_send_return() {
         "the ducked master lowers the return, kept {share}"
     );
     for frame in window {
+        assert!(
+            (half[frame] - ducked[frame] * 0.5).abs() <= 1e-5,
+            "tail at {frame}"
+        );
         assert!(
             (ducked[frame] - share * open[frame]).abs() <= 1e-5,
             "frame {frame}: the return is scaled by the master gain alone"
@@ -443,8 +448,16 @@ pub(super) async fn master_mix(
     master: Vec<FxSlot>,
     ducking: SessionDuckingMode,
 ) -> (OfflinePlayer, kithara::host::HostOwned<Queue<TestPools>>) {
+    mix_with_send(master, ducking, Late::slot(64)).await
+}
+
+async fn mix_with_send(
+    master: Vec<FxSlot>,
+    ducking: SessionDuckingMode,
+    send: FxSlot,
+) -> (OfflinePlayer, kithara::host::HostOwned<Queue<TestPools>>) {
     let harness = load_source(
-        session(vec![Late::slot(64)], master, ducking).await,
+        session(vec![send], master, ducking).await,
         asset_source(&assets::metronome_sine_wav_full()).into(),
     )
     .await;
@@ -489,13 +502,134 @@ async fn mastered_take(
     Mastered { master, output, fx }
 }
 
+#[kithara::test(tokio, platform = all)]
+async fn master_volume_scales_the_processed_return_without_changing_the_deck() {
+    use kithara::{platform::sync::mpsc, play::MixTapWriter};
+    use kithara_integration_tests::offline::TapProbe;
+
+    struct Probe {
+        writer: MixTapWriter,
+        effect: Late,
+    }
+
+    impl DeckEffect for Probe {
+        fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+            self.writer.write_stereo(input[0].len(), input[0], input[1]);
+            if self.effect.line.is_empty() {
+                for (out, plane) in wet.into_iter().zip(input) {
+                    out.copy_from_slice(plane);
+                }
+            } else {
+                self.effect.process(input, wet);
+            }
+        }
+
+        delegate::delegate! {
+            to self.effect {
+                fn parameters(&self) -> &[FxParamDescriptor];
+                fn reset(&mut self);
+                fn set(&mut self, change: FxParamChange);
+                fn tail_exhausted(&self) -> bool;
+                fn update_sample_rate(&mut self, rate: NonZeroU32);
+            }
+        }
+    }
+
+    fn probe(delay: usize) -> (FxSlot, mpsc::Receiver<TapProbe>) {
+        let (tx, rx) = mpsc::channel();
+        let slot = fx_slot(move || {
+            let (writer, tap) = TapProbe::channel(ROOMY_CAPACITY);
+            tx.send(tap).expect("fixture: live probe receiver");
+            let effect = Late {
+                line: vec![0.0; delay],
+                cursor: 0,
+                quiet: delay,
+            };
+            Box::new(Probe { writer, effect })
+        });
+        (slot, rx)
+    }
+
+    async fn take(volume: f32) -> (Vec<f32>, [Vec<f32>; 3]) {
+        let [(send, a), (glue, b), (drive, c)] = [64, 0, 0].map(probe);
+        let mut rack = production_master_fx();
+        rack.insert(3, drive);
+        rack.insert(2, glue);
+        let (harness, second) = mix_with_send(rack, SessionDuckingMode::Off, send).await;
+        let host = harness.host();
+        host.with(|host| host.set_limiter_enabled(false))
+            .await
+            .expect("fixture: bypass limiter");
+        let edits = vec![
+            switch(Master(3), true),
+            control(Master(3), MasterFx::Glue, 0, 1.0),
+            switch(Master(5), true),
+            control(Master(5), MasterFx::Drive, 0, DRIVEN),
+        ];
+        host.fx(When::Next, edits)
+            .await
+            .expect("fixture: active FX");
+        let _ = render_blocks(&harness, 8).await;
+        let probes = [a, b, c].map(|rx| {
+            let mut active = rx
+                .try_iter()
+                .filter_map(|mut tap| tap.drain().iter().any(|s| s.abs() > 0.0).then_some(tap));
+            let tap = active.next().expect("fixture: audible input");
+            assert!(active.next().is_none());
+            tap
+        });
+        let before = harness.with_queue(QueueControl::mix_settings).await;
+        let other = second.mix_settings();
+        host.with(move |host| host.set_master_volume(volume))
+            .await
+            .expect("fixture: set volume");
+        let mut tap = host
+            .attach_tap(Tap::Master, ROOMY_CAPACITY)
+            .await
+            .expect("fixture: master tap");
+        let _ = render_blocks(&harness, 48).await;
+        let samples = tap.drain();
+        assert_eq!(samples.len(), 48 * BLOCK * 2);
+        let inputs = probes.map(|mut tap| {
+            assert_eq!(tap.drops(), 0);
+            let input = tap.drain();
+            assert_eq!(input.len(), samples.len());
+            assert!(input.iter().any(|s| s.abs() > 0.0));
+            input
+        });
+        assert_eq!(harness.with_queue(QueueControl::mix_settings).await, before);
+        assert_eq!(second.mix_settings(), other);
+        assert_eq!(harness.metrics().underruns(), 0);
+        drop(second);
+        harness.close().await;
+        (samples, inputs)
+    }
+
+    let (full, upstream) = take(1.0).await;
+    let (half, inputs) = take(0.5).await;
+    assert_eq!(upstream, inputs);
+    let settled = full.len() / 2;
+    assert!(full[settled..].iter().any(|s| s.abs() > 0.1));
+    for (index, (a, b)) in full.iter().zip(half).enumerate().skip(settled) {
+        assert!(
+            (a * 0.5 - b).abs() <= 1e-5,
+            "sample {index}: {a} at half volume gave {b}"
+        );
+    }
+}
+
 const DELAY: usize = 8192;
 
-async fn closed_take(route: RouteKnob, ducking: SessionDuckingMode) -> Vec<f32> {
+async fn closed_take(route: RouteKnob, ducking: SessionDuckingMode, volume: f32) -> Vec<f32> {
     let harness = ducked_deck(vec![Late::slot(DELAY)], ducking).await;
     set_fx(&harness, route_to(0, route)).await;
     let _ = render_blocks(&harness, 2 * DELAY / 512).await;
     harness.set_volume(0.0).await.expect("the fader closes");
+    harness
+        .host()
+        .with(move |host| host.set_master_volume(volume))
+        .await
+        .expect("set volume over the tail");
     let closed = left(&render_blocks(&harness, 2 * DELAY / 512).await);
     assert_eq!(harness.metrics().underruns(), 0);
     harness.close().await;

@@ -107,8 +107,10 @@ impl MockDeck {
         }
         while let Some(deferred) = level.next_deferred() {
             let slot = match deferred.commands() {
-                [DeckPart::Chain { from, .. }] => *from,
-                [DeckPart::Adopt { slot, .. }] => *slot,
+                [DeckPart::Chain { from, .. }]
+                | [DeckPart::Chain { from, .. }, DeckPart::SourceGuard(_)] => *from,
+                [DeckPart::Adopt { slot, .. }]
+                | [DeckPart::Adopt { slot, .. }, DeckPart::SourceGuard(_)] => *slot,
                 _ => {
                     deferred.refuse(DeckRefusal::Deferral);
                     continue;

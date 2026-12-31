@@ -1,7 +1,7 @@
 use std::task::Waker;
 
 use kithara_bufpool::HasPool;
-use kithara_command::{Live, mailbox};
+use kithara_command::{Live, answering_mailbox};
 use kithara_platform::{
     maybe_send::MaybeSend,
     sync::{Arc, Mutex, mpsc},
@@ -42,7 +42,7 @@ where
     O: HostOwner<S>,
 {
     let (cmd_tx, cmd_rx) = mpsc::channel();
-    let (postbox, mut mailbox) = mailbox();
+    let (postbox, mut mailbox) = answering_mailbox();
     mailbox.hold(Waker::from(Arc::new(SessionWake(Mutex::new(
         cmd_tx.clone(),
     )))));

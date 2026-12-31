@@ -1,7 +1,13 @@
 use kithara::{
+    effects::{Ceiling, glue_compressor::Amount, saturator::Drive, sub_mono::Frequency},
+    host::{
+        FxParamChange, FxParamDescriptor, FxParamMapping, FxRackSnapshot, FxSlotAddress,
+        FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotSnapshot, MasterFx,
+    },
     play::CrossfadeLength,
-    ui::render::{Node, ReadValue, Scope, StereoLevels},
+    ui::render::{Node, ReadValue, Scope, StereoLevels, WriteValue},
 };
+use num_traits::cast::AsPrimitive;
 
 use super::value::{Value, impl_child_node};
 use crate::{
@@ -40,29 +46,30 @@ impl<'a> Node<'a> for MixNode<'a> {
     }
 }
 
-/// The master bus. Its level comes from `MixState::levels` over the published
-/// strips; an invalid mix answers nothing.
+/// The master bus. Its level is the loudest of `MixState::levels` over the
+/// published strips, times `volume`; an invalid mix answers nothing.
 #[derive(Clone, Copy)]
 pub(super) struct OutputNode<'a> {
     mix: &'a MixState,
     decks: &'a [DeckSnapshot],
+    volume: f32,
 }
 
 impl<'a> OutputNode<'a> {
-    pub(super) const fn new(mix: &'a MixState, decks: &'a [DeckSnapshot]) -> Self {
-        Self { mix, decks }
+    pub(super) const fn new(mix: &'a MixState, decks: &'a [DeckSnapshot], volume: f32) -> Self {
+        Self { mix, decks, volume }
     }
 
     fn passing(self) -> Option<f32> {
         let strips = self.decks.iter().map(|deck| &deck.strip);
 
-        Some(
-            self.mix
-                .levels(strips)
-                .ok()?
-                .into_iter()
-                .fold(0.0, f32::max),
-        )
+        let loudest = self
+            .mix
+            .levels(strips)
+            .ok()?
+            .into_iter()
+            .fold(0.0, f32::max);
+        Some(loudest * self.volume)
     }
 }
 
@@ -73,10 +80,10 @@ impl_child_node!(OutputNode<'a>, |this, segment, _scope| {
             ReadValue::Stereo(StereoLevels {
                 l: passing,
                 r: passing,
-                volume: this.mix.group_master,
+                volume: this.volume,
             })
         }
-        "volume" => ReadValue::Scalar(f64::from(this.mix.group_master)),
+        "volume" => ReadValue::Scalar(f64::from(this.volume)),
         _ => return None,
     };
     Some(Box::new(Value(value)))
@@ -88,9 +95,9 @@ pub(super) struct PlayerNode<'a> {
 }
 
 impl<'a> PlayerNode<'a> {
-    pub(super) const fn new(mix: &'a MixState, decks: &'a [DeckSnapshot]) -> Self {
+    pub(super) const fn new(mix: &'a MixState, decks: &'a [DeckSnapshot], volume: f32) -> Self {
         Self {
-            output: OutputNode::new(mix, decks),
+            output: OutputNode::new(mix, decks, volume),
         }
     }
 }
@@ -130,3 +137,261 @@ impl_child_node!(StripsNode<'a>, |this, segment, scope| {
     };
     Some(Box::new(Value(value)))
 });
+
+pub(super) struct MasterNode<'snapshot> {
+    limiter: LimiterNode,
+    slots: SlotsNode<'snapshot>,
+}
+
+impl<'a> MasterNode<'a> {
+    pub(super) fn new(snapshot: &'a EngineSnapshot) -> Self {
+        Self {
+            limiter: LimiterNode::new(snapshot),
+            slots: SlotsNode::new(&snapshot.fx),
+        }
+    }
+}
+
+impl<'a, 'b: 'a> Node<'a> for &'a MasterNode<'b> {
+    fn child(&self, segment: &str, _scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
+        match segment {
+            "limiter" => Some(Box::new(&self.limiter)),
+            "slot" => Some(Box::new(&self.slots)),
+            _ => None,
+        }
+    }
+}
+
+/// The travel of the limiter's ceiling dial, from -12 dB to full scale.
+pub(in crate::gui) struct CeilingDial;
+
+impl CeilingDial {
+    /// The travel of a reset, at -0.3 dB.
+    pub(in crate::gui) const RESET: f64 = 0.975;
+    const TRAVEL_DB: f64 = 12.0;
+    const DB_PER_DECADE: f64 = 20.0;
+    const DB_LOG_BASE: f64 = 10.0;
+
+    fn below(ceiling: Ceiling) -> f64 {
+        Self::DB_PER_DECADE * f64::from(f32::from(ceiling)).recip().log10()
+    }
+
+    pub(in crate::gui) fn ceiling(travel: f64) -> Option<Ceiling> {
+        let below = (1.0 - travel.clamp(0.0, 1.0)) * Self::TRAVEL_DB;
+        let gain = Self::DB_LOG_BASE.powf(-below / Self::DB_PER_DECADE);
+        Ceiling::try_from(AsPrimitive::<f32>::as_(gain)).ok()
+    }
+}
+
+struct LimiterNode {
+    enabled: bool,
+    reducing: bool,
+    travel: f64,
+    caption: String,
+    ceiling_title: String,
+}
+
+impl LimiterNode {
+    fn new(snapshot: &EngineSnapshot) -> Self {
+        const TENTHS: f64 = 10.0;
+        let settings = &snapshot.host_settings;
+        let enabled = settings.limiter_enabled();
+        let reducing = enabled && snapshot.limiter_reduction > 0.0;
+        let below = CeilingDial::below(settings.limiter_ceiling());
+        let ceiling = lowered((below * TENTHS).round() / TENTHS);
+        let reset = lowered((1.0 - CeilingDial::RESET) * CeilingDial::TRAVEL_DB);
+
+        Self {
+            enabled,
+            reducing,
+            travel: (1.0 - below / CeilingDial::TRAVEL_DB).clamp(0.0, 1.0),
+            ceiling_title: format!("Ceiling {ceiling} \u{b7} double-click \u{2014} {reset}"),
+            caption: if reducing {
+                lowered(snapshot.limiter_reduction.into())
+            } else {
+                ceiling
+            },
+        }
+    }
+}
+
+fn lowered(below: f64) -> String {
+    let sign = if below > 0.0 { "\u{2212}" } else { "" };
+    format!("{sign}{below:.1} dB")
+}
+
+impl<'a> Node<'a> for &'a LimiterNode {
+    fn child(&self, segment: &str, _scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
+        let value = match segment {
+            "enabled" => ReadValue::Bool(self.enabled),
+            "reducing" => ReadValue::Bool(self.reducing),
+            "ceiling" => ReadValue::Scalar(self.travel),
+            "caption" => ReadValue::Text(&self.caption),
+            "ceiling_title" => ReadValue::Text(&self.ceiling_title),
+            "caption_title" if self.reducing => ReadValue::Text("Gain reduction now"),
+            "caption_title" => ReadValue::Text("Ceiling"),
+            "protection" => ReadValue::Text(if self.enabled { "ON" } else { "OFF" }),
+            "protection_title" if self.enabled => ReadValue::Text("The output is protected"),
+            "protection_title" => ReadValue::Text("The output is not protected"),
+            _ => return None,
+        };
+        Some(Box::new(Value(value)))
+    }
+}
+
+struct Face {
+    name: &'static str,
+    work: &'static str,
+    /// The native value its knobs start at and return to on a reset.
+    start: f64,
+}
+
+impl Face {
+    fn new(choice: MasterFx) -> Option<Self> {
+        let (name, work, start) = match choice {
+            MasterFx::Sub => ("SUB", "low cut and mono bass", Frequency::DEFAULT.into()),
+            MasterFx::Tone => ("EQ", "three-band tone", 1.0),
+            MasterFx::Glue => ("GLUE", "bus compressor", Amount::DEFAULT.into()),
+            MasterFx::Drive => ("DRIVE", "saturator", Drive::DEFAULT.into()),
+            _ => return None,
+        };
+        Some(Self { name, work, start })
+    }
+
+    fn named(choice: Option<MasterFx>) -> Option<&'static str> {
+        choice.map_or(Some("EMPTY"), |fx| Self::new(fx).map(|face| face.name))
+    }
+}
+
+/// One assignable master slot. Documents number the slots from 1.
+#[derive(Clone, Copy)]
+pub(in crate::gui) struct MasterSlot<'rack> {
+    index: usize,
+    shown: &'rack FxSlotSnapshot,
+}
+
+impl<'a> MasterSlot<'a> {
+    pub(in crate::gui) fn new(rack: &'a FxRackSnapshot, scope: Scope<'_>) -> Option<Self> {
+        let index = scope.get("slot")?.parse::<usize>().ok()?.checked_sub(1)?;
+        let shown = rack.slot(FxSlotAddress::Master(index))?;
+        shown.choices().next()?;
+        Some(Self { index, shown })
+    }
+
+    fn choice(self, scope: Scope<'_>) -> Option<Option<MasterFx>> {
+        let named = scope.get("choice")?;
+        let mut choices = self.shown.choices().map(Some).chain([None]);
+        choices.find(|choice| Face::named(*choice).is_some_and(|it| it.eq_ignore_ascii_case(named)))
+    }
+
+    fn control(self, scope: Scope<'_>) -> Option<(MasterFx, usize, &'a FxSlotParamSnapshot)> {
+        let index = scope.get("param")?.parse().ok()?;
+        let choice = self.shown.choice().filter(|_| self.stands(scope))?;
+        let mut params = self.shown.params();
+        let control = params.nth(index)?;
+        params.next()?;
+        Some((choice, index, control))
+    }
+
+    pub(in crate::gui) fn edit(
+        self,
+        endpoint: &str,
+        scope: Scope<'_>,
+        value: &WriteValue,
+    ) -> Option<FxSlotChange> {
+        let edit = match (endpoint, value) {
+            ("select", WriteValue::Trigger) => FxSlotEdit::Select(self.choice(scope)?),
+            ("toggle", WriteValue::Trigger) if self.shown.choice().is_some() => {
+                FxSlotEdit::Switch(!self.is_on())
+            }
+            ("control", WriteValue::Scalar(travel)) if travel.is_finite() => {
+                let (choice, index, shown) = self.control(scope)?;
+                let value = native(shown.descriptor(), *travel);
+                FxSlotEdit::Control(choice, FxParamChange { index, value })
+            }
+            ("control_reset", WriteValue::Trigger) => {
+                let (choice, index, _) = self.control(scope)?;
+                let value = Face::new(choice)?.start;
+                FxSlotEdit::Control(choice, FxParamChange { index, value })
+            }
+            _ => return None,
+        };
+        Some(FxSlotChange {
+            edit,
+            slot: FxSlotAddress::Master(self.index),
+        })
+    }
+
+    /// Whether the processor is switched on. The switch follows the native
+    /// controls, and EMPTY has none.
+    fn is_on(self) -> bool {
+        let switch = self.shown.params().last();
+        switch.is_some_and(|switch| switch.value() > 0.0)
+    }
+
+    fn stands(self, scope: Scope<'_>) -> bool {
+        self.choice(scope) == Some(self.shown.choice())
+    }
+}
+
+fn travel(param: &FxSlotParamSnapshot) -> f64 {
+    let (from, to) = param.descriptor().range().clone().into_inner();
+    match param.descriptor().mapping() {
+        Some(FxParamMapping::Log) => (param.value() / from).ln() / (to / from).ln(),
+        _ => (param.value() - from) / (to - from),
+    }
+}
+
+fn native(descriptor: &FxParamDescriptor, travel: f64) -> f64 {
+    let (from, to) = descriptor.range().clone().into_inner();
+    let travel = travel.clamp(0.0, 1.0);
+    let value = match descriptor.mapping() {
+        Some(FxParamMapping::Log) => from.powf(1.0 - travel) * to.powf(travel),
+        _ => from.mul_add(1.0 - travel, to * travel),
+    };
+    value.clamp(from, to)
+}
+
+struct SlotsNode<'rack> {
+    rack: &'rack FxRackSnapshot,
+    titles: Vec<String>,
+}
+
+impl<'a> SlotsNode<'a> {
+    fn new(rack: &'a FxRackSnapshot) -> Self {
+        let title = |(number, slot): (usize, &FxSlotSnapshot)| {
+            let work = slot.choice().and_then(Face::new);
+            let work = work.map_or("empty", |face| face.work);
+            format!("Slot {number} \u{b7} {work} \u{b7} click to choose")
+        };
+        Self {
+            rack,
+            titles: (1..).zip(rack.master()).map(title).collect(),
+        }
+    }
+}
+
+impl<'a, 'b: 'a> Node<'a> for &'a SlotsNode<'b> {
+    fn child(&self, segment: &str, scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
+        const REST: f64 = 0.5;
+
+        let slot = MasterSlot::new(self.rack, scope);
+        if segment == "hidden" {
+            return Some(Box::new(Value(ReadValue::Bool(slot.is_none()))));
+        }
+        let slot = slot?;
+        let choice = slot.shown.choice();
+        let value = match segment {
+            "on" => ReadValue::Bool(slot.is_on()),
+            "name" if choice.is_none() => ReadValue::Text("\u{2014}"),
+            "name" => ReadValue::Text(Face::named(choice)?),
+            "title" => ReadValue::Text(self.titles.get(slot.index)?),
+            "selected" => ReadValue::Bool(slot.stands(scope)),
+            "absent" => ReadValue::Bool(!slot.stands(scope)),
+            "control" if choice.is_none() => ReadValue::Scalar(REST),
+            "control" => ReadValue::Scalar(travel(slot.control(scope)?.2)),
+            _ => return None,
+        };
+        Some(Box::new(Value(value)))
+    }
+}

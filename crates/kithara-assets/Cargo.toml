@@ -10,6 +10,10 @@ description = "Disk cache with lease/pin semantics and LRU eviction."
 keywords = ["cache", "lru", "storage", "audio", "disk"]
 categories = ["caching"]
 
+[package.metadata.kithara.wasm-lib-tests]
+default-features = false
+features = ["client-reqwest"]
+
 [features]
 default = ["client-reqwest", "tls-rustls"]
 usdt = ["kithara-test-utils/usdt"]
@@ -66,7 +70,7 @@ tempfile = { workspace = true }
 kithara-assets = { path = ".", features = ["usdt", "mock"] }
 kithara-bufpool = { workspace = true }
 kithara-drm = { workspace = true }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang", "temp-dir"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang", "temp-dir", "subscriber"] }
 
 aes = { workspace = true }
 bytes = { workspace = true }

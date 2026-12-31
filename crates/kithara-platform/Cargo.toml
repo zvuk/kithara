@@ -48,7 +48,7 @@ portable-atomic = { workspace = true }
 tracing = { workspace = true }
 web-time = { workspace = true }
 
-[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

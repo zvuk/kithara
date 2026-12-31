@@ -143,6 +143,15 @@ pub enum PlayError {
     /// A durable offline download could not be admitted or updated.
     #[error("offline download failed: {reason}")]
     Offline { reason: String },
+
+    #[error("the active deck source does not support this operation")]
+    Unsupported,
+
+    #[error("the deck source generation is stale")]
+    StaleGeneration,
+
+    #[error("the prepared deck source is invalid")]
+    InvalidSource,
 }
 
 impl From<EqError> for PlayError {

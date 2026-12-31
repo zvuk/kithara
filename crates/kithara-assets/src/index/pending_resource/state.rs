@@ -11,7 +11,7 @@ use kithara_platform::{
 use super::{PendingResourceCleanupError, RemoveResource};
 use crate::{
     index::pending::DemandEntry,
-    resource::WriteSide,
+    resource::{DiscardCoverage, WriteSide},
     store::{AssetReader, AssetWriter},
 };
 
@@ -40,6 +40,7 @@ pub(crate) struct DemandState<S> {
     /// A writer left this session for a successor, so it outlives its
     /// consumers until one of them attaches or takes the writer.
     pub(in crate::index) retained: bool,
+    pub(super) requires_full_write: bool,
     pub(super) writer: Option<AssetWriter<S>>,
     pub(super) writer_claim: Option<Arc<WriterClaim>>,
 }
@@ -79,11 +80,22 @@ impl<S> DemandState<S> {
             .unwrap_or(0)
     }
 
-    pub(super) fn peer_wakers(&self) -> Vec<Waker> {
+    fn peer_wakers(&self) -> Vec<Waker> {
         self.entries
             .iter()
             .filter_map(|entry| entry.take_peer_waker())
             .collect()
+    }
+
+    pub(super) fn release_writer(&mut self) -> Vec<Waker> {
+        self.writer_claim = None;
+        if self.requires_full_write
+            && let Some(writer) = &self.writer
+        {
+            writer.discard_coverage();
+            return self.all_wakers();
+        }
+        self.peer_wakers()
     }
 
     pub(super) fn reader_wakers(&self) -> Vec<Waker> {
@@ -93,7 +105,7 @@ impl<S> DemandState<S> {
             .collect()
     }
 
-    pub(super) fn terminal_wakers(&self) -> Vec<Waker> {
+    pub(super) fn all_wakers(&self) -> Vec<Waker> {
         let mut wakers = self.reader_wakers();
         wakers.extend(self.peer_wakers());
         wakers
@@ -139,6 +151,7 @@ where
                 entries: vec![consumer],
                 phase: SessionPhase::Active,
                 retained: false,
+                requires_full_write: false,
                 writer_claim: None,
                 reader: Some(reader),
                 writer: Some(writer),

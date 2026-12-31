@@ -276,3 +276,5 @@ fn embedded_optional_table_projects_only_while_shown_and_scrolls_after_reopening
         "hidden tables must remain unread, and reopening must restore their engine entries"
     );
 }
+
+mod transitions;

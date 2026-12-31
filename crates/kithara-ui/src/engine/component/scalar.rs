@@ -2,8 +2,7 @@ use kithara_platform::time::Instant;
 
 use super::retained::Component;
 use crate::{
-    draw::Rect,
-    engine::model::{EngineEvent, Kind, KnobInput},
+    engine::model::{EngineEvent, Kind, KnobInput, KnobOwner, OwnedInput},
     interact::{
         CursorShape, Hit, Input, Outcome, PointerPhase,
         recognizers::{Scalar, ScalarState},
@@ -15,6 +14,11 @@ pub(crate) struct ScalarComponent {
     pub(crate) current: Option<f32>,
     drag_step: Option<f64>,
     owner_resets: bool,
+    owned: Option<OwnedInput>,
+    /// The endpoint an owned dial turns.
+    owner: Option<KnobOwner>,
+    /// The value before the first edit of the gesture under way.
+    before: Option<f64>,
     scalar: Scalar,
     state: ScalarState,
     path: String,
@@ -34,13 +38,18 @@ impl ScalarComponent {
             scalar,
             drag_step,
             current,
+            before: None,
+            owner: None,
             owner_resets: false,
+            owned: None,
             state: ScalarState::default(),
         }
     }
 
-    pub(super) fn knob(path: String, knob: KnobInput) -> Self {
+    pub(super) fn knob(path: String, knob: KnobInput, owner: Option<KnobOwner>) -> Self {
         Self {
+            owner,
+            owned: knob.owned,
             owner_resets: knob.owner_resets,
             ..Self::new(path, Kind::Knob, knob.scalar(), None, None)
         }
@@ -54,10 +63,45 @@ impl ScalarComponent {
         self.scalar = next.scalar;
         self.drag_step = next.drag_step;
         self.owner_resets = next.owner_resets;
+        self.owned = next.owned;
         if !self.state.captures_pointer() {
             self.current = next.current;
         }
         self
+    }
+
+    /// What an owned dial publishes. A primary press is a command of its own,
+    /// and a cancelled gesture gives back the value its first edit found.
+    fn turn(
+        &mut self,
+        owned: OwnedInput,
+        input: Input<'_>,
+        held: bool,
+        outcome: Outcome,
+    ) -> Outcome<EngineEvent> {
+        let holds = self.state.captures_pointer();
+        if let Input::Pointer(pointer) = input {
+            if pointer.phase == PointerPhase::Cancel && held {
+                return self.before.take().map_or(Outcome::IGNORED, |value| {
+                    Outcome::set(EngineEvent::Scalar(value))
+                });
+            }
+            if pointer.phase == PointerPhase::Down {
+                self.before = None;
+                if owned.presses && holds {
+                    return Outcome::set(EngineEvent::Activate);
+                }
+            }
+        }
+        if holds && outcome.has_value() {
+            self.before.get_or_insert(owned.value);
+        }
+        outcome.map(|travel| EngineEvent::Scalar(owned.value_at(travel)))
+    }
+
+    /// Whether the dial turned the same endpoint before.
+    pub(super) fn turns(&self, owner: Option<&KnobOwner>) -> bool {
+        self.owner.as_ref() == owner
     }
 }
 
@@ -77,7 +121,21 @@ impl Component for ScalarComponent {
         _index: Option<usize>,
         now: Instant,
     ) -> (Outcome<EngineEvent>, Option<&'static str>) {
+        if self.kind == Kind::Knob
+            && let Input::Pointer(pointer) = input
+        {
+            if pointer.is_other_button() {
+                return (Outcome::IGNORED, None);
+            }
+            if pointer.phase == PointerPhase::Down && self.state.captures_pointer() {
+                return (Outcome::captured(), None);
+            }
+        }
+        let held = self.state.captures_pointer();
         let outcome = self.scalar.on_input(&mut self.state, input, hit, now);
+        if let Some(owned) = self.owned {
+            return (self.turn(owned, input, held, outcome), None);
+        }
         if self.owner_resets && self.state.was_reset() {
             return (outcome.map(|_| EngineEvent::Activate), None);
         }
@@ -93,17 +151,7 @@ impl Component for ScalarComponent {
     }
 
     fn handle_key(&mut self, input: Input<'_>) -> (Outcome<EngineEvent>, Option<&'static str>) {
-        /// A key lands on the focused control and on no point.
-        const NOWHERE: Hit = Hit::new(
-            None,
-            Rect {
-                h: 0.0,
-                w: 0.0,
-                x: 0.0,
-                y: 0.0,
-            },
-        );
-        self.handle(input, &NOWHERE, None, Instant::now())
+        self.handle(input, &Hit::NOWHERE, None, Instant::now())
     }
 
     fn kind(&self) -> Kind {

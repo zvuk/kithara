@@ -1,3 +1,4 @@
+mod deck_source;
 mod execution;
 mod fixtures;
 mod grid;

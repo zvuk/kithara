@@ -3,8 +3,11 @@ use std::{
     ops::Range,
 };
 
-use kithara::analysis::{
-    AnalysisOutcome, BeatGridModel, BeatSnapshot, BeatState, Mode, RawBeatGrid, TrackAnalysis,
+use kithara::{
+    analysis::{
+        AnalysisOutcome, BeatGridModel, BeatSnapshot, BeatState, Mode, RawBeatGrid, TrackAnalysis,
+    },
+    decode::DecoderBackend,
 };
 use serde::Serialize;
 
@@ -13,11 +16,14 @@ use crate::{RunError, analysis::OpenError, input::Track};
 pub(crate) fn json(
     track: &Track,
     result: &Result<AnalysisOutcome, OpenError>,
+    backend: DecoderBackend,
 ) -> Result<Vec<u8>, RunError> {
     match result {
-        Ok(AnalysisOutcome::Complete(progress)) => settled(track, progress.analysis(), "complete"),
+        Ok(AnalysisOutcome::Complete(progress)) => {
+            settled(track, progress.analysis(), "complete", backend)
+        }
         Ok(AnalysisOutcome::Incomplete(progress)) => {
-            settled(track, progress.analysis(), "incomplete")
+            settled(track, progress.analysis(), "incomplete", backend)
         }
         Ok(AnalysisOutcome::Failed { error, .. }) => {
             failure(track, "failed", Some(error.to_string()))
@@ -45,8 +51,10 @@ fn settled(
     track: &Track,
     analysis: &TrackAnalysis,
     status: &'static str,
+    backend: DecoderBackend,
 ) -> Result<Vec<u8>, RunError> {
     let fingerprint = analysis.fingerprint();
+    let support = analysis.grid_support();
     let (grid, grid_unavailable) = match BeatGridModel::try_from(analysis) {
         Ok(grid) => (Some(RawBeatGrid::from(grid)), None),
         Err(error) => (None, Some(error.to_string())),
@@ -55,9 +63,14 @@ fn settled(
         status,
         grid,
         grid_unavailable,
+        grid_support: Support {
+            clean_spans: support.clean_spans().iter().map(range_pair).collect(),
+            phase_drift_seconds: support.phase_drift_seconds(),
+        },
         id: &track.id,
         src: &track.src,
         tool_version: env!("CARGO_PKG_VERSION"),
+        decoder_backend: backend.to_string(),
         missing: analysis.missing().iter().map(range_pair).collect(),
         fingerprint: Fingerprint {
             waveform: fingerprint.waveform(),
@@ -93,24 +106,26 @@ fn range_pair(range: &Range<u64>) -> [u64; 2] {
 }
 
 #[derive(Serialize)]
-struct Failure<'a> {
-    id: &'a str,
-    src: &'a str,
+struct Failure<'track> {
+    id: &'track str,
+    src: &'track str,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 #[derive(Serialize)]
-struct Document<'a> {
-    id: &'a str,
-    src: &'a str,
+struct Document<'record> {
+    id: &'record str,
+    src: &'record str,
     status: &'static str,
     tool_version: &'static str,
-    fingerprint: Fingerprint<'a>,
+    decoder_backend: String,
+    fingerprint: Fingerprint<'record>,
     beat: Option<Beat>,
     grid: Option<RawBeatGrid>,
     grid_unavailable: Option<String>,
+    grid_support: Support,
     key: Option<Key>,
     waveform: Option<Wave>,
     source: Source,
@@ -119,13 +134,19 @@ struct Document<'a> {
 }
 
 #[derive(Serialize)]
-struct Fingerprint<'a> {
+struct Support {
+    clean_spans: Vec<[u64; 2]>,
+    phase_drift_seconds: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct Fingerprint<'analysis> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    beat: Option<&'a str>,
+    beat: Option<&'analysis str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    key: Option<&'a str>,
+    key: Option<&'analysis str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    waveform: Option<&'a str>,
+    waveform: Option<&'analysis str>,
 }
 
 #[derive(Serialize)]

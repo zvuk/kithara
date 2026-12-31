@@ -560,14 +560,16 @@ where
     }
 }
 
-impl<Action> Host for MasonryHost<'_, Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
+impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> {
     type Output = MasonryNode<Action>;
 
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
+
+    fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
+        let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
+        Some((p.slot(count), MasonryNode::composite(&p)))
+    }
 
     fn control(
         &mut self,
@@ -593,11 +595,15 @@ where
         let sample = read.and_then(|binding| ctx.read(binding));
         let missing = rail && read.is_some() && !matches!(sample, Some(ReadValue::Bool(_)));
         let value = missing.then_some(ReadValue::Bool(false)).or(sample);
-        let resolve = Resolving {
-            ctx,
-            skin: self.skin,
-        };
-        let plan = HostedControlPlan::resolved(route, spec, value, read, ctx.scope(read), resolve);
+        let skin = self.skin.at(path);
+        let plan = HostedControlPlan::resolved(
+            route,
+            spec,
+            value,
+            read,
+            ctx.scope(read),
+            Resolving { skin, ctx },
+        );
         let owns_pointer = pointer_owner(owner, spec);
         let custom = self.custom.remove(path);
         let custom_installed = custom.is_some();
@@ -609,12 +615,13 @@ where
             reading_path: path,
             plan: plan.as_ref(),
             read,
-            skin: self.skin.at(path),
+            skin,
         };
         let mut output = custom.map_or_else(
             || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
+        output.record(ctx, path);
         output.place(transform);
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
@@ -662,6 +669,9 @@ where
         if hint.is_some() || button.is_some() {
             output.describe(self.ctx, hint, button);
         }
+        if let Some(role) = about.hover() {
+            output.set_hover_fill(self.skin.rgba(role));
+        }
         output
     }
 
@@ -701,6 +711,7 @@ where
             .interactive(grip, route, Rc::clone(&self.map_event), event)
             .refreshing(refresh::illustrated(name.to_owned()));
         let mut output = MasonryNode::control_leaf(leaf, declared);
+        output.record(self.ctx, name);
         output.place(transform);
         output.watch_snapshot();
         if self.ctx.ui.driven {
@@ -712,6 +723,11 @@ where
 
     fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
         child.reject_geometry(error);
+        child
+    }
+
+    fn layer(&mut self, mut child: Self::Output, path: &str) -> Self::Output {
+        child.set_layer(self.ctx.presentation.and_then(|p| p.recording(path)));
         child
     }
 
@@ -796,7 +812,7 @@ where
         let surface = (
             popover.path(),
             popover.is_open(),
-            SurfaceKind::popover(),
+            SurfaceKind::popover(popover.choices.map(|rows| rows.count)),
             popover.flag(),
         );
         let (at, align, skin) = (popover.at(), popover.align(), self.skin);
@@ -817,16 +833,13 @@ where
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
-        let path = self.ctx.ui.route(path);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
-        output.add_engine_control(
-            HostedControlPlan::Activation {
-                path: path.to_owned(),
-                presses,
-            },
-            true,
-        );
+        let name = self.ctx.ui.resolve(path);
+        output.record(self.ctx, name);
+        self.state.tag_path(name, output.widget_id());
+        let path = self.ctx.ui.route(path).to_owned();
+        output.add_engine_control(HostedControlPlan::Activation { path, presses }, true);
         if owner == InputOwner::Leaf {
             output.host_engine(Rc::clone(&self.map_event), self.skin);
         }
@@ -857,8 +870,8 @@ where
         output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
         if snap.is_some() {
             output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
-            self.state.tag_path(path, output.widget_id());
         }
+        self.state.tag_path(path, output.widget_id());
         if snap.is_some() || bar.rack() {
             output.hold_keys();
         }

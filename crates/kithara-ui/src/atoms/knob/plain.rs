@@ -1,9 +1,9 @@
+use super::dial::{Dial, Face, Turn};
 use crate::{
-    draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
+    draw::{DrawListBuilder, Rect},
     module::{KnobOrigin, KnobStyle},
     render::Skin,
     shaping::TextContext,
-    skin::KnobSkin,
 };
 
 #[derive(Clone, PartialEq)]
@@ -18,38 +18,38 @@ pub(crate) struct KnobData {
 pub(crate) struct Knob {
     origin: KnobOrigin,
     style: KnobStyle,
-    metrics: KnobSkin,
-    body_border: Rgba,
-    body_fill: Rgba,
-    indicator: Rgba,
-    label: Rgba,
-    track: Rgba,
-    value_color: Rgba,
+    dial: Dial,
 }
 
 impl Knob {
     pub(crate) fn new(style: KnobStyle, origin: KnobOrigin, skin: &Skin) -> Self {
-        let metrics = skin.knob;
         Self {
             origin,
             style,
-            body_border: skin.rgba(metrics.body_border),
-            body_fill: skin.rgba(metrics.body_fill),
-            indicator: skin.rgba(metrics.indicator_color),
-            label: skin.rgba(metrics.label_text.color),
-            metrics,
-            track: skin.rgba(metrics.track_color),
-            value_color: skin.rgba(metrics.value_color),
+            dial: Dial::new(skin),
         }
     }
 
     fn indicator_span(&self, body_radius: f32) -> (f32, f32) {
+        let metrics = self.dial.metrics;
         match self.style {
             KnobStyle::Small => (
-                body_radius * self.metrics.small_indicator_start,
-                body_radius - self.metrics.small_indicator_inset,
+                body_radius * metrics.small_indicator_start,
+                body_radius - metrics.small_indicator_inset,
             ),
             KnobStyle::Default | KnobStyle::Medium | KnobStyle::Large => (0.0, body_radius),
+        }
+    }
+
+    /// Where the value arc starts, as a share of the travel. A neutral outside
+    /// the travel takes its nearest end.
+    fn origin_share(&self) -> f32 {
+        let metrics = self.dial.metrics;
+        match self.origin {
+            KnobOrigin::Center => ((metrics.neutral_angle - metrics.start_angle)
+                / metrics.sweep_angle)
+                .clamp(0.0, 1.0),
+            KnobOrigin::Start => 0.0,
         }
     }
 
@@ -63,118 +63,25 @@ impl Knob {
         let Some(value) = data.value else {
             return;
         };
-        let metrics = self.metrics;
-        let shown = |color: Rgba| Rgba {
-            a: if data.disabled {
-                color.a * metrics.disabled_alpha
-            } else {
-                color.a
-            },
-            ..color
-        };
-        let (dial, caption) = self.rects(bounds);
-        let side = dial.w.min(dial.h);
-        let radius = side / 2.0;
-        let center = Pt {
-            x: dial.x + dial.w / 2.0,
-            y: dial.y + dial.h / 2.0,
-        };
-        let angle = metrics.start_angle + metrics.sweep_angle * value;
-        let origin = match self.origin {
-            KnobOrigin::Center => metrics.neutral_angle,
-            KnobOrigin::Start => metrics.start_angle,
-        };
-
-        if radius > 0.0 {
-            list.stroke_arc(
-                center,
-                radius,
-                metrics.start_angle,
-                metrics.start_angle + metrics.sweep_angle,
-                shown(Rgba {
-                    a: metrics.track_alpha,
-                    ..self.track
-                }),
-                metrics.track_width,
-            );
-            list.stroke_arc(
-                center,
-                radius,
-                origin,
-                angle,
-                shown(self.value_color),
-                metrics.track_width,
-            );
-
-            let body_radius = metrics.body_ratio * radius;
-            list.fill_circle(center, body_radius, shown(self.body_fill));
-            list.stroke_circle(
-                center,
-                body_radius,
-                shown(self.body_border),
-                metrics.body_border_width,
-            );
-            let (inner, outer) = self.indicator_span(body_radius);
-            let along = |radius: f32| Pt {
-                x: center.x + angle.cos() * radius,
-                y: center.y + angle.sin() * radius,
+        let (face, caption) = self.rects(bounds);
+        if face.radius > 0.0 {
+            let turn = Turn {
+                from: self.origin_share(),
+                to: value,
+                span: self.indicator_span(self.dial.body_radius(face)),
             };
-            list.stroke_line(
-                along(inner),
-                along(outer),
-                shown(self.indicator),
-                metrics.indicator_width,
-            );
+            self.dial.paint(list, face, Some(&turn), data.disabled);
         }
-
         if let Some(label) = data.label.as_deref() {
-            let role = metrics.label_text;
-            let run = text.shape(label, role, None);
-            list.text(
-                &run,
-                label,
-                Transform::translate(Pt {
-                    x: caption.x + (caption.w - run.width()) / 2.0,
-                    y: caption.y,
-                }),
-                shown(self.label),
-            );
+            self.dial
+                .caption((list, text), label, (caption, 0.0), data.disabled);
         }
     }
 
     /// Small knobs have no caption row.
-    fn rects(&self, bounds: Rect) -> (Rect, Rect) {
-        const DIAMETER_SCALE: f32 = 2.0;
-
-        let metrics = self.metrics;
-        let (label_height, label_gap) = match self.style {
-            KnobStyle::Small => (0.0, 0.0),
-            KnobStyle::Default | KnobStyle::Medium | KnobStyle::Large => {
-                (metrics.label_height, metrics.label_gap)
-            }
-        };
-        let caption_height = label_height.min(bounds.h);
-        let available = (bounds.h - caption_height).max(0.0);
-        let gap = label_gap.min(available);
-        let dial_height = available - gap;
-        let inset = metrics
-            .outer_inset
-            .min(bounds.w / DIAMETER_SCALE)
-            .min(dial_height / DIAMETER_SCALE);
-        (
-            Rect {
-                h: dial_height - inset * DIAMETER_SCALE,
-                w: bounds.w - inset * DIAMETER_SCALE,
-                x: bounds.x + inset,
-                y: bounds.y + inset,
-            },
-            Rect {
-                h: caption_height,
-                w: bounds.w,
-                x: bounds.x,
-                y: bounds.y + dial_height + gap,
-            },
-        )
+    fn rects(&self, bounds: Rect) -> (Face, Rect) {
+        self.dial
+            .rects(!matches!(self.style, KnobStyle::Small), bounds)
     }
 }
 
@@ -185,8 +92,9 @@ mod tests {
     use super::*;
     use crate::{
         builtin,
-        draw::{DrawCmd, DrawList, Geom, Paint},
+        draw::{DrawCmd, DrawList, Geom, Paint, Rgba},
         ids::SourceUri,
+        skin::parse_skin_over,
     };
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -265,11 +173,11 @@ mod tests {
         let (dial, caption) = knob.rects(bounds);
 
         assert_eq!(
-            dial.h + metrics.outer_inset * 2.0 + metrics.label_gap + caption.h,
+            (dial.radius + metrics.outer_inset) * 2.0 + metrics.label_gap + caption.h,
             bounds.h
         );
         assert_eq!(caption.h, metrics.label_height);
-        assert!(caption.y >= dial.y + dial.h);
+        assert!(caption.y >= dial.center.y + dial.radius);
     }
 
     #[kithara::test]
@@ -304,6 +212,52 @@ mod tests {
                 run.width()
             );
         }
+    }
+
+    #[kithara::test]
+    #[case::small(KnobStyle::Small)]
+    #[case::large(KnobStyle::Large)]
+    fn a_centered_knob_starts_its_arc_inside_the_travel(#[case] style: KnobStyle) {
+        const WIDTH: f32 = 28.0;
+        const HEIGHT: f32 = 39.0;
+        const MIDDLE: f32 = 0.5;
+        let origin = SourceUri("knob.kskin.ron".to_owned());
+        for line in ["neutral_angle: 0.0", "neutral_angle: 10000000.0"] {
+            let patch =
+                format!(r#"(schema: "kithara.skin", version: 1, id: "wide", knob: ({line}))"#);
+            let doc = parse_skin_over(builtin::skin_doc(), &patch, &origin).unwrap();
+            let skin =
+                Skin::resolve(doc, builtin::text_doc(), &origin, &builtin::resolver()).unwrap();
+            let low = skin.knob.start_angle;
+            let high = low + skin.knob.sweep_angle;
+            let knob = Knob::new(style, KnobOrigin::Center, &skin);
+            for value in [0.0, MIDDLE, 1.0] {
+                for (start, end) in arcs(&painted(&knob, &at(value), WIDTH, HEIGHT)) {
+                    assert!(
+                        start.is_finite() && end.is_finite(),
+                        "{line} {style:?} {value}: {start} {end}"
+                    );
+                    assert!(
+                        start >= low && start <= high,
+                        "{line} {style:?} {value}: {start}"
+                    );
+                    assert!(end >= low && end <= high, "{line} {style:?} {value}: {end}");
+                }
+            }
+        }
+    }
+
+    fn arcs(list: &DrawList) -> Vec<(f32, f32)> {
+        list.commands()
+            .iter()
+            .filter_map(|command| match command {
+                DrawCmd::Stroke {
+                    geom: Geom::Arc { start, end, .. },
+                    ..
+                } => Some((*start, *end)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn record(label: Option<&str>, skin: &Skin) -> DrawList {

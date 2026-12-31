@@ -2,6 +2,7 @@
 
 pub(crate) mod controls;
 pub mod fonts;
+pub(crate) mod hover;
 pub(crate) mod icons;
 pub(crate) mod immediate;
 pub(crate) mod layer;

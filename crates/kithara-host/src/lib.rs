@@ -7,6 +7,7 @@ pub mod api;
 pub mod bridge;
 mod error;
 mod host;
+mod instrument;
 mod output_device;
 pub mod owner;
 mod rt;
@@ -20,7 +21,8 @@ pub mod wasm;
 pub use api::{CrossfaderBus, Tap, crossfader_gain};
 pub use consts::DEFAULT_MAX_SAMPLE_RATE;
 pub use error::PlayError;
-pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster};
+pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster, SourceHandle};
+pub use instrument::{InstrumentCommand, InstrumentControl, InstrumentDeck, PrepareInstrument};
 pub use kithara_play::{
     FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxRackSnapshot, FxSlotAddress,
     FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, InterruptionKind,

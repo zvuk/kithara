@@ -1,5 +1,7 @@
 use std::{borrow::Cow, cell::RefCell};
 
+#[cfg(feature = "masonry")]
+use vello::peniko::Mix;
 use vello::{
     Glyph, Scene,
     kurbo::{
@@ -32,6 +34,27 @@ impl<'scene> VelloBackend<'scene> {
         Self { scene }
     }
 
+    #[cfg(feature = "masonry")]
+    pub(crate) fn composite(
+        &mut self,
+        p: &crate::render::presentation::Presentation,
+        bounds: Rect,
+        parent: Transform,
+    ) {
+        p.paint(bounds, parent, |state, clip, group| {
+            let clip = kurbo_rect(clip);
+            self.scene
+                .push_layer(Mix::Normal, state.opacity, Affine::IDENTITY, &clip);
+            for part in group.picture.iter() {
+                let mut piece = Scene::new();
+                replay(&part.list, &mut VelloBackend::new(&mut piece));
+                let pose = part.map().then(state.pose.matrix());
+                self.scene.append(&piece, Some(affine(pose)));
+            }
+            self.scene.pop_layer();
+        });
+    }
+
     fn fill_shape(&mut self, shape: &impl Shape, paint: Paint) {
         self.fill_with(Fill::NonZero, shape, paint);
     }
@@ -52,11 +75,12 @@ impl<'scene> VelloBackend<'scene> {
     }
 }
 
+thread_local! {
+    pub(crate) static UPLOADED: RefCell<Uploads<ImageData>> = RefCell::default();
+}
+
 /// Retains the Vello upload identity while the neutral pixel allocation lives.
 fn image_data(image: &Image) -> Option<ImageData> {
-    thread_local! {
-        static UPLOADED: RefCell<Uploads<ImageData>> = RefCell::default();
-    }
     UPLOADED.with_borrow_mut(|uploaded| {
         uploaded.get(image, |rgba| ImageData {
             alpha_type: ImageAlphaType::Alpha,

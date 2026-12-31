@@ -10,6 +10,11 @@ use crate::{
 };
 
 impl ViewWrites {
+    pub(crate) fn closes_on_press(&self, path: &str) -> bool {
+        let target = self.target(path, ControlAction::Activate.gesture());
+        matches!(target, Some(Target::Endpoint(write)) if write.close.is_some())
+    }
+
     /// Settles what the document published into `view` and the host's event.
     /// `reads` supplies the interval's other end.
     pub fn settle(
@@ -21,7 +26,7 @@ impl ViewWrites {
         let (path, action) = match published {
             Published::Gesture { path, action } => (path, action),
             Published::Host(event) => return Some(event),
-            Published::Carry { .. } => return None,
+            Published::Carry { .. } | Published::Presented(_) => return None,
         };
         match self.target(&path, action.gesture())? {
             Target::View(state, write) => {

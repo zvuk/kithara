@@ -13,7 +13,7 @@ use crate::{
     ByteStream, HttpBody, RangeSpec,
     error::{NetError, Retryability},
     observe::Observer,
-    platform::Refetch,
+    platform::{Refetch, consts},
     range_response::ResponseRange,
     types::RetryPolicy,
 };
@@ -35,7 +35,13 @@ struct State {
 
 impl State {
     fn accept_resumed(&mut self, resumed: ByteStream) -> Result<(), NetError> {
-        let total = resumed.response.total;
+        let decoded_full_body = !consts::ENCODING_HEADER_TRACKS_BODY
+            && resumed.response.span.is_none()
+            && resumed.headers.get("content-encoding").is_none();
+        let total = match resumed.response.total {
+            None if decoded_full_body => self.first.total,
+            total => total,
+        };
         if let Some(expected) = self.first.total
             && total != Some(expected)
         {
@@ -56,7 +62,7 @@ impl State {
         Ok(())
     }
 
-    fn body_complete(&self) -> bool {
+    fn reached_expected_len(&self) -> bool {
         self.first
             .expected_len()
             .is_some_and(|expected| self.consumed >= expected)
@@ -82,13 +88,13 @@ impl State {
             if cause.retryability() == Retryability::Fatal {
                 return Err(cause);
             }
-            if self.resumes >= self.policy.max_retries {
+            if self.resumes >= self.policy.max_retries || self.reached_expected_len() {
                 if let Some(observer) = self.observer.as_ref() {
                     observer
                         .0
-                        .retry_exhausted(self.policy.max_retries, self.consumed, &cause);
+                        .retry_exhausted(self.resumes, self.consumed, &cause);
                 }
-                return Err(exhausted(self.policy.max_retries, cause));
+                return Err(exhausted(self.resumes, cause));
             }
             if let NetError::Timeout = cause
                 && let Some(observer) = self.observer.as_ref()
@@ -126,7 +132,7 @@ impl State {
         }
     }
 
-    fn take(&mut self, mut bytes: Bytes) -> Option<Bytes> {
+    fn take(&mut self, mut bytes: Bytes) -> Result<Option<Bytes>, NetError> {
         let received: u64 = bytes.len().as_();
         let skip = self.to_skip.min(received);
         self.to_skip -= skip;
@@ -139,20 +145,28 @@ impl State {
             accepted = accepted.min(*remaining);
             *remaining -= accepted;
         }
-        rest.truncate(accepted.to_usize().unwrap_or(rest.len()));
+        if accepted < available {
+            if self.first.span.is_none() {
+                return Err(NetError::TooLarge {
+                    bytes: self.consumed.saturating_add(available),
+                    limit: self.consumed.saturating_add(accepted),
+                });
+            }
+            rest.truncate(accepted.to_usize().unwrap_or(rest.len()));
+        }
         self.consumed = self.consumed.saturating_add(accepted);
-        (!rest.is_empty()).then_some(rest)
+        Ok((!rest.is_empty()).then_some(rest))
     }
 }
 
 async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
-    if st.body_complete() {
+    if st.first.span.is_some() && st.reached_expected_len() {
         return None;
     }
     if st.cancel.is_cancelled() {
         return Some(Err(NetError::Cancelled));
     }
-    let item = if st.span_remaining == Some(0) {
+    let item = if st.first.span.is_some() && st.span_remaining == Some(0) {
         None
     } else {
         let body = st
@@ -204,8 +218,9 @@ pub(crate) fn resumable_body(
         loop {
             let cause = match next_chunk(&mut st).await {
                 Some(Ok(bytes)) => match st.take(bytes) {
-                    Some(out) => return Some((Ok(out), Some(st))),
-                    None => continue,
+                    Ok(Some(out)) => return Some((Ok(out), Some(st))),
+                    Ok(None) => continue,
+                    Err(error) => return Some((Err(error), None)),
                 },
                 None => return None,
                 Some(Err(cause)) => cause,
@@ -317,6 +332,42 @@ mod tests {
             out.extend_from_slice(item?.as_ref());
         }
         Ok(out)
+    }
+
+    #[kithara::test(tokio)]
+    async fn a_full_resume_cannot_hide_bytes_after_the_declared_end() {
+        let first = byte_stream_with_len(consts::BODY_LEN, vec![Ok(Bytes::from_static(b"abc"))]);
+        let refetch: Refetch = Box::new(|range| {
+            assert_eq!(range.start, consts::RESUME_OFFSET);
+            Box::pin(async move {
+                let mut resumed = byte_stream_with_len(
+                    consts::BODY_LEN,
+                    vec![
+                        Ok(Bytes::from_static(b"abcdef")),
+                        Ok(Bytes::from_static(b"g")),
+                    ],
+                );
+                resumed.response.resume = range;
+                Ok(resumed)
+            })
+        });
+        let mut body = resumable_body(
+            first,
+            refetch,
+            test_url(),
+            consts::STALL,
+            policy(consts::SINGLE_RETRY),
+            cancel_token(),
+            None,
+        );
+        assert_eq!(body.next().await.expect("prefix").expect("data"), "abc");
+        assert_eq!(body.next().await.expect("suffix").expect("data"), "def");
+        assert!(matches!(
+            body.next().await,
+            Some(Err(NetError::TooLarge { bytes, limit }))
+                if limit == consts::BODY_LEN && bytes == limit + 1
+        ));
+        assert!(body.next().await.is_none());
     }
 
     #[kithara::test(tokio)]
@@ -486,6 +537,49 @@ mod tests {
         fn retry_exhausted(&self, _max_retries: u32, _consumed: u64, _error: &NetError) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[kithara::test(tokio)]
+    async fn a_reset_after_the_last_resumed_byte_exhausts_once() {
+        let first = byte_stream_with_len(consts::BODY_LEN, vec![Ok(Bytes::from_static(b"abc"))]);
+        let refetch: Refetch = Box::new(|range| {
+            assert_eq!(range.start, consts::RESUME_OFFSET);
+            Box::pin(async move {
+                let mut resumed = byte_stream_with_len(
+                    consts::BODY_LEN,
+                    vec![
+                        Ok(Bytes::from_static(b"abcdef")),
+                        Err(NetError::Network("reset".into())),
+                    ],
+                );
+                resumed.response.resume = range;
+                Ok(resumed)
+            })
+        });
+        let count = Arc::new(ExhaustionCount::default());
+        let mut body = resumable_body(
+            first,
+            refetch,
+            test_url(),
+            consts::STALL,
+            policy(consts::SINGLE_RETRY),
+            cancel_token(),
+            Some(Observer(count.clone())),
+        );
+        assert_eq!(body.next().await.expect("prefix").expect("data"), "abc");
+        assert_eq!(body.next().await.expect("suffix").expect("data"), "def");
+        let error = body.next().await.expect("terminal").expect_err("reset");
+        assert_eq!(error.retryability(), Retryability::Fatal);
+        assert!(matches!(error.cause(), NetError::Network(_)));
+        assert!(matches!(
+            error,
+            NetError::RetryExhausted {
+                max_retries: consts::SINGLE_RETRY,
+                ..
+            }
+        ));
+        assert!(body.next().await.is_none());
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
     }
 
     fn status_error(code: u16) -> NetError {

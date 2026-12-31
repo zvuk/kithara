@@ -2,7 +2,7 @@ use std::{num::NonZeroU32, ops::Range};
 
 use arc_swap::ArcSwap;
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_command::{ScopeId, Seq, Ticket};
+use kithara_command::{ScopeId, Seq};
 use kithara_config::ConfigOwner;
 use kithara_output::OutputGroup;
 use kithara_platform::sync::Arc;
@@ -23,6 +23,7 @@ use crate::{
     session::{
         SessionError,
         context::OutputReadiness,
+        protocol::HostTicket,
         state::{OutputPhase, SessionState},
     },
 };
@@ -563,7 +564,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     pub fn post_sampler(
         &mut self,
         sampler: Sampler,
-    ) -> Result<(HostedSampler, Ticket<PlayError>), SamplerError> {
+    ) -> Result<(HostedSampler, HostTicket), SamplerError> {
         self.post_sampler_with_outputs(sampler, SamplerOutputs::new())
     }
 
@@ -575,7 +576,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
         &mut self,
         sampler: Sampler,
         outputs: SamplerOutputs,
-    ) -> Result<(HostedSampler, Ticket<PlayError>), SamplerError> {
+    ) -> Result<(HostedSampler, HostTicket), SamplerError> {
         let (registration, handle) =
             SamplerRegistration::prepare(self.id(), self.deck_id()?, sampler, outputs)?;
         let ticket = self.send(HostCommand::RegisterSampler(Box::new(registration)).into())?;
@@ -589,10 +590,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     ///
     /// # Errors
     /// Rejects a foreign, unbound, refused or retired registration.
-    pub fn remove_sampler(
-        &mut self,
-        sampler: &HostedSampler,
-    ) -> Result<Ticket<PlayError>, PlayError> {
+    pub fn remove_sampler(&mut self, sampler: &HostedSampler) -> Result<HostTicket, PlayError> {
         if sampler.host_id != self.id() {
             return Err(PlayError::ForeignSession);
         }

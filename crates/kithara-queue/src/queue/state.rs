@@ -4,8 +4,8 @@ use kithara_command::mailbox;
 use kithara_events::{EventBus, TrackId};
 use kithara_platform::{CancelScope, CancelToken, tokio::runtime::Handle as RuntimeHandle};
 use kithara_play::{
-    LayoutRevision, PlayError, Player, PlayerEvent, PlayerFactory, SeekBatch, Track, TrackFactory,
-    TrackStatus as PlayingStatus,
+    PlayError, Player, PlayerEvent, PlayerFactory, SeekBatch, SourceBinding, SourceLifetime, Track,
+    TrackFactory, TrackStatus as PlayingStatus,
 };
 use kithara_signal::{FrameCount, SessionFrame};
 
@@ -39,6 +39,7 @@ where
     pub(super) postbox: QueuePostbox<S>,
     pub(super) view: QueueView<S>,
     pub(super) bus: EventBus,
+    pub(super) source_lifetime: SourceLifetime,
 }
 
 pub struct Queue<S, F = PlayerFactory>
@@ -58,12 +59,12 @@ where
     pub(super) mailbox: QueueMailbox<S>,
     pub(super) view: QueueView<S>,
     pub(super) bus: EventBus,
+    pub(super) source_binding: SourceBinding,
     pub(super) loader: Option<Loader<S>>,
     pub(super) shutdown: CancelToken,
     pub(super) events: Vec<QueueEvent>,
     pub(super) clock: Option<(SessionFrame, FrameCount)>,
     pub(super) deck: DeckObservation,
-    pub(super) pending_eq_layout: Option<(LayoutRevision, usize)>,
     pub(super) meters: MeterReaders,
 }
 
@@ -118,12 +119,12 @@ where
             mailbox,
             view,
             bus,
+            source_binding: SourceBinding::new(),
             loader,
             shutdown,
             events: Vec::new(),
             clock: None,
             deck,
-            pending_eq_layout: None,
             meters: MeterReaders::default(),
         }
     }
@@ -143,6 +144,7 @@ where
             postbox: self.postbox.clone(),
             view: self.view.clone(),
             bus: self.bus.clone(),
+            source_lifetime: self.source_binding.lifetime(),
         }
     }
 
@@ -372,7 +374,7 @@ pub(crate) mod tests {
 
     use super::{
         super::{QueueCommand, types::Placement},
-        PendingHandover, PlayerEvent, Queue, QueueConfig, Role, RuntimeHandle,
+        *,
     };
     use crate::{
         CrossfadeLength::Seconds,
@@ -589,6 +591,7 @@ pub(crate) mod tests {
         HostedDeck::hold(&mut queue, Waker::from(Arc::new(Wakes(woke_tx))));
 
         let (control, appended) = {
+            // WHY: The append caller is a real thread that Flash does not count as busy.
             let _real_io = kithara_platform::flash::real_io();
             let append = thread::spawn(move || {
                 let appended = control.append("https://example.com/a.mp3");

@@ -56,12 +56,12 @@ pub use kithara_render::{
         FxSlotSnapshot, FxTarget, LayoutRevision, MixTapWriter, OutputMeterReport,
         ParameterCurveError, ParameterKnot, ParameterSnapshot, PlaybackFault, ProgramVerdict,
         Returned, RouteKnob, RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot,
-        SlotSnapshot, TrackClock, Trim,
+        SlotSnapshot, SourceGeneration, TrackClock, Trim,
     },
     dispatch,
     rt::{
         BufferGeometryError, DeckMixerConfig, DeckMixerConfigPatch, DeckMixerConfigPatchError,
-        StreamShape,
+        DeckSource, PreparedSource, SlotCount, SourceLayout, SourceSwap, StreamShape,
     },
 };
 pub use kithara_source::ResolveError;
@@ -75,9 +75,10 @@ pub use offline::{
 };
 pub use player::{
     Bound, DeckControl, DeckPass, HostedDeck, Outbox, Player, PlayerConfig, PlayerFactory,
-    PlayerImpl, Position, SeekBatch, Settled, SyncObservation, SyncStatus, TempoBounds,
-    TempoProposal, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
-    TrackSettingsChange, TrackSettingsPatch, TrackSettingsPatchError, TrackSnapshot, TrackStatus,
+    PlayerImpl, Position, SeekBatch, Settled, SourceActivation, SourceBinding, SourceCompletion,
+    SourceLifetime, SourceRequest, SyncObservation, SyncStatus, TempoBounds, TempoProposal, Track,
+    TrackCommand, TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange,
+    TrackSettingsPatch, TrackSettingsPatchError, TrackSnapshot, TrackStatus,
 };
 pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,

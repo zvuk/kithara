@@ -128,6 +128,11 @@ fn press() -> Event {
     Event::Mouse(mouse::Event::ButtonPressed(Button::Left))
 }
 
+fn press_at(send: &mut impl FnMut(Event, f32, f32), x: f32, y: f32) {
+    send(moved(x, y), x, y);
+    send(press(), x, y);
+}
+
 fn release() -> Event {
     Event::Mouse(mouse::Event::ButtonReleased(Button::Left))
 }
@@ -333,7 +338,7 @@ fn iced_writes(scale: f32, gesture: Gesture) -> Vec<(String, WriteValue)> {
             send(release(), 70., 81.);
             send(right(), 70., 81.);
         } else if gesture == Gesture::Modal {
-            send(press(), 50., 81.);
+            press_at(&mut send, 50., 81.);
             send(moved(70., 81.), 70., 81.);
             host.draw(
                 &mut renderer,
@@ -346,10 +351,10 @@ fn iced_writes(scale: f32, gesture: Gesture) -> Vec<(String, WriteValue)> {
                 send(Event::Touch(event), 0., 0.);
             }
         } else if gesture == Gesture::Focus {
-            send(press(), 50., 1.);
+            press_at(&mut send, 50., 1.);
             send(moved(55., 1.), 55., 1.);
             send(release(), 55., 1.);
-            send(press(), 10., 10.);
+            press_at(&mut send, 10., 10.);
             send(release(), 10., 10.);
             send(right(), 50., 1.);
             assert!(messages.iter().any(
@@ -357,18 +362,18 @@ fn iced_writes(scale: f32, gesture: Gesture) -> Vec<(String, WriteValue)> {
             ));
         } else if gesture == Gesture::Trim {
             for (start, end, y) in [(0., 175., 70.), (125., -50., 70.), (50., 55., 1.)] {
-                send(press(), start, y);
+                press_at(&mut send, start, y);
                 send(moved(end, y), end, y);
                 send(release(), end, y);
             }
         } else {
             for (y, end) in [(1., 55.), (81., 60.)] {
-                send(press(), 50., y);
+                press_at(&mut send, 50., y);
                 send(moved(end, y), end, y);
                 send(release(), end, y);
             }
             send(right(), 50., 1.);
-            send(press(), 65., 81.);
+            press_at(&mut send, 65., 81.);
             send(moved(70., 81.), 70., 81.);
         }
         cache = host.into_cache();

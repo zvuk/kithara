@@ -6,6 +6,7 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use kithara::{
     assets::StorageBackend,
     download::{Downloader, DownloaderConfig},
+    host::{FxRackSnapshot, production_master_fx},
     net::{HttpClient, NetOptions},
     platform::{
         CancelToken,
@@ -38,7 +39,7 @@ use crate::{
     config::{AppConfig, AppDrm},
     document::{Config, SettingsSource},
     engine::{EngineSnapshot, Envelope},
-    pools::{self, AppStore, AppWorker, PoolsSection},
+    pools::{self, AppPools, AppStore, AppWorker, PoolsSection},
     theme::Palette,
 };
 
@@ -69,6 +70,14 @@ pub(super) fn config(runtime: &Handle) -> AppConfig {
         .worker(worker)
         .store(store)
         .build()
+}
+
+pub(super) fn master_rack() -> FxRackSnapshot {
+    let master = production_master_fx::<AppPools>();
+    let slots = master
+        .iter()
+        .map(|slot| (slot.parameters(), slot.choices()));
+    FxRackSnapshot::new([], slots)
 }
 
 pub(super) fn runtime() -> Runtime {
@@ -142,19 +151,20 @@ pub(super) fn mount(
 pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) -> Kithara {
     let (commands, _) = mpsc::unbounded_channel();
     let preferences = TempDir::new().expect("a private preferences directory");
+    let ui_wake = super::wake::UiWake::new();
     let boot = Boot {
         ui: AppUi::new(package, &UiConfig::default(), runtime.clone()).expect("the UI compiles"),
         snapshots: Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished())),
         library,
         #[cfg(not(target_arch = "wasm32"))]
-        picker: super::library::Explorer::registered(None, runtime.clone()).1,
+        picker: super::library::Explorer::registered(None, runtime.clone(), ui_wake.clone()).1,
         palette: Palette::default(),
         settings: settings(runtime, &preferences.path().join("preferences.yaml")),
         #[cfg(feature = "masonry")]
         ui_config: UiConfig::default(),
         commands,
         config_path: String::new(),
-        ui_wake: super::wake::UiWake::default(),
+        ui_wake,
     };
     Kithara::mounted(boot, Id::unique())
 }
@@ -394,9 +404,19 @@ pub(super) mod retained {
         writable: bool,
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
-        let (runtime, config) = super::runtime_and_config();
         let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
-        let (commands, _receiver) = mpsc::unbounded_channel();
+        studio_over(plugins, size, snapshots, (preferences, writable), check);
+    }
+
+    pub(in crate::gui) fn studio_over(
+        plugins: Vec<Registration>,
+        size: (u32, u32),
+        snapshots: Arc<ArcSwap<EngineSnapshot>>,
+        (preferences, writable): (&str, bool),
+        check: impl FnOnce(&mut Ui<'_, Studio>),
+    ) -> usize {
+        let (runtime, config) = super::runtime_and_config();
+        let (commands, receiver) = mpsc::unbounded_channel();
         let directory = TempDir::new().expect("a private preferences directory");
         let path = directory.path().join("preferences.yaml");
         fs::write(&path, preferences).expect("the preferences file");
@@ -429,6 +449,7 @@ pub(super) mod retained {
         )
         .unwrap_or_else(|error| panic!("the studio must mount: {error}"));
         check(&mut ui);
+        receiver.len()
     }
 
     pub(in crate::gui) fn tree_row(ui: &mut Ui<'_, Studio>, row: u8) -> Pt {
@@ -458,14 +479,16 @@ pub(super) mod retained {
         }
     }
 
-    pub(in crate::gui) fn press(ui: &mut Ui<'_, Studio>, path: &str) {
+    pub(in crate::gui) fn centre(ui: &mut Ui<'_, Studio>, path: &str) -> Pt {
         let at = laid(ui, path).unwrap_or_else(|| panic!("`{path}` must be laid out"));
-        click(
-            ui,
-            Pt {
-                x: at.x + at.w / 2.0,
-                y: at.y + at.h / 2.0,
-            },
-        );
+        Pt {
+            x: at.x + at.w / 2.0,
+            y: at.y + at.h / 2.0,
+        }
+    }
+
+    pub(in crate::gui) fn press(ui: &mut Ui<'_, Studio>, path: &str) {
+        let at = centre(ui, path);
+        click(ui, at);
     }
 }

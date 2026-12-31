@@ -193,6 +193,16 @@ impl Deck {
                     program,
                 }))
             }
+            DeckPart::SourceGuard(generation) => Some(DeckPart::SourceGuard(generation)),
+            DeckPart::SwapSource {
+                expected,
+                next,
+                prepared,
+            } => Some(DeckPart::SwapSource {
+                expected,
+                next,
+                prepared,
+            }),
             DeckPart::Returned(returned) => Some(DeckPart::Returned(returned)),
         }
     }
