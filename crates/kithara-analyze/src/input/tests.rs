@@ -4,8 +4,7 @@ use clap::{Parser, error::ErrorKind};
 
 use super::{Args, Batch};
 
-#[cfg(feature = "symphonia")]
-#[kithara::test]
+#[kithara::test(feature = "symphonia")]
 fn decoder_selection_is_local_to_the_batch() {
     use kithara::decode::DecoderBackend;
 
