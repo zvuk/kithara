@@ -16,12 +16,10 @@ use crate::{
     compile::CompiledUi,
     error::UiDocError,
     layout::{GeometryError, Insets},
-    render::{
-        ArtBackend,
-        presentation::{AdmissionError, Presentation, Rejected},
-    },
+    render::presentation::{AdmissionError, Presentation, Rejected},
 };
 
+#[derive(Clone, Copy)]
 enum Refresh {
     Frame,
     Resize,
@@ -88,7 +86,7 @@ where
         app.resized(viewport.w, viewport.h);
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
-        doc.art_backend = ArtBackend::Vello;
+        doc.art_backend = crate::render::ArtBackend::Vello;
         doc.custom_kinds = config
             .kinds
             .map_or_else(Default::default, CustomKinds::names);
@@ -247,7 +245,10 @@ where
         let mut next = mount(app, config, &state, (ui, skin), options, self.clock, stage)?;
         next.handle_window_event(WindowEvent::Resize(self.size))?;
         if self.access_tree {
-            next.handle_window_event(WindowEvent::EnableAccessTree)?;
+            std::mem::swap(&mut self.root, &mut next);
+            let access = self.set_access_tree(true);
+            std::mem::swap(&mut self.root, &mut next);
+            access?;
         }
         let keep = self.rule().is_some() || (ui.has_layers && !self.replaced());
         let transfer = keep.then_some((&self.state, &state));
@@ -301,8 +302,8 @@ where
             let candidate = (ui.has_layers || rule.is_some() || !self.presentation.matches(""))
                 .then(|| self.presentation.candidate());
             if let Some(p) = &candidate {
-                let active = failed.then(|| p.active_rule()).flatten();
-                p.admit(&ui.root, ctx, ArtBackend::Vello, rule.or(active.as_ref()))
+                let live = failed.then(|| p.active_rule()).flatten();
+                p.admit(&ui.root, ctx, self.doc.art_backend, rule.or(live.as_ref()))
                     .map_err(Box::new)?;
                 if self.presentation.needs_mount(p) {
                     return Ok(true);
