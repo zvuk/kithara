@@ -19,6 +19,8 @@ use super::dial::{
 const RING: Act = Travel(17.0, 0.0);
 const BACK: Act = Travel(-17.0, 0.0);
 
+type Case<'case> = (&'case str, &'case [Act], &'case [UiEvent]);
+
 fn check(kind: &str, mode: usize, acts: &[Act], expected: &[WriteValue]) {
     let (control, extra) = match kind {
         "Menu" | "Scroll" => ("DualRingKnob", r#"selector: Menu, title: "ROUTE""#),
@@ -337,7 +339,7 @@ fn routing_a_dial_that_writes_elsewhere_ends_the_gesture() {
         "write_mode: Command(id: \"fixture.select\")",
     );
     let tap = [Finger(Down, 0.0), WIDE, Finger(Up, 0.0)];
-    let cases: [(&String, &[Act], &[UiEvent]); 3] = [
+    let cases: [Case<'_>; 3] = [
         (
             &amount,
             &[
