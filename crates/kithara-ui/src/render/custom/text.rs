@@ -9,6 +9,7 @@ use crate::{
 /// This facade owns no cache and no font collection. Custom widgets so
 /// receive the same metrics as built-in Kithara controls instead of creating a
 /// second text answer at the host boundary.
+#[derive(derive_more::From)]
 pub struct TextMeasurer<'a> {
     pub(crate) context: &'a mut TextContext,
 }

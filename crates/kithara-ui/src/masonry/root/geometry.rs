@@ -90,12 +90,16 @@ where
     }
 
     /// Dispatches a window event and reflows positioned layers after resize.
+    /// Each animation interval starts at the preceding frame. Refresh and
+    /// input timestamps inside that interval do not extend it.
     ///
     /// # Errors
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn handle_window_event(&mut self, event: WindowEvent) -> Result<Handled, MasonryRootError> {
         if let WindowEvent::AnimFrame(elapsed) = &event {
+            self.frame_time = self.frame_time.saturating_add(*elapsed);
+            while self.fire_due(self.frame_time, true) {}
             self.scroll_frame(*elapsed, true)?;
         }
         match event {

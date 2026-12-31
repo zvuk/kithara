@@ -316,15 +316,19 @@ impl HostedLayout {
                 ..
             } => Self::Pressable {
                 sized: effective_size(node, skin, snapshot).is_some(),
-                plan: HostedControlPlan::Activation {
-                    path: ctx.ui.route(*path).to_owned(),
-                    art: None,
-                    policy: ctx.ui.press_policy(ctx.ui.route(*path)),
-                    presses: Presses {
-                        secondary: secondary.is_some(),
-                        double: double.is_some(),
-                        keys: button.is_some(),
-                    },
+                plan: if ctx.ui.press_policy(ctx.ui.route(*path)).is_some() {
+                    HostedControlPlan::native(ctx.ui.route(*path))
+                } else {
+                    HostedControlPlan::Activation {
+                        path: ctx.ui.route(*path).to_owned(),
+                        art: None,
+                        policy: None,
+                        presses: Presses {
+                            secondary: secondary.is_some(),
+                            double: double.is_some(),
+                            keys: button.is_some(),
+                        },
+                    }
                 },
                 child: Some(Box::new(Self::new(child, ctx, skin))),
             },
@@ -496,7 +500,7 @@ impl HostedLayout {
     pub(super) fn pressable(
         path: &str,
         presses: Presses,
-        policy: Option<crate::interact::PressPolicy>,
+        policy: Option<crate::module::BoundPress>,
     ) -> Self {
         Self::Pressable {
             sized: false,

@@ -27,8 +27,8 @@ fn arc() -> Curve {
     Curve::new(CENTER, 4., 0., 0.5, Direction::Clockwise).unwrap_or_else(invalid)
 }
 
-fn spec(projection: Projection) -> CurvedScalar {
-    CurvedScalar::new(arc(), projection, 0., 10., [0., 10.], Some(BAND)).unwrap_or_else(invalid)
+fn spec(projection: Projection, detent: Option<Detent>) -> CurvedScalar {
+    CurvedScalar::new(arc(), projection, 0., 10., [0., 10.], detent).unwrap_or_else(invalid)
 }
 
 #[kithara::test]
@@ -65,18 +65,21 @@ fn directed_arcs_cross_the_seam_and_clamp_to_the_nearest_end() {
 
 #[kithara::test]
 fn vertical_projection_ignores_x_and_the_handle_ignores_projection_and_detent() {
-    let v = spec(Projection::Vertical);
+    let v = spec(Projection::Vertical, Some(BAND));
     for (x, y, f) in [(0., 5., 0.5), (10., 5., 0.5), (5., -1., 1.), (5., 11., 0.)] {
         assert_eq!(v.project(Pt { x, y }, 0.), Some(f));
     }
-    assert_eq!(v.handle(0.4), spec(Projection::Angular).handle(0.4));
+    assert_eq!(
+        v.handle(0.4),
+        spec(Projection::Angular, Some(BAND)).handle(0.4)
+    );
     assert_ne!(v.handle(0.4), v.handle(0.5));
     assert_eq!(v.project(Pt { x: f32::NAN, y: 0. }, 0.), None);
 }
 
 #[kithara::test]
 fn detent_includes_both_bounds_before_narrowing() {
-    let s = spec(Projection::Vertical);
+    let s = spec(Projection::Vertical, Some(BAND));
     for (raw, expected) in [
         (0.3, 0.3),
         (0.4, 0.5),
@@ -90,18 +93,15 @@ fn detent_includes_both_bounds_before_narrowing() {
     ] {
         assert!((s.apply_detent(raw) - expected).abs() < 1e-14);
     }
-    let point = band(5., BAND.value, 5.);
-    let exact = CurvedScalar::new(arc(), Projection::Vertical, 0., 10., [0., 10.], Some(point))
-        .unwrap_or_else(invalid);
+    let exact = spec(Projection::Vertical, Some(band(5., 5., 5.)));
     assert_eq!(exact.apply_detent(0.4), 0.4);
     assert_eq!(exact.apply_detent(0.5), 0.5);
 }
 
 #[kithara::test]
 fn captured_projection_keeps_the_raw_angle_across_poles_and_invalid_motion() {
-    let snapped = spec(Projection::Angular);
-    let bare = CurvedScalar::new(arc(), Projection::Angular, 0., 10., [0., 10.], None)
-        .unwrap_or_else(invalid);
+    let snapped = spec(Projection::Angular, Some(BAND));
+    let bare = spec(Projection::Angular, None);
     let mut state = ScalarState::default();
     let now = Instant::now();
     let area = area(10., 20., 10., 10.);
@@ -194,20 +194,16 @@ fn invalid_geometry_and_overflow_fail_before_capture() {
 }
 
 #[kithara::test]
-#[case(10., 10., 2., 8., 0.3)]
-#[case(10., 10., 2., 6., 0.3)]
-#[case(7.,7.,1.,6.,2./7.)]
-fn vertical_drag_includes_closed_detent_edges(
-    #[case] height: f32,
-    #[case] max: f64,
-    #[case] low: f64,
-    #[case] y: f32,
-    #[case] expected: f32,
-) -> Result<(), CurveError> {
-    let band = band(low, low + 1., low + 2.);
-    let range = [0., max];
-    let spec = CurvedScalar::new(arc(), Projection::Vertical, 0., height, range, Some(band))?;
-    assert_eq!(drag(spec, height, 5., y), Some(expected));
+fn vertical_drag_includes_closed_detent_edges() -> Result<(), CurveError> {
+    for (height, max, low, y, expected) in [
+        (10., 10., 2., 8., 0.3),
+        (10., 10., 2., 6., 0.3),
+        (7., 7., 1., 6., 2. / 7.),
+    ] {
+        let d = Some(band(low, low + 1., low + 2.));
+        let spec = CurvedScalar::new(arc(), Projection::Vertical, 0., height, [0., max], d)?;
+        assert_eq!(drag(spec, height, 5., y), Some(expected));
+    }
     Ok(())
 }
 
@@ -304,6 +300,26 @@ fn angular_detent_edges_survive_the_pole() -> Result<(), CurveError> {
             }
         }
     }
+    Ok(())
+}
+
+#[kithara::test]
+fn narrow_turns_keep_interior_offsets() -> Result<(), CurveError> {
+    let x = 2_f32.powi(-60);
+    let arc = Curve::new(
+        Pt { x, y: 0. },
+        1.,
+        0.25,
+        f64::from(x),
+        Direction::Clockwise,
+    )?;
+    let spec = CurvedScalar::new(arc, Projection::Angular, 0., 1., [0., 1.], None)?;
+    let f = std::f64::consts::TAU.recip();
+    assert!(
+        spec.project(Pt { x: 0., y: 1. }, 0.)
+            .is_some_and(|v| (v - f).abs() < 1e-14)
+    );
+    assert!(spec.handle(f).x.abs() < x * 1e-6);
     Ok(())
 }
 

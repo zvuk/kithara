@@ -179,6 +179,7 @@ pub(crate) enum Rows {
 }
 
 pub(crate) struct DropReads {
+    pub(crate) modal: Cell<bool>,
     pub(crate) rows: Cell<Rows>,
     /// The tree reads as [`OPENED_TREE`].
     pub(crate) opened: Cell<bool>,
@@ -187,6 +188,7 @@ pub(crate) struct DropReads {
 impl DropReads {
     pub(crate) const fn new(rows: Rows) -> Self {
         Self {
+            modal: Cell::new(false),
             rows: Cell::new(rows),
             opened: Cell::new(false),
         }
@@ -206,6 +208,7 @@ impl Reads for DropReads {
                 Rows::Actions => &ACTIONS[..],
                 Rows::ActionsReordered => &ACTIONS_REORDERED[..],
             })),
+            "library.modal" => Some(ReadValue::Bool(self.modal.get())),
             "library.browser_open" => Some(ReadValue::Bool(true)),
             "library.tree" => Some(ReadValue::Tree(if self.opened.get() {
                 &OPENED_TREE
@@ -338,6 +341,15 @@ pub(crate) fn compiled() -> CompiledUi {
     compiled_with(LISTED_IN_PLACE)
 }
 
+pub(crate) fn compiled_with_modal() -> CompiledUi {
+    compiled_with(&LISTED_IN_PLACE.replace(
+        "Table(",
+        r#"Modal(id:"veil",open:Model(id:"library.modal"),close:Command(id:"library.close"),
+            content:Column(id:"surface",size:(w:Fixed(60.0),h:Fixed(40.0)),gap:0.0,pad:0.0,
+            children:[Spacer(id:"inside",size:Some((w:Fill,h:Fill)))])),Table("#,
+    ))
+}
+
 pub(crate) fn compiled_with_badges() -> CompiledUi {
     compiled_with(&badge_columns())
 }
@@ -380,6 +392,16 @@ pub(crate) fn compiled_with_column_widths() -> CompiledUi {
 
 fn compiled_with(library: &str) -> CompiledUi {
     let mut registry = MapEndpoints::default();
+    registry.insert(
+        EndpointCategory::Command,
+        "library.close",
+        EndpointDesc::new(ValueKind::Trigger),
+    );
+    registry.insert(
+        EndpointCategory::Model,
+        "library.modal",
+        EndpointDesc::new(ValueKind::Bool),
+    );
     registry.insert(
         EndpointCategory::Model,
         "library.visible_tracks",

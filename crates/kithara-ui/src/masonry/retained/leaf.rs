@@ -189,7 +189,6 @@ impl Node {
         root.pointer_capture_target()
             .and_then(|id| root.get_widget(id))
             .and_then(|widget| widget.downcast::<Self>())
-            .filter(|node| matches!(node.layout, NodeLayout::Leaf(Leaf::Custom { .. })))
             .and_then(|node| node.leaf_holds)
             .is_some_and(|press| !press.owns(input))
     }

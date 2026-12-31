@@ -118,11 +118,18 @@ impl PressPolicy {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Recognition {
+    Armed,
+    Moved,
+    Recognized,
+}
+
 struct Active {
     down: PressEvent,
     origin: Pt,
     last: Pt,
-    tap: bool,
+    recognition: Recognition,
     hold: Option<Duration>,
     repeat: Option<Duration>,
 }
@@ -131,8 +138,8 @@ impl Active {
     fn sample(&mut self, hit: Hit, tolerance: f32) {
         if let Some(point) = hit.at().filter(|p| p.x.is_finite() && p.y.is_finite()) {
             self.last = point;
-            if point.distance(self.origin) > tolerance {
-                self.tap = false;
+            if self.recognition == Recognition::Armed && point.distance(self.origin) > tolerance {
+                self.recognition = Recognition::Moved;
                 self.hold = None;
             }
         }
@@ -153,6 +160,14 @@ pub struct PressState {
 }
 
 impl PressState {
+    /// A viewport can take the contact until the first hold or repeat.
+    #[must_use]
+    pub fn can_yield_to_scroll(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|p| p.recognition != Recognition::Recognized)
+    }
+
     pub fn cancel<F: FnMut(PressEvent)>(&mut self, now: Duration, mut emit: F) {
         if let Some(active) = self.active.take() {
             emit(PressEvent {
@@ -198,7 +213,7 @@ impl PressState {
                 ..pending.up
             });
         } else if let Some(active) = &mut self.active {
-            active.tap = false;
+            active.recognition = Recognition::Recognized;
             let kind = if active.hold.take() == Some(at) {
                 active.repeat = None;
                 PressKind::LongPress
@@ -249,7 +264,7 @@ impl PressState {
                     down,
                     origin,
                     last: origin,
-                    tap: true,
+                    recognition: Recognition::Armed,
                     hold: policy.hold.and_then(|h| now.checked_add(h)),
                     repeat: policy
                         .repeat
@@ -276,7 +291,7 @@ impl PressState {
                         ..press.down
                     };
                     emit(up);
-                    if press.tap {
+                    if press.recognition == Recognition::Armed {
                         self.tap(policy, up, press.last, emit);
                     }
                 }

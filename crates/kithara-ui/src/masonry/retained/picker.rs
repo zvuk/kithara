@@ -208,7 +208,7 @@ impl HostedEngine {
         (self.map_event)(event)
     }
 
-    pub(super) fn activation(&self) -> Option<&str> {
+    fn activation(&self) -> Option<&str> {
         let target = &self.targets.first()?.item;
         let HostedControlPlan::Activation { path, .. } = &target.plan else {
             return None;
@@ -232,6 +232,10 @@ impl HostedEngine {
     /// Capture includes release. A list carry still lets drop targets hear the pointer.
     pub(crate) fn captures_pointer(&self) -> bool {
         self.engine.borrow().captures_pointer()
+    }
+
+    pub(crate) fn bubbles_press(&self) -> bool {
+        self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
     pub(crate) fn carried(&self, table: &str, index: usize) -> Option<Carried> {
@@ -372,6 +376,14 @@ impl HostedEngine {
             .stood;
         let area = stood.area.get();
         (stood.shown() == area).then_some((area, self.focus_color))
+    }
+
+    pub(super) fn press_target(&self, child: WidgetId) -> WidgetId {
+        if self.activation().is_some() {
+            self.owner
+        } else {
+            child
+        }
     }
 
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {

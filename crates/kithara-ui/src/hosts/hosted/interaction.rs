@@ -5,7 +5,7 @@ use num_traits::cast::AsPrimitive;
 use super::plan::{HostedControlPlan, HostedState, Resolving};
 use crate::{
     expand::Binding,
-    interact::{CurvedScalar, PressPolicy, recognizers::WheelStep},
+    interact::{CurvedScalar, recognizers::WheelStep},
     module::FaderStyle,
     render::ReadValue,
 };
@@ -24,15 +24,6 @@ pub(crate) struct CurvePlan {
     pub(super) mask: crate::module::HitRegion,
     pub(super) read: Option<Binding>,
     pub(super) current: Cell<Option<f32>>,
-}
-
-impl CurvePlan {
-    pub(super) fn sample(value: Option<ReadValue<'_>>) -> Option<f32> {
-        match value {
-            Some(ReadValue::Scalar(v)) if v.is_finite() => Some(v.clamp(0., 1.).as_()),
-            _ => None,
-        }
-    }
 }
 
 impl<S: HostedState> HostedControlPlan<S> {
@@ -61,7 +52,9 @@ impl<S: HostedState> HostedControlPlan<S> {
                     spec,
                     mask: mask.clone(),
                     read: read.cloned(),
-                    current: Cell::new(CurvePlan::sample(Some(ReadValue::Scalar(value)))),
+                    current: Cell::new(crate::mount::scalar::fader::host::sample(Some(
+                        &ReadValue::Scalar(value),
+                    ))),
                 })
             }),
             drag_step,
@@ -75,7 +68,7 @@ impl<S: HostedState> HostedControlPlan<S> {
 
     pub(crate) fn illustrated(
         path: &str,
-        policy: PressPolicy,
+        policy: crate::module::BoundPress,
         frame: &crate::render::ArtFrame,
         painter: &mut crate::atoms::picture::illustrated::Illustrated,
         transform: crate::draw::Transform,

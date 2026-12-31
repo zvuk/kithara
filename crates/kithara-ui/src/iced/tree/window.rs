@@ -130,14 +130,6 @@ impl Operation for Semantics {
         self.next = Some((id.cloned(), bounds.into()));
     }
 
-    fn text(&mut self, id: Option<&Id>, _: Rectangle, text: &str) {
-        if let Some(id) = id.or(self.current.as_ref())
-            && let Some(control) = self.controls.get_mut(id)
-        {
-            control.value = Some(text.to_owned());
-        }
-    }
-
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         let Some((id, bounds)) = self.next.take() else {
             operate(self);
@@ -159,5 +151,13 @@ impl Operation for Semantics {
         operate(self);
         self.parent = parent;
         self.current = current;
+    }
+
+    fn text(&mut self, id: Option<&Id>, _: Rectangle, text: &str) {
+        if let Some(id) = id.or(self.current.as_ref())
+            && let Some(control) = self.controls.get_mut(id)
+        {
+            control.value = Some(text.to_owned());
+        }
     }
 }

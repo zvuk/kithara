@@ -1,4 +1,4 @@
-use kithara_ui_draw::{Pt, Rect};
+use kithara_ui_draw::{Pt, Rect, Transform};
 
 use super::{modifiers::Modifiers, pointer::PointerInput};
 
@@ -185,6 +185,27 @@ impl Hit {
     #[must_use]
     pub fn over(self) -> bool {
         self.inside().is_some()
+    }
+
+    /// Maps the pointer through the inverse pose about the area origin.
+    #[must_use]
+    pub fn unapply(mut self, pose: Transform) -> Self {
+        if !pose.is_identity() {
+            let Rect { x, y, .. } = self.area;
+            self.at = self
+                .at
+                .and_then(|p| {
+                    pose.unapply(Pt {
+                        x: p.x - x,
+                        y: p.y - y,
+                    })
+                })
+                .map(|p| Pt {
+                    x: x + p.x,
+                    y: y + p.y,
+                });
+        }
+        self
     }
 
     #[must_use]

@@ -7365,6 +7365,7 @@ dependencies = [
  "kithara-test-utils",
  "kithara-ui-draw",
  "masonry",
+ "num-bigint",
  "num-traits",
  "smallvec",
  "thiserror 2.0.21",

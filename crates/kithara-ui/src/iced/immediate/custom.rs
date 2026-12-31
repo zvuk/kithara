@@ -19,15 +19,20 @@ use iced::{
     time::Instant as IcedInstant,
     window,
 };
+use kithara_platform::{sync::Arc, time::Duration};
 
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
     hosts::{event::press_events, scroll::Window},
-    iced::controls::{PaintState, Probe, paint_region, snapped},
+    iced::{
+        controls::{PaintState, Probe, paint_region, snapped},
+        tree::press_engine,
+    },
     interact::{
-        Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
+        Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase, PressState,
         iced as iced_interact,
     },
+    module::BoundPress,
     render::{
         Published, Skin,
         custom::{CustomKinds, CustomWidget, Repaint, Size2, SizeLimits, TextMeasurer},
@@ -122,6 +127,15 @@ struct CustomState {
 }
 
 impl CustomState {
+    fn new(custom: &Custom<'_>) -> Self {
+        let mut state = Self::vacant(custom.route, custom.slot_path, custom.kind);
+        *state.widget.get_mut() = custom.kinds.and_then(|kinds| kinds.make(custom.kind));
+        if state.widget.get_mut().is_none() {
+            tracing::error!(kind = custom.kind, "no registered widget for this kind");
+        }
+        state
+    }
+
     fn cancel(&mut self, retired: &mut Retired) {
         if let Some(press) = self.holds.take() {
             self.focused = false;
@@ -135,15 +149,6 @@ impl CustomState {
             });
             retired.push((press.id, action));
         }
-    }
-
-    fn new(custom: &Custom<'_>) -> Self {
-        let mut state = Self::vacant(custom.route, custom.slot_path, custom.kind);
-        *state.widget.get_mut() = custom.kinds.and_then(|kinds| kinds.make(custom.kind));
-        if state.widget.get_mut().is_none() {
-            tracing::error!(kind = custom.kind, "no registered widget for this kind");
-        }
-        state
     }
 
     fn redraw(&mut self, now: IcedInstant, shell: &mut Shell<'_, Published>) {
@@ -383,6 +388,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             .as_ref()
             .and_then(|widget| widget.axes())
         else {
+            operation.focusable(None, posed, state);
             operation.custom(None, posed, &mut state.holds);
             return;
         };
@@ -485,12 +491,9 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
 fn visit<'a>(
     tree: &'a mut Tree,
     windows: &mut Vec<&'a Window>,
-    apply: &mut impl FnMut(&mut CustomState, &[&Window]),
+    apply: &mut impl FnMut(&mut Tree, &[&Window]),
 ) {
-    if tree.tag == Tag::of::<CustomState>() {
-        apply(tree.state.downcast_mut(), windows);
-        return;
-    }
+    apply(tree, windows);
     let depth = windows.len();
     windows
         .extend(super::viewport::window(tree.tag, &tree.state).filter(|window| window.snapping()));
@@ -500,7 +503,11 @@ fn visit<'a>(
     windows.truncate(depth);
 }
 
-pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>) -> Retired {
+pub(crate) fn reconcile_captures(
+    tree: &mut Tree,
+    child: &Element<'_, Published>,
+    now: Duration,
+) -> Retired {
     type Slots = Vec<(String, u64)>;
     let slots = |windows: &[&Window], path: &str| -> Slots {
         windows
@@ -509,7 +516,29 @@ pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>
             .collect()
     };
     let mut active: Vec<(Slots, CustomState)> = Vec::new();
-    visit(tree, &mut Vec::new(), &mut |state, windows| {
+    let mut presses: Vec<(Slots, String, BoundPress, PressState)> = Vec::new();
+    visit(tree, &mut Vec::new(), &mut |node, windows| {
+        if let Some(engine) = press_engine(node) {
+            for c in &mut engine.components {
+                if c.timed()
+                    .is_some_and(|t| t.state.is_pressed() || t.state.next_deadline().is_some())
+                {
+                    let path = c.path().to_owned();
+                    if let Some(t) = c.timed_mut() {
+                        presses.push((
+                            slots(windows, &path),
+                            path,
+                            Arc::clone(&t.policy),
+                            std::mem::take(&mut t.state),
+                        ));
+                    }
+                }
+            }
+        }
+        if node.tag != Tag::of::<CustomState>() {
+            return;
+        }
+        let state = node.state.downcast_mut::<CustomState>();
         if state.holds.is_some() {
             let keys = slots(windows, &state.slot_path);
             let vacant = CustomState::vacant(&state.route, &state.slot_path, &state.kind);
@@ -517,9 +546,25 @@ pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>
         }
     });
     tree.diff(child.as_widget());
-    let mut retired = Vec::new();
-    if !active.is_empty() {
-        visit(tree, &mut Vec::new(), &mut |state, windows| {
+    let mut retired = Retired::new();
+    if !active.is_empty() || !presses.is_empty() {
+        visit(tree, &mut Vec::new(), &mut |node, windows| {
+            if let Some(engine) = press_engine(node) {
+                for c in &mut engine.components {
+                    if let Some(index) = presses.iter().position(|(keys, path, policy, ..)| {
+                        path == c.path()
+                            && *keys == slots(windows, path)
+                            && c.timed().is_some_and(|t| Arc::ptr_eq(&t.policy, policy))
+                    }) && let Some(t) = c.timed_mut()
+                    {
+                        t.state = presses.swap_remove(index).3;
+                    }
+                }
+            }
+            if node.tag != Tag::of::<CustomState>() {
+                return;
+            }
+            let state = node.state.downcast_mut::<CustomState>();
             if let Some(index) = active.iter().position(|(keys, old)| {
                 old.kind == state.kind
                     && old.route == state.route
@@ -530,6 +575,13 @@ pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>
                 *state = active.swap_remove(index).1;
             }
         });
+        for (_, path, _, mut state) in presses {
+            state.retire(now, |event| {
+                press_events(path.clone(), event, |action| {
+                    retired.push((event.contact, Some(action)));
+                })
+            });
+        }
         for (_, mut lost) in active {
             lost.cancel(&mut retired);
         }
@@ -569,15 +621,19 @@ pub(crate) fn blur_custom(tree: &mut Tree) {
 }
 
 pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Retired) {
-    visit(tree, &mut Vec::new(), &mut |state, _| state.cancel(retired));
-    for engine in crate::iced::tree::engines(tree) {
-        engine.retire_presses();
-        for (key, event) in engine.take_presses() {
-            press_events(key, event, |action| {
-                retired.push((event.contact, Some(action)));
-            });
+    visit(tree, &mut Vec::new(), &mut |node, _| {
+        if node.tag == Tag::of::<CustomState>() {
+            node.state.downcast_mut::<CustomState>().cancel(retired);
         }
-    }
+        if let Some(engine) = press_engine(node) {
+            engine.retire_presses();
+            for (key, event) in engine.take_presses() {
+                press_events(key, event, |action| {
+                    retired.push((event.contact, Some(action)))
+                });
+            }
+        }
+    });
 }
 
 pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {

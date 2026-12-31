@@ -78,6 +78,7 @@ pub struct MasonryRoot<Action> {
     pub(super) contact: Option<Contact>,
     pub(super) cancelled: Option<PointerInfo>,
     pub(super) reset_pointers: bool,
+    pub(super) frame_time: Duration,
 }
 
 /// Failure to recover the host's declared action type from a Masonry signal.
@@ -148,6 +149,7 @@ where
             contact: None,
             cancelled: None,
             reset_pointers: false,
+            frame_time: Duration::ZERO,
             boxes,
             popovers,
             blocks,
@@ -205,7 +207,10 @@ where
         images
     }
 
-    pub(crate) fn fire_due(&mut self, now: Duration, inclusive: bool) -> bool {
+    /// Advances to absolute UI time and emits one due press. Repeat until false.
+    /// Use exclusive time before input and inclusive time after it.
+    pub fn fire_due(&mut self, now: Duration, inclusive: bool) -> bool {
+        self.press_time(now);
         if let Some((at, key, i)) = self.next_press()
             && (at < now || (inclusive && at == now))
         {
@@ -219,7 +224,7 @@ where
     pub(in crate::masonry) fn flush_presses(&mut self) {
         for i in 0..self.engines.len() {
             let engine = &self.engines[i].item;
-            let actions = engine.press_actions();
+            let actions = engine.press_actions(&mut self.root);
             for action in actions {
                 if let Err(error) = self.push_action(Box::new(action)) {
                     tracing::error!(%error,"press action");
@@ -431,9 +436,11 @@ where
             #[expr(frame_requested(&self.platform) || self.animates || self.moved || $)]
             #[call(scrolling)]
             pub fn needs_frame(&self) -> bool;
+            /// Earliest pending gesture in elapsed UI time.
+            #[must_use]
             #[expr($.map(|d|d.0))]
             #[call(next_press)]
-            pub(crate) fn next_press_deadline(&self)->Option<Duration>;
+            pub fn next_press_deadline(&self)->Option<Duration>;
         }
     }
 }

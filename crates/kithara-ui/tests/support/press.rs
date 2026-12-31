@@ -58,11 +58,15 @@ impl Fixture {
     }
 
     pub(crate) fn curve(angular: bool, radius: f32) -> Self {
+        Self::posed(angular, radius, "{fader}")
+    }
+
+    pub(crate) fn posed(angular: bool, radius: f32, root: &str) -> Self {
         let fader = r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),read:Model(id:"level"),write:Parameter(id:"level"))"#;
         let curve = format!(
             r#""level":Curved(center:(60.,60.),radius:{radius:?},start_turns:0.,sweep_turns:0.5,clockwise:true,angular:{angular},top:10.,height:100.,range:(0.,10.),detent:(value:5.,low:4.,high:6.),region:AnnularSector(center:(60.,60.),inner:12.,outer:59.,start:0.,end:360.))"#
         );
-        Self::new(fader, &curve)
+        Self::new(&root.replace("{fader}", fader), &curve)
     }
 
     #[cfg(feature = "masonry")]
@@ -101,6 +105,8 @@ pub(crate) struct Panel {
     pub(crate) skin: Option<Skin>,
     #[cfg(feature = "masonry")]
     pub(crate) removed: Cell<bool>,
+    #[cfg(feature = "masonry")]
+    pub(crate) disable_on_down: bool,
     pub(crate) rebound: Cell<bool>,
     pub(crate) replacement: Option<ScrollSnap>,
     pub(crate) snap: Option<ScrollSnap>,
@@ -163,6 +169,11 @@ impl App for Panel {
     }
 
     fn update(&mut self, event: UiEvent) {
+        if self.disable_on_down
+            && matches!(&event, UiEvent::Press{event,..} if event.kind == kithara_ui::interact::PressKind::Down)
+        {
+            self.off.set(true);
+        }
         self.receive(event);
     }
 }

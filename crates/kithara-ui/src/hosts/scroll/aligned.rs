@@ -95,42 +95,6 @@ impl Alignment {
         }
     }
 
-    fn begin(
-        &mut self,
-        offset: f32,
-        pointer: PointerInput,
-        slot: Option<String>,
-        child: PressTarget,
-    ) -> Outcome<Published> {
-        if matches!(self.motion, Motion::Contact(_)) {
-            return Outcome::captured();
-        }
-        let Some(origin) = pointer
-            .at
-            .map(|at| self.along(at))
-            .filter(|at| at.is_finite())
-        else {
-            return Outcome::IGNORED;
-        };
-        self.anchor = slot;
-        self.motion = Motion::Contact(Contact {
-            id: pointer.id,
-            start: offset,
-            origin,
-            sample_age: Duration::ZERO,
-            hold_age: Duration::ZERO,
-            hold_armed: !matches!(child, PressTarget::Pending(_)) || self.binding.hold.is_none(),
-            child,
-            velocity: 0.0,
-            moved: false,
-        });
-        if child == PressTarget::Child {
-            Outcome::IGNORED
-        } else {
-            Outcome::captured()
-        }
-    }
-
     fn cancel_item(&self, offset: f32) -> Option<Published> {
         let Motion::Contact(Contact {
             child: PressTarget::Pending(key),
@@ -223,18 +187,44 @@ impl Alignment {
         offset: &mut f32,
         pointer: PointerInput,
         slot: Option<String>,
+        watch: bool,
     ) -> Outcome<Published> {
         if pointer.presses_primary() {
+            if matches!(self.motion, Motion::Contact(_)) {
+                return Outcome::captured();
+            }
+            let Some(origin) = pointer
+                .at
+                .map(|at| self.along(at))
+                .filter(|at| at.is_finite())
+            else {
+                return Outcome::IGNORED;
+            };
             let key = slot
                 .as_ref()
                 .and_then(|path| self.binding.slots.get(path))
                 .copied();
-            return self.begin(
-                *offset,
-                pointer,
-                slot,
-                key.map_or(PressTarget::Free, PressTarget::Pending),
-            );
+            self.anchor = slot;
+            self.motion = Motion::Contact(Contact {
+                id: pointer.id,
+                start: *offset,
+                origin,
+                sample_age: Duration::ZERO,
+                hold_age: Duration::ZERO,
+                hold_armed: key.is_none() || self.binding.hold.is_none(),
+                child: if watch {
+                    PressTarget::Child
+                } else {
+                    key.map_or(PressTarget::Free, PressTarget::Pending)
+                },
+                velocity: 0.0,
+                moved: false,
+            });
+            return if watch {
+                Outcome::IGNORED
+            } else {
+                Outcome::captured()
+            };
         }
         let Motion::Contact(mut contact) = self.motion else {
             return Outcome::IGNORED;
@@ -306,7 +296,7 @@ impl Alignment {
                     cancelled.map_or(ScrollPhase::Motion, |key| ScrollPhase::Cancel { key }),
                 )
             }
-            _ => Outcome::captured(),
+            _ => ignored,
         }
     }
 
@@ -455,7 +445,7 @@ impl Window {
             .snap
             .as_ref()
             .and_then(|snap| snap.cancel_item(self.offset));
-        let motion = self.contact().map_or(Motion::Idle, Motion::Retired);
+        let mut motion = self.contact().map_or(Motion::Idle, Motion::Retired);
         let prior = self.snap.as_ref().filter(|snap| snap.path == path);
         let key =
             if prior.is_some_and(|snap| snap.valid && snap.binding.selected == binding.selected) {
@@ -482,9 +472,23 @@ impl Window {
             && binding.threshold.is_finite()
             && binding.threshold > 0.0
             && binding.hold != Some(Duration::ZERO);
+        let mut anchor = None;
+        if let (Some(old), Some(slot)) = (prior, self.watched())
+            && old.binding.slot_key(slot) == binding.slot_key(slot)
+        {
+            motion = Motion::Idle;
+            if valid
+                && old.binding.axis == binding.axis
+                && old.binding.snap == binding.snap
+                && accepted == old.accepted
+            {
+                motion = old.motion;
+                anchor = old.anchor.clone();
+            }
+        }
         let snap = Alignment {
             binding: binding.clone(),
-            anchor: None,
+            anchor,
             path: path.to_owned(),
             accepted,
             viewport: prior.map_or(0.0, |snap| snap.viewport),
@@ -604,7 +608,7 @@ impl Window {
             return Outcome::IGNORED;
         }
         if let Input::Pointer(pointer) = input {
-            return snap.pointer(&mut self.offset, pointer, slot);
+            return snap.pointer(&mut self.offset, pointer, slot, false);
         }
         let Some(index) = snap.step(input, &mut self.accum) else {
             return Outcome::IGNORED;
@@ -634,7 +638,7 @@ impl Window {
         let Some(snap) = &mut self.snap else {
             return Outcome::IGNORED;
         };
-        snap.begin(self.offset, pointer, Some(slot), PressTarget::Child)
+        snap.pointer(&mut self.offset, pointer, Some(slot), true)
     }
 
     pub(crate) fn watched(&self) -> Option<&str> {

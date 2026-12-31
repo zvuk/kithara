@@ -913,6 +913,52 @@ fn press_south(root: &mut MasonryRoot<Published>) {
         .expect("the lower sector accepts a pointer press");
 }
 
+#[kithara::test]
+fn direct_root_advances_stationary_presses() {
+    use kithara_ui::interact::PressKind::{Activate, LongPress, Repeat};
+    for (policy, release, expected) in [
+        ("hold_ms:500", false, vec![LongPress]),
+        (
+            "stages:[(start_ms:300,interval_ms:100)]",
+            false,
+            vec![Repeat; 4],
+        ),
+        ("double_ms:250", true, vec![Activate]),
+    ] {
+        let mut f = Fixture::new();
+        let extra = if release {
+            r#"double:Command(id:"switch"),"#
+        } else {
+            ""
+        };
+        f.root(&format!(r#"Pressable(id:"go",press:Command(id:"switch"),{extra}child:Spacer(id:"face",size:Some((w:Fill,h:Fill)))),interactions:{{"go":Press({policy},tolerance:8.)}}"#));
+        let doc = f.compile(ArtBackend::Vello).expect("valid timed control");
+        let mut root = f.retained(&doc);
+        press_south(&mut root);
+        if release {
+            root.handle_pointer_event(PointerEvent::Up(south_button()))
+                .expect("release the first tap");
+        }
+        let _ = root.take_actions();
+        assert!(root.next_press_deadline().is_some());
+        let elapsed = Duration::from_millis(660);
+        if release {
+            assert!(!root.fire_due(Duration::from_millis(250), false));
+        } else {
+            let mut ctx = f.ctx(&doc);
+            ctx.clock = Clock::new(1, elapsed);
+            root.refresh(ctx);
+        }
+        root.handle_window_event(WindowEvent::AnimFrame(elapsed))
+            .expect("advance stationary deadlines");
+        let events = root.take_actions().into_iter().filter_map(|e| match e {
+            Published::Host(UiEvent::Press { event, .. }) => Some(event.kind),
+            _ => None,
+        });
+        assert_eq!(events.collect::<Vec<_>>(), expected);
+    }
+}
+
 #[kithara::test(timeout(Long))]
 fn a_pressed_segment_repaints_by_key_before_another_pointer_event() {
     let fixture = Fixture::sectors(false);

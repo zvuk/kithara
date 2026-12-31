@@ -605,7 +605,9 @@ where
     }
 
     fn gripped(&self, hit: Hit) -> Hit {
-        self.paint.painter.gripped(&self.paint.data, hit)
+        self.paint
+            .painter
+            .gripped(&self.paint.data, hit.unapply(self.paint.transform))
     }
 
     pub(crate) fn index(
@@ -1389,7 +1391,7 @@ mod tests {
                     Fader::new(style, skin),
                     Captioned {
                         label: label.clone(),
-                        value: 0.5,
+                        value: Some(0.5),
                     },
                 )
             });
@@ -2045,7 +2047,7 @@ mod dragged {
             .build();
         let data = || Captioned {
             label: Some("VOL".to_owned()),
-            value: 0.5,
+            value: Some(0.5),
         };
         let Grip::Drag(drag) = control.grip(skin, &data()) else {
             panic!("a fader must grip a drag");

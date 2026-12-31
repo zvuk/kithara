@@ -107,7 +107,7 @@ pub(crate) enum Descriptor {
     Activation {
         path: String,
         press: Press,
-        policy: Option<crate::interact::PressPolicy>,
+        policy: Option<crate::module::BoundPress>,
     },
     Crossing {
         path: String,

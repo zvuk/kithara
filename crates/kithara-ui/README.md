@@ -14,20 +14,17 @@
 
 # kithara-ui
 
-- Documents are RON with a `schema`/`version` envelope. `*.klayout.ron`
-  defines a layout preset (split tree of modules). `*.kmodule.ron` defines a
-  reusable control module with includes, slots, and bindings. `*.kskin.ron`
-  defines palette, typography, geometry, and control metrics.
-- `compile` takes the skin document, resolves includes with cycle detection and
-  limits, and substitutes `$parameters`. It validates the graph and returns
-  `CompiledUi`, or a typed error with the document path.
-- Key `ModuleDoc.interactions` by module-relative path. `Interaction::Curved`
-  adds a hit mask, vertical or angular projection and an optional detent to a
-  normalized fader.
-- `Interaction::Press` sends timed `UiEvent::Press` events.
-  Only activation and double activation write commands. Set the double binding
-  and window together. Wake at `Ui::next_press_deadline()` in elapsed UI time.
-  Batch simultaneous input with `frame_with_input`.
+Typed RON documents compile to a shared UI tree.
+
+- Versioned `*.klayout.ron`, `*.kmodule.ron` and `*.kskin.ron` files define
+  module trees, controls and skins. `compile` validates includes and bindings,
+  substitutes parameters and returns `CompiledUi` or a typed error.
+- Key `ModuleDoc.interactions` by module-relative path. `Curved` adds a hit mask,
+  vertical or angular projection and an optional detent to a normalized fader.
+- `Press` sends timed `UiEvent::Press` events. Only single and double activation
+  write commands. Set the double binding and window together. Wake at
+  `Ui::next_press_deadline()` and batch input with `frame_with_input`.
+- The default supports wasm. `render` adds iced colors, fonts, icons and events.
 - A skin can register its own TrueType/OpenType faces with
   `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
   the declaring skin; a variable font can supply all weights in one file. The
@@ -123,9 +120,19 @@ Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.
 
-The Iced drawing adapter preserves linear interpolation, coincident stops and
-premultiplied opacity with native vertex-colour meshes. Geometry is prepared
-before caching, so unchanged controls reuse it without retessellation.
+Iced uses native vertex-colour meshes for linear interpolation, coincident
+stops and premultiplied opacity. It caches prepared geometry to avoid
+retessellation.
+
+Use `region::Editor::bind` to switch sources and `replace` for updates.
+
+Linked width error is <= 2 * ulp(original width).
+At step 0.1, [0.0, 0.1] can move to [0.2, 0.3].
+An exact shift can snap one ULP to a bound at the same tick count.
+
+Forward slot input and share the editor frame with `region::Wave`.
+Nested lists use `list.child()` to reuse a supplied draw pool.
+Custom hosts can start with an unpooled list.
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui).
 

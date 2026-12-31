@@ -19,7 +19,7 @@ use crate::{
             picker::{self, HostedEngine, PointerLocation},
             popover::SurfaceKind,
         },
-        widgets::{built::Watched, mount::local_point, window_layer::WindowLayer},
+        widgets::{built::Watched, mount::local_point},
     },
     render::Published,
 };
@@ -68,6 +68,13 @@ where
         self.cancel_owner()
     }
 
+    pub(in crate::masonry) fn cancel_drag(&mut self) {
+        if self.drag.cancel() {
+            self.light_zones(None);
+            self.carry_ghost();
+        }
+    }
+
     pub(super) fn cancel_owner(&mut self) -> Result<(), MasonryRootError> {
         self.cancel_child(true)
     }
@@ -113,6 +120,9 @@ where
         if self.scroll_event(&event, self.scale)? || Node::rejects_pointer(&self.root, &event) {
             return Ok(Handled::Yes);
         }
+        if matches!(event, PointerEvent::Cancel(_)) {
+            self.cancel_drag();
+        }
         let (window_first, picked) = self.prepare_pointer(&event);
         if self.root.pointer_capture_target().is_some() || window_first {
             return self.route_root_pointer(event);
@@ -153,8 +163,7 @@ where
             self.light_zones(hovered.as_deref());
         }
         if self.drag.label() != label.as_deref() {
-            let label = self.drag.label().map(str::to_owned);
-            self.show_carried(label.as_deref());
+            self.carry_ghost();
         }
         if let Some(dropped) = dropped {
             self.push_action(Box::new(engine.action(dropped)))?;
@@ -388,22 +397,6 @@ where
 }
 
 impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
-    fn show_carried(&mut self, label: Option<&str>) {
-        let Some(window) = &mut self.window else {
-            return;
-        };
-        let Some(layer) = window.layer else {
-            return;
-        };
-        window.carrying = label.is_some();
-        self.root.edit_widget(layer, |mut widget| {
-            let mut window = widget.downcast::<WindowLayer>();
-            if window.widget.carry(label) {
-                window.ctx.request_paint_only();
-            }
-        });
-    }
-
     fn show_cursor(&mut self, point: Pt) {
         let covered = self.covering_surface(Some(point));
         let picked = self.picked(point, covered);

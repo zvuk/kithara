@@ -26,6 +26,7 @@ bon = { workspace = true }
 fieldwork = { workspace = true }
 iced = { workspace = true, optional = true }
 masonry = { workspace = true, optional = true }
+num-bigint = { workspace = true }
 num-traits = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }

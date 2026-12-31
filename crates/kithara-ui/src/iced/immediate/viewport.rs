@@ -421,15 +421,21 @@ impl Held {
         };
         if let Some(Input::Pointer(pointer)) = input
             && self.window.snapping()
-            && self.capture(pointer, bounds, cursor, shell)
         {
+            let mut messages = Vec::new();
+            let mut local = Shell::new(&mut messages);
+            let captured = self.capture(pointer, bounds, cursor, &mut local);
             if watching
                 && self.window.dragging()
                 && let Some(engine) = pending_child(tree)
             {
                 engine.cancel_pending_press();
+                crate::iced::tree::drain(engine, shell);
             }
-            return None;
+            shell.merge(local, std::convert::identity);
+            if captured {
+                return None;
+            }
         }
         Some(cursor)
     }

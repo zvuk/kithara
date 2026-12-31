@@ -145,7 +145,7 @@ impl ControlPainter for TabLarge {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Captioned {
     pub(crate) label: Option<String>,
-    pub(crate) value: f32,
+    pub(crate) value: Option<f32>,
 }
 
 impl ControlPainter for Fader {
@@ -159,7 +159,9 @@ impl ControlPainter for Fader {
         bounds: Rect,
         _state: VisualState,
     ) {
-        self.paint(list, text, data.value, data.label.as_deref(), bounds);
+        if let Some(value) = data.value {
+            self.paint(list, text, value, data.label.as_deref(), bounds);
+        }
     }
 
     fn gripped(&self, data: &Self::Data, hit: Hit) -> Hit {

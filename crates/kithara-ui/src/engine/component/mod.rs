@@ -9,8 +9,6 @@ mod segmented;
 mod text_input;
 mod wave;
 
-#[cfg(feature = "iced")]
-pub(crate) use activation::Timed;
 pub(crate) use picker::PickerSnapshot;
 pub(crate) use retained::RetainedComponent;
 pub(crate) use scalar::scalar_value;

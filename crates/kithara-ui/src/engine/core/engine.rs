@@ -36,7 +36,7 @@ impl Engine {
             .components
             .iter_mut()
             .filter_map(RetainedComponent::timed_mut)
-            .find(|t| t.state.is_pressed() && !t.recognized)
+            .find(|t| t.state.can_yield_to_scroll())
         {
             t.state.cancel(t.now, |event| t.events.push(event));
         }
@@ -145,7 +145,7 @@ impl Engine {
     pub(crate) fn pending_press(&self) -> Option<&str> {
         self.components.iter().find_map(|c| {
             let t = c.timed()?;
-            (t.state.is_pressed() && !t.recognized).then(|| c.path())
+            t.state.can_yield_to_scroll().then(|| c.path())
         })
     }
 
@@ -240,13 +240,13 @@ impl Engine {
     }
 
     pub(crate) fn set_press_time(&mut self, now: Duration) {
-        self.now = now;
+        self.now = self.now.max(now);
         for timed in self
             .components
             .iter_mut()
             .filter_map(RetainedComponent::timed_mut)
         {
-            timed.now = now;
+            timed.now = self.now;
         }
     }
 

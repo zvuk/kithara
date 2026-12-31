@@ -1,4 +1,4 @@
-use kithara_platform::time::Instant;
+use kithara_platform::{sync::Arc, time::Instant};
 
 use super::{
     activation::ActivationComponent,
@@ -77,7 +77,11 @@ impl RetainedComponent {
     pub(crate) fn compatible(&self, descriptor: &Descriptor) -> bool {
         match (self, descriptor) {
             (Self::Activation(c), Descriptor::Activation { policy, .. }) => {
-                c.timed.as_ref().map(|t| &t.policy) == policy.as_ref()
+                match (&c.timed, policy) {
+                    (Some(t), Some(next)) => Arc::ptr_eq(&t.policy, next),
+                    (None, None) => true,
+                    _ => false,
+                }
             }
             _ => true,
         }

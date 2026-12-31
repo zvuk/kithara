@@ -14,7 +14,7 @@ mod immediate;
 #[cfg(feature = "iced")]
 mod layout;
 #[cfg(all(feature = "masonry", feature = "capture", feature = "capture-masonry"))]
-#[path = "../fixtures/press.rs"]
+#[path = "../support/press.rs"]
 mod press_fixture;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod scroll;

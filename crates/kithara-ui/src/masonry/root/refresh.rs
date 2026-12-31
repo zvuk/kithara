@@ -8,7 +8,6 @@ use crate::{
     backends::affine,
     compile::CompiledNode,
     expand::ExpandedNode,
-    hosts::drag::DragSession,
     ids::InternId,
     layout::GeometryError,
     masonry::{
@@ -63,7 +62,7 @@ where
     pub(super) fn sync_surface_input(&mut self, opened: bool) {
         if opened {
             self.reset_pointers = true;
-            self.drag = DragSession::default();
+            self.cancel_drag();
             self.double_click = false;
             for engine in &self.engines {
                 engine.item.retain_visible_input(&[]);
@@ -79,7 +78,7 @@ where
 }
 
 impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
-    fn carry_ghost(&mut self) -> bool {
+    pub(super) fn carry_ghost(&mut self) -> bool {
         let Some(window) = &mut self.window else {
             return false;
         };

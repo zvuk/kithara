@@ -48,7 +48,11 @@ pub(super) fn render_control<'a>(
     let cx = Cx {
         stretch: placed.stretch
             && matches!(spec, ControlSpec::Text { .. } | ControlSpec::Scalar { .. }),
-        owner: placed.owner,
+        owner: if ctx.ui.curve(route).is_some() {
+            InputOwner::Leaf
+        } else {
+            placed.owner
+        },
         takes_focus: spec.takes_focus(),
         transform: placed.transform,
         path: route,
@@ -141,6 +145,9 @@ impl HostedControl {
         scope: &str,
         cx: Resolving<'_>,
     ) -> Option<Self> {
+        if cx.ctx.ui.curve(path).is_some() {
+            return Some(Self::mounted(HostedControlPlan::native(path)));
+        }
         HostedControlPlan::resolved(path, spec, value, read, scope, cx).map(Self::mounted)
     }
 

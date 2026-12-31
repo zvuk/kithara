@@ -36,39 +36,6 @@ where
         self.settle();
     }
 
-    fn dispatch(&mut self, input: Input<'_>) -> Handled {
-        if self.root.suspended() {
-            return Handled::No;
-        }
-        if matches!(input,Input::Pointer(p) if p==PointerInput::cancel_every()) {
-            self.root.retire_presses();
-        }
-        if self.root.take_pointer_reset() {
-            self.pointers.retire();
-        }
-        let handled = match input {
-            Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
-                if pointer.id == MOUSE {
-                    self.pointers.locate(pointer, self.scale);
-                }
-                Handled::Yes
-            }
-            Input::Pointer(pointer) => self
-                .pointers
-                .event(pointer, self.scale)
-                .map_or(Handled::No, |event| self.pointer_input(event)),
-            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
-            Input::KeyPressed { .. }
-            | Input::KeyReleased { .. }
-            | Input::InputMethod(_)
-            | Input::ModifiersChanged(_) => {
-                masonry_text_event(input).map_or(Handled::No, |event| self.text(event))
-            }
-        };
-        self.settle();
-        handled
-    }
-
     /// The instance of the module that takes drops and contains `at`.
     ///
     /// A missing pointer, or a point over ordinary content, names nothing.
@@ -111,10 +78,12 @@ where
         let frame_elapsed = std::mem::take(&mut self.unframed).saturating_add(elapsed);
         self.press_batch(false);
         self.app.tick();
-        self.refresh();
+        if !self.sync_document() {
+            self.refresh();
+        }
         self.advance_scroll(elapsed);
         for input in inputs {
-            self.dispatch(input);
+            self.handle_input(input);
         }
         if let Err(error) = self.root.scroll_frame(Duration::ZERO, true).and_then(|()| {
             self.root
@@ -126,11 +95,44 @@ where
         self.settle();
     }
 
+    fn handle_input(&mut self, input: Input<'_>) -> Handled {
+        if self.root.suspended() {
+            return Handled::No;
+        }
+        if matches!(input,Input::Pointer(p) if p==PointerInput::cancel_every()) {
+            self.root.retire_presses();
+        }
+        if self.root.take_pointer_reset() {
+            self.pointers.retire();
+        }
+        let handled = match input {
+            Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
+                if pointer.id == MOUSE {
+                    self.pointers.locate(pointer, self.scale);
+                }
+                Handled::Yes
+            }
+            Input::Pointer(pointer) => self
+                .pointers
+                .event(pointer, self.scale)
+                .map_or(Handled::No, |event| self.pointer_input(event)),
+            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
+            Input::KeyPressed { .. }
+            | Input::KeyReleased { .. }
+            | Input::InputMethod(_)
+            | Input::ModifiersChanged(_) => {
+                masonry_text_event(input).map_or(Handled::No, |event| self.text(event))
+            }
+        };
+        self.settle();
+        handled
+    }
+
     /// Feeds one neutral input event in. Whatever the document publishes in
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
         self.press_batch(false);
-        let handled = self.dispatch(input);
+        let handled = self.handle_input(input);
         self.press_batch(true);
         handled
     }
@@ -169,7 +171,6 @@ where
     }
 
     fn press_batch(&mut self, inclusive: bool) {
-        self.root.press_time(self.clock.elapsed);
         while self.root.fire_due(self.clock.elapsed, inclusive) {
             self.settle();
         }
@@ -183,10 +184,15 @@ where
     }
 
     fn text(&mut self, event: TextEvent) -> Handled {
-        self.root.handle_text_event(event).unwrap_or_else(|error| {
+        let held = self.root.root().pointer_capture_target().is_some();
+        let handled = self.root.handle_text_event(event).unwrap_or_else(|error| {
             tracing::error!(%error, "masonry text");
             Handled::Yes
-        })
+        });
+        if held && self.root.root().pointer_capture_target().is_none() {
+            self.pointers.retire();
+        }
+        handled
     }
 
     pub(crate) fn until_press(&self) -> Option<Duration> {

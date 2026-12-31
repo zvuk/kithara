@@ -305,16 +305,14 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         child: Self::Output,
         size: Option<SizeSpec>,
     ) -> Self::Output {
-        let element = if owner == InputOwner::Engine {
+        let route = self.ctx.ui.route(path);
+        let policy = self.ctx.ui.press_policy(route);
+        let element = if owner == InputOwner::Engine && policy.is_none() {
             widget::mouse_area(child)
                 .interaction(Interaction::Pointer)
                 .into()
         } else {
-            let layout = HostedLayout::pressable(
-                self.ctx.ui.route(path),
-                presses,
-                self.ctx.ui.press_policy(self.ctx.ui.route(path)),
-            );
+            let layout = HostedLayout::pressable(route, presses, policy);
             host::hosted(child, layout, self.skin)
         };
         apply_size(Rendered::leading(element), size)

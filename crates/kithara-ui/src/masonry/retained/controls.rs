@@ -426,7 +426,8 @@ impl Retained for Crossfader {
 
 impl Retained for Fader {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
-        set_scalar(&mut data.value, value)
+        let next = crate::mount::scalar::fader::host::sample(Some(value));
+        std::mem::replace(&mut data.value, next) != next
     }
 }
 

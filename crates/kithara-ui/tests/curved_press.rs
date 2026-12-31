@@ -1,5 +1,5 @@
 #![cfg(feature = "iced")]
-#[path = "fixtures/press.rs"]
+#[path = "support/press.rs"]
 mod fixture;
 
 use fixture::{Fixture, Panel};
@@ -71,7 +71,7 @@ fn invalid_declarations_fail_before_mount() {
     }
 }
 
-fn immediate(fixture: &Fixture, events: &[Mouse], at: Point) -> Vec<UiEvent> {
+fn click(fixture: &Fixture, at: Point) -> Vec<UiEvent> {
     let ui = fixture
         .compile()
         .unwrap_or_else(|e| panic!("compile document: {e:?}"));
@@ -83,9 +83,11 @@ fn immediate(fixture: &Fixture, events: &[Mouse], at: Point) -> Vec<UiEvent> {
     ));
     let mut cache = Cache::default();
     let start = Instant::now() + Duration::from_secs(60);
-    for event in std::iter::once(Event::Window(window::Event::RedrawRequested(start)))
-        .chain(events.iter().copied().map(Event::Mouse))
-    {
+    for event in [
+        Event::Window(window::Event::RedrawRequested(start)),
+        Event::Mouse(Mouse::ButtonPressed(Button::Left)),
+        Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+    ] {
         let ctx = Ctx::new(
             &ui,
             &panel,
@@ -112,17 +114,6 @@ fn immediate(fixture: &Fixture, events: &[Mouse], at: Point) -> Vec<UiEvent> {
         }
     }
     panel.events
-}
-
-fn click(doc: &Fixture, at: Point) -> Vec<UiEvent> {
-    immediate(
-        doc,
-        &[
-            Mouse::ButtonPressed(Button::Left),
-            Mouse::ButtonReleased(Button::Left),
-        ],
-        at,
-    )
 }
 
 #[kithara::test]

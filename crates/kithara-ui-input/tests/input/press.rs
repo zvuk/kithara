@@ -106,9 +106,11 @@ fn late_frames_preserve_cadence_and_terminals_win_equality() {
             let mut r = Trace::new(None, &[(300, 100), (600, 50)], false);
             r.at(A, P::Down, 0, 0.);
             r.at(A, P::Move, 1, 200.);
+            assert!(r.state.can_yield_to_scroll());
             if redraw {
                 r.frame(660);
                 r.frame(660);
+                assert!(!r.state.can_yield_to_scroll());
                 assert_eq!(r.state.next_deadline(), Some(MS(700)));
             }
             assert_eq!(r.at(A, phase, 700, 0.), PointerOwnership::Release);

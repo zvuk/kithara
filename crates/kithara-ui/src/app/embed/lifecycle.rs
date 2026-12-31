@@ -314,21 +314,17 @@ where
     /// than drawing it. A turn can happen with nothing published, so every call
     /// looks for one, not only the call after an action.
     pub(super) fn settle(&mut self) {
-        let acted = self.apply_actions();
-        if self.app.document() != self.built_from.0
-            || !self.app.skin().same_revision(&self.built_from.1)
-        {
-            if let Err(error) = self.remount() {
-                tracing::error!(%error, "document did not follow its application");
+        loop {
+            let acted = self.apply_actions();
+            if self.sync_document() || !acted {
+                break;
             }
-        } else if acted {
             match self.turn() {
-                Ok(false) => {
-                    self.refresh();
-                }
-                Ok(true) => {}
+                Ok(false) => self.refresh(),
+                Ok(true) => break,
                 Err(error) => {
                     tracing::error!(%error, "page did not follow the state that turns it");
+                    break;
                 }
             }
         }
@@ -336,6 +332,18 @@ where
             self.pointers.retire();
         }
         self.app.turned(&self.view);
+    }
+
+    pub(super) fn sync_document(&mut self) -> bool {
+        if self.app.document() == self.built_from.0
+            && self.app.skin().same_revision(&self.built_from.1)
+        {
+            return false;
+        }
+        if let Err(error) = self.remount() {
+            tracing::error!(%error, "document did not follow its application");
+        }
+        true
     }
 
     /// Stands the screen's own state at one page, and shows that page.

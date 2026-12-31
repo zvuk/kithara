@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use kithara_platform::time::Duration;
+use kithara_platform::{sync::Arc, time::Duration};
 use kithara_ui_input::{
-    Curve, CurvedScalar, Detent, Direction, PressPolicy, Projection, RepeatPolicy, RepeatStage,
+    Curve, CurvedScalar, Detent,
+    Direction::{Clockwise, Counterclockwise},
+    PressPolicy, Projection, RepeatPolicy, RepeatStage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,10 +53,13 @@ pub enum Interaction {
     },
 }
 
+/// The allocation identifies one binding in one compiled document.
+pub(crate) type BoundPress = Arc<PressPolicy>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Behavior {
     Curved(CurvedScalar, HitRegion),
-    Press(PressPolicy),
+    Press(BoundPress),
 }
 
 impl Interaction {
@@ -82,9 +87,9 @@ impl Interaction {
                 ControlNode::Fader { .. },
             ) => {
                 let direction = if *clockwise {
-                    Direction::Clockwise
+                    Clockwise
                 } else {
-                    Direction::Counterclockwise
+                    Counterclockwise
                 };
                 let projection = if *angular {
                     Projection::Angular
@@ -96,21 +101,16 @@ impl Interaction {
                     low: d.low,
                     high: d.high,
                 });
-                let spec = Curve::new(
-                    Pt { x: *x, y: *y },
-                    *radius,
-                    *start_turns,
-                    *sweep_turns,
-                    direction,
-                )
-                .and_then(|curve| {
-                    CurvedScalar::new(curve, projection, *top, *height, *range, detent)
-                })
-                .map_err(|source| UiDocError::Curve {
-                    origin: origin.clone(),
-                    path: path.to_owned(),
-                    source,
-                })?;
+                let center = Pt { x: *x, y: *y };
+                let spec = Curve::new(center, *radius, *start_turns, *sweep_turns, direction)
+                    .and_then(|curve| {
+                        CurvedScalar::new(curve, projection, *top, *height, *range, detent)
+                    })
+                    .map_err(|source| UiDocError::Curve {
+                        origin: origin.clone(),
+                        path: path.to_owned(),
+                        source,
+                    })?;
                 region.validate().map_err(|source| UiDocError::Geometry {
                     origin: origin.clone(),
                     path: path.to_owned(),
@@ -128,23 +128,18 @@ impl Interaction {
                 ControlNode::Pressable { double, .. },
             ) if double.is_some() == double_ms.is_some() => {
                 let ms = Duration::from_millis;
+                let stage = |s: &StageSpec| RepeatStage {
+                    start: ms(s.start_ms),
+                    interval: ms(s.interval_ms),
+                };
                 stages
                     .as_ref()
-                    .map(|list| {
-                        RepeatPolicy::new(
-                            list.iter()
-                                .map(|stage| RepeatStage {
-                                    start: ms(stage.start_ms),
-                                    interval: ms(stage.interval_ms),
-                                })
-                                .collect(),
-                        )
-                    })
+                    .map(|list| RepeatPolicy::new(list.iter().map(stage).collect()))
                     .transpose()
                     .and_then(|repeat| {
                         PressPolicy::new(hold_ms.map(ms), repeat, double_ms.map(ms), *tolerance)
                     })
-                    .map(Behavior::Press)
+                    .map(|policy| Behavior::Press(Arc::new(policy)))
                     .map_err(|source| UiDocError::Press {
                         origin: origin.clone(),
                         path: path.to_owned(),
@@ -184,9 +179,9 @@ impl CompiledUi {
         }
     }
 
-    pub(crate) fn press_policy(&self, path: &str) -> Option<PressPolicy> {
+    pub(crate) fn press_policy(&self, path: &str) -> Option<BoundPress> {
         match self.interactions.get(path)? {
-            Behavior::Press(policy) => Some(policy.clone()),
+            Behavior::Press(policy) => Some(Arc::clone(policy)),
             Behavior::Curved(..) => None,
         }
     }

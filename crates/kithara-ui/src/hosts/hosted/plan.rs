@@ -24,7 +24,7 @@ use crate::{
     expand::{Binding, ControlSpec, drop_path},
     hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index},
     ids::InternId,
-    interact::{CursorShape, Hit, Hover, PressPolicy, ScrollAxis, recognizers::WheelStep},
+    interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
     module::{FaderStyle, TableColumn, WaveStyle},
     mount::{
         panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
@@ -70,7 +70,7 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
     Activation {
         path: String,
         art: Option<Box<PressArt>>,
-        policy: Option<PressPolicy>,
+        policy: Option<crate::module::BoundPress>,
         presses: Presses,
     },
     /// A box that reports the pointer crossing into and out of it.
@@ -453,8 +453,12 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Fader {
                 curve: Some(plan), ..
             } => {
-                let value =
-                    CurvePlan::sample(plan.read.as_ref().and_then(|binding| ctx.read(binding)));
+                let value = crate::mount::scalar::fader::host::sample(
+                    plan.read
+                        .as_ref()
+                        .and_then(|binding| ctx.read(binding))
+                        .as_ref(),
+                );
                 plan.current.replace(value) != value
             }
             Self::Knob(plan) => plan.reread(ctx),
@@ -613,29 +617,14 @@ impl<S: HostedState> HostedControlPlan<S> {
 
     pub(crate) fn target(&self, hit: Hit) -> Target<'_> {
         match self {
-            Self::Activation { art: Some(art), .. } => {
-                let area = hit.area();
-                let point = hit
-                    .at()
-                    .and_then(|p| {
-                        art.transform.unapply(Pt {
-                            x: p.x - area.x,
-                            y: p.y - area.y,
-                        })
-                    })
-                    .map(|p| Pt {
-                        x: p.x + area.x,
-                        y: p.y + area.y,
-                    });
-                Target::new(
-                    self.path(),
-                    if art.inert.get() {
-                        hit.exclude()
-                    } else {
-                        Hit::new(point, area)
-                    },
-                )
-            }
+            Self::Activation { art: Some(art), .. } => Target::new(
+                self.path(),
+                if art.inert.get() {
+                    hit.exclude()
+                } else {
+                    hit.unapply(art.transform)
+                },
+            ),
             Self::Fader {
                 curve: Some(plan), ..
             } => Target::new(

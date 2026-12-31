@@ -1,7 +1,8 @@
 use std::{cmp::Ordering, f64::consts::TAU};
 
 use kithara_ui_draw::Pt;
-use num_traits::{AsPrimitive, float::FloatCore};
+use num_bigint::BigInt;
+use num_traits::{AsPrimitive, One, Signed, ToPrimitive, Zero, float::FloatCore};
 use thiserror::Error;
 
 use self::{
@@ -154,15 +155,15 @@ impl CurvedScalar {
         }
         if self.projection == Projection::Vertical {
             let [h, y, t] = [self.height, p.y, self.top].map(f64::from);
-            return Some(if exact_dot_sign(&[(h, 1.), (-y, 1.), (t, 1.)]).is_le() {
+            let [s, e] = two_sum(h, -y);
+            let [n, r] = two_sum(s, t);
+            let remaining = n + (r + e);
+            return Some(if remaining <= 0. {
                 (0., None)
             } else if t >= y {
                 (1., None)
             } else {
-                let [s, e] = two_sum(h, -y);
-                let [n, r] = two_sum(s, t);
-                let raw = ((n + (r + e)) / h).clamp(0., 1.);
-                (raw, Some(Vertical([h, -y, t], h)))
+                ((remaining / h).min(1.), Some(Vertical([h, -y, t], h)))
             });
         }
         let c = self.curve;
@@ -201,7 +202,15 @@ impl CurvedScalar {
     #[must_use]
     pub fn handle(&self, fraction: f64) -> Pt {
         let c = self.curve;
-        let (sin, cos) = ((c.start + c.sign * c.sweep * fraction.clamp(0., 1.)) * TAU).sin_cos();
+        let [turn, residual] = two_sum(c.start, c.sign * c.sweep * fraction.clamp(0., 1.));
+        let quadrant = (turn * 4.).round();
+        let (s, t) = ((turn - quadrant * 0.25 + residual) * TAU).sin_cos();
+        let (sin, cos) = match AsPrimitive::<i32>::as_(quadrant).rem_euclid(4) {
+            0 => (s, t),
+            1 => (t, -s),
+            2 => (-s, -t),
+            _ => (-t, s),
+        };
         let offset = |center: f32, v: f64| (f64::from(center) + f64::from(c.radius) * v).as_();
         Pt {
             x: offset(c.center.x, cos),
@@ -237,148 +246,33 @@ fn split(x: f64) -> (i128, i32) {
     (i128::from(m) * i128::from(s), i32::from(e))
 }
 
-#[derive(Clone, Default)]
-struct Uint(Vec<u64>);
+type Dyadic = (BigInt, i32);
 
-impl Uint {
-    fn add(&self, b: &Self) -> Self {
-        self.combine(b, false)
-    }
-
-    fn cmp_u(&self, b: &Self) -> Ordering {
-        let len = self.0.len().cmp(&b.0.len());
-        len.then_with(|| self.0.iter().rev().cmp(b.0.iter().rev()))
-    }
-
-    fn combine(&self, b: &Self, sub: bool) -> Self {
-        let mut v = self.0.clone();
-        v.resize(v.len().max(b.0.len()) + 1, 0);
-        let op = [u64::carrying_add, u64::borrowing_sub][usize::from(sub)];
-        let mut carry = false;
-        for (i, x) in v.iter_mut().enumerate() {
-            let y = b.0.get(i).copied().unwrap_or_default();
-            (*x, carry) = op(*x, y, carry);
-        }
-        Self::trimmed(v)
-    }
-
-    fn div_floor(&self, d: &Self) -> (Self, Self) {
-        let mut r = self.clone();
-        let mut q = vec![0; self.0.len()];
-        for i in (0..64 * ((self.0.len() + 1).saturating_sub(d.0.len()))).rev() {
-            let b = d.shl(i);
-            if r.cmp_u(&b).is_ge() {
-                r = r.sub(&b);
-                q[i / 64] |= 1 << (i % 64);
-            }
-        }
-        (Self::trimmed(q), r)
-    }
-
-    fn div_u64(&self, d: u64) -> Self {
-        let mut v = self.0.clone();
-        let mut r = 0_u128;
-        for a in v.iter_mut().rev() {
-            r = (r << 64) | u128::from(*a);
-            *a = (r / u128::from(d)).as_();
-            r %= u128::from(d);
-        }
-        Self::trimmed(v)
-    }
-
-    fn is_zero(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn limbs(n: u128) -> Self {
-        Self::trimmed(vec![n.as_(), (n >> 64).as_()])
-    }
-
-    fn mul(&self, b: &Self) -> Self {
-        let mut v = vec![0_u64; self.0.len() + b.0.len()];
-        for (i, &a) in self.0.iter().enumerate() {
-            let mut carry = 0;
-            for (j, &x) in b.0.iter().enumerate() {
-                (v[i + j], carry) = a.carrying_mul_add(x, carry, v[i + j]);
-            }
-            v[i + b.0.len()] = carry;
-        }
-        Self::trimmed(v)
-    }
-
-    fn shl(&self, n: usize) -> Self {
-        let mut factor = vec![0; n / 64 + 1];
-        factor[n / 64] = 1 << (n % 64);
-        self.mul(&Self(factor))
-    }
-
-    fn shr(&self, n: usize) -> Self {
-        debug_assert!(n.is_multiple_of(64));
-        Self(self.0.iter().skip(n / 64).copied().collect())
-    }
-
-    fn sub(&self, b: &Self) -> Self {
-        self.combine(b, true)
-    }
-
-    fn trimmed(mut v: Vec<u64>) -> Self {
-        while v.last() == Some(&0) {
-            v.pop();
-        }
-        Self(v)
-    }
-}
-
-fn exact_dot(pairs: &[(f64, f64)]) -> (bool, Uint, i32) {
-    let product = |&(x, y): &(f64, f64)| {
-        let (a, e) = split(x);
-        let (b, f) = split(y);
-        (a * b, e + f)
-    };
-    let products = pairs.iter().map(product).filter(|p| p.0 != 0);
+fn exact_dot(pairs: &[(f64, f64)]) -> Dyadic {
+    let products = pairs
+        .iter()
+        .map(|&(x, y)| {
+            let (a, e) = split(x);
+            let (b, f) = split(y);
+            (a * b, e + f)
+        })
+        .filter(|p| p.0 != 0);
     let min = products.clone().map(|p| p.1).min().unwrap_or_default();
-    let mut sums = [Uint::default(), Uint::default()];
-    for (m, e) in products {
-        let v = &mut sums[usize::from(m < 0)];
-        *v = v.add(&Uint::limbs(m.unsigned_abs()).shl(e.abs_diff(min).as_()));
-    }
-    let neg = sums[0].cmp_u(&sums[1]).is_lt();
-    let i = usize::from(neg);
-    (neg, sums[i].sub(&sums[1 - i]), min)
+    (
+        products
+            .map(|(m, e)| BigInt::from(m) << e.abs_diff(min))
+            .sum(),
+        min,
+    )
 }
 
 fn exact_dot_sign(pairs: &[(f64, f64)]) -> Ordering {
-    let (neg, m, _) = exact_dot(pairs);
-    (!m.is_zero() && !neg).cmp(&neg)
+    exact_dot(pairs).0.cmp(&BigInt::zero())
 }
 
-fn align(a: Uint, e: i32, b: Uint, f: i32) -> (Uint, Uint) {
-    let n: usize = e.abs_diff(f).as_();
-    if e > f { (a.shl(n), b) } else { (a, b.shl(n)) }
-}
-
-struct Rational {
-    neg: bool,
-    num: Uint,
-    den: Uint,
-}
-
-impl Rational {
-    fn new(pairs: &[(f64, f64)], den: (bool, Uint, i32)) -> Self {
-        let (neg, m, e) = exact_dot(pairs);
-        let (num, den) = align(m, e, den.1, den.2);
-        Self { neg, num, den }
-    }
-
-    fn octant_rem(&self) -> (usize, Uint) {
-        let (q, r) = self.num.shl(3).div_floor(&self.den);
-        let oct: usize = (q.0.first().copied().unwrap_or_default() & 7).as_();
-        match (self.neg, r.is_zero()) {
-            (false, _) => (oct, r),
-            (true, true) => ((8 - oct) % 8, r),
-            (true, false) => (7 - oct, self.den.sub(&r)),
-        }
-    }
+fn align((a, e): Dyadic, (b, f): Dyadic) -> (BigInt, BigInt) {
+    let n = e.abs_diff(f);
+    if e > f { (a << n, b) } else { (a, b << n) }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -402,7 +296,7 @@ impl Curve {
         let (a, s, o) = (self.start, self.sign * self.sweep, self.sign * offset);
         let terms = [(a, 1.), (s, f), (o, 1.)];
         semi(self, p, a + s * f + o, || {
-            Rational::new(&terms, (false, Uint::limbs(1), 0))
+            align(exact_dot(&terms), (BigInt::one(), 0))
         })
     }
 
@@ -412,7 +306,7 @@ impl Curve {
         }
         let (a, s) = (self.start, self.sign * self.sweep);
         let terms = [(a, h), (a, -l), (s, b), (s, -l)];
-        let exact = || Rational::new(&terms, exact_dot(&[(h, 1.), (-l, 1.)]));
+        let exact = || align(exact_dot(&terms), exact_dot(&[(h, 1.), (-l, 1.)]));
         let end = semi(self, p, a + s * ((b - l) / (h - l)), exact);
         let t = 2. * self.sweep;
         let half = exact_dot_sign(&[(t, b), (t, -l), (-1., h), (1., l)]);
@@ -424,14 +318,24 @@ impl Curve {
     }
 
     fn raw(self, p: Pt) -> f64 {
+        if self.sweep < 1e-8 {
+            let (mut lo, mut hi) = (0., 1.);
+            for _ in 0..54 {
+                let mid = (lo + hi) * 0.5;
+                match self.at(p, mid, 0.) {
+                    Same => return mid,
+                    Forward => lo = mid,
+                    _ => hi = mid,
+                }
+            }
+            return (lo + hi) * 0.5;
+        }
         let d = (self.sign * (angle(p, self.center) - self.start)).rem_euclid(1.);
         if d < 0.01 * self.sweep || d > 0.99 * self.sweep {
-            let mid = self.at(p, 0.5, 0.);
-            if d > 0.5 * self.sweep && mid == Backward {
-                return 0.;
-            }
-            if d < 0.5 * self.sweep && mid == Forward {
-                return 1.;
+            match self.at(p, 0.5, 0.) {
+                Backward if d > 0.5 => return 0.,
+                Forward if d < 0.01 * self.sweep => return 1.,
+                _ => {}
             }
         }
         (d / self.sweep).clamp(0., 1.)
@@ -443,70 +347,71 @@ fn angle(p: Pt, center: Pt) -> f64 {
     (y - k).atan2(x - h) / TAU
 }
 
-fn semi(c: Curve, p: Pt, approx: f64, target: impl FnOnce() -> Rational) -> Semi {
+fn semi(c: Curve, p: Pt, approx: f64, target: impl FnOnce() -> (BigInt, BigInt)) -> Semi {
     let d = (angle(p, c.center) - approx).rem_euclid(1.);
     let gap = d.rem_euclid(0.5);
     let cw = if gap > 1e-9 && gap < 0.5 - 1e-9 {
         d < 0.5
     } else {
-        let target = target();
-        let (i, r) = target.octant_rem();
+        let (num, den) = target();
+        let octants = ((num % &den + &den) % &den) << 3_u8;
+        let i = (&octants / &den)
+            .to_usize()
+            .expect("invariant: one turn has eight octants");
+        let r = octants % &den;
         let cos = [1., 1., 0., -1., -1., -1., 0., 1.];
         let (a, b) = (cos[i], cos[(i + 6) % 8]);
         let [x, y, h, k] = [p.x, p.y, c.center.x, c.center.y].map(f64::from);
         let axis = |u, v| exact_dot(&[(x, u), (y, v), (-h, u), (-k, v)]);
-        let (nx, x, e) = axis(a, b);
-        let (ny, y, f) = axis(-b, a);
+        let (x, y) = align(axis(a, b), axis(-b, a));
+        let (nx, ny) = (x.is_negative(), y.is_negative());
         if r.is_zero() && y.is_zero() {
             return if nx { Opposite } else { Same };
         }
-        let (x, y) = align(x, e, y, f);
-        if r.is_zero() || nx != ny && !y.is_zero() || y.cmp_u(&x).is_ge() {
+        if r.is_zero() || nx != ny && !y.is_zero() || y.magnitude() >= x.magnitude() {
             !ny
         } else if y.is_zero() {
             nx
         } else {
-            cross_positive(&x, &y, &r, &target.den) != nx
+            cross_positive(&x.abs(), &y.abs(), &r, &den) != nx
         }
     };
     [Backward, Forward][usize::from(cw == (c.sign > 0.))]
 }
 
-fn atan_recip(q: u64, bits: usize) -> Uint {
-    let mut power = Uint::limbs(1).shl(bits).div_u64(q);
-    let mut sum = Uint::default();
-    let mut n = 1;
+fn atan_recip(q: u64, bits: usize) -> BigInt {
+    let mut power = (BigInt::one() << bits) / q;
+    let mut sum = BigInt::zero();
+    let mut n = 1_i64;
     while !power.is_zero() {
-        let term = power.div_u64(n);
-        sum = sum.combine(&term, n % 4 != 1);
-        power = power.div_u64(q * q);
-        n += 2;
+        sum += &power / n;
+        power /= q * q;
+        n = -n - 2 * n.signum();
     }
     sum
 }
 
 /// Niven's theorem excludes rational slopes inside the open octant.
-fn cross_positive(x: &Uint, y: &Uint, r: &Uint, q: &Uint) -> bool {
-    let mut bits = 128;
+fn cross_positive(x: &BigInt, y: &BigInt, r: &BigInt, q: &BigInt) -> bool {
+    let mut bits = 128_usize;
     loop {
-        let pi4 = atan_recip(5, bits).shl(2).sub(&atan_recip(239, bits));
-        let theta = pi4.mul(r).div_floor(q).0;
-        let mut term = Uint::limbs(1).shl(bits);
-        let mut trig = [term.clone(), Uint::default()];
+        let theta = (atan_recip(5, bits) * 4_u8 - atan_recip(239, bits)) * r / q;
+        let mut term = BigInt::one() << bits;
+        let mut cross = y * &term;
         let mut n = 1_u64;
         while !term.is_zero() {
-            term = term.mul(&theta).shr(bits).div_u64(n);
-            let t = &mut trig[usize::from(!n.is_multiple_of(2))];
-            *t = t.combine(&term, n % 4 >= 2);
+            term = ((term * &theta) >> bits) / n;
+            let coefficient = if n.is_multiple_of(2) { y } else { x };
+            let delta = coefficient * &term;
+            if matches!(n % 4, 1 | 2) {
+                cross -= delta;
+            } else {
+                cross += delta;
+            }
             n += 1;
         }
-        let lhs = y.mul(&trig[0]);
-        let rhs = x.mul(&trig[1]);
-        let margin = x.add(y).mul(&Uint::limbs((16 * bits).as_()));
-        let greater = lhs.cmp_u(&rhs).is_gt();
-        let (hi, lo) = if greater { (lhs, rhs) } else { (rhs, lhs) };
-        if hi.cmp_u(&lo.add(&margin)).is_gt() {
-            return greater;
+        if cross.abs() > (x + y) * (16 * bits) {
+            return cross.is_positive();
         }
         bits *= 2;
     }

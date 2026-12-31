@@ -20,19 +20,16 @@ use iced::{
 };
 use kithara_platform::time::Duration;
 
-use super::host::{Zone, press_engines};
+use super::host::Zone;
 use crate::{
-    engine::{Engine, component::RetainedComponent},
+    engine::Engine,
     hosts::{
         drag::{Carried, DragSession},
         event::press_events,
         window::DragGhost,
     },
     iced::{
-        immediate::{
-            Admission, Release, Retired, cancel_captures, captured, reconcile_captures,
-            viewport_window,
-        },
+        immediate::{Admission, Release, Retired, cancel_captures, captured, reconcile_captures},
         layer::draw_host_layer,
         table::carried,
     },
@@ -69,37 +66,7 @@ pub(super) fn timed_root<'a>(
     })
 }
 
-pub(in crate::iced) fn engines(tree: &mut Tree) -> Vec<&mut Engine> {
-    let mut list = Vec::new();
-    press_engines(tree, &mut list);
-    list
-}
-
-fn slot_keys(tree: &Tree, out: &mut Vec<(String, u64)>) {
-    if let Some(binding) = viewport_window(tree).and_then(|window| window.binding()) {
-        for path in binding.slots.keys() {
-            if let Some(key) = binding.slot_key(path) {
-                out.push((path.clone(), key));
-            }
-        }
-    }
-    for child in &tree.children {
-        slot_keys(child, out);
-    }
-}
-
-fn next(engines: &[&mut Engine]) -> Option<(Duration, String, usize)> {
-    engines
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| {
-            let (at, path) = e.deadline()?;
-            Some((at, path.to_owned(), i))
-        })
-        .min()
-}
-
-fn drain(engine: &mut Engine, shell: &mut Shell<'_, Published>) {
+pub(in crate::iced) fn drain(engine: &mut Engine, shell: &mut Shell<'_, Published>) {
     for (key, event) in engine.take_presses() {
         if matches!(
             event.kind,
@@ -152,6 +119,7 @@ impl Root {
         event: &Event,
         cursor: Cursor,
         independent: bool,
+        shell: &mut Shell<'_, Published>,
     ) -> Option<(Cursor, Option<Event>)> {
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -159,7 +127,6 @@ impl Root {
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 self.modifiers = Modifiers::default();
-                self.session = DragSession::default();
             }
             _ => {}
         }
@@ -183,17 +150,13 @@ impl Root {
         } else {
             self.lead.routes(pointer) || independent
         };
-        allowed.then_some((at, before))
-    }
-
-    fn retire(&mut self, retired: Retired) {
-        for (id, action) in retired {
-            self.lead.admits(PointerInput {
-                id,
-                ..PointerInput::cancel_every()
-            });
-            self.pending.extend(action);
+        if allowed && !independent && pointer.phase == PointerPhase::Cancel && self.session.cancel()
+        {
+            self.ghost.carry(None);
+            shell.invalidate_layout();
+            shell.request_redraw();
         }
+        allowed.then_some((at, before))
     }
 
     fn flush(&mut self, shell: &mut Shell<'_, Published>) {
@@ -276,6 +239,16 @@ impl Root {
         at
     }
 
+    fn retire(&mut self, retired: Retired) {
+        for (id, action) in retired {
+            self.lead.admits(PointerInput {
+                id,
+                ..PointerInput::cancel_every()
+            });
+            self.pending.extend(action);
+        }
+    }
+
     fn timers<'a, 'b>(
         &self,
         event: &'a Event,
@@ -288,6 +261,9 @@ impl Root {
             after,
             now: self.now,
             last: self.last,
+            fire: None,
+            index: 0,
+            next: None,
         }
     }
 }
@@ -298,6 +274,9 @@ struct Timers<'a, 'b> {
     event: &'a Event,
     shell: &'a mut Shell<'b, Published>,
     after: bool,
+    fire: Option<(usize, String)>,
+    index: usize,
+    next: Option<(Duration, String, usize)>,
 }
 
 impl Timers<'_, '_> {
@@ -310,40 +289,17 @@ impl Timers<'_, '_> {
     }
 
     fn operate(&mut self, mut operate: impl FnMut(&mut dyn Operation)) {
-        let mut fire = None;
         loop {
-            let mut pass = OverlayTimers {
-                now: self.now,
-                event: self.event,
-                shell: self.shell,
-                after: self.after,
-                fire,
-                index: 0,
-                next: None,
-            };
-            operate(&mut pass);
-            let Some((at, key, index)) = pass.next else {
+            self.index = 0;
+            operate(self);
+            let Some((at, key, index)) = self.next.take() else {
                 break;
             };
             if !self.due(at) {
                 self.schedule(at);
                 break;
             }
-            fire = Some((index, key));
-        }
-    }
-
-    fn run(&mut self, list: &mut [&mut Engine]) {
-        for engine in list.iter_mut() {
-            prepare(engine, self.now, self.after, self.event, self.shell);
-        }
-        while let Some((at, key, i)) = next(list) {
-            if !self.due(at) {
-                self.schedule(at);
-                break;
-            }
-            list[i].fire_press(&key);
-            drain(list[i], self.shell);
+            self.fire = Some((index, key));
         }
     }
 
@@ -359,31 +315,7 @@ impl Timers<'_, '_> {
     }
 }
 
-fn prepare(
-    engine: &mut Engine,
-    now: Duration,
-    after: bool,
-    event: &Event,
-    shell: &mut Shell<'_, Published>,
-) {
-    engine.set_press_time(now);
-    if after && matches!(event, Event::Window(iced::window::Event::Unfocused)) {
-        engine.retire_presses();
-    }
-    drain(engine, shell);
-}
-
-struct OverlayTimers<'a, 'b> {
-    now: Duration,
-    event: &'a Event,
-    shell: &'a mut Shell<'b, Published>,
-    after: bool,
-    fire: Option<(usize, String)>,
-    index: usize,
-    next: Option<(Duration, String, usize)>,
-}
-
-impl Operation for OverlayTimers<'_, '_> {
+impl Operation for Timers<'_, '_> {
     fn custom(&mut self, _: Option<&widget::Id>, _: Rectangle, state: &mut dyn Any) {
         let Some(engine) = state.downcast_mut::<Engine>() else {
             return;
@@ -391,7 +323,13 @@ impl Operation for OverlayTimers<'_, '_> {
         let index = self.index;
         self.index += 1;
         match &self.fire {
-            None => prepare(engine, self.now, self.after, self.event, self.shell),
+            None => {
+                engine.set_press_time(self.now);
+                if self.after && matches!(self.event, Event::Window(WindowEvent::Unfocused)) {
+                    engine.retire_presses();
+                }
+                drain(engine, self.shell);
+            }
             Some((target, key)) if *target == index => {
                 engine.fire_press(key);
                 drain(engine, self.shell);
@@ -456,7 +394,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
             overlay.borrow_mut().operate(layout, renderer, operation);
         };
         self.root.timers(event, shell, false).operate(&operate);
-        let Some((cursor, before)) = self.root.dispatch(event, cursor, false) else {
+        let Some((cursor, before)) = self.root.dispatch(event, cursor, false, shell) else {
             self.root.timers(event, shell, true).operate(&operate);
             shell.capture_event();
             return;
@@ -557,61 +495,16 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         let root = tree.state.downcast_mut::<Root>();
         root.batch_cursor = None;
         root.ghost = DragGhost::new(root.session.label(), self.skin);
-        let child = &mut tree.children[0];
-        let mut slots = Vec::new();
-        slot_keys(child, &mut slots);
-        let mut old: Vec<(String, Option<u64>, Box<crate::engine::component::Timed>)> = Vec::new();
-        for engine in engines(child) {
-            engine.set_press_time(root.now);
-            for component in &mut engine.components {
-                if let RetainedComponent::Activation(c) = component
-                    && let Some(timed) = c.timed.take()
-                {
-                    let path = component.path();
-                    let slot = slots.iter().find(|(p, _)| p == path).map(|(_, key)| *key);
-                    old.push((path.to_owned(), slot, timed));
-                }
-            }
-        }
-        root.retire(reconcile_captures(child, &self.child));
         if self.elapsed > root.now {
             let step = self.elapsed.saturating_sub(root.now);
             root.now = self.elapsed;
             root.last = root.last.and_then(|last| last.checked_add(step));
         }
-        if !old.is_empty() {
-            slots.clear();
-            slot_keys(child, &mut slots);
-            for engine in engines(child) {
-                for component in &mut engine.components {
-                    let slot = slots
-                        .iter()
-                        .find(|(p, _)| p == component.path())
-                        .map(|(_, key)| *key);
-                    let Some(index) = old.iter().position(|(key, old_slot, t)| {
-                        *old_slot == slot
-                            && key == component.path()
-                            && component.timed().is_some_and(|new| new.policy == t.policy)
-                    }) else {
-                        continue;
-                    };
-                    if let RetainedComponent::Activation(c) = component {
-                        c.timed = Some(old.swap_remove(index).2);
-                    }
-                }
-            }
-            for (key, _, mut timed) in old {
-                timed.now = root.now;
-                timed.retire();
-                for event in timed.events {
-                    root.lead.admits(PointerInput {
-                        id: event.contact,
-                        ..PointerInput::cancel_every()
-                    });
-                    press_events(key.clone(), event, |e| root.pending.push(e));
-                }
-            }
-        }
+        root.retire(reconcile_captures(
+            &mut tree.children[0],
+            &self.child,
+            root.now,
+        ));
     }
 
     fn draw(
@@ -671,7 +564,8 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
         root.retire(release.0);
         if opened {
-            root.session = DragSession::default();
+            root.session.cancel();
+            root.ghost.carry(None);
             root.lead.admits(PointerInput::cancel_every());
             super::host::blur_tree(&mut children[0]);
             self.child.as_widget_mut().update(
@@ -801,7 +695,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         root.flush(shell);
         root.advance_clock(event, false);
         root.timers(event, shell, false)
-            .run(&mut engines(&mut children[0]));
+            .operate(|op| child.operate(&mut children[0], layout, renderer, op));
         let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
             iced_interact::input(event)
             && (matches!(event, Event::Touch(_)) || pointer.presses_primary())
@@ -823,7 +717,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         } else {
             (false, None)
         };
-        let Some((cursor, before)) = root.dispatch(event, cursor, independent) else {
+        let Some((cursor, before)) = root.dispatch(event, cursor, independent, shell) else {
             shell.capture_event();
             return;
         };
@@ -858,8 +752,10 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                     .operate(tree, layout, renderer, operation);
             },
         );
-        root.timers(event, shell, true)
-            .run(&mut engines(child.borrow_mut().1));
+        root.timers(event, shell, true).operate(|op| {
+            let (child, tree) = &mut *child.borrow_mut();
+            child.as_widget_mut().operate(tree, layout, renderer, op);
+        });
         if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
             let mut lost = Vec::new();
             let (_, tree) = &mut *child.borrow_mut();
