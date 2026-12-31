@@ -348,6 +348,32 @@ pub(super) enum HostedLayout {
 
 impl HostedLayout {
     pub(super) fn new(node: &ExpandedNode, ctx: Ctx<'_, '_>, skin: &Skin) -> Self {
+        match node {
+            ExpandedNode::Object {
+                path,
+                hit_region,
+                decorative,
+                ..
+            } if *decorative || hit_region.is_some() => Self::Leaf(ctx.ui.route(*path).to_owned()),
+            ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. }
+                if ctx.ui.delegates_input(*path) =>
+            {
+                Self::Leaf(ctx.ui.route(*path).to_owned())
+            }
+            ExpandedNode::Object { .. } => {
+                let child = Self::unposed(node, ctx, skin);
+                if let Self::Control(Some(c)) | Self::SelfMeasuredControl(Some(c)) = &child
+                    && c.activation_path().is_some()
+                {
+                    return child;
+                }
+                Self::Transformed(node.object_pose(ctx), Box::new(child))
+            }
+            _ => Self::unposed(node, ctx, skin),
+        }
+    }
+
+    fn unposed(node: &ExpandedNode, ctx: Ctx<'_, '_>, skin: &Skin) -> Self {
         let snapshot: &dyn Snapshot = &ctx;
         let lit = matches!(node, ExpandedNode::Row { active: Some(flag), active_background: Some(_), .. } if ctx.flag(Some(flag)));
         match node {
@@ -379,24 +405,9 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
-            ExpandedNode::Object {
-                path,
-                hit_region,
-                decorative,
-                ..
-            } if *decorative || hit_region.is_some() => Self::Leaf(ctx.ui.route(*path).to_owned()),
-            ExpandedNode::Object { child, .. } => {
-                let child = Self::new(child, ctx, skin);
-                if let Self::Control(Some(c)) | Self::SelfMeasuredControl(Some(c)) = &child
-                    && c.activation_path().is_some()
-                {
-                    return child;
-                }
-                Self::Transformed(node.object_pose(ctx), Box::new(child))
-            }
-            ExpandedNode::Optional { child, .. } | ExpandedNode::Reveal { child, .. } => {
-                Self::new(child, ctx, skin)
-            }
+            ExpandedNode::Object { child, .. }
+            | ExpandedNode::Optional { child, .. }
+            | ExpandedNode::Reveal { child, .. } => Self::new(child, ctx, skin),
             ExpandedNode::Adaptive {
                 measure,
                 base,
@@ -431,11 +442,6 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
-            ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. }
-                if ctx.ui.delegates_input(*path) =>
-            {
-                Self::Leaf(ctx.ui.route(*path).to_owned())
-            }
             ExpandedNode::Modal { .. }
             | ExpandedNode::Control { art: Some(_), .. }
             | ExpandedNode::Pressable { art: Some(_), .. } => Self::Control(None),
@@ -810,6 +816,7 @@ pub(super) fn append_targets<'a>(
         return;
     }
     visit(node);
+    let hit = |area: Layout<'_>| iced_interact::hit(area.bounds(), cursor);
     match node {
         HostedLayout::Chrome {
             drop,
@@ -916,8 +923,7 @@ pub(super) fn append_targets<'a>(
                 return;
             };
             let layer = targets.len();
-            targets
-                .push(plan.target(iced_interact::hit(layout.bounds(), cursor).unapply(*transform)));
+            targets.push(plan.target(hit(layout).unapply(*transform)));
             Target::layer(&mut targets[layer..]);
             if let Some(child) = child {
                 let start = targets.len();
@@ -930,19 +936,16 @@ pub(super) fn append_targets<'a>(
             }
         }
         HostedLayout::Leaf(path) => {
-            let mut target = Target::native(path, iced_interact::hit(layout.bounds(), cursor));
+            let mut target = Target::native(path, hit(layout));
             target.delegated = cursor.position().is_some();
             targets.push(target);
         }
         HostedLayout::Transformed(pose, child) | HostedLayout::Mask(pose, _, Some(child)) => {
-            let hit = iced_interact::hit(layout.bounds(), cursor);
-            let at = hit.unapply(*pose).at();
+            let at = hit(layout).unapply(*pose).at();
             let local = at.map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()));
             append_targets(child, layout, local, engine, targets, visit, scroll);
         }
-        HostedLayout::Mask(_, _, None)
-        | HostedLayout::Control(None)
-        | HostedLayout::SelfMeasuredControl(None) => {}
+        _ => {}
     }
 }
 
