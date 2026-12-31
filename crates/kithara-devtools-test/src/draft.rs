@@ -55,7 +55,16 @@ impl DraftScope {
     }
 
     pub(crate) fn load(test: &TestCommandConfig, root: &Path, block: Option<&str>) -> Result<Self> {
-        let (graph, named) = read_scope(root, block)?;
+        let (graph, named) = read_scope(root, block, false)?;
+        Self::of(test, &graph, named)
+    }
+
+    pub(crate) fn load_offline(
+        test: &TestCommandConfig,
+        root: &Path,
+        block: Option<&str>,
+    ) -> Result<Self> {
+        let (graph, named) = read_scope(root, block, true)?;
         Self::of(test, &graph, named)
     }
 
@@ -115,7 +124,7 @@ impl DraftScope {
 /// Returns the first thing wrong with the block, or why the workspace could
 /// not be read.
 pub fn validate_pr_tests(root: &Path, block: &str) -> Result<()> {
-    let (graph, named) = read_scope(root, Some(block))?;
+    let (graph, named) = read_scope(root, Some(block), false)?;
     let members = graph
         .workspace()
         .iter()
@@ -124,13 +133,20 @@ pub fn validate_pr_tests(root: &Path, block: &str) -> Result<()> {
     validate_block(&graph, &members, &named)
 }
 
-fn read_scope(root: &Path, block: Option<&str>) -> Result<(PackageGraph, PrTests)> {
+fn read_scope(
+    root: &Path,
+    block: Option<&str>,
+    locked_offline: bool,
+) -> Result<(PackageGraph, PrTests)> {
     let named: PrTests = toml::from_str(block.unwrap_or_default())
         .context("the pull request's kithara-tests block")?;
     let mut command = MetadataCommand::new();
     command.current_dir(root);
-    if named.filter.is_none() {
+    if !named.filter.as_deref().is_some_and(Filterset::needs_deps) {
         command.no_deps();
+    }
+    if locked_offline {
+        command.other_options(["--locked", "--offline"]);
     }
     let graph = command
         .build_graph()
@@ -182,7 +198,7 @@ mod tests {
     fn graph() -> &'static PackageGraph {
         static GRAPH: OnceLock<PackageGraph> = OnceLock::new();
         GRAPH.get_or_init(|| {
-            read_scope(&workspace_root(), None)
+            read_scope(&workspace_root(), None, false)
                 .expect("the workspace package graph")
                 .0
         })
@@ -247,7 +263,17 @@ mod tests {
             assert_eq!(scope.filterset(), "package(probe)");
         }
 
+        let all = DraftScope::load(&config(&["probe"]), root, Some("filter = \"all()\""))
+            .expect("dependency-free filters need only workspace members");
+        assert_eq!(all.filterset(), "package(probe) | (all())");
+        let seek = DraftScope::load(&config(&["probe"]), root, Some("filter = \"test(seek)\""))
+            .expect("dependency-free filters need only workspace members");
+        assert_eq!(seek.filterset(), "package(probe) | (test(seek))");
+
         let error = DraftScope::load(&config(&["probe"]), root, Some("filter = \"deps(probe)\""))
+            .expect_err("dependency filters still resolve dependencies");
+        assert!(format!("{error:#}").contains("not-in-fixture-registry"));
+        let error = DraftScope::load(&config(&["probe"]), root, Some("filter = \"rdeps(probe)\""))
             .expect_err("dependency filters still resolve dependencies");
         assert!(format!("{error:#}").contains("not-in-fixture-registry"));
     }

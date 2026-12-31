@@ -6,7 +6,7 @@ use super::{
         component::{PickerSnapshot, TextInputSnapshot},
         model::{Descriptor, Emission, EngineEvent, Presses, Target},
     },
-    engine::*,
+    engine::Engine,
 };
 use crate::{
     atoms::route::Disc,
@@ -44,7 +44,6 @@ fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bo
     )
 }
 
-/// A signed dial that turns this endpoint and stands at this position.
 fn signed(owner: &str, position: f64) -> Descriptor {
     let input = KnobInput {
         current: KnobInput::RESET,
@@ -73,7 +72,6 @@ fn signed(owner: &str, position: f64) -> Descriptor {
     )
 }
 
-/// A hand on the signed dial at `y`, and what the dial answers.
 fn route(
     engine: &mut Engine,
     phase: PointerPhase,
@@ -109,7 +107,41 @@ fn a_signed_dial_publishes_its_press_before_the_hand_moves() {
     );
 }
 
-/// One event of a generated gesture.
+#[kithara::test]
+fn a_secondary_click_keeps_the_primary_knob_drag() {
+    for descriptor in [knob("studio/route", 0.0), signed("fx", 0.0)] {
+        let mut engine = Engine::default();
+        engine.reconcile([descriptor]);
+        let _ = route(&mut engine, PointerPhase::Down, 75.0);
+        assert!(engine.captures_pointer());
+        assert_eq!(
+            route(&mut engine, PointerPhase::Move, 50.0),
+            Some((Some(EngineEvent::Scalar(0.25)), PointerOwnership::Unchanged))
+        );
+        let at = Pt { x: 50.0, y: 50.0 };
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let pointer =
+                PointerInput::new(MOUSE, Some(PointerButton::Secondary), phase, Some(at), 1);
+            let event = engine.handle(
+                Input::Pointer(pointer),
+                &[target("studio/route", at.x, at.y)],
+                Instant::now(),
+            );
+            assert!(event.is_none(), "{phase:?}");
+            assert!(engine.captures_pointer(), "{phase:?}");
+        }
+        assert_eq!(
+            route(&mut engine, PointerPhase::Move, 25.0),
+            Some((Some(EngineEvent::Scalar(0.5)), PointerOwnership::Unchanged))
+        );
+        assert_eq!(
+            route(&mut engine, PointerPhase::Up, 25.0),
+            Some((None, PointerOwnership::Release))
+        );
+        assert!(!engine.captures_pointer());
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hand {
     Press,
@@ -127,7 +159,6 @@ enum Hand {
 }
 
 impl Hand {
-    /// A sequence starts with one of the first four.
     const ALL: [Self; 12] = [
         Self::Press,
         Self::PressBeside,
@@ -169,14 +200,12 @@ impl Hand {
     }
 }
 
-/// The turn under way: where it started, and whether it wrote.
 #[derive(Clone, Copy)]
 struct Turning {
     from: (f32, f64),
     wrote: bool,
 }
 
-/// What one signed dial does under one pointer at a time.
 struct Expected {
     lead: Option<PointerId>,
     held: [bool; 2],
@@ -186,7 +215,6 @@ struct Expected {
 }
 
 impl Expected {
-    /// Whether the document hears the event, and what the dial publishes.
     fn answer(&mut self, hand: Hand, y: f32, other: PointerButton) -> (bool, Option<EngineEvent>) {
         let Some(input) = hand.input(y, other) else {
             let reset = self.focused.then(|| {
@@ -225,15 +253,14 @@ impl Expected {
                 ended.map(|turning| self.write(turning.from.1))
             }
             _ => {
-                let next = self.turning.map(|turning| {
+                let next = self.turning.as_mut().and_then(|turning| {
                     let (start, position) = turning.from;
-                    (position + f64::from(start - y) / 100.0).min(1.0)
+                    let value = (position + f64::from(start - y) / 100.0).min(1.0);
+                    let moved = (value - self.position).abs() > 1.0e-5;
+                    turning.wrote |= moved;
+                    moved.then_some(value)
                 });
-                next.filter(|next| (next - self.position).abs() > 1.0e-5)
-                    .map(|next| {
-                        self.turning.as_mut().expect("a turn").wrote = true;
-                        self.write(next)
-                    })
+                next.map(|next| self.write(next))
             }
         };
         (true, event)
@@ -254,7 +281,6 @@ fn agree(shown: Option<&EngineEvent>, expected: Option<&EngineEvent>) -> bool {
     }
 }
 
-/// Where the dial first leaves the model, over the events of one sequence.
 fn departure(
     hands: &[Hand],
     other: PointerButton,
@@ -309,7 +335,6 @@ fn departure(
     })
 }
 
-/// Space primary presses apart so that only the other button can double-click.
 #[kithara::test]
 #[case::right(PointerButton::Secondary, PointerPhase::Up, Key::Enter)]
 #[case::double_right(PointerButton::Secondary, PointerPhase::DoubleClick, Key::Space)]
@@ -345,8 +370,6 @@ fn every_short_sequence_of_hands_turns_the_dial_as_one_gesture(
     );
 }
 
-/// The owner reported 0.3 when the hand made its first edit. Shift counts the
-/// travel anew and does not move that point.
 #[kithara::test]
 fn a_cancelled_turn_gives_back_the_position_before_its_first_edit() {
     let mut engine = Engine::default();
@@ -372,6 +395,40 @@ fn a_cancelled_turn_gives_back_the_position_before_its_first_edit() {
         None,
         "a hand that turned nothing gives nothing back"
     );
+}
+
+#[kithara::test]
+#[case::up(49.0, 0.06)]
+#[case::into_the_detent(54.0, 0.0)]
+fn a_wheel_edit_rebases_the_drag_and_keeps_its_cancel_position(
+    #[case] y: f32,
+    #[case] expected: f64,
+) {
+    let mut engine = Engine::default();
+    engine.reconcile([signed("fx", 0.0)]);
+    assert_eq!(
+        route(&mut engine, PointerPhase::Down, 50.0),
+        Some((Some(EngineEvent::Activate), PointerOwnership::Claim))
+    );
+    let wheel = engine.handle(
+        Input::Wheel(Scroll::lines(-1.0)),
+        &[target("studio/route", 50.0, 50.0)],
+        Instant::now(),
+    );
+    assert!(value(wheel).is_some_and(|v| (v - 0.05).abs() < 1.0e-5));
+    assert!(engine.captures_pointer());
+    engine.reconcile([signed("fx", 0.05)]);
+    let moved = route(&mut engine, PointerPhase::Move, y);
+    let event = moved.and_then(|(event, _)| event);
+    assert!(agree(event.as_ref(), Some(&EngineEvent::Scalar(expected))));
+    assert!(engine.captures_pointer());
+    engine.reconcile([signed("fx", expected)]);
+    assert_eq!(
+        route(&mut engine, PointerPhase::Cancel, y),
+        Some((Some(EngineEvent::Scalar(0.0)), PointerOwnership::Release))
+    );
+    assert!(!engine.captures_pointer());
+    assert_eq!(route(&mut engine, PointerPhase::Up, y), None);
 }
 
 #[kithara::test]

@@ -222,10 +222,7 @@ mod tests {
         const HEIGHT: f32 = 39.0;
         const MIDDLE: f32 = 0.5;
         let origin = SourceUri("knob.kskin.ron".to_owned());
-        for line in [
-            "start_angle: 10000000.0, sweep_angle: 3.4",
-            "start_angle: 0.0, sweep_angle: 1.2e-38",
-        ] {
+        for line in ["neutral_angle: 0.0", "neutral_angle: 10000000.0"] {
             let patch =
                 format!(r#"(schema: "kithara.skin", version: 1, id: "wide", knob: ({line}))"#);
             let doc = parse_skin_over(builtin::skin_doc(), &patch, &origin).unwrap();

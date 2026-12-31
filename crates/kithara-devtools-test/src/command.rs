@@ -230,7 +230,11 @@ fn plan<'a>(
     if !request.draft && !request.rest_of_draft {
         return Ok(Plan::Lane(lane));
     }
-    let scope = DraftScope::load(test, root, pr_tests)?;
+    let scope = if request.passthrough.iter().any(|arg| arg == "--offline") {
+        DraftScope::load_offline(test, root, pr_tests)?
+    } else {
+        DraftScope::load(test, root, pr_tests)?
+    };
     let config = &test.lanes[lane];
     let nextest = matches!(&config.runner, TestRunner::Nextest(_));
     let held =

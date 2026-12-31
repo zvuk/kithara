@@ -1,5 +1,3 @@
-//! What a document is refused for, asked of the compiler that refuses it.
-
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,
@@ -14,7 +12,6 @@ use kithara_ui::{
 const LAYOUT: &str = "validate.klayout.ron";
 const MODULE: &str = "m.ron";
 
-/// The endpoints the documents below bind, and nothing else.
 fn registry() -> MapEndpoints {
     let mut registry = MapEndpoints::default();
     for (category, id, description) in [
@@ -79,7 +76,6 @@ fn registry() -> MapEndpoints {
     registry
 }
 
-/// Compiles a layout whose modules are all the one module written here.
 fn compiled(layout: &str, module: &str) -> Result<CompiledUi, UiDocError> {
     let mut resolver = MemResolver::default();
     resolver.insert(LAYOUT, layout);
@@ -95,7 +91,6 @@ fn compiled(layout: &str, module: &str) -> Result<CompiledUi, UiDocError> {
     )
 }
 
-/// A layout with this root, over a module with nothing to refuse.
 fn layout_root(root: &str) -> Result<CompiledUi, UiDocError> {
     compiled(
         &format!(r#"(schema: "kithara.layout", version: 1, id: "l", root: {root})"#),
@@ -104,7 +99,6 @@ fn layout_root(root: &str) -> Result<CompiledUi, UiDocError> {
     )
 }
 
-/// One module with this id and root, placed once as `instance`.
 fn module_as(instance: &str, id: &str, root: &str) -> Result<CompiledUi, UiDocError> {
     compiled(
         &format!(
@@ -334,8 +328,6 @@ fn an_object_may_not_turn_or_scale_a_group(
     );
 }
 
-/// A visualiser paints its own pass, so an object over it would move the
-/// box and leave the picture. Refusing beats drawing the wrong answer.
 #[kithara::test]
 fn an_object_may_not_even_move_a_native_pass() {
     let error = refused(module_root(
@@ -349,8 +341,6 @@ fn an_object_may_not_even_move_a_native_pass() {
     );
 }
 
-/// A still object is the identity, and the identity reaches everything
-/// because it does nothing.
 #[kithara::test]
 fn a_still_object_may_wrap_anything() {
     accepted(module_root(
@@ -358,9 +348,6 @@ fn a_still_object_may_wrap_anything() {
     ));
 }
 
-/// A motion computes the phase, so an object carrying both leaves one pose
-/// with two answers. There is no honest rule for ranking them, and inventing
-/// one is what refusing here avoids.
 #[kithara::test]
 fn an_object_may_not_be_driven_twice() {
     let error = refused(module_root(
@@ -957,8 +944,6 @@ fn model_binding_on_write_side_is_direction_error() {
     );
 }
 
-/// A modal over a quiet surface, opening and shutting on state the view
-/// keeps; `close` is what Escape writes.
 fn modal(id: &str, close: &str, content: &str) -> String {
     format!(
         r#"Modal(id: "{id}", open: View(id: "settings"), close: {close},
@@ -988,7 +973,6 @@ fn a_modal_must_close_through_a_binding_it_can_write() {
     );
 }
 
-/// A popover opening on the same view flag the modal reads.
 fn popover(id: &str, content: &str) -> String {
     format!(
         r#"Popover(id: "{id}", open: View(id: "settings"),
@@ -997,8 +981,6 @@ fn popover(id: &str, content: &str) -> String {
     )
 }
 
-/// A modal or a popover nested in a modal, or a modal nested in a popover, is
-/// refused at the inner one.
 #[kithara::test]
 fn a_surface_nested_in_a_modal_or_a_modal_in_a_popover_is_refused() {
     for (inner_id, outer) in [

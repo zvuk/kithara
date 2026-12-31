@@ -78,15 +78,14 @@ pub(super) enum Act {
     Wheel,
     Shift(bool),
     Key(Key<'static>, Named, Code),
-    /// The digit that resets a dial with a centre.
     Zero,
     Disable,
     Enable,
     Secondary,
     RightUp,
-    /// The second click of a pair, by the secondary button.
+    MiddleDown,
+    MiddleUp,
     RightAgain,
-    /// A click of a button that Masonry cannot name.
     Unnamed,
     Hide,
     Touch,
@@ -142,7 +141,11 @@ impl Reads for Desk {
         match endpoint {
             "ui.preset" => Some(ReadValue::Text(builtin::MICRO_PRESET)),
             "fixture.range" => Some(ReadValue::Range(ScalarRange { min: 0.2, max: 0.8 })),
-            "fixture.span" => Some(ReadValue::Range(ScalarRange { min: 0.4, max: 0.6 })),
+            "fixture.span" => Some(ReadValue::Range(ScalarRange {
+                min: if self.gone.get() { 0.1 } else { 0.4 },
+                max: if self.gone.get() { 0.9 } else { 0.6 },
+            })),
+            "fixture.point" => Some(ReadValue::Range(ScalarRange { min: 0.5, max: 0.5 })),
             "fixture.gain" => Some(ReadValue::Scalar(0.5)),
             "fixture.dial" => (!self.gone.get()).then_some(ReadValue::Scalar(self.value)),
             "fixture.disabled" => Some(ReadValue::Bool(self.disabled.get())),
@@ -199,6 +202,7 @@ fn endpoints() -> MapEndpoints {
         add(cat, "fixture.at", ValueKind::Point);
         add(cat, "fixture.range", ValueKind::Range);
         add(cat, "fixture.span", ValueKind::Range);
+        add(cat, "fixture.point", ValueKind::Range);
         add(cat, "fixture.gain", ValueKind::Scalar);
         add(cat, "fixture.dial", ValueKind::Scalar);
     }
@@ -267,23 +271,39 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
         modifiers,
         text: None,
     };
-    let button = matches!(act, Act::Secondary | Act::RightUp).then_some(PointerButton::Secondary);
+    let button = match act {
+        Act::Secondary | Act::RightUp => Some(PointerButton::Secondary),
+        Act::MiddleDown | Act::MiddleUp => Some(PointerButton::Auxiliary),
+        _ => None,
+    };
     let point = |id, phase, at| Input::Pointer(PointerInput::new(id, button, phase, Some(at), 1));
     match act {
-        Commit(text) => drop(ui.input(Input::InputMethod(InputMethod::Commit(text)))),
+        Commit(text) => {
+            let _ = ui.input(Input::InputMethod(InputMethod::Commit(text)));
+        }
         Blur => ui.blur(),
-        HoldEnter => drop(ui.input(down(Key::Enter))),
+        HoldEnter => {
+            let _ = ui.input(down(Key::Enter));
+        }
         Resize(size) => ui.resize(size, 1.0),
-        Press | Act::Secondary => drop(ui.input(point(MOUSE, PointerPhase::Down, *at))),
+        Press | Act::Secondary | Act::MiddleDown => {
+            let _ = ui.input(point(MOUSE, PointerPhase::Down, *at));
+        }
         Travel(across, up) => {
             *at = super::rack::pt(at.x + across, at.y - up);
             ui.input(point(MOUSE, PointerPhase::Move, *at));
         }
-        Release | Act::RightUp => drop(ui.input(point(MOUSE, PointerPhase::Up, *at))),
-        Wheel => drop(ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)))),
-        Shift(held) => drop(ui.input(Input::ModifiersChanged(Modifiers::new(
-            false, false, false, held,
-        )))),
+        Release | Act::RightUp | Act::MiddleUp => {
+            let _ = ui.input(point(MOUSE, PointerPhase::Up, *at));
+        }
+        Wheel => {
+            let _ = ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)));
+        }
+        Shift(held) => {
+            let _ = ui.input(Input::ModifiersChanged(Modifiers::new(
+                false, false, false, held,
+            )));
+        }
         Act::Key(key, ..) => {
             ui.input(down(key));
             ui.input(Input::KeyReleased { key, modifiers });
@@ -359,6 +379,14 @@ pub(super) fn immediate<R>(
             Act::Zero => host.key_at(at, Character("0".into()), Code::Digit0),
             Act::RightUp => host.play(at.into(), &iced::Event::Mouse(ButtonReleased(Right))),
             Act::Secondary => host.play(at.into(), &iced::Event::Mouse(ButtonPressed(Right))),
+            Act::MiddleUp => host.play(
+                at.into(),
+                &iced::Event::Mouse(ButtonReleased(mouse::Button::Middle)),
+            ),
+            Act::MiddleDown => host.play(
+                at.into(),
+                &iced::Event::Mouse(ButtonPressed(mouse::Button::Middle)),
+            ),
             Act::RightAgain | Act::Unnamed => {
                 let button = if matches!(act, Act::Unnamed) {
                     mouse::Button::Other(6)
@@ -778,9 +806,9 @@ pub(super) fn write(key: &str, value: WriteValue) -> UiEvent {
     }
 }
 
-fn range(event: Option<&UiEvent>, low: f64, high: f64) -> bool {
-    matches!(event, Some(UiEvent::Write {key,value:WriteValue::Range(a,b)})
-        if key=="fixture.range" && (a-low).abs()<1.0e-5 && (b-high).abs()<1.0e-5)
+fn range(event: Option<&UiEvent>, key: &str, low: f64, high: f64) -> bool {
+    matches!(event, Some(UiEvent::Write {key: id, value: WriteValue::Range(a,b)})
+        if id == key && (a-low).abs()<1.0e-5 && (b-high).abs()<1.0e-5)
 }
 
 const DRAG: &[Act] = &[GRAB, Press, Travel(10.0, 4.0), Release];
@@ -806,7 +834,8 @@ fn range_drag(#[case] doc: MemResolver, #[case] acts: &[Act], #[case] lows: &[f6
     for (host, events) in published(&doc, Desk::at(0.5), "demo/span", acts) {
         assert_eq!(events.len(), lows.len(), "{host}: {events:?}");
         for (event, low) in events.iter().zip(lows) {
-            assert!(range(Some(event), *low, 0.8), "{host}: {events:?}");
+            let wrote = range(Some(event), "fixture.range", *low, 0.8);
+            assert!(wrote, "{host}: {events:?}");
         }
     }
 }
@@ -855,7 +884,8 @@ fn stage_keeps_range_handles_draggable(#[case] layer: &str) {
         let acts = [across(30.0), Press, across(-10.0), Release];
         for (host, events) in published(&resolver, Desk::at(0.5), "demo/span", &acts) {
             assert!(!events.contains(&trigger("fixture.show0")), "{host}");
-            assert!(range(events.last(), low, high), "{host}: {events:?}");
+            let wrote = range(events.last(), "fixture.range", low, high);
+            assert!(wrote, "{host}: {events:?}");
         }
     }
 }
@@ -1067,4 +1097,28 @@ fn identical_knob_branches_share_their_write() {
     let endpoints = endpoints();
     compile_page(&doc, &endpoints).unwrap();
     assert!(Ui::new(Desk::at(0.5), config(&endpoints, &doc), WINDOW, 1.0).is_ok());
+}
+
+#[kithara::test]
+#[case::shared_top(swappable_range(), ("demo/span", "fixture.range"), (-30., 10., -24., false), &[(0.2, 0.8), (0.3, 0.8)])]
+#[case::shared_bottom(swappable_range(), ("demo/b", "fixture.span"), (-10., 10., 24., false), &[(0.4, 0.6), (0.5, 0.6)])]
+#[case::stretch(swappable_range(), ("demo/b", "fixture.span"), (-2., 10., 0., false), &[(0.48, 0.6), (0.58, 0.6)])]
+#[case::cross(swappable_range(), ("demo/b", "fixture.span"), (2., -17., 0., false), &[(0.4, 0.52), (0.4, 0.35)])]
+#[case::point(row("page", 0.0, 0.0, &SPAN.replace("fixture.range", "fixture.point")), ("demo/span", "fixture.point"), (0., 10., 0., false), &[(0.5, 0.5), (0.6, 0.5)])]
+#[case::replaced(swappable_range(), ("demo/b", "fixture.span"), (-10., 10., 0., true), &[(0.4, 0.6), (0.5, 0.9)])]
+fn two_ranges_keep_the_grabbed_row_and_show_what_the_shared_span_lacks(
+    #[case] doc: MemResolver,
+    #[case] at: (&str, &str),
+    #[case] drag: (f32, f32, f32, bool),
+    #[case] writes: &[(f64, f64)],
+) {
+    let mut acts = vec![Travel(drag.0, 0.), Press];
+    acts.extend(drag.3.then_some(Hide));
+    acts.extend([Travel(drag.1, drag.2), Release, LEFT]);
+    for (host, events) in published(&doc, Desk::at(0.5), at.0, &acts) {
+        assert_eq!(events.len(), writes.len(), "{host}: {events:?}");
+        for (event, (low, high)) in events.iter().zip(writes) {
+            assert!(range(Some(event), at.1, *low, *high), "{host}: {events:?}");
+        }
+    }
 }

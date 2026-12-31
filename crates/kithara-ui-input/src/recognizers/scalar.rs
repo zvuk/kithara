@@ -2,7 +2,7 @@ use kithara_platform::time::Instant;
 use kithara_ui_draw::{Pt, Rect};
 
 use super::{
-    super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase},
+    super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase, Scroll},
     DoubleClick, HeldKeys, wheel,
 };
 
@@ -238,17 +238,7 @@ impl Scalar {
                 state.cancel_pointer();
                 Outcome::IGNORED
             }
-            Input::Wheel(scroll) if hit.over() => {
-                let Some(wheel) = self.wheel else {
-                    return Outcome::IGNORED;
-                };
-                let steps = wheel::steps(&mut state.wheel_accum, scroll);
-                if steps == 0.0 {
-                    return Outcome::captured();
-                }
-                let value = wheel.step.mul_add(steps, wheel.value);
-                Outcome::set(self.stepped(wheel.value, value).clamp(0.0, 1.0))
-            }
+            Input::Wheel(scroll) if hit.over() => self.on_wheel(state, scroll),
             Input::ModifiersChanged(modifiers)
                 if matches!(self.track, Track::RelativeVertical { fine: Some(_), .. }) =>
             {
@@ -294,11 +284,33 @@ impl Scalar {
             _ => return Outcome::IGNORED,
         };
         let next = next.clamp(0.0, 1.0);
+        self.rebase(state, next);
+        moved(&mut value, next)
+    }
+
+    fn rebase(&self, state: &mut ScalarState, next: f32) {
         if state.active && matches!(self.track, Track::RelativeVertical { .. }) {
             state.arm(state.position, next);
             state.shown = next;
         }
-        moved(&mut value, next)
+    }
+
+    /// A wheel edit steps the value and, where a detent is set, counts the
+    /// travel of an active drag from here on.
+    fn on_wheel(&self, state: &mut ScalarState, scroll: Scroll) -> Outcome {
+        let Some(wheel) = self.wheel else {
+            return Outcome::IGNORED;
+        };
+        let steps = wheel::steps(&mut state.wheel_accum, scroll);
+        if steps == 0.0 {
+            return Outcome::captured();
+        }
+        let value = wheel.step.mul_add(steps, wheel.value);
+        let next = self.stepped(wheel.value, value).clamp(0.0, 1.0);
+        if self.detent.is_some() {
+            self.rebase(state, next);
+        }
+        Outcome::set(next)
     }
 
     /// The value an edit gives where it lands on `value`.
@@ -339,4 +351,126 @@ fn seek_across(position: Pt, area: Rect) -> Outcome {
     (area.w > 0.0)
         .then(|| ((position.x - area.x) / area.w).clamp(0.0, 1.0))
         .map_or(Outcome::IGNORED, Outcome::set)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{MOUSE, PointerButton, Scroll};
+
+    fn dial(detent: Option<f32>) -> Scalar {
+        Scalar {
+            detent,
+            hover: Hover::new(CursorShape::None),
+            keys: None,
+            reset: None,
+            wheel: Some(WheelStep {
+                step: 0.05,
+                value: 0.5,
+            }),
+            track: Track::RelativeVertical {
+                range: 100.0,
+                value: 0.5,
+                fine: None,
+            },
+        }
+    }
+
+    fn hit(at: f32) -> Hit {
+        Hit::new(
+            Some(Pt { x: 10.0, y: at }),
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 20.0,
+                h: 100.0,
+            },
+        )
+    }
+
+    fn pointer(phase: PointerPhase, at: f32) -> Input<'static> {
+        Input::Pointer(PointerInput::new(
+            MOUSE,
+            Some(PointerButton::Primary),
+            phase,
+            Some(Pt { x: 10.0, y: at }),
+            1,
+        ))
+    }
+
+    #[kithara::test]
+    fn a_wheel_edit_keeps_the_drag_of_a_knob_without_a_detent() {
+        let recognizer = dial(None);
+        let mut state = ScalarState::default();
+        let _ = recognizer.on_input(
+            &mut state,
+            pointer(PointerPhase::Down, 50.0),
+            &hit(50.0),
+            Instant::now(),
+        );
+        let _ = recognizer.on_input(
+            &mut state,
+            pointer(PointerPhase::Move, 25.0),
+            &hit(25.0),
+            Instant::now(),
+        );
+        let _ = recognizer.on_input(
+            &mut state,
+            Input::Wheel(Scroll::lines(-1.0)),
+            &hit(25.0),
+            Instant::now(),
+        );
+        let after = recognizer
+            .on_input(
+                &mut state,
+                pointer(PointerPhase::Move, 30.0),
+                &hit(30.0),
+                Instant::now(),
+            )
+            .value();
+
+        assert!(
+            after.is_some_and(|value| (value - 0.7).abs() < 1.0e-5),
+            "the drag still counts from its press: {after:?}"
+        );
+    }
+
+    #[kithara::test]
+    fn a_wheel_edit_rebases_the_drag_of_a_detented_dial() {
+        let recognizer = dial(Some(0.04));
+        let mut state = ScalarState::default();
+        let _ = recognizer.on_input(
+            &mut state,
+            pointer(PointerPhase::Down, 50.0),
+            &hit(50.0),
+            Instant::now(),
+        );
+        let wheel = recognizer
+            .on_input(
+                &mut state,
+                Input::Wheel(Scroll::lines(-1.0)),
+                &hit(50.0),
+                Instant::now(),
+            )
+            .value();
+        let Some(start) = wheel else {
+            panic!("the wheel edits the value");
+        };
+        let after = recognizer
+            .on_input(
+                &mut state,
+                pointer(PointerPhase::Move, 40.0),
+                &hit(40.0),
+                Instant::now(),
+            )
+            .value();
+        let expected = recognizer.settled((start + 0.1).clamp(0.0, 1.0));
+
+        assert!(
+            after.is_some_and(|value| (value - expected).abs() < 1.0e-5),
+            "the drag counts from the wheel edit: {after:?} instead of {expected}"
+        );
+    }
 }

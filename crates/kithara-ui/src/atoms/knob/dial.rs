@@ -205,7 +205,7 @@ impl Dial {
         )
     }
 
-    /// A colour of a dial that is inert or not.
+    /// Applies the skin opacity to disabled dials.
     pub(crate) fn shown(&self, color: Rgba, disabled: bool) -> Rgba {
         faded(color, self.metrics.disabled_alpha, disabled)
     }

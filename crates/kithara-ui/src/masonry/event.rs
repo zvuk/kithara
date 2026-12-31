@@ -6,10 +6,7 @@ use masonry::{
 use super::retained::{MasonryRoot, MasonryRootError, node::Node};
 use crate::{
     engine::EngineEvent,
-    hosts::{
-        drag::DragSession,
-        event::{carry_event, control_event},
-    },
+    hosts::event::{carry_event, control_event},
     interact::{
         Input, Modifiers, PointerInput,
         masonry::{changes_modifiers, portable_modifiers, portable_text_input},
@@ -74,7 +71,13 @@ where
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
             && self.surface_shuts_out(self.root.focused_widget(), true);
+        let engine_held = matches!(event, TextEvent::Keyboard(_))
+            && self
+                .engines
+                .iter()
+                .any(|entry| entry.item.captures_pointer());
         let handled = self.dispatch_text(event, kept)?;
+        self.finish_release(engine_held);
         self.sync_popovers();
         self.sync()?;
         if handled == Handled::No && dismiss && self.dismiss_top_surface()? {
@@ -99,7 +102,7 @@ where
             self.tell_modifiers(portable_modifiers(key.modifiers));
         } else if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.modifiers = Modifiers::default();
-            self.drag = DragSession::default();
+            self.cancel_drag();
             let lost = PointerInput::cancel_every();
             self.scroll_pointer(lost)?;
             let cancel = Input::Pointer(lost);

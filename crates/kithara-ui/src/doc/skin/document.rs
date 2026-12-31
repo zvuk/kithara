@@ -157,13 +157,17 @@ macro_rules! define_skin_doc {
         }
 
         impl SkinLayer {
-            pub(crate) fn apply(self, doc: &mut SkinDoc) {
+            fn apply_shared(&self, target: &mut (impl Frames + Roles)) {
                 if let Some(frames) = self.frames {
-                    doc.each_frame(&mut |frame| frames.apply(frame));
+                    target.each_frame(&mut |frame| frames.apply(frame));
                 }
                 if let Some(roles) = self.text_roles {
-                    doc.each_role(&mut |role| roles.apply(role));
+                    target.each_role(&mut |role| roles.apply(role));
                 }
+            }
+
+            pub(crate) fn apply(self, doc: &mut SkinDoc) {
+                self.apply_shared(doc);
                 $(if let Some(section) = self.$field {
                     doc.$field.patch(section);
                 })*
@@ -315,9 +319,12 @@ fn rebase_patch_sources(patch: &mut SkinPatch, origin: &SourceUri) -> Result<(),
 macro_rules! validate_dressed {
     ($skin:ident, $section:ident, $($context:expr),+) => {
         $skin.$section.validate($($context),+)?;
-        for patch in $skin.overrides.values().filter_map(|layer| layer.$section) {
+        for layer in $skin.overrides.values() {
             let mut dressed = $skin.$section;
-            dressed.patch(patch);
+            layer.apply_shared(&mut dressed);
+            if let Some(patch) = layer.$section {
+                dressed.patch(patch);
+            }
             dressed.validate($($context),+)?;
         }
     };

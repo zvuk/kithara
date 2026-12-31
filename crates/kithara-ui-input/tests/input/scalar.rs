@@ -619,7 +619,6 @@ fn dial() -> Scalar {
         .build()
 }
 
-/// A dial whose detent reaches 1/16 of the travel to each side of the middle.
 fn detented(value: f32) -> Scalar {
     let step = WheelStep { value, step: 0.125 };
     Scalar::builder()
@@ -659,8 +658,6 @@ fn a_drag_rests_in_the_detent_and_leaves_it_at_its_edge() {
     }
 }
 
-/// The owner can hold a value inside the detent. The first travel writes the
-/// exact middle, and a hand that made no travel writes nothing.
 #[kithara::test]
 fn a_drag_from_inside_the_detent_writes_the_middle_once() {
     let dial = detented(0.53);
@@ -681,7 +678,6 @@ fn a_drag_from_inside_the_detent_writes_the_middle_once() {
     }
 }
 
-/// The hand keeps the travel it made inside the detent when Shift changes.
 #[kithara::test]
 fn shift_inside_the_detent_moves_nothing() {
     let dial = detented(0.5);
@@ -726,7 +722,6 @@ fn a_step_leaves_the_detent_and_does_not_jump_over_it(
     );
 }
 
-/// A swipe of three steps stops in the middle too.
 #[kithara::test]
 fn a_wheel_stops_in_the_middle() {
     for (value, y, expected) in [(0.4, -60.0, 0.5), (0.5, -20.0, 0.625), (0.5, 20.0, 0.375)] {

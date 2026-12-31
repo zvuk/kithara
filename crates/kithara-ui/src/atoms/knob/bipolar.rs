@@ -188,15 +188,14 @@ impl BipolarKnob {
         (amount * PERCENT).round().to_string()
     }
 
-    /// What the dial says in words: the side and what it sends.
+    /// Reports the amount even when the dial has no side codes.
     #[cfg(feature = "masonry")]
     pub(crate) fn words(&self, data: &BipolarKnobData) -> Option<String> {
-        let code = data.code()?;
         let position = data.position?;
-        Some(if position == 0.0 {
-            code.to_owned()
-        } else {
-            format!("{code} {}%", self.percent(position))
+        Some(match data.code() {
+            Some(code) if position == 0.0 => code.to_owned(),
+            Some(code) => format!("{code} {}%", self.percent(position)),
+            None => format!("{}%", self.percent(position)),
         })
     }
 }
@@ -236,7 +235,7 @@ mod tests {
         };
         BipolarKnob::new(builtin::skin()).paint(
             &mut list,
-            &mut TextContext::new().unwrap(),
+            &mut TextContext::new().expect("the fixture must load the built-in fonts"),
             data,
             bounds,
         );
@@ -270,8 +269,6 @@ mod tests {
             .collect()
     }
 
-    /// The lines of a dial with their distance from its centre: the pointer,
-    /// then the tick.
     fn lines(list: &DrawList, side: f32) -> Vec<(f32, f32, Rgba)> {
         let center = Pt {
             x: side / 2.0,

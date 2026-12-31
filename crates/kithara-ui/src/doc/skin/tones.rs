@@ -201,7 +201,7 @@ pub(super) fn check_positive(
     ))
 }
 
-/// Refuses a share that is not between this one and all of it.
+/// The share must satisfy `least < value < 1`.
 pub(super) fn check_share(
     field: &'static str,
     value: f32,
