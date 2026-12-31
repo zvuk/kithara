@@ -53,6 +53,13 @@ impl<'a, 'r> IcedHost<'a, 'r> {
 impl<'a> DocumentHost for IcedHost<'a, '_> {
     type Output = Element<'a, Published>;
 
+    fn composite(
+        &mut self,
+        presentation: &crate::render::presentation::Presentation,
+    ) -> Option<Self::Output> {
+        Some(crate::iced::layer::layer(presentation, self.skin))
+    }
+
     fn control(
         &mut self,
         path: InternId,
@@ -157,7 +164,13 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         let skin = self.skin.at(self.ctx.ui.resolve(path));
         let painter = Illustrated::new(skin, spec, size);
         let (grip, event) = Illustrated::input(&frame);
-        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
+        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
+            .recording(
+                self.ctx
+                    .presentation
+                    .and_then(|p| p.recording(self.ctx.ui.resolve(path))),
+            )
+            .posed(transform);
         Some(Gesture::with_grip(route, paint, grip, event).map_or_else(Paint::view, Gesture::view))
     }
 

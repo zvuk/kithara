@@ -54,3 +54,8 @@ pub(crate) use readback::{read_back, vello_instance};
 pub(crate) use vello::affine;
 #[cfg(feature = "vello")]
 pub use vello::{VelloBackend, paint_color};
+
+#[cfg(all(test, feature = "capture", feature = "masonry"))]
+mod group_tests;
+#[cfg(feature = "iced")]
+pub(crate) mod iced_group;

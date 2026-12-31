@@ -17,7 +17,7 @@ use super::cache::{MarkReplay, mark_and_replay};
 use crate::{
     draw::{DrawList, DrawListBuilder, Rect, Rgba},
     iced::{
-        controls::{PaintState, Probe},
+        controls::{PaintState, Probe, record},
         paint::text::Text as TextAtom,
         tree::Widget,
     },
@@ -28,6 +28,7 @@ use crate::{
 
 #[derive(bon::Builder)]
 pub(crate) struct Text<'value, 'data, 'skin> {
+    recording: Option<crate::render::presentation::Recording>,
     elide: Option<Elision>,
     skin: &'skin Skin,
     active_color: Option<ColorRole>,
@@ -70,6 +71,7 @@ where
             content,
             padding_x,
             role,
+            recording: self.recording,
             align: self.align,
             hidden: self.active && self.hide_when_active,
             width: if self.stretch {
@@ -84,6 +86,7 @@ where
 }
 
 struct Painted<'skin> {
+    recording: Option<crate::render::presentation::Recording>,
     align: TextAlign,
     hidden: bool,
     width: Length,
@@ -187,6 +190,17 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
         }
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<PaintState<Words>>();
+        if let Some(recording) = &self.recording {
+            let local = Rect {
+                x: 0.,
+                y: 0.,
+                w: bounds.width,
+                h: bounds.height,
+            };
+            state.mark(self.key(local), || self.list(state, local));
+            record(state, recording, bounds);
+            return;
+        }
         mark_and_replay(
             &mut MarkReplay {
                 paint: state,
@@ -260,6 +274,7 @@ mod cached {
 
     fn frame(state: &PaintState<Words>, content: &str, skin: &Skin) -> Marked {
         let painted = Painted {
+            recording: None,
             align: TextAlign::Start,
             hidden: false,
             width: Length::Shrink,

@@ -33,7 +33,7 @@ use crate::{
         paint::tree::Drawn as TreeDrawn,
         widgets::draw_rect,
     },
-    render::{Published, document::Ctx},
+    render::{Published, document::Ctx, presentation::Recording},
 };
 
 #[derive(Clone, Copy)]
@@ -59,6 +59,8 @@ pub(crate) type SharedPointer = Rc<Cell<Option<PointerLocation>>>;
 /// The box is a carrier, not a source of truth. The tree owns node
 /// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
+    pub(crate) recording: Option<Recording>,
+    blocked: Cell<bool>,
     pub(crate) parent: Option<String>,
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     /// The box of the widget that draws this control. It matches the engine
@@ -76,7 +78,18 @@ impl EngineTarget {
             plan,
             stood,
             parent: None,
+            recording: None,
+            blocked: Cell::new(false),
         }
+    }
+
+    fn interactive(&self) -> bool {
+        !self.recording.as_ref().is_some_and(Recording::blocked)
+            && (self.stood.area.get() != MasonryRect::ZERO
+                || matches!(
+                    self.plan,
+                    HostedControlPlan::Table(_) | HostedControlPlan::Tree(_)
+                ))
     }
 
     fn open_snapshot(&self, engine: &Engine) -> Option<PickerSnapshot> {
@@ -328,13 +341,7 @@ impl HostedEngine {
             .iter()
             .filter(|target| target.within.shown())
             .map(|target| &target.item)
-            .filter(|target| {
-                target.stood.area.get() != MasonryRect::ZERO
-                    || matches!(
-                        target.plan,
-                        HostedControlPlan::Table(_) | HostedControlPlan::Tree(_)
-                    )
-            })
+            .filter(|target| target.interactive())
     }
 
     /// The visible menu, its anchor, and the active option.
@@ -378,6 +385,10 @@ impl HostedEngine {
         let mut turned = false;
         for target in self.targets.iter().filter(|target| target.within.shown()) {
             turned |= target.item.plan.reread(ctx);
+            if let Some(recording) = &target.item.recording {
+                let blocked = recording.blocked();
+                turned |= target.item.blocked.replace(blocked) != blocked;
+            }
         }
         if turned {
             self.stand(true);

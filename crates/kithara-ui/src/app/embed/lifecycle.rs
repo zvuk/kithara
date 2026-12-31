@@ -1,3 +1,4 @@
+use kithara_platform::time::Duration;
 use kithara_ui_input::PointerInput;
 use masonry::{
     accesskit::{ActionHandler, ActionRequest},
@@ -14,6 +15,7 @@ use super::{
 use crate::{
     error::UiDocError,
     layout::{GeometryError, Insets},
+    render::presentation::{AdmissionError, Presentation, Rejected},
 };
 
 /// One mounted document, driven by whoever owns the window.
@@ -23,6 +25,9 @@ pub struct Ui<'config, Application> {
     /// The application this UI is showing.
     #[field(get, vis = "pub")]
     pub(super) app: Application,
+    pub(super) presentation: Presentation,
+    rejection: Option<Rejected>,
+    failed: Option<(String, u64)>,
     access_tree: bool,
     /// This host's own reading of time, advanced once per frame so a document
     /// bound to it animates without the application having to keep a timer.
@@ -81,6 +86,7 @@ where
         let view = ViewState::default();
         let built_from = (app.document().to_owned(), app.skin().clone());
         let ui = compile_document(&built_from, &config, &doc, &view)?;
+        let presentation = Presentation::new();
         let root = mount(
             &app,
             &config,
@@ -88,10 +94,13 @@ where
             (&ui, &built_from.1),
             root_options(size, scale),
             clock,
-            &view,
+            (&view, &presentation),
         )?;
         let screens = Screens::new(doc.screen_cache, ui);
         Ok(Self {
+            presentation,
+            rejection: None,
+            failed: None,
             built_from,
             app,
             clock,
@@ -121,14 +130,7 @@ where
     /// # Errors
     /// Returns a host error if the window event fails.
     pub fn set_access_tree(&mut self, enabled: bool) -> Result<(), RunError> {
-        let event = if enabled {
-            WindowEvent::EnableAccessTree
-        } else {
-            WindowEvent::DisableAccessTree
-        };
-        self.root
-            .handle_window_event(event)
-            .map_err(|error| RunError::Host(error.to_string()))?;
+        self.root.set_access_tree(enabled)?;
         self.access_tree = enabled;
         Ok(())
     }
@@ -198,45 +200,49 @@ where
     fn install(&mut self, mut next: MasonryRoot<Published>) -> Result<(), RunError> {
         next.handle_window_event(WindowEvent::Resize(self.size))
             .map_err(|error| RunError::Host(error.to_string()))?;
+        if self.access_tree {
+            next.set_access_tree(true)?;
+        }
         self.root.replace_with(next)?;
+        self.pointers.retire();
         Ok(())
     }
 
-    fn mount_shown(&mut self) -> Result<(), RunError> {
-        self.lose_pointer();
-        self.apply_actions();
-        self.state.remember_axes(&self.state, self.root.root());
-        self.view.retain(self.screens.shown().views().named());
-        self.app.turned(&self.view);
-        let next = mount(
-            &self.app,
-            &self.config,
-            &self.state,
-            (self.screens.shown(), &self.built_from.1),
-            root_options(self.size, self.scale),
-            self.clock,
-            &self.view,
-        )?;
-        self.install(next)?;
-        self.restore_access_tree()
+    /// Earliest delayed start on the UI clock.
+    #[must_use]
+    pub fn next_transition_deadline(&self) -> Option<Duration> {
+        self.presentation.next_deadline()
     }
 
     pub(super) fn refresh(&mut self) {
-        let viewport = logical_viewport(self.size, self.scale);
-        self.app.reads(|reads| {
-            self.root.refresh(frame_ctx(
-                self.screens.shown(),
-                reads,
-                &self.view,
-                &self.built_from.1,
-                &self.config,
-                self.clock,
-                viewport,
-            ));
+        if let Err(error) = self.try_refresh() {
+            self.reject(error);
+        }
+    }
+
+    fn reject(&mut self, error: RunError) {
+        let Some(rule) = self.app.transition() else {
+            tracing::error!(%error,"document update");
+            return;
+        };
+        self.failed = Some((rule.scope.clone(), rule.revision));
+        self.rejection = Some(match error {
+            RunError::Transition(rejected) => *rejected,
+            RunError::Document(e) => Rejected::new(Some(rule), Box::new(e)),
+            RunError::Geometry(e) => Rejected::new(Some(rule), e),
+            RunError::Host(reason) => Rejected::new(Some(rule), AdmissionError::Mount { reason }),
         });
     }
 
+    fn rejected(&self) -> bool {
+        self.failed
+            .as_ref()
+            .zip(self.app.transition())
+            .is_some_and(|((scope, revision), r)| r.scope == *scope && r.revision == *revision)
+    }
+
     fn remount(&mut self) -> Result<(), RunError> {
+        let presentation = self.presentation.replacement();
         let proposed = (self.app.document().to_owned(), self.app.skin().clone());
         let ui = compile_document(&proposed, &self.config, &self.doc, &self.view)?;
         let mut view = self.view.clone();
@@ -250,22 +256,14 @@ where
             (&ui, &proposed.1),
             root_options(self.size, self.scale),
             self.clock,
-            &view,
+            (&view, &presentation),
         )?;
-        self.lose_pointer();
-        self.apply_actions();
         self.install(next)?;
+        self.presentation = presentation;
         self.screens.reset(ui);
         self.built_from = proposed;
         self.view = view;
         self.state = state;
-        self.restore_access_tree()
-    }
-
-    fn restore_access_tree(&mut self) -> Result<(), RunError> {
-        if self.access_tree {
-            self.set_access_tree(true)?;
-        }
         Ok(())
     }
 
@@ -287,13 +285,17 @@ where
             }
             .into());
         }
+        let old = self.view.clone();
         if !self.view.set(state, set) {
             return Ok(());
         }
-        if self.turn()? {
-            return Ok(());
+        let result = self
+            .turn()
+            .and_then(|changed| if changed { Ok(()) } else { self.try_refresh() });
+        if result.is_err() {
+            self.view = old;
         }
-        self.mount_shown()
+        result
     }
 
     /// Hands the application what the document published, then shows the new
@@ -308,23 +310,26 @@ where
     /// than drawing it. A turn can happen with nothing published, so every call
     /// looks for one, not only the call after an action.
     pub(super) fn settle(&mut self) {
+        let old = self.view.clone();
         let acted = self.apply_actions();
-        if self.app.document() != self.built_from.0
+        if self.rejected() {
+            self.view = old;
+            return;
+        }
+        let result = if self.app.document() != self.built_from.0
             || !self.app.skin().same_revision(&self.built_from.1)
         {
-            if let Err(error) = self.remount() {
-                tracing::error!(%error, "document did not follow its application");
-            }
+            self.remount()
         } else if acted {
-            match self.turn() {
-                Ok(false) => {
-                    self.refresh();
-                }
-                Ok(true) => {}
-                Err(error) => {
-                    tracing::error!(%error, "page did not follow the state that turns it");
-                }
-            }
+            self.turn()
+                .and_then(|changed| if changed { Ok(()) } else { self.try_refresh() })
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            self.view = old;
+            self.reject(error);
+            return;
         }
         if self.root.take_pointer_reset() {
             self.pointers.retire();
@@ -358,23 +363,82 @@ where
             }
             .into());
         }
+        let old = self.view.clone();
         self.view.stand(state, page);
-        self.turn().map(|_| ())
+        let result = self.turn().map(|_| ());
+        if result.is_err() {
+            self.view = old;
+        }
+        result
+    }
+
+    /// Takes the last rejection from an infallible event.
+    pub fn take_transition_error(&mut self) -> Option<Rejected> {
+        self.rejection.take()
+    }
+
+    fn try_refresh(&mut self) -> Result<(), RunError> {
+        let viewport = logical_viewport(self.size, self.scale);
+        if self.rejected() {
+            return Ok(());
+        }
+        self.app.reads(|reads| {
+            let mut ctx = frame_ctx(
+                self.screens.shown(),
+                reads,
+                &self.view,
+                &self.built_from.1,
+                &self.config,
+                self.clock,
+                viewport,
+            );
+            if self.app.document() == self.built_from.0
+                && self.app.skin().same_revision(&self.built_from.1)
+            {
+                if self.app.transition().is_none() && self.presentation.matches("") {
+                    self.root.try_refresh(ctx)?;
+                    return Ok(());
+                }
+                let candidate = self.presentation.candidate();
+                candidate
+                    .admit(&ctx.ui.root, ctx, self.app.transition())
+                    .map_err(Box::new)?;
+                ctx.presentation = Some(&candidate);
+                self.root.try_refresh(ctx)?;
+                self.presentation.commit(&candidate);
+            }
+            Ok::<_, RunError>(())
+        })
     }
 
     fn turn(&mut self) -> Result<bool, RunError> {
-        let Self {
-            built_from,
-            config,
-            doc,
-            screens,
-            view,
-            ..
-        } = self;
-        if !screens.show(view, || compile_document(built_from, config, doc, view))? {
+        let Some(ui) = self.screens.candidate(&self.view, || {
+            compile_document(&self.built_from, &self.config, &self.doc, &self.view)
+        })?
+        else {
             return Ok(false);
-        }
-        self.mount_shown().map(|()| true)
+        };
+        let mut view = self.view.clone();
+        view.retain(ui.views().named());
+        let state = self.state.for_remount();
+        state.remember_axes(&self.state, self.root.root());
+        let presentation = self.presentation.replacement();
+        let next = mount(
+            &self.app,
+            &self.config,
+            &state,
+            (&ui, &self.built_from.1),
+            root_options(self.size, self.scale),
+            self.clock,
+            (&view, &presentation),
+        )?;
+        self.install(next)?;
+        self.screens.install(&view, ui);
+        self.presentation = presentation;
+        self.view = view;
+        self.state = state;
+        self.app.turned(&self.view);
+        Ok(true)
     }
 
     /// The state the shown screen keeps for itself.

@@ -9,7 +9,7 @@ use super::{
     color::ColorSource,
     hit::HitRegion,
     measure::{Measure, MeasureAxis, RowSide},
-    motion::{Motion, Pose},
+    motion::{LayerClip, Motion, Pose},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
         KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,
@@ -241,8 +241,16 @@ pub enum ControlNode {
         child: Box<Self>,
     },
     /// Poses its child in local space without changing its layout.
+    /// A keyed stage child can set a parent clip and group opacity.
+    /// Example: `Object(id:"card", layer:Some("art"), child:Text(id:"label"))`.
     Object {
         id: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer_clip: Option<LayerClip>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer_opacity: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hit_region: Option<Box<HitRegion>>,
         #[serde(default)]
@@ -296,6 +304,8 @@ pub enum ControlNode {
     /// nothing. Each child is offered the same box. An `Object` around the
     /// child says where inside that box it lands. Free placement is the two
     /// together, which is why neither of them needs to know about the other.
+    /// Track order must preserve visible child order.
+    /// Example: `Stage(id:"deck", children:[Object(id:"card", layer:Some("art"), child:Text(id:"label"))])`.
     Stage {
         id: NodeId,
         #[serde(default)]

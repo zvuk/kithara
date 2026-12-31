@@ -12,6 +12,7 @@ mod probe;
 
 pub use cell::{Band, GroupMount, Measured, SplitMount, StageMount};
 pub use ctx::{Clock, Ctx};
+pub(crate) use facade::Track as ObjectTrack;
 pub use facade::render;
 pub use group::{Group, Lit};
 pub use host::{About, Host, Presses};

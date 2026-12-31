@@ -11,7 +11,7 @@ use crate::{
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides, GeometryError},
     module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
-    render::{InputOwner, ReadValue},
+    render::{InputOwner, ReadValue, presentation::Presentation},
     size::{
         BlockNode, Dim, SizeSpec, Snapshot, branch as adaptive_branch,
         compiled_node_size_with_hidden, effective_size, floats, is_hidden,
@@ -568,18 +568,37 @@ where
             );
             host.slot(mounted, effective_size(node, ctx.skin, snapshot))
         }
-        ExpandedNode::Stage { children, .. } => {
+        ExpandedNode::Stage { id, children, .. } => {
             let scene = Scene::of(children, ctx);
-            let mounted = children
+            let mut mounted: Vec<StageMount<H::Output>> = Vec::with_capacity(children.len());
+            let mut slot = 0;
+            for (index, child) in children
                 .iter()
                 .enumerate()
                 .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot))
-                .map(|(index, child)| StageMount {
+            {
+                mounted.push(StageMount {
                     block: block_of(child),
                     floats: floats(child),
                     output: mount_staged(child, &address.child(index), branch, &scene, ctx, host),
-                })
-                .collect();
+                });
+                if Presentation::keyed(child) {
+                    slot = mounted.len();
+                }
+            }
+            if let Some(presentation) = ctx.presentation
+                && presentation.matches(ctx.ui.resolve(*id))
+                && let Some(output) = host.composite(presentation)
+            {
+                mounted.insert(
+                    slot,
+                    StageMount {
+                        output,
+                        block: None,
+                        floats: false,
+                    },
+                );
+            }
             host.stage(mounted, effective_size(node, ctx.skin, snapshot))
         }
         ExpandedNode::Object { .. } => mount_object(node, address, branch, ctx, host),
@@ -744,15 +763,15 @@ fn band_of(node: &ExpandedNode) -> Band {
 }
 
 #[derive(Clone, Copy)]
-struct Track<'a> {
-    motion: Option<&'a Motion<Binding>>,
-    phase: Option<&'a Binding>,
-    to: Option<&'a Pose>,
-    from: Pose,
+pub(crate) struct Track<'a> {
+    pub(crate) motion: Option<&'a Motion<Binding>>,
+    pub(crate) phase: Option<&'a Binding>,
+    pub(crate) to: Option<&'a Pose>,
+    pub(crate) from: Pose,
 }
 
 impl Track<'_> {
-    fn resolve(self, ctx: Ctx<'_, '_>) -> Pose {
+    pub(crate) fn resolve(self, ctx: Ctx<'_, '_>) -> Pose {
         let along = match (self.phase, self.motion) {
             (Some(phase), None) => scalar(ctx, phase),
             (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
@@ -782,6 +801,7 @@ fn mount_object<H: Host>(
 ) -> H::Output {
     let ExpandedNode::Object {
         path,
+        layer,
         hit_region,
         decorative,
         pose,
@@ -789,6 +809,7 @@ fn mount_object<H: Host>(
         phase,
         motion,
         child,
+        ..
     } = node
     else {
         unreachable!("only objects have a track")
@@ -799,7 +820,9 @@ fn mount_object<H: Host>(
         phase: phase.as_ref(),
         motion: motion.as_ref(),
     };
-    branch.transform = track.resolve(ctx).matrix().then(branch.transform);
+    if layer.is_none() || ctx.presentation.is_none() {
+        branch.transform = track.resolve(ctx).matrix().then(branch.transform);
+    }
     branch.decorative |= *decorative;
     let output = expanded(child, &address.child(0), branch, ctx, host);
     let output = host.hit_region(

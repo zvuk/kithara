@@ -60,6 +60,18 @@ pub(super) fn module_host<'a>(
     })
 }
 
+pub(super) fn cancel_captured(tree: &mut Tree) {
+    if tree.tag == Tag::of::<State>() {
+        let engine = &mut tree.state.downcast_mut::<State>().engine;
+        if engine.captures_pointer() {
+            engine.retain_visible_input(&[]);
+        }
+    }
+    for child in &mut tree.children {
+        cancel_captured(child);
+    }
+}
+
 pub(super) fn blur_tree(tree: &mut Tree) {
     blur(tree, None);
 }

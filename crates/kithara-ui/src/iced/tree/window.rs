@@ -6,7 +6,10 @@ use iced::{
     widget,
 };
 
-use super::{drag::drag_root, node::IcedHost};
+use super::{
+    drag::{DragRoot, drag_root},
+    node::IcedHost,
+};
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Rect, Unsupported},
@@ -19,6 +22,7 @@ use crate::{
     render::{
         Published, Skin,
         document::{self, Ctx},
+        presentation::{AdmissionError, Presentation, Rejected, Transition},
     },
 };
 
@@ -50,10 +54,10 @@ pub fn try_render<'a>(
     skin: &'a Skin,
 ) -> Result<Element<'a, Published>, Unsupported> {
     admit(ctx.ui)?;
-    Ok(drag_root(
-        document::render(node, ctx, IcedHost::new(ctx, skin)),
-        skin,
-    ))
+    let mut presentation = Presentation::new();
+    let child = try_present(node, ctx, skin, &presentation, None).map_err(|_| Unsupported::Clip)?;
+    presentation.complete_frame();
+    Ok(child)
 }
 
 pub(super) fn titlebar<'a>(
@@ -125,6 +129,14 @@ impl Operation for Semantics {
         self.next = Some((id.cloned(), bounds.into()));
     }
 
+    fn text(&mut self, id: Option<&Id>, _: Rectangle, text: &str) {
+        if let Some(id) = id.or(self.current.as_ref())
+            && let Some(control) = self.controls.get_mut(id)
+        {
+            control.value = Some(text.to_owned());
+        }
+    }
+
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         let Some((id, bounds)) = self.next.take() else {
             operate(self);
@@ -147,12 +159,40 @@ impl Operation for Semantics {
         self.parent = parent;
         self.current = current;
     }
+}
 
-    fn text(&mut self, id: Option<&Id>, _: Rectangle, text: &str) {
-        if let Some(id) = id.or(self.current.as_ref())
-            && let Some(control) = self.controls.get_mut(id)
-        {
-            control.value = Some(text.to_owned());
-        }
+/// Admits the visible stage before mounting its destination.
+///
+/// # Errors
+/// Returns the rejected revision without replacing the active flight.
+pub fn try_present<'a>(
+    node: &CompiledNode,
+    ctx: Ctx<'a, '_>,
+    skin: &'a Skin,
+    presentation: &Presentation,
+    transition: Option<&Transition>,
+) -> Result<Element<'a, Published>, Rejected> {
+    admit(ctx.ui).map_err(|error| {
+        Rejected::new(
+            transition,
+            AdmissionError::Mount {
+                reason: error.to_string(),
+            },
+        )
+    })?;
+    if let Some(error) = presentation.handle().take_error() {
+        return Err(error);
     }
+    presentation.admit(node, ctx, transition)?;
+    presentation.sync_input();
+    let ctx = ctx.presenting(presentation);
+    let child = document::render(node, ctx, IcedHost::new(ctx, skin));
+    if presentation.matches("") {
+        return Ok(drag_root(child, skin));
+    }
+    Ok(Element::new(DragRoot {
+        child,
+        skin,
+        presentation: Some(presentation.handle()),
+    }))
 }

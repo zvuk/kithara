@@ -569,6 +569,13 @@ where
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
 
+    fn composite(
+        &mut self,
+        presentation: &crate::render::presentation::Presentation,
+    ) -> Option<Self::Output> {
+        Some(MasonryNode::composite(presentation))
+    }
+
     fn control(
         &mut self,
         path: InternId,
@@ -615,6 +622,7 @@ where
             || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
+        output.record(ctx, path);
         output.place(transform);
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
@@ -701,6 +709,7 @@ where
             .interactive(grip, route, Rc::clone(&self.map_event), event)
             .refreshing(refresh::illustrated(name.to_owned()));
         let mut output = MasonryNode::control_leaf(leaf, declared);
+        output.record(self.ctx, name);
         output.place(transform);
         output.watch_snapshot();
         if self.ctx.ui.driven {

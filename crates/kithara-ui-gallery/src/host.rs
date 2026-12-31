@@ -1,3 +1,4 @@
+use kithara_platform::time::Duration;
 use kithara_ui::{
     app::{App, RunError, Ui},
     module::ViewSet,
@@ -61,6 +62,9 @@ impl App for Gallery {
         to self.reads {
             fn skin(&self) -> &Skin;
             fn tick(&mut self);
+            #[expr($.then_some(Duration::ZERO))]
+            #[call(feeds)]
+            fn next_wake(&self)->Option<Duration>;
         }
     }
 }

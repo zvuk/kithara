@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Range};
 use iced::{
     Color, Font, Point, Radians, Rectangle, Size,
     advanced::{
-        graphics::{Gradient, gradient::Linear},
+        graphics::{Gradient, geometry::frame::Backend as FrameBackend, gradient::Linear},
         image::{FilterMethod, Handle, Image as IcedImage},
     },
     font::{Family, Stretch, Style, Weight},
@@ -15,6 +15,7 @@ use iced::{
         stroke::{LineCap as IcedCap, LineJoin as IcedJoin},
     },
 };
+use iced_wgpu::geometry::Frame as RawFrame;
 use skrifa::{
     FontRef, GlyphId,
     instance::{LocationRef, NormalizedCoord, Size as FontSize},
@@ -31,13 +32,13 @@ use crate::{
     skin::{FontFamily, FontWeight},
 };
 
-pub(crate) struct IcedBackend<'frame> {
-    frame: &'frame mut Frame,
+struct IcedBackend<'frame, F = Frame> {
+    frame: &'frame mut F,
     resources: &'frame TextResources,
 }
 
-impl<'frame> IcedBackend<'frame> {
-    pub(crate) const fn new(frame: &'frame mut Frame, resources: &'frame TextResources) -> Self {
+impl<'frame, F> IcedBackend<'frame, F> {
+    pub(crate) const fn new(frame: &'frame mut F, resources: &'frame TextResources) -> Self {
         Self { frame, resources }
     }
 }
@@ -134,7 +135,12 @@ fn command_has(command: &DrawCmd, content: CommandContent) -> bool {
     }
 }
 
-fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, bounds: Rect) {
+pub(super) fn ordered(
+    commands: &[DrawCmd],
+    frame: &mut impl Canvas,
+    resources: &TextResources,
+    bounds: Rect,
+) {
     let mut run: Vec<&DrawCmd> = Vec::new();
     for command in commands {
         if let DrawCmd::Clip { region, list } = command {
@@ -151,7 +157,12 @@ fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, b
     flush(&mut run, frame, resources, bounds);
 }
 
-fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, bounds: Rect) {
+fn flush(
+    run: &mut Vec<&DrawCmd>,
+    frame: &mut impl Canvas,
+    resources: &TextResources,
+    bounds: Rect,
+) {
     if run.is_empty() {
         return;
     }
@@ -196,7 +207,7 @@ pub(crate) const fn rect_rectangle(region: Rect) -> Rectangle {
     }
 }
 
-impl Backend for IcedBackend<'_> {
+impl<F: Canvas> Backend for IcedBackend<'_, F> {
     /// iced 0.14 only supports linear gradients; `iced_core` leaves radial
     /// undecided. No lower layer offers them, so radial ramps are refused
     /// instead of approximated flat.
@@ -463,6 +474,50 @@ fn stroke(color: Rgba, pen: Pen) -> IcedStroke<'static> {
             LineJoin::Miter => IcedJoin::Miter,
             LineJoin::Round => IcedJoin::Round,
         })
+}
+
+pub(super) trait Canvas: Sized {
+    fn draw_image(&mut self, rect: Rectangle, image: IcedImage);
+    fn fill(&mut self, path: &Path, fill: impl Into<Fill>);
+    fn fill_rectangle(&mut self, point: Point, size: Size, color: Color);
+    fn stroke(&mut self, path: &Path, stroke: IcedStroke<'static>);
+    fn with_clip(&mut self, bounds: Rectangle, paint: impl FnOnce(&mut Self));
+}
+
+impl Canvas for Frame {
+    delegate::delegate! {
+        to self {
+            fn draw_image(&mut self, rect: Rectangle, image: IcedImage);
+            fn fill(&mut self, path: &Path, fill: impl Into<Fill>);
+            fn fill_rectangle(&mut self, point: Point, size: Size, color: Color);
+            fn stroke(&mut self, path: &Path, stroke: IcedStroke<'static>);
+            fn with_clip(&mut self, bounds: Rectangle, paint: impl FnOnce(&mut Self));
+        }
+    }
+}
+
+impl Canvas for RawFrame {
+    fn draw_image(&mut self, rect: Rectangle, image: IcedImage) {
+        FrameBackend::draw_image(self, rect, image);
+    }
+
+    fn fill(&mut self, path: &Path, fill: impl Into<Fill>) {
+        FrameBackend::fill(self, path, fill);
+    }
+
+    fn fill_rectangle(&mut self, point: Point, size: Size, color: Color) {
+        FrameBackend::fill_rectangle(self, point, size, color);
+    }
+
+    fn stroke(&mut self, path: &Path, stroke: IcedStroke<'static>) {
+        FrameBackend::stroke(self, path, stroke);
+    }
+
+    fn with_clip(&mut self, bounds: Rectangle, paint: impl FnOnce(&mut Self)) {
+        let mut child = self.draft(bounds);
+        paint(&mut child);
+        self.paste(child);
+    }
 }
 
 #[cfg(test)]

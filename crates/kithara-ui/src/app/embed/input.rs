@@ -18,8 +18,15 @@ where
     /// Tells the document that its window lost the focus.
     pub fn blur(&mut self) {
         self.text(TextEvent::WindowFocusChange(false));
+        self.presentation.reset_contacts();
         self.lose_pointer();
         self.settle();
+    }
+
+    /// Acknowledge one successful presentation.
+    pub fn complete_frame(&mut self) -> bool {
+        let root = self.root.complete_frame();
+        self.presentation.complete_frame() || root
     }
 
     /// The instance of the module that takes drops and contains `at`.
@@ -61,6 +68,7 @@ where
         I: IntoIterator<Item = Input<'event>>,
     {
         self.clock = self.clock.advance(elapsed);
+        self.presentation.advance(self.clock.elapsed);
         self.app.tick();
         self.refresh();
         if let Err(error) = self.root.scroll_frame(elapsed, false) {
@@ -86,6 +94,12 @@ where
         }
         if self.root.take_pointer_reset() {
             self.pointers.retire();
+        }
+        let mut input = input;
+        if let Input::Pointer(pointer) = &mut input
+            && !self.map_pointer(pointer)
+        {
+            return Handled::Yes;
         }
         let handled = match input {
             Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
@@ -117,6 +131,29 @@ where
         if let Some(event) = self.pointers.event(lost, self.scale) {
             self.pointer_input(event);
         }
+    }
+
+    fn map_pointer(&mut self, pointer: &mut PointerInput) -> bool {
+        let Some(at) = pointer.at else { return true };
+        let Some((point, preempt)) =
+            self.presentation
+                .route(logical_viewport(self.size, self.scale), at, Some(*pointer))
+        else {
+            return false;
+        };
+        if preempt {
+            self.root.cancel_for_layout();
+            if self.root.take_pointer_reset() {
+                self.pointers.retire();
+            }
+        }
+        pointer.at = Some(point);
+        true
+    }
+
+    #[must_use]
+    pub fn needs_frame(&self) -> bool {
+        self.presentation.needs_frame() || self.root.needs_frame()
     }
 
     /// Lights the drop zone under an OS file drag and hands the event to the application.
@@ -159,18 +196,12 @@ where
 
     delegate::delegate! {
         to self.root {
-            /// Satisfies the redraw signals covered by a frame the host completed.
-            ///
-            /// Returns whether another frame is needed. Every unrelated
-            /// platform signal remains queued on the retained root.
-            pub fn complete_frame(&mut self) -> bool;
             /// Whether the widget holding the keyboard takes text input, so a
             /// paste the window reads belongs to it.
             pub fn editing_text(&self) -> bool;
             /// Takes requests for IME, clipboard and other external host actions.
             pub fn take_platform_signals(&mut self) -> Vec<RenderRootSignal>;
-            /// Reports whether the next retained frame would change the picture.
-            pub fn needs_frame(&self) -> bool;
+
             /// Returns an aligned viewport's current position in logical points.
             pub fn scroll_position(&self, path: &str) -> Option<ScrollPosition>;
             /// Takes the cursor the document last asked its window to show.

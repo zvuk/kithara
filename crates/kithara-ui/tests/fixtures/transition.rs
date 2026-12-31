@@ -1,0 +1,101 @@
+use std::cell::Cell;
+
+use kithara_platform::time::Duration;
+use kithara_ui::{
+    app::{App, Config, Ui},
+    builtin,
+    registry::MapEndpoints,
+    render::{
+        ReadValue, Reads, Skin, UiEvent,
+        presentation::{InputPolicy, LayerKey, Role, Timing, Track, Transition},
+    },
+    source::MemResolver,
+};
+
+pub(super) struct Pages {
+    pub(super) hidden: Cell<bool>,
+    pub(super) actions: usize,
+    pub(super) selected: Cell<usize>,
+    skin: Skin,
+    rule: Transition,
+}
+
+impl Reads for Pages {
+    fn get(&self, name: &str) -> Option<ReadValue<'_>> {
+        (name == "fixture.hidden").then(|| ReadValue::Bool(self.hidden.get()))
+    }
+}
+
+impl App for Pages {
+    fn document(&self) -> &str {
+        ["first.ron", "second.ron", "bad.ron"][self.selected.get()]
+    }
+
+    fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
+        with(self)
+    }
+
+    fn skin(&self) -> &Skin {
+        &self.skin
+    }
+
+    fn transition(&self) -> Option<&Transition> {
+        (self.selected.get() != 0).then_some(&self.rule)
+    }
+
+    fn update(&mut self, _: UiEvent) {
+        self.actions += 1;
+    }
+}
+
+pub(super) fn documents() -> MemResolver {
+    let mut resolver = MemResolver::default();
+    for (name, x) in [("first", 0), ("second", 40), ("bad", 10)] {
+        resolver.insert(&format!("{name}.ron"),&format!(r#"(schema:"kithara.layout",version:1,id:"{name}",root:Module(instance:"demo",source:"{name}.module.ron",size:(w:Fill,h:Fill)))"#));
+        let extra = if name == "bad" {
+            r#",Object(id:"copy",layer:Some("art"),child:Text(id:"copy-label",label:"COPY"))"#
+        } else {
+            ""
+        };
+        resolver.insert(&format!("{name}.module.ron"),&format!(r#"(schema:"kithara.module",version:1,id:"cards",chrome:Plain,
+            root:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
+            Object(id:"card",layer:Some("art"),layer_opacity:Some(0.5),layer_clip:Some((x:0.0,y:0.0,w:110.0,h:64.0)),
+            transform:(position:({x}.0,0.0)),child:Text(id:"title",style:Body,label:"MMMMMM",size:(w:Fixed(64.0),h:Fixed(48.0)))){extra}]))"#));
+    }
+    resolver
+}
+
+pub(super) fn mount<'a>(resolver: &'a MemResolver, endpoints: &'a MapEndpoints) -> Ui<'a, Pages> {
+    let track = Track::builder()
+        .key(LayerKey::new("art").expect("valid card key"))
+        .input(InputPolicy::Destination)
+        .role(Role::Shared)
+        .timing(
+            Timing::builder()
+                .duration(Duration::from_millis(400))
+                .build(),
+        )
+        .build();
+    let pages = Pages {
+        hidden: Cell::new(false),
+        actions: 0,
+        selected: Cell::new(0),
+        skin: builtin::skin().clone(),
+        rule: Transition::builder()
+            .scope("demo/deck".to_owned())
+            .revision(1)
+            .tracks(vec![track])
+            .build(),
+    };
+    Ui::new(
+        pages,
+        Config::builder()
+            .resolver(resolver)
+            .endpoints(endpoints)
+            .text(builtin::text_doc())
+            .build(),
+        (128, 64),
+        1.0,
+    )
+    .expect("mount card stage")
+}

@@ -80,7 +80,6 @@ struct Live<'config, Application> {
     window: Arc<Window>,
     clicks: Clicks,
     frames: FrameClock,
-    idle: IdleClock,
     modifiers: Modifiers,
     pointer: PhysicalPosition<f64>,
     pointer_known: bool,
@@ -117,26 +116,14 @@ impl FrameClock {
     }
 }
 
-pub(super) struct IdleClock {
-    next: WallInstant,
-}
-
-impl IdleClock {
-    pub(super) const PERIOD: Duration = Duration::from_millis(500);
-
-    pub(super) fn new(now: WallInstant) -> Self {
-        Self {
-            next: now + Self::PERIOD,
-        }
-    }
-
-    pub(super) fn wake(&mut self, now: WallInstant) -> bool {
-        if now < self.next {
-            return false;
-        }
-        self.next = now + Self::PERIOD;
-        true
-    }
+pub(super) fn wake_at(
+    last: WallInstant,
+    elapsed: Duration,
+    app: Option<Duration>,
+    transition: Option<Duration>,
+) -> Option<WallInstant> {
+    let deadline = app.into_iter().chain(transition).min()?;
+    last.checked_add(deadline.saturating_sub(elapsed))
 }
 
 pub(super) const fn surface_recovery(error: &SurfaceError) -> SurfaceRecovery {
@@ -191,10 +178,21 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
-        if live.idle.wake(WallInstant::now()) {
-            live.request_redraw();
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(live.idle.next));
+        let next = wake_at(
+            live.frames.last,
+            live.ui.clock().elapsed,
+            live.ui.app().next_wake(),
+            live.ui.next_transition_deadline(),
+        );
+        let flow = match next {
+            Some(at) if at <= WallInstant::now() => {
+                live.request_redraw();
+                ControlFlow::Wait
+            }
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        };
+        event_loop.set_control_flow(flow);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -404,7 +402,6 @@ where
             window,
             clicks: Clicks::default(),
             frames: FrameClock::new(WallInstant::now()),
-            idle: IdleClock::new(WallInstant::now()),
             modifiers: Modifiers::default(),
             placeholders: Placeholders::default(),
             pointer: PhysicalPosition::new(0.0, 0.0),
@@ -427,6 +424,9 @@ where
     fn draw(&mut self) {
         let elapsed = self.frames.step(WallInstant::now());
         self.ui.frame(elapsed);
+        if let Some(error) = self.ui.take_transition_error() {
+            tracing::error!(%error,"presentation rejected");
+        }
         if !self.ui.needs_frame() {
             return;
         }
@@ -471,6 +471,11 @@ where
         self.request_redraw();
     }
 
+    /// The logical point of the pointer while the cursor is inside the window.
+    fn logical_pointer(&self) -> Option<Pt> {
+        scale_pointer(self.pointer, self.window.scale_factor(), self.pointer_known)
+    }
+
     fn modifiers_changed(&mut self, modifiers: WinitModifiers) {
         let state = modifiers.state();
         self.modifiers = Modifiers::new(
@@ -509,11 +514,6 @@ where
         close
     }
 
-    /// The logical point of the pointer while the cursor is inside the window.
-    fn logical_pointer(&self) -> Option<Pt> {
-        scale_pointer(self.pointer, self.window.scale_factor(), self.pointer_known)
-    }
-
     /// Turns the window's physical pointer position into the logical point the
     /// neutral input contract speaks in.
     fn point(&mut self, phase: PointerPhase) {
@@ -530,20 +530,6 @@ where
             Some(at),
             clicks,
         )));
-        self.request_redraw();
-    }
-
-    /// Hands one finger in as a pointer of its own.
-    fn touch(&mut self, touch: &Touch) {
-        let phase = match touch.phase {
-            TouchPhase::Started => PointerPhase::Down,
-            TouchPhase::Moved => PointerPhase::Move,
-            TouchPhase::Ended => PointerPhase::Up,
-            TouchPhase::Cancelled => PointerPhase::Cancel,
-        };
-        let at = logical_point(touch.location, self.window.scale_factor());
-        let finger = PointerInput::new(PointerId::finger(touch.id), None, phase, Some(at), 1);
-        self.ui.input(Input::Pointer(finger));
         self.request_redraw();
     }
 
@@ -664,6 +650,20 @@ where
         }
         self.ui
             .resize((size.width, size.height), self.window.scale_factor());
+        self.request_redraw();
+    }
+
+    /// Hands one finger in as a pointer of its own.
+    fn touch(&mut self, touch: &Touch) {
+        let phase = match touch.phase {
+            TouchPhase::Started => PointerPhase::Down,
+            TouchPhase::Moved => PointerPhase::Move,
+            TouchPhase::Ended => PointerPhase::Up,
+            TouchPhase::Cancelled => PointerPhase::Cancel,
+        };
+        let at = logical_point(touch.location, self.window.scale_factor());
+        let finger = PointerInput::new(PointerId::finger(touch.id), None, phase, Some(at), 1);
+        self.ui.input(Input::Pointer(finger));
         self.request_redraw();
     }
 

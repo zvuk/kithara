@@ -12,7 +12,8 @@ use super::{
 use crate::{
     error::UiDocError,
     ids::{NodeId, SourceUri},
-    module::{ControlNode, ModuleDoc, Pose},
+    layout::GeometryError,
+    module::{ControlNode, LayerClip, ModuleDoc, Pose},
     registry::{EndpointRegistry, ValueKind},
 };
 
@@ -175,6 +176,9 @@ pub(super) fn walk_module(
         }
         ControlNode::Object {
             id,
+            layer,
+            layer_clip,
+            layer_opacity,
             hit_region,
             decorative,
             transform,
@@ -190,6 +194,7 @@ pub(super) fn walk_module(
                 path: here.render(),
                 source,
             };
+            validate_layer(layer.as_deref(), *layer_clip, *layer_opacity).map_err(invalid)?;
             transform
                 .validate_track(to.as_ref(), !decorative)
                 .map_err(invalid)?;
@@ -454,6 +459,35 @@ pub(crate) fn check_module_bindings(
         if let Some(binding) = binding {
             check_binding(binding, side, Some(kind), path, origin, endpoints)?;
         }
+    }
+    Ok(())
+}
+
+fn validate_layer(
+    layer: Option<&str>,
+    layer_clip: Option<LayerClip>,
+    layer_opacity: Option<f32>,
+) -> Result<(), GeometryError> {
+    if layer.is_some_and(|s| s.trim().is_empty())
+        || (layer.is_none() && (layer_clip.is_some() || layer_opacity.is_some()))
+    {
+        return Err(GeometryError { field: "layer" });
+    }
+    if layer_opacity.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+        return Err(GeometryError {
+            field: "layer_opacity",
+        });
+    }
+    if layer_clip.is_some_and(|r| {
+        r.w < 0.
+            || r.h < 0.
+            || ![r.x, r.y, r.x + r.w, r.y + r.h]
+                .into_iter()
+                .all(f32::is_finite)
+    }) {
+        return Err(GeometryError {
+            field: "layer_clip",
+        });
     }
     Ok(())
 }

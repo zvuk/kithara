@@ -12,7 +12,11 @@ use masonry::{
     kurbo::{Point, Rect as MasonryRect},
 };
 
-use super::{mount::NodeLayout, spot::Spot};
+pub(crate) use super::mount::Natural;
+use super::{
+    mount::{NodeLayout, StageChild, StageSize},
+    spot::Spot,
+};
 pub(crate) use crate::masonry::root::boxes::NodeBox;
 use crate::{
     backends::affine,
@@ -67,63 +71,6 @@ impl BlockState {
             #[call(get)]
             pub(crate) fn is_hidden(&self) -> bool;
         }
-    }
-}
-
-/// A node's box: fixed at mount, or its stage's box at layout.
-#[derive(Clone, derive_more::From)]
-pub(crate) enum Natural {
-    #[from]
-    Fixed(solve::Size<solve::Length>),
-    Stage(Rc<StageSize>),
-}
-
-impl Natural {
-    pub(crate) fn now(&self) -> solve::Size<solve::Length> {
-        match self {
-            Self::Fixed(size) => *size,
-            Self::Stage(stage) => stage.now(),
-        }
-    }
-}
-
-/// One child of a stage: the block hiding it, whether it floats above the
-/// stage, and its box.
-type StageChild<T = Natural> = (Option<Rc<BlockState>>, bool, T);
-
-pub(crate) struct StageSize {
-    size: Option<SizeSpec>,
-    children: Vec<StageChild>,
-}
-
-impl StageSize {
-    pub(crate) const fn new(size: Option<SizeSpec>, children: Vec<StageChild>) -> Self {
-        Self { size, children }
-    }
-
-    pub(crate) fn in_flow(&self) -> impl Iterator<Item = bool> + '_ {
-        self.children
-            .iter()
-            .zip(self.shown())
-            .map(|((_, floats, _), shown)| shown && !floats)
-    }
-
-    pub(crate) fn now(&self) -> solve::Size<solve::Length> {
-        let first = self
-            .children
-            .iter()
-            .zip(self.in_flow())
-            .find_map(|((_, _, natural), on)| on.then(|| natural.now()));
-        self.size
-            .map(solve::declared)
-            .or(first)
-            .unwrap_or(solve::declared(SizeSpec::FILL))
-    }
-
-    pub(crate) fn shown(&self) -> impl Iterator<Item = bool> + '_ {
-        self.children
-            .iter()
-            .map(|(block, _, _)| !block.as_ref().is_some_and(|block| block.is_hidden()))
     }
 }
 
@@ -298,6 +245,9 @@ impl BoundColor {
 
 /// One mounted leaf and the document source it re-reads without rebuilding.
 pub(crate) enum Watched {
+    Composite {
+        id: WidgetId,
+    },
     Read {
         id: WidgetId,
         binding: Binding,
@@ -382,9 +332,11 @@ impl Watched {
                     .is_some_and(|flag| node.set_pressed(ctx.flag(Some(flag))));
                 (hinted || turned, false)
             }),
-            Self::Custom { .. } | Self::Placed { .. } | Self::Mask { .. } | Self::Zone { .. } => {
-                false
-            }
+            Self::Composite { .. }
+            | Self::Custom { .. }
+            | Self::Placed { .. }
+            | Self::Mask { .. }
+            | Self::Zone { .. } => false,
         }
     }
 }
@@ -465,7 +417,8 @@ impl<Action> MasonryNode<Action> {
             Crossing { .. } => false,
             _ => true,
         };
-        let target = EngineTarget::new(self.node_box(), plan);
+        let mut target = EngineTarget::new(self.node_box(), plan);
+        target.recording = self.widget.widget.recording.clone();
         let targets = &mut self.registrations.engine_targets;
         if let Activation { path, .. } = &target.plan {
             for child in targets.iter_mut() {
@@ -557,6 +510,22 @@ impl<Action> MasonryNode<Action> {
         frame: Option<(FrameSides, Rgba, f32)>,
     ) -> Self {
         Self::assemble(layout, declared.into(), children, background, frame)
+    }
+
+    pub(crate) fn composite(presentation: &crate::render::presentation::Presentation) -> Self {
+        let mut node = Self::chrome(
+            NodeLayout::Stack,
+            solve::declared(SizeSpec::FILL),
+            Vec::new(),
+            None,
+            None,
+        );
+        node.widget.widget.presentation = Some(presentation.handle());
+        node.widget.widget.constrain_input(None, true);
+        node.registrations.watch(Watched::Composite {
+            id: node.widget.id(),
+        });
+        node
     }
 
     pub(crate) fn constrain_input(
@@ -688,6 +657,10 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn place(&mut self, transform: Transform) {
         self.widget.options.transform = affine(transform);
         self.widget.widget.place(transform);
+    }
+
+    pub(crate) fn record(&mut self, ctx: Ctx<'_, '_>, path: &str) {
+        self.widget.widget.recording = ctx.presentation.and_then(|p| p.recording(path));
     }
 
     /// Round the corners that touch the window.
@@ -825,33 +798,6 @@ impl<Action> MasonryNode<Action> {
 }
 
 impl<Action> MasonryNode<Action> {
-    pub(crate) fn reject_geometry(&mut self, error: GeometryError) {
-        self.registrations.invalid = Some(error);
-    }
-
-    delegate::delegate! {
-        to self.widget.widget {
-            pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
-            pub(crate) fn set_detent(&mut self, detent: Detent);
-            pub(crate) fn set_faces(&mut self, faces: Faces);
-            pub(crate) fn set_spot(&mut self, spot: Spot);
-        }
-        to self.layers {
-            #[call(push)]
-            pub(crate) fn add_layer(&mut self, layer: NewWidget<dyn Widget>);
-            #[call(extend)]
-            pub(crate) fn append_layers(&mut self, layers: Vec<NewWidget<dyn Widget>>);
-        }
-        to self.registrations {
-            #[call(extend)]
-            pub(crate) fn append_registrations(&mut self, registrations: Registrations);
-        }
-        to self.native {
-            #[call(extend)]
-            pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
-        }
-    }
-
     pub(crate) fn align_scroll(
         &mut self,
         path: &str,
@@ -913,6 +859,15 @@ impl<Action> MasonryNode<Action> {
         stood
     }
 
+    pub(crate) fn register_vis(&mut self) {
+        let geometry = self.node_box();
+        self.registrations.vis.push(geometry);
+    }
+
+    pub(crate) fn reject_geometry(&mut self, error: GeometryError) {
+        self.registrations.invalid = Some(error);
+    }
+
     pub(crate) fn require_bool(&mut self, binding: &Binding, missing: bool) {
         let state = Rc::new(BlockState::default());
         state.latch(missing);
@@ -929,9 +884,27 @@ impl<Action> MasonryNode<Action> {
         );
     }
 
-    pub(crate) fn register_vis(&mut self) {
-        let geometry = self.node_box();
-        self.registrations.vis.push(geometry);
+    delegate::delegate! {
+        to self.widget.widget {
+            pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
+            pub(crate) fn set_detent(&mut self, detent: Detent);
+            pub(crate) fn set_faces(&mut self, faces: Faces);
+            pub(crate) fn set_spot(&mut self, spot: Spot);
+        }
+        to self.layers {
+            #[call(push)]
+            pub(crate) fn add_layer(&mut self, layer: NewWidget<dyn Widget>);
+            #[call(extend)]
+            pub(crate) fn append_layers(&mut self, layers: Vec<NewWidget<dyn Widget>>);
+        }
+        to self.registrations {
+            #[call(extend)]
+            pub(crate) fn append_registrations(&mut self, registrations: Registrations);
+        }
+        to self.native {
+            #[call(extend)]
+            pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
+        }
     }
 }
 

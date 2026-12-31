@@ -58,6 +58,14 @@ pub trait Host {
     /// them like out-of-room children.
     const MOUNTS_HIDDEN: bool = false;
 
+    /// Inserts the isolated paint pass at the last participating slot.
+    fn composite(
+        &mut self,
+        _presentation: &crate::render::presentation::Presentation,
+    ) -> Option<Self::Output> {
+        None
+    }
+
     /// Mounts one compiled control leaf.
     ///
     /// `transform` folds every enclosing object pose into this control's
@@ -97,11 +105,6 @@ pub trait Host {
         child
     }
 
-    /// Carries a rejected transform to the host admission boundary.
-    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
-        child
-    }
-
     /// Mounts the retained interaction owner around one produced subtree.
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output;
 
@@ -115,6 +118,11 @@ pub trait Host {
         _transform: Transform,
     ) -> Option<Self::Output> {
         None
+    }
+
+    /// Carries a rejected transform to the host admission boundary.
+    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
+        child
     }
 
     /// Mounts the branches of a node that draws whichever one fits its room.

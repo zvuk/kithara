@@ -68,6 +68,9 @@ pub enum ExpandedNode {
     },
     /// A local pose and input policy for the subtree.
     Object {
+        layer: Option<InternId>,
+        layer_clip: Option<crate::geom::Rect>,
+        layer_opacity: Option<f32>,
         path: InternId,
         hit_region: Option<Box<HitRegion>>,
         decorative: bool,
@@ -705,15 +708,6 @@ pub(crate) struct ControlSite<'a> {
 }
 
 impl<'a> ControlSite<'a> {
-    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
-        #[cfg(feature = "render")]
-        if self.art.is_some() {
-            return occurrence;
-        }
-        let _ = occurrence;
-        None
-    }
-
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,
@@ -740,6 +734,15 @@ impl<'a> ControlSite<'a> {
             shuts: None,
             fills: &[],
         }
+    }
+
+    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
+        #[cfg(feature = "render")]
+        if self.art.is_some() {
+            return occurrence;
+        }
+        let _ = occurrence;
+        None
     }
 }
 

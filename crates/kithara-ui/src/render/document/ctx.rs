@@ -78,6 +78,7 @@ pub struct Ctx<'a: 'r, 'r> {
     /// the same set was declared to `UiConfig`.
     #[field(with, option_set_some, vis = "pub")]
     pub kinds: Option<&'a CustomKinds>,
+    pub(crate) presentation: Option<&'r crate::render::presentation::Presentation>,
     view: &'r ViewState,
     reads: &'r dyn Reads,
     #[field(with, vis = "pub")]
@@ -87,6 +88,40 @@ pub struct Ctx<'a: 'r, 'r> {
 }
 
 impl<'a, 'r> Ctx<'a, 'r> {
+    pub(crate) fn presenting<'frame>(
+        self,
+        presentation: &'frame crate::render::presentation::Presentation,
+    ) -> Ctx<'a, 'frame>
+    where
+        'r: 'frame,
+    {
+        Ctx {
+            presentation: Some(presentation),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn new(
+        ui: &'a CompiledUi,
+        reads: &'r dyn Reads,
+        view: &'r ViewState,
+        skin: &'a SkinDoc,
+        clock: Clock,
+    ) -> Self {
+        Self {
+            ui,
+            skin,
+            clock,
+            view,
+            reads,
+            presentation: None,
+            kinds: None,
+            viewport: None,
+            os_drop_zone: None,
+        }
+    }
+
     pub(crate) fn art_at(self, path: &str, occurrence: usize) -> Option<ArtFrame> {
         let controls = self.ui.art.controls.get(path)?;
         let control = controls.get(occurrence)?.as_ref()?;
@@ -114,32 +149,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
         }
     }
 
-    /// Reads one illustrated control if its path is unambiguous.
-    #[must_use]
-    pub fn control_art(self, path: &str) -> Option<ArtFrame> {
-        Some(self.art_frame(self.ui.control_art(path)?, None))
-    }
-
-    #[must_use]
-    pub const fn new(
-        ui: &'a CompiledUi,
-        reads: &'r dyn Reads,
-        view: &'r ViewState,
-        skin: &'a SkinDoc,
-        clock: Clock,
-    ) -> Self {
-        Self {
-            ui,
-            skin,
-            clock,
-            view,
-            reads,
-            kinds: None,
-            viewport: None,
-            os_drop_zone: None,
-        }
-    }
-
     /// Resolves a colour source for this frame.
     #[must_use]
     pub fn color_role(self, color: Option<&ColorSpec>) -> Option<ColorRole> {
@@ -150,6 +159,12 @@ impl<'a, 'r> Ctx<'a, 'r> {
                 _ => *base,
             }),
         }
+    }
+
+    /// Reads one illustrated control if its path is unambiguous.
+    #[must_use]
+    pub fn control_art(self, path: &str) -> Option<ArtFrame> {
+        Some(self.art_frame(self.ui.control_art(path)?, None))
     }
 
     /// The instance of the module that takes drops and contains `at`.

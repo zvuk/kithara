@@ -44,7 +44,7 @@ use crate::{
         CursorShape, Hit, Hover, Input, Outcome, iced as iced_interact,
         recognizers::{Crossing, Scalar, ScalarState, Span as SpanRecognizer, SpanState, click},
     },
-    render::{Published, Skin},
+    render::{Published, Skin, presentation::Recording},
     shaping::{TextContext, TextResources},
 };
 
@@ -56,6 +56,7 @@ pub(crate) struct Paint<'skin, Painter>
 where
     Painter: PainterLength,
 {
+    recording: Option<Recording>,
     text_resources: &'skin TextResources,
     data: Painter::Data,
     pools: Option<DrawBuffers>,
@@ -137,6 +138,16 @@ where
     painter: RefCell<Option<Painter>>,
     scale: Cell<f32>,
     text: RefCell<Option<TextContext>>,
+}
+
+pub(crate) fn record<Key: PartialEq, Painter>(
+    state: &PaintState<Key, Painter>,
+    recording: &Recording,
+    bounds: Rectangle,
+) {
+    state
+        .marks
+        .drawn(|_, list| recording.keep(bounds.into(), list));
 }
 
 impl<Key, Painter> Default for PaintState<Key, Painter>
@@ -375,7 +386,11 @@ where
                 Visual::Whole(visual) => self.draw_list(state, local, visual),
             },
         );
-        self.replay_into(state, renderer, bounds);
+        if let Some(recording) = &self.recording {
+            record(state, recording, bounds);
+        } else {
+            self.replay_into(state, renderer, bounds);
+        }
     }
 
     pub(crate) fn pooled(
@@ -389,6 +404,7 @@ where
             painter,
             pools: Some(pools.clone()),
             stretch: false,
+            recording: None,
             text_resources: skin.text_resources.as_ref(),
             transform: Transform::IDENTITY,
         }
@@ -402,9 +418,8 @@ where
         self
     }
 
-    #[must_use]
-    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
-        self.stretch = stretch;
+    pub(crate) fn recording(mut self, recording: Option<Recording>) -> Self {
+        self.recording = recording;
         self
     }
 
@@ -420,6 +435,12 @@ where
             |list| paint_region(self.transform, bounds.size(), list),
             self.text_resources,
         );
+    }
+
+    #[must_use]
+    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
+        self
     }
 
     pub(crate) fn view(self) -> Element<'skin, Published> {
@@ -829,6 +850,15 @@ where
             && let Some(scale) = finite_scale(*scale)
         {
             state.paint.scale.set(scale);
+        }
+        if self
+            .paint
+            .recording
+            .as_ref()
+            .is_some_and(Recording::blocked)
+            && !matches!(event, Event::Window(_))
+        {
+            return;
         }
         let Some(action) = self.on_input(state, event, layout.bounds(), cursor) else {
             return;

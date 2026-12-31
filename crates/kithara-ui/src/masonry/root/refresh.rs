@@ -26,7 +26,7 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    pub(in crate::masonry) fn cancel_for_layout(&mut self) {
+    pub(crate) fn cancel_for_layout(&mut self) {
         if let Err(error) = self.cancel_owner() {
             tracing::error!(%error, "contact cancellation");
         }
@@ -181,6 +181,9 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     }
 
     fn replaces_contact(&self, ctx: Ctx<'_, '_>, owner: WidgetId) -> bool {
+        if self.read_widget(owner, |node: &Node| Some(node.blocked())) == Some(true) {
+            return true;
+        }
         let covers = |id| {
             self.root
                 .get_widget(id)
@@ -252,6 +255,14 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// Returns the invalid transform field before applying any changes.
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
         let poses = placements(ctx)?;
+        if let Some(presentation) = ctx.presentation {
+            presentation.sync_input();
+            if self.root.focused_widget().is_some_and(|id| {
+                self.read_widget(id, |node: &Node| Some(node.blocked())) == Some(true)
+            }) {
+                self.root.focus_on(None);
+            }
+        }
         if self
             .contact_owner()
             .is_some_and(|owner| self.replaces_contact(ctx, owner))

@@ -14,22 +14,19 @@
 
 # kithara-ui
 
-Serializable modular UI model for kithara: skin, layout, and module documents, registries, and a
-compiler producing a normalized UI tree for renderers.
+RON layouts combine reusable modules, bindings and skins. `compile` validates the graph and returns a `CompiledUi` or a typed error.
 
-- Documents are RON with a `schema`/`version` envelope. `*.klayout.ron`
-  defines a layout preset (split tree of modules). `*.kmodule.ron` defines a
-  reusable control module with includes, slots, and bindings. `*.kskin.ron`
-  defines palette, typography, geometry, and control metrics.
-- Controls deserialize as typed `ControlNode` variants with typed style and format fields;
-  bindings reference namespaced engine endpoints resolved through a typed registry at load time.
-- `compile` takes the skin document, resolves includes with cycle detection and
-  limits, and substitutes `$parameters`. It validates the graph and returns
-  `CompiledUi`, or a typed error with the document path.
-- The default crate is GUI-toolkit independent and wasm-compatible; renderers consume
-  `CompiledUi`. The optional `render` feature converts the skin to iced-facing colors and adds
-  shared fonts, icons, events, and read-model contracts. Built-in presets and the complete
-  default skin live in `assets/`.
+- An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
+  `layer_opacity`. Keys must be unique in the visible stage. Tracks preserve
+  stage order. Clips use parent coordinates. Opacity applies once per group.
+- Use one contiguous range in one stage per presentation. Set the scope to
+  the full stage path. Increase the revision for each request. Tracks block
+  input by default. Use `InputPolicy::Destination` for inverse hit
+  testing. Read rejections with `Ui::take_transition_error`.
+- Use `render::tree::try_present` or `App::transition`. With no rule or zero
+  duration the destination appears immediately. Advance the UI clock and
+  acknowledge each displayed frame with `complete_frame`. Arm the earliest
+  transition or application deadline. Idle hosts wait for an event.
 - A skin can register its own TrueType/OpenType faces with
   `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
   the declaring skin; a variable font can supply all weights in one file. The

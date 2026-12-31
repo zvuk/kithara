@@ -74,6 +74,16 @@ where
         Ok(handled)
     }
 
+    pub(crate) fn set_access_tree(&mut self, enabled: bool) -> Result<(), MasonryRootError> {
+        let event = if enabled {
+            WindowEvent::EnableAccessTree
+        } else {
+            WindowEvent::DisableAccessTree
+        };
+        self.handle_window_event(event)?;
+        Ok(())
+    }
+
     pub(crate) fn handle_access_event(
         &mut self,
         request: ActionRequest,

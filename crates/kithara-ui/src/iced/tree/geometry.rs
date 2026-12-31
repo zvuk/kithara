@@ -27,7 +27,7 @@ use crate::{
     interact::iced as iced_interact,
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
-    render::{Published, Skin, document::Ctx},
+    render::{Published, Skin, document::Ctx, presentation::Presentation},
     size::{SizeSpec, Snapshot, branch, floats, is_hidden},
     skin::ColorRole,
 };
@@ -245,6 +245,14 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
+            ExpandedNode::Object {
+                layer: Some(name), ..
+            } if ctx
+                .presentation
+                .is_some_and(|p| p.blocked(ctx.ui.resolve(*name))) =>
+            {
+                Self::Control(None)
+            }
             ExpandedNode::Object { child, .. }
             | ExpandedNode::Optional { child, .. }
             | ExpandedNode::Reveal { child, .. } => Self::new(child, ctx, skin),
@@ -270,8 +278,10 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
-            ExpandedNode::Stage { children, .. } => Self::Stage {
-                children: [false, true]
+            ExpandedNode::Stage { id, children, .. } => {
+                let mut layers: Vec<Self> = Vec::with_capacity(children.len());
+                let mut slot = 0;
+                for child in [false, true]
                     .into_iter()
                     .flat_map(|floating| {
                         children
@@ -279,9 +289,20 @@ impl HostedLayout {
                             .filter(move |child| floats(child) == floating)
                     })
                     .filter(|child| !is_hidden(*child, snapshot))
-                    .map(|child| Self::new(child, ctx, skin))
-                    .collect(),
-            },
+                {
+                    layers.push(Self::new(child, ctx, skin));
+                    if Presentation::keyed(child) {
+                        slot = layers.len();
+                    }
+                }
+                if ctx
+                    .presentation
+                    .is_some_and(|p| p.matches(ctx.ui.resolve(*id)))
+                {
+                    layers.insert(slot, Self::Control(None));
+                }
+                Self::Stage { children: layers }
+            }
             ExpandedNode::Modal { .. }
             | ExpandedNode::Control { art: Some(_), .. }
             | ExpandedNode::Pressable { art: Some(_), .. } => Self::Control(None),

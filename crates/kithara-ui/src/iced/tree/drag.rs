@@ -15,6 +15,8 @@ use iced::{
         },
     },
     keyboard::{self, Modifiers},
+    time::Instant,
+    touch,
 };
 
 use super::host::Zone;
@@ -29,20 +31,25 @@ use crate::{
         table::carried,
     },
     interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
-    render::{Published, Skin, UiEvent},
+    render::{Published, Skin, UiEvent, presentation::Presentation},
     shaping::TextContext,
 };
 
 pub(super) struct DragRoot<'a> {
-    child: Element<'a, Published>,
-    skin: &'a Skin,
+    pub(super) child: Element<'a, Published>,
+    pub(super) skin: &'a Skin,
+    pub(super) presentation: Option<Presentation>,
 }
 
 pub(super) fn drag_root<'a>(
     child: Element<'a, Published>,
     skin: &'a Skin,
 ) -> Element<'a, Published> {
-    Element::new(DragRoot { child, skin })
+    Element::new(DragRoot {
+        child,
+        skin,
+        presentation: None,
+    })
 }
 
 pub(super) struct Root {
@@ -92,16 +99,6 @@ impl Root {
             self.lead.routes(pointer) || independent
         };
         allowed.then_some((at, before))
-    }
-
-    fn retire(&mut self, retired: Retired) {
-        for (id, action) in retired {
-            self.lead.admits(PointerInput {
-                id,
-                ..PointerInput::cancel_every()
-            });
-            self.pending.extend(action);
-        }
     }
 
     fn flush(&mut self, shell: &mut Shell<'_, Published>) {
@@ -157,6 +154,20 @@ impl Root {
         }
         self.ghost.carry(self.session.label());
         shell.request_redraw();
+    }
+
+    fn moved(&mut self, origin: Point, child: &Tree) -> bool {
+        std::mem::replace(&mut self.origin, origin) != origin && captured(child)
+    }
+
+    fn retire(&mut self, retired: Retired) {
+        for (id, action) in retired {
+            self.lead.admits(PointerInput {
+                id,
+                ..PointerInput::cancel_every()
+            });
+            self.pending.extend(action);
+        }
     }
 }
 
@@ -284,6 +295,62 @@ impl Operation for Hover<'_> {
 
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
+    }
+}
+
+impl DragRoot<'_> {
+    fn mapped(
+        presentation: &Presentation,
+        event: &Event,
+        cursor: Cursor,
+        bounds: Rectangle,
+        shell: &mut Shell<'_, Published>,
+        root: &mut Root,
+        tree: &mut Tree,
+    ) -> Option<(Event, Cursor)> {
+        if presentation.needs_frame() {
+            shell.request_redraw();
+        } else if let Some(wait) = presentation.wait()
+            && let Some(at) = Instant::now().checked_add(wait)
+        {
+            shell.request_redraw_at(at);
+        }
+        let mut mapped = event.clone();
+        let pointer = match iced_interact::input(event) {
+            Some(Input::Pointer(pointer)) => Some(pointer),
+            _ => None,
+        };
+        let at = match event {
+            Event::Mouse(_) => cursor.position(),
+            Event::Touch(_) => pointer.and_then(|p| p.at.map(Into::into)),
+            Event::Window(iced::window::Event::Unfocused) => {
+                presentation.reset_contacts();
+                None
+            }
+            _ => None,
+        };
+        let Some(at) = at else {
+            return Some((mapped, cursor));
+        };
+        let Some((local, preempt)) = presentation.route(bounds.into(), at.into(), pointer) else {
+            shell.capture_event();
+            return None;
+        };
+        if preempt {
+            root.lead.admits(PointerInput::cancel_every());
+            super::host::cancel_captured(tree);
+        }
+        if let Event::Mouse(mouse::Event::CursorMoved { position })
+        | Event::Touch(
+            touch::Event::FingerPressed { position, .. }
+            | touch::Event::FingerMoved { position, .. }
+            | touch::Event::FingerLifted { position, .. }
+            | touch::Event::FingerLost { position, .. },
+        ) = &mut mapped
+        {
+            *position = local.into();
+        }
+        Some((mapped, Cursor::Available(local.into())))
     }
 }
 
@@ -470,13 +537,31 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         } = tree;
         let root = state.downcast_mut::<Root>();
         let child = self.child.as_widget_mut();
-        let origin = layout.position();
-        if std::mem::replace(&mut root.origin, origin) != origin && captured(&children[0]) {
+        if root.moved(layout.position(), &children[0]) {
             let mut release = Release::default();
             child.operate(&mut children[0], layout, renderer, &mut release);
             root.retire(release.0);
         }
         root.flush(shell);
+        let mapped;
+        let mut event = event;
+        let mut cursor = cursor;
+        if let Some(presentation) = &self.presentation {
+            let Some((next, at)) = Self::mapped(
+                presentation,
+                event,
+                cursor,
+                layout.bounds(),
+                shell,
+                root,
+                &mut children[0],
+            ) else {
+                return;
+            };
+            mapped = next;
+            event = &mapped;
+            cursor = at;
+        }
         let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
             iced_interact::input(event)
             && (matches!(event, Event::Touch(_)) || pointer.presses_primary())

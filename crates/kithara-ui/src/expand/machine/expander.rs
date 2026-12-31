@@ -678,6 +678,9 @@ fn intern_button(
 /// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
+    layer: Option<&'a str>,
+    layer_clip: Option<crate::module::LayerClip>,
+    layer_opacity: Option<f32>,
     hit_region: Option<&'a HitRegion>,
     decorative: bool,
     pose: &'a Pose,
@@ -717,6 +720,17 @@ fn expand_object(
         None => (driver, None),
     };
     Ok(ExpandedNode::Object {
+        layer: track
+            .layer
+            .map(|key| machine.interner.intern(key, &context.origin))
+            .transpose()?,
+        layer_clip: track.layer_clip.map(|r| crate::geom::Rect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+        }),
+        layer_opacity: track.layer_opacity,
         path: machine.interner.intern(&path, &context.origin)?,
         hit_region: track.hit_region.cloned().map(Box::new),
         decorative: track.decorative,
@@ -821,7 +835,9 @@ fn expand_stage(
     machine.budget.charge(&context.origin)?;
     Ok(ExpandedNode::Stage {
         size,
-        id: machine.interner.intern(&id.0, &context.origin)?,
+        id: machine
+            .interner
+            .intern(&child_path(&context.prefix, id), &context.origin)?,
         children: walk_children(context, children, depth, machine)?,
     })
 }
@@ -916,6 +932,9 @@ pub(in crate::expand) fn walk(
         }
         ControlNode::Object {
             id,
+            layer,
+            layer_clip,
+            layer_opacity,
             hit_region,
             decorative,
             transform,
@@ -928,6 +947,9 @@ pub(in crate::expand) fn walk(
             node,
             id,
             Track {
+                layer: layer.as_deref(),
+                layer_clip: *layer_clip,
+                layer_opacity: *layer_opacity,
                 hit_region: hit_region.as_deref(),
                 decorative: *decorative,
                 pose: transform,

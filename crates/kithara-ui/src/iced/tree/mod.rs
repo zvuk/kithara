@@ -16,4 +16,4 @@ pub(crate) use event::{
 pub(super) use host::blur_skipped;
 pub(crate) use host::{absorb_shell, widget_state_sync};
 pub(super) use measure::visible_children;
-pub use window::{Semantics, admit, render, try_render};
+pub use window::{Semantics, admit, render, try_present, try_render};

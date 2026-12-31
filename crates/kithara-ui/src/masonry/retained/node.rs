@@ -9,8 +9,8 @@ use masonry::{
         PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
         WidgetId, WidgetMut, WidgetPod, WidgetRef, find_widget_under_pointer,
     },
-    kurbo::{Point, Size as MasonrySize},
-    vello::Scene,
+    kurbo::{Affine, Point, Rect as Clip, Size as MasonrySize},
+    vello::{Scene, peniko::Mix},
 };
 use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
@@ -42,7 +42,7 @@ use crate::{
         widgets::draw_rect,
     },
     module::HitRegion,
-    render::{ArtFrame, document::Ctx},
+    render::{ArtFrame, document::Ctx, presentation::Recording},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +65,8 @@ pub(crate) struct ButtonAccess {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Node {
+    pub(crate) presentation: Option<crate::render::presentation::Presentation>,
+    pub(crate) recording: Option<Recording>,
     pub(crate) background_gate: Option<Rc<super::built::BlockState>>,
     pub(crate) availability: Option<Rc<super::built::BlockState>>,
     pub(crate) button: Option<ButtonAccess>,
@@ -106,6 +108,8 @@ impl Node {
         frame: Option<(FrameSides, Rgba, f32)>,
     ) -> Self {
         Self {
+            presentation: None,
+            recording: None,
             layout,
             declared,
             children,
@@ -140,6 +144,10 @@ impl Node {
             NodeLayout::Leaf(Leaf::Control(control)) => control.accessible_value(),
             _ => None,
         }
+    }
+
+    pub(crate) fn blocked(&self) -> bool {
+        self.recording.as_ref().is_some_and(Recording::blocked)
     }
 
     fn bubbles_press(&self) -> bool {
@@ -668,7 +676,9 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &AccessEvent,
     ) {
-        self.axis_action(ctx, event);
+        if !self.blocked() {
+            self.axis_action(ctx, event);
+        }
     }
 
     fn on_anim_frame(
@@ -701,7 +711,9 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        if !self.transform.is_invertible() {
+        if !self.transform.is_invertible()
+            || (self.blocked() && !matches!(event, PointerEvent::Cancel(_)))
+        {
             self.refuse_pointer(ctx, event);
             return;
         }
@@ -740,6 +752,9 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
+        if self.blocked() && !matches!(event, TextEvent::WindowFocusChange(false)) {
+            return;
+        }
         if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.layout.clear_control_focus();
             if self.detent.as_mut().is_some_and(Detent::close) {
@@ -765,12 +780,56 @@ impl Widget for Node {
             return;
         }
         let bounds = own_box(size);
+        if let Some(presentation) = &self.presentation {
+            let map = ctx.window_transform();
+            let [xx, yx, xy, yy, dx, dy] = map.as_coeffs().map(AsPrimitive::as_);
+            let parent = Transform {
+                xx,
+                yx,
+                xy,
+                yy,
+                dx,
+                dy,
+            };
+            presentation.paint(bounds, parent, |sample, group| {
+                let Some(clip) = sample.clip else { return };
+                let mut local = Scene::new();
+                for part in group.picture(parent).iter() {
+                    let mut piece = Scene::new();
+                    replay(&part.list, &mut VelloBackend::new(&mut piece));
+                    let at = Point::new(part.bounds.x.into(), part.bounds.y.into());
+                    local.append(&piece, Some(Affine::translate(at.to_vec2())));
+                }
+                let mask = Clip::new(
+                    clip.x.into(),
+                    clip.y.into(),
+                    (clip.x + clip.w).into(),
+                    (clip.y + clip.h).into(),
+                );
+                scene.push_layer(Mix::Normal, sample.state.opacity, Affine::IDENTITY, &mask);
+                scene.append(&local, Some(affine(sample.state.pose.matrix())));
+                scene.pop_layer();
+            });
+
+            return;
+        }
         let scale: f32 = ctx.get_scale_factor().as_();
         let mut list = DrawListBuilder::default();
         paint_node_background(bounds, self.background, self.round, self.radius, &mut list);
         replay(&list.finish(), &mut VelloBackend::new(scene));
         if let Some(leaf) = self.layout.leaf() {
-            leaf.paint(bounds, scale, scene);
+            let origin = ctx.window_origin();
+            let position = Rect {
+                x: origin.x.as_(),
+                y: origin.y.as_(),
+                ..bounds
+            };
+            leaf.paint(
+                bounds,
+                scale,
+                scene,
+                self.recording.as_ref().map(|rec| (rec, position)),
+            );
         }
     }
 

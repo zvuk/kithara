@@ -277,3 +277,14 @@ impl<B> Motion<B> {
         }
     }
 }
+
+/// Logical parent clip in the document.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LayerClip {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}

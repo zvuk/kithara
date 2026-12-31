@@ -79,6 +79,7 @@ impl ViewControl for mount::label::text::host::Text<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::new(
             Text::builder()
+                .maybe_recording(cx.ctx.presentation.and_then(|p| p.recording(cx.slot_path)))
                 .stretch(cx.stretch)
                 .align(self.align)
                 .hide_when_active(self.hide_when_active)
@@ -230,6 +231,7 @@ where
         &cx.ctx.ui.draw_buffers,
     )
     .stretch(cx.stretch)
+    .recording(cx.ctx.presentation.and_then(|p| p.recording(cx.slot_path)))
     .posed(cx.transform);
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)
