@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    binding::{BindingSide, check_binding, gestureless_write, validate_read_endpoint},
+    binding::{
+        BindingSide, binding_parts, check_binding, gestureless_write, validate_read_endpoint,
+    },
     slots::{column_writes, primary, read_slots, write_slots},
 };
 use crate::{
     error::UiDocError,
-    expand::ControlSite,
+    expand::{ControlSite, scoped_key},
     ids::{EndpointId, SourceUri},
     module::{BindingRef, ControlNode, KnobStyle, TableColumn},
     registry::{EndpointRegistry, ValueKind},
@@ -20,7 +22,6 @@ pub(crate) fn check_controls(
 ) -> Result<(), UiDocError> {
     check_context_scope(site, origin)?;
     check_knob_label(site, origin)?;
-    check_routing_bindings(site, origin)?;
     check_custom_kind(site, origin, kinds)?;
     if matches!(site.control, ControlNode::Table { .. }) {
         check_table(
@@ -69,7 +70,7 @@ pub(crate) fn check_controls(
             endpoints,
         )?;
     }
-    Ok(())
+    check_routing_bindings(site, origin)
 }
 
 #[cfg(feature = "render")]
@@ -161,7 +162,6 @@ pub(super) fn check_context_scope(
     })
 }
 
-/// A routing control shows and writes what it turns, so it cannot stand unbound.
 fn check_routing_bindings(site: ControlSite<'_>, origin: &SourceUri) -> Result<(), UiDocError> {
     let modes = match site.control {
         ControlNode::BipolarKnob { .. } => None,
@@ -173,29 +173,46 @@ fn check_routing_bindings(site: ControlSite<'_>, origin: &SourceUri) -> Result<(
         } => Some((items, off_index)),
         _ => return Ok(()),
     };
-    for (field, binding, needed) in [
+    let missing = [
         ("read", site.read, true),
         ("write", site.write, true),
         ("mode", site.mode, modes.is_some()),
         ("write_mode", site.writes.mode, modes.is_some()),
-    ] {
-        if needed && binding.is_none() {
-            return Err(UiDocError::MissingBinding {
-                field,
-                origin: origin.clone(),
-                path: site.path.to_owned(),
-            });
-        }
+    ]
+    .into_iter()
+    .find_map(|(field, binding, needed)| (needed && binding.is_none()).then_some(field));
+    if let Some(field) = missing {
+        return Err(UiDocError::MissingBinding {
+            field,
+            origin: origin.clone(),
+            path: site.path.to_owned(),
+        });
     }
     let Some((items, off)) = modes else {
         return Ok(());
     };
+    let key = |binding: Option<&BindingRef>| {
+        binding
+            .and_then(binding_parts)
+            .map(|(_, id, with)| scoped_key(&id.0, with))
+    };
+    let amount = [key(site.read), key(site.write)];
     let (field, detail) = if items.is_empty() {
         ("items", "names no mode".to_owned())
     } else if let Some(off) = off.filter(|off| *off >= items.len()) {
         (
             "off_index",
             format!("{off} is outside the {} modes", items.len()),
+        )
+    } else if amount.contains(&key(site.mode)) {
+        (
+            "mode",
+            "must read a separate endpoint from the amount".to_owned(),
+        )
+    } else if amount.contains(&key(site.writes.mode)) {
+        (
+            "write_mode",
+            "must write a separate endpoint from the amount".to_owned(),
         )
     } else {
         return Ok(());

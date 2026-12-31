@@ -269,6 +269,8 @@ fn shared_text_metrics_must_fit_the_dial() {
 )]
 #[case::no_travel("dual_ring_knob", "drag_range: 0.0", "dual_ring_knob.drag_range")]
 #[case::negative_touch("dual_ring_knob", "touch_slop: -1.0", "dual_ring_knob.touch_slop")]
+#[case::zero_touch("dual_ring_knob", "touch_slop: 0.0", "dual_ring_knob.touch_slop")]
+#[case::long_touch("dual_ring_knob", "touch_slop: 10.0", "dual_ring_knob.touch_slop")]
 #[case::endless_touch("dual_ring_knob", "touch_slop: inf", "dual_ring_knob.touch_slop")]
 #[case::no_list(
     "dual_ring_knob",

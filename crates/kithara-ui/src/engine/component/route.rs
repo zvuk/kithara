@@ -1,6 +1,7 @@
 use kithara_platform::time::Instant;
 
 use super::{
+    activation::follow_selection,
     picker::{PickerComponent, PickerSnapshot},
     retained::Component,
     scalar::ScalarComponent,
@@ -12,13 +13,10 @@ use crate::{
         recognizers::{HeldKeys, click},
     },
     module::DualRingSelector,
+    skin::DualRingKnobSkin,
 };
 
-/// A dial of two parts: a ring that turns an amount and a disc that selects a
-/// mode.
-///
-/// A mouse chooses its part where it goes down. A finger has the whole dial,
-/// and chooses by what it does: a tap selects and a stroke turns.
+/// A mouse press fixes the target. A vertical touch drag cancels the tap.
 pub(crate) struct RouteComponent {
     /// The amount, unless the mode locks it.
     amount: Option<ScalarComponent>,
@@ -26,15 +24,14 @@ pub(crate) struct RouteComponent {
     held: HeldKeys,
     menu: PickerComponent,
     owner: Option<KnobOwner>,
+    selection: Option<PointerInput>,
     route: RouteInput,
     path: String,
 }
 
-/// A finger on the dial.
 struct Finger {
     from: f32,
-    /// Whether it went so far that it cannot tap any more.
-    strokes: bool,
+    dragged: bool,
 }
 
 impl RouteComponent {
@@ -45,6 +42,7 @@ impl RouteComponent {
                 .map(|amount| ScalarComponent::knob(path.clone(), amount, None)),
             owner,
             finger: None,
+            selection: None,
             held: HeldKeys::default(),
             menu: PickerComponent::new(path.clone(), route.modes, route.mode),
             path,
@@ -62,12 +60,13 @@ impl RouteComponent {
         if pointer.id != MOUSE {
             self.finger = Some(Finger {
                 from: pointer.at.or_else(|| hit.at()).map_or(0.0, |at| at.y),
-                strokes: false,
+                dragged: false,
             });
             let _ = self.turn(Input::Pointer(pointer), hit, now);
             return Outcome::captured();
         }
         if self.on_disc(hit) {
+            self.selection = Some(pointer);
             self.select()
         } else {
             self.turn(Input::Pointer(pointer), hit, now)
@@ -81,16 +80,16 @@ impl RouteComponent {
         match pointer.phase {
             PointerPhase::Move => {
                 if let Some(at) = pointer.at {
-                    finger.strokes |= (at.y - finger.from).abs() > self.route.touch_slop;
+                    finger.dragged |= (at.y - finger.from).abs() > DualRingKnobSkin::TOUCH_SLOP;
                 }
                 Outcome::captured()
             }
             PointerPhase::Up | PointerPhase::DoubleClick => {
-                let taps = !finger.strokes
+                let taps = !finger.dragged
                     && hit.over()
-                    && pointer
-                        .at
-                        .is_some_and(|at| (at.y - finger.from).abs() <= self.route.touch_slop);
+                    && pointer.at.is_some_and(|at| {
+                        (at.y - finger.from).abs() <= DualRingKnobSkin::TOUCH_SLOP
+                    });
                 self.finger = None;
                 if taps {
                     self.select()
@@ -109,6 +108,10 @@ impl RouteComponent {
         }
     }
 
+    pub(super) const fn holds_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
     fn is_open(&self) -> bool {
         self.menu.snapshot().open
     }
@@ -123,21 +126,19 @@ impl RouteComponent {
     }
 
     pub(super) fn reconcile(mut self, next: Self) -> Self {
+        if self.route.selector != next.route.selector {
+            return next;
+        }
         self.amount = match (self.amount, next.amount) {
             (Some(amount), Some(next)) => Some(amount.reconcile(next)),
             (_, next) => next,
         };
-        self.menu = if self.route.selector == next.route.selector {
-            self.menu.reconcile(next.menu)
-        } else {
-            next.menu
-        };
+        self.menu = self.menu.reconcile(next.menu);
         self.path = next.path;
         self.route = next.route;
         self
     }
 
-    /// Does what the disc is for: selects the next mode or opens the list.
     fn select(&mut self) -> Outcome<EngineEvent> {
         match self.route.selector {
             DualRingSelector::Menu => {
@@ -156,7 +157,7 @@ impl RouteComponent {
 
     fn touch(&mut self, pointer: PointerInput, hit: &Hit, now: Instant) -> Outcome<EngineEvent> {
         let followed = self.follow(pointer, hit);
-        if self.finger.as_ref().is_some_and(|finger| !finger.strokes) {
+        if self.finger.as_ref().is_some_and(|finger| !finger.dragged) {
             return followed;
         }
         let turned = self.turn(Input::Pointer(pointer), hit, now);
@@ -188,6 +189,7 @@ impl Component for RouteComponent {
     }
 
     fn cancel_pointer(&mut self) {
+        self.selection = None;
         self.finger = None;
         if let Some(amount) = &mut self.amount {
             amount.cancel_pointer();
@@ -195,7 +197,8 @@ impl Component for RouteComponent {
     }
 
     fn captures_pointer(&self) -> bool {
-        self.finger.is_some()
+        self.holds_selection()
+            || self.finger.is_some()
             || self
                 .amount
                 .as_ref()
@@ -203,7 +206,10 @@ impl Component for RouteComponent {
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {
-        if self.is_open() || (self.on_disc(hit) && !self.captures_pointer()) {
+        if self.holds_selection()
+            || self.is_open()
+            || (self.on_disc(hit) && !self.captures_pointer())
+        {
             return self.menu.cursor(hit);
         }
         self.amount
@@ -222,8 +228,23 @@ impl Component for RouteComponent {
         index: Option<usize>,
         now: Instant,
     ) -> (Outcome<EngineEvent>, Option<&'static str>) {
+        if let Input::Pointer(pointer) = input
+            && follow_selection(&mut self.selection, pointer)
+        {
+            if self.is_open() && pointer.phase == PointerPhase::Down && pointer.is_other_button() {
+                return self.menu.handle(input, hit, index, now);
+            }
+            return (Outcome::captured(), None);
+        }
         if self.is_open() {
-            return self.menu.handle(input, hit, index, now);
+            let result = self.menu.handle(input, hit, index, now);
+            if let Input::Pointer(pointer) = input
+                && pointer.presses_primary()
+                && result.0.is_captured()
+            {
+                self.selection = Some(pointer);
+            }
+            return result;
         }
         let outcome = match input {
             Input::Pointer(pointer) if pointer.is_other_button() => Outcome::IGNORED,

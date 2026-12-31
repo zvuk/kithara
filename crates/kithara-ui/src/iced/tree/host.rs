@@ -34,7 +34,10 @@ use crate::{
         text_input::{blur_field, sync_text_input},
         tree::{engine as engine_event, measure},
     },
-    interact::{Hit, Input, PointerId, PointerPhase, iced as iced_interact},
+    interact::{
+        Hit, Input, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase,
+        iced as iced_interact,
+    },
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
     skin::ColorRole,
@@ -271,7 +274,7 @@ impl Host<'_> {
         let path = engine.outlined_path()?;
         let hit = |cursor| {
             self.layout
-                .targets_with_engine(layout, cursor, Some(engine))
+                .targets_in(viewport.into(), layout, cursor, engine)
                 .into_iter()
                 .find(|target| target.path == path)
                 .map(|target| target.hit)
@@ -374,23 +377,18 @@ impl Host<'_> {
     fn track_cursor(
         &self,
         state: &mut State,
-        layout: Layout<'_>,
-        cursor: Cursor,
+        (layout, cursor, room): (Layout<'_>, Cursor, Rect),
         event: &Event,
         shell: &mut Shell<'_, Published>,
     ) {
         if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
-            let targets = self
-                .layout
-                .targets_with_engine(layout, cursor, Some(&state.engine));
+            let targets = self.layout.targets_in(room, layout, cursor, &state.engine);
             let request = iced_interact::input_method(state.engine.input_method(&targets));
             shell.request_input_method(&request);
         }
 
         if shell.redraw_request() != RedrawRequest::NextFrame {
-            let targets = self
-                .layout
-                .targets_with_engine(layout, cursor, Some(&state.engine));
+            let targets = self.layout.targets_in(room, layout, cursor, &state.engine);
             let interaction = state.engine.cursor(&targets).into();
             let hovered = hovered_control(&targets);
             if matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
@@ -518,12 +516,11 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        let interaction = interaction(
-            &tree.state.downcast_ref::<State>().engine,
-            &self.layout,
-            layout,
-            cursor,
-        );
+        let engine = &tree.state.downcast_ref::<State>().engine;
+        let targets = self
+            .layout
+            .targets_in((*viewport).into(), layout, cursor, engine);
+        let interaction = engine.cursor(&targets).into();
         if interaction == mouse::Interaction::None {
             self.child.as_widget().mouse_interaction(
                 &tree.children[0],
@@ -642,22 +639,27 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .then(|| crate::iced::text_input::paste(event, clipboard))
             .flatten();
         let event = pasted.as_ref().unwrap_or(event);
-        let input = iced_interact::input_at(event, cursor);
         let focus_before = state.engine.focused_path().map(ToOwned::to_owned);
         let outlined_before = state.engine.outlined_path().map(ToOwned::to_owned);
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
+        let menu_open = picker_before.iter().any(|(_, snapshot)| snapshot.open);
+        let input = if menu_open {
+            document_input(event, cursor)
+        } else {
+            iced_interact::input_at(event, cursor)
+        };
         let text_before = state.engine.text_input_snapshots();
-        let targets = input.map_or_else(Vec::new, |_| {
-            self.layout
-                .targets_with_engine(layout, cursor, Some(&state.engine))
-        });
-        let child_first = self.child_first(
-            input,
-            &targets,
-            &state.engine,
-            picker_before.iter().any(|(_, snapshot)| snapshot.open),
-        );
+        let room = (*viewport).into();
+        let targets = match input {
+            None => Vec::new(),
+            Some(Input::Wheel(_)) => {
+                self.layout
+                    .targets_with_engine(layout, cursor, Some(&state.engine))
+            }
+            Some(_) => self.layout.targets_in(room, layout, cursor, &state.engine),
+        };
+        let child_first = self.child_first(input, &targets, &state.engine, menu_open);
         if child_first {
             let mut messages = Vec::new();
             let mut child = Shell::new(&mut messages);
@@ -758,7 +760,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             shell.capture_event();
         }
 
-        self.track_cursor(state, layout, cursor, event, shell);
+        self.track_cursor(state, (layout, cursor, room), event, shell);
     }
 
     delegate::delegate! {
@@ -769,6 +771,30 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
     }
 }
 
+pub(super) fn document_input(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
+    let (button, phase) = match event {
+        Event::Mouse(mouse::Event::ButtonPressed(button)) => (button, PointerPhase::Down),
+        Event::Mouse(mouse::Event::ButtonReleased(button)) => (button, PointerPhase::Up),
+        _ => return iced_interact::input_at(event, cursor),
+    };
+    let button = match *button {
+        mouse::Button::Left | mouse::Button::Right => {
+            return iced_interact::input_at(event, cursor);
+        }
+        mouse::Button::Middle => PointerButton::Auxiliary,
+        mouse::Button::Back => PointerButton::Back,
+        mouse::Button::Forward => PointerButton::Forward,
+        mouse::Button::Other(id) => PointerButton::Other(u32::from(id)),
+    };
+    Some(Input::Pointer(PointerInput::new(
+        MOUSE,
+        Some(button),
+        phase,
+        cursor.position().map(Into::into),
+        1,
+    )))
+}
+
 fn route_open_picker(
     layout_tree: &HostedLayout,
     engine: &mut Engine,
@@ -776,17 +802,28 @@ fn route_open_picker(
     event: &Event,
     shell: &mut Shell<'_, Published>,
 ) -> bool {
-    let Some(input @ Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
+    let Some(input @ (Input::Pointer(_) | Input::Wheel(_))) = document_input(event, cursor) else {
         return false;
     };
-    if !matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move) {
+    if let Input::Pointer(pointer) = input
+        && !matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move)
+        && !engine.captures_pointer()
+    {
         return false;
     }
     let before = layout_tree.picker_snapshots(engine);
     if !before.iter().any(|(_, snapshot)| snapshot.open) {
         return false;
     }
-    let targets = layout_tree.targets_in(Some(room), layout, cursor, Some(engine));
+    let mut targets = layout_tree.targets_in(room, layout, cursor, engine);
+    if matches!(input, Input::Wheel(_)) {
+        targets.retain(|target| {
+            target.hit.over()
+                && before
+                    .iter()
+                    .any(|(path, menu)| menu.open && *path == target.path)
+        });
+    }
     let Some(emission) = engine.handle(input, &targets, Instant::now()) else {
         return false;
     };
@@ -860,17 +897,6 @@ fn sync_text_inputs(
             .as_widget_mut()
             .operate(tree, layout, renderer, &mut sync);
     }
-}
-
-fn interaction(
-    engine: &Engine,
-    layout_tree: &HostedLayout,
-    layout: Layout<'_>,
-    cursor: Cursor,
-) -> mouse::Interaction {
-    engine
-        .cursor(&layout_tree.targets_with_engine(layout, cursor, Some(engine)))
-        .into()
 }
 
 fn hovered_control<'a>(targets: &[Target<'a>]) -> Option<&'a str> {

@@ -603,24 +603,6 @@ impl HostedLayout {
         }
     }
 
-    fn raise_menus<'a>(
-        &'a self,
-        engine: &Engine,
-        cursor: Cursor,
-        room: Option<Rect>,
-        targets: &mut Vec<Target<'a>>,
-    ) {
-        for menu in self.menus() {
-            if engine
-                .picker_snapshot(menu.path)
-                .is_some_and(|snapshot| snapshot.open)
-            {
-                let point = cursor.position().map(Into::into);
-                raise_menu(targets, menu, point, room);
-            }
-        }
-    }
-
     pub(super) fn reconcile<'a>(
         &'a self,
         layout: Layout<'_>,
@@ -639,14 +621,32 @@ impl HostedLayout {
         );
         engine.reconcile(descriptors);
         engine.retain_visible_input(&targets);
-        self.raise_menus(engine, Cursor::Unavailable, None, &mut targets);
         targets
     }
 
-    /// The targets where an open menu keeps inside this room.
+    /// Hit-test open menus in the same viewport as their overlays.
     pub(super) fn targets_in<'a>(
         &'a self,
-        room: Option<Rect>,
+        room: Rect,
+        layout: Layout<'_>,
+        cursor: Cursor,
+        engine: &Engine,
+    ) -> Vec<Target<'a>> {
+        let mut targets = self.targets_with_engine(layout, cursor, Some(engine));
+        let open = self.menus().into_iter().filter(|menu| {
+            engine
+                .picker_snapshot(menu.path)
+                .is_some_and(|snapshot| snapshot.open)
+        });
+        let point = cursor.position().map(Into::into);
+        for menu in open {
+            raise_menu(&mut targets, menu, point, Some(room));
+        }
+        targets
+    }
+
+    pub(super) fn targets_with_engine<'a>(
+        &'a self,
         layout: Layout<'_>,
         cursor: Cursor,
         engine: Option<&Engine>,
@@ -662,19 +662,7 @@ impl HostedLayout {
             &mut |_, _| {},
         );
         targets.retain(|t| !t.native || t.hit.over());
-        if let Some(engine) = engine {
-            self.raise_menus(engine, cursor, room, &mut targets);
-        }
         targets
-    }
-
-    pub(super) fn targets_with_engine<'a>(
-        &'a self,
-        layout: Layout<'_>,
-        cursor: Cursor,
-        engine: Option<&Engine>,
-    ) -> Vec<Target<'a>> {
-        self.targets_in(None, layout, cursor, engine)
     }
 }
 

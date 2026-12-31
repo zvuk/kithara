@@ -447,6 +447,46 @@ fn a_dial_of_another_endpoint_does_not_inherit_the_hand() {
 }
 
 #[kithara::test]
+fn a_route_selection_owns_the_pointer_until_its_terminal_event() {
+    let path = "studio/route";
+    let dial = Descriptor::route(
+        path.to_owned(),
+        RouteInput {
+            amount: None,
+            disc: Disc::new(builtin::skin(), true),
+            mode: Some(0),
+            modes: 2,
+            selector: DualRingSelector::Step,
+        },
+        None,
+    );
+    let button = Descriptor::select(path.to_owned(), "studio".to_owned(), 1);
+    for selector in [dial, button] {
+        let mut engine = Engine::default();
+        engine.reconcile([selector]);
+        for end in [
+            PointerPhase::Cancel,
+            PointerPhase::DoubleClick,
+            PointerPhase::Up,
+        ] {
+            assert_eq!(
+                route(&mut engine, PointerPhase::Down, 50.0),
+                Some((Some(EngineEvent::Index(1)), PointerOwnership::Claim))
+            );
+            assert_eq!(
+                route(&mut engine, PointerPhase::Down, 50.0),
+                Some((None, PointerOwnership::Unchanged))
+            );
+            assert_eq!(
+                route(&mut engine, end, 150.0),
+                Some((None, PointerOwnership::Release))
+            );
+            assert!(!engine.captures_pointer());
+        }
+    }
+}
+
+#[kithara::test]
 fn a_touch_on_off_cannot_select_a_mode_on_a_replacement_dial() {
     let path = "studio/route";
     let off = |amount: &str, mode: &str| {
@@ -458,7 +498,6 @@ fn a_touch_on_off_cannot_select_a_mode_on_a_replacement_dial() {
                 mode: Some(0),
                 modes: 3,
                 selector: DualRingSelector::Step,
-                touch_slop: 4.0,
             },
             Some(KnobOwner {
                 amount: amount.to_owned(),
@@ -499,7 +538,6 @@ fn a_touch_on_a_dial_whose_write_replaced_cannot_select_a_mode() {
                 mode: Some(0),
                 modes: 3,
                 selector: DualRingSelector::Step,
-                touch_slop: 4.0,
             },
             Some(KnobOwner {
                 amount: "a".to_owned(),
@@ -540,7 +578,6 @@ fn a_step_dial_that_replaced_a_menu_selects_at_once() {
                 mode: Some(mode),
                 modes: 3,
                 selector,
-                touch_slop: 4.0,
             },
             Some(KnobOwner {
                 amount: "a".to_owned(),
