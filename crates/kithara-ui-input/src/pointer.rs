@@ -52,6 +52,12 @@ impl LeadPointer {
         self.routes(input)
     }
 
+    /// The buttons that the lead holds down.
+    #[must_use]
+    pub fn held(&self) -> &[PointerButton] {
+        &self.held
+    }
+
     /// Route all buttons of the leading pointer until the last release.
     pub fn routes(&mut self, input: PointerInput) -> bool {
         if self
