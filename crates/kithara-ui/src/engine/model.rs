@@ -1,10 +1,19 @@
 use std::ops::Range;
 
-use crate::interact::{
-    CursorShape, Hit, Hover, Outcome, ScrollAxis, TextInputLayout,
-    recognizers::{DragEvent, Scalar, Track, WheelStep},
-};
+use num_traits::cast::AsPrimitive;
+
 pub(crate) use crate::render::document::Presses;
+use crate::{
+    atoms::{
+        knob::reported,
+        route::{Disc, amount_of},
+    },
+    interact::{
+        CursorShape, Hit, Hover, Outcome, ScrollAxis, TextInputLayout,
+        recognizers::{DragEvent, Scalar, Track, WheelStep},
+    },
+    module::DualRingSelector,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScrollConfig {
@@ -88,6 +97,7 @@ pub(crate) enum Kind {
     Fader,
     Crossfader,
     Knob,
+    Route,
     StereoMeter,
     VerticalVu,
     Wave,
@@ -101,6 +111,17 @@ pub(crate) enum Press {
     /// The text of the item pressed, by index; an item without one ignores the
     /// press.
     Texts(Vec<Option<String>>),
+    /// This item of the control at `owner`. The keys press it too.
+    Select { owner: String, index: usize },
+}
+
+/// The bindings that identify a dial across document rebuilds.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct KnobOwner {
+    pub(crate) amount: String,
+    pub(crate) mode: Option<String>,
+    pub(crate) write: Option<String>,
+    pub(crate) write_mode: Option<String>,
 }
 
 pub(crate) enum Descriptor {
@@ -150,6 +171,12 @@ pub(crate) enum Descriptor {
     Knob {
         path: String,
         knob: KnobInput,
+        owner: Option<KnobOwner>,
+    },
+    Route {
+        path: String,
+        route: RouteInput,
+        owner: Option<KnobOwner>,
     },
     StereoMeter {
         path: String,
@@ -173,33 +200,117 @@ pub(crate) enum Descriptor {
 #[derive(Clone, Copy)]
 pub(crate) struct KnobInput {
     pub(crate) current: f32,
-    pub(crate) drag_range: f32,
-    pub(crate) fine_drag: f32,
-    pub(crate) step: f32,
+    pub(crate) travel: Travel,
+    /// One arrow key.
+    pub(crate) key_step: f32,
+    /// One wheel tick.
+    pub(crate) wheel_step: f32,
+    /// Whether a reset is a command to the owner of the value.
     pub(crate) owner_resets: bool,
+    pub(crate) owned: Option<OwnedInput>,
+}
+
+/// How far a hand moves a value.
+#[derive(Clone, Copy)]
+pub(crate) enum Travel {
+    /// Up, this far from end to end, and this share of it while Shift is held.
+    Up { range: f32, fine: f32 },
+    /// To the point of the bar under the hand.
+    Across,
+}
+
+/// What a control adds that gives back the value of a cancelled gesture.
+#[derive(Clone, Copy)]
+pub(crate) struct OwnedInput {
+    /// The reach of the detent of a dial of two directions, whose value runs
+    /// from -1 to 1. Any other value runs from 0 to 1.
+    pub(crate) detent: Option<f32>,
+    /// Whether a press is a command of its own.
+    pub(crate) presses: bool,
+    /// The value as the owner reports it.
+    pub(crate) value: f64,
+}
+
+impl OwnedInput {
+    /// The share of the travel at this value, unless it is outside the domain.
+    fn travel(self, value: f64) -> Option<f32> {
+        if self.detent.is_some() {
+            reported(value).map(|_| ((value + 1.0) / 2.0).as_())
+        } else {
+            amount_of(value)
+        }
+    }
+
+    /// The value at this share of the travel.
+    pub(crate) fn value_at(self, travel: f32) -> f64 {
+        let travel = f64::from(travel);
+        if self.detent.is_some() {
+            2.0 * travel - 1.0
+        } else {
+            travel
+        }
+    }
 }
 
 impl KnobInput {
     /// Where a knob without an owner to ask resets: the middle of its travel.
-    const RESET: f32 = 0.5;
+    pub(crate) const RESET: f32 = 0.5;
+
+    /// The same dial at the value its owner reports, or nothing for a value
+    /// outside the domain of an owned dial.
+    pub(crate) fn at(self, value: f64) -> Option<Self> {
+        let owned = self.owned?;
+        owned.travel(value).map(|current| Self {
+            current,
+            owned: Some(OwnedInput { value, ..owned }),
+            ..self
+        })
+    }
+
+    /// An amount has no such middle.
+    fn reset(self) -> Option<f32> {
+        self.owned
+            .is_none_or(|owned| owned.detent.is_some())
+            .then_some(Self::RESET)
+    }
 
     pub(super) fn scalar(self) -> Scalar {
-        let step = WheelStep {
-            step: self.step,
+        let step = |step| WheelStep {
+            step,
             value: self.current,
         };
+        let (track, shape) = match self.travel {
+            Travel::Up { range, fine } => (
+                Track::RelativeVertical {
+                    range,
+                    value: self.current,
+                    fine: Some(fine),
+                },
+                CursorShape::ResizeV,
+            ),
+            Travel::Across => (Track::AbsoluteHorizontal, CursorShape::ResizeH),
+        };
+        let detent = self.owned.and_then(|owned| owned.detent);
         Scalar::builder()
-            .track(Track::RelativeVertical {
-                range: self.drag_range,
-                value: self.current,
-                fine: Some(self.fine_drag),
-            })
-            .hover(Hover::new(CursorShape::ResizeV))
-            .keys(step)
-            .reset(Self::RESET)
-            .wheel(step)
+            .track(track)
+            .maybe_detent(detent.map(|detent| detent / 2.0))
+            .hover(Hover::new(shape))
+            .keys(step(self.key_step))
+            .maybe_reset(self.reset())
+            .wheel(step(self.wheel_step))
             .build()
     }
+}
+
+/// How a dial of a mode and an amount answers.
+#[derive(Clone, Copy)]
+pub(crate) struct RouteInput {
+    /// The amount, unless the mode locks it.
+    pub(crate) amount: Option<KnobInput>,
+    pub(crate) disc: Disc,
+    pub(crate) mode: Option<usize>,
+    pub(crate) modes: usize,
+    pub(crate) selector: DualRingSelector,
 }
 
 impl Descriptor {
@@ -278,6 +389,7 @@ impl Descriptor {
             Self::Fader { .. } => Kind::Fader,
             Self::Crossfader { .. } => Kind::Crossfader,
             Self::Knob { .. } => Kind::Knob,
+            Self::Route { .. } => Kind::Route,
             Self::StereoMeter { .. } => Kind::StereoMeter,
             Self::VerticalVu { .. } => Kind::VerticalVu,
             Self::Wave { .. } => Kind::Wave,
@@ -285,8 +397,8 @@ impl Descriptor {
         }
     }
 
-    pub(crate) fn knob(path: String, knob: KnobInput) -> Self {
-        Self::Knob { path, knob }
+    pub(crate) fn knob(path: String, knob: KnobInput, owner: Option<KnobOwner>) -> Self {
+        Self::Knob { path, knob, owner }
     }
 
     pub(super) fn path(&self) -> &str {
@@ -301,6 +413,7 @@ impl Descriptor {
             | Self::Fader { path, .. }
             | Self::Crossfader { path }
             | Self::Knob { path, .. }
+            | Self::Route { path, .. }
             | Self::StereoMeter { path }
             | Self::VerticalVu { path }
             | Self::Wave { path, .. }
@@ -324,12 +437,24 @@ impl Descriptor {
         }
     }
 
+    pub(crate) fn route(path: String, route: RouteInput, owner: Option<KnobOwner>) -> Self {
+        Self::Route { path, route, owner }
+    }
+
     pub(crate) fn scroll(path: String, config: ScrollConfig) -> Self {
         Self::Scroll { path, config }
     }
 
     pub(crate) fn segmented(path: String, item_count: usize) -> Self {
         Self::Segmented { path, item_count }
+    }
+
+    /// A button at `path` that selects one item of the control at `owner`.
+    pub(crate) fn select(path: String, owner: String, index: usize) -> Self {
+        Self::Activation {
+            path,
+            press: Press::Select { owner, index },
+        }
     }
 
     pub(crate) fn stereo_meter(path: String) -> Self {

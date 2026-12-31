@@ -14,6 +14,9 @@ impl Endpoint {
     const GLOBAL: &[&str] = &[];
     const LAYOUT: &[&str] = &["layout"];
     const MODULE: &[&str] = &["module"];
+    const SLOT: &[&str] = &["slot"];
+    const SLOT_CHOICE: &[&str] = &["slot", "choice"];
+    const SLOT_CONTROL: &[&str] = &["slot", "choice", "param"];
     const SOURCE: &[&str] = &["source"];
     const STAGE: &[&str] = &["deck", "stage"];
     const VARIANT: &[&str] = &["deck", "variant"];
@@ -809,6 +812,20 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Trigger,
         scopes: Endpoint::MODULE,
     },
+    Endpoint::model("ui.band.front", ValueKind::Text),
+    Endpoint::model("ui.band.rail_hidden", ValueKind::Bool),
+    Endpoint {
+        category: EndpointCategory::Model,
+        id: "ui.band.selected",
+        value: ValueKind::Bool,
+        scopes: Endpoint::MODULE,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "ui.band.select",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::MODULE,
+    },
     Endpoint {
         category: EndpointCategory::Model,
         id: "ui.layouts.active",
@@ -886,6 +903,55 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         id: "deck.stream.select_variant",
         value: ValueKind::Trigger,
         scopes: Endpoint::VARIANT,
+    },
+    Endpoint::telemetry("master.limiter.enabled", ValueKind::Bool),
+    Endpoint::command("master.limiter.toggle", ValueKind::Trigger),
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "master.limiter.ceiling",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint::command("master.limiter.ceiling_reset", ValueKind::Trigger),
+    Endpoint::telemetry("master.limiter.reducing", ValueKind::Bool),
+    Endpoint::telemetry("master.limiter.caption", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.caption_title", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.ceiling_title", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.protection", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.protection_title", ValueKind::Text),
+    Endpoint::tel("master.slot.hidden", ValueKind::Bool, Endpoint::SLOT),
+    Endpoint::tel("master.slot.on", ValueKind::Bool, Endpoint::SLOT),
+    Endpoint::tel("master.slot.name", ValueKind::Text, Endpoint::SLOT),
+    Endpoint::tel("master.slot.title", ValueKind::Text, Endpoint::SLOT),
+    Endpoint::tel(
+        "master.slot.selected",
+        ValueKind::Bool,
+        Endpoint::SLOT_CHOICE,
+    ),
+    Endpoint::tel("master.slot.absent", ValueKind::Bool, Endpoint::SLOT_CHOICE),
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.toggle",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.select",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT_CHOICE,
+    },
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "master.slot.control",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::SLOT_CONTROL,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.control_reset",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT_CONTROL,
     },
     Endpoint::deck_tl("deck.signal_path.hidden", ValueKind::Bool),
     Endpoint::deck_tl("deck.signal_path.clean", ValueKind::Bool),

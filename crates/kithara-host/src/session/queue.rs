@@ -175,7 +175,7 @@ impl<T, S> SessionState<T, S> {
                 PlayError::Internal("a host FX slot batch names a target".to_owned())
             }
         })?;
-        Ok(Some(seq))
+        Ok(Some(self.edit_seq(seq)))
     }
 
     /// Sends an accepted change to the transport. An as-soon-as-possible
@@ -228,12 +228,13 @@ impl<T, S> SessionState<T, S> {
                     PlayError::Internal("a host settings batch names a target".to_owned())
                 }
             })?;
+        let caller = caller.unwrap_or_else(|| self.edit_seq(batch));
         self.timeline
-            .accept(caller, batch, change, asap, epoch, &placement);
+            .accept(Some(caller), batch, change, asap, epoch, &placement);
         if matches!(change, HostSettingsChange::Tempo(_)) {
             self.publish_samplers();
         }
-        Ok(Some(batch))
+        Ok(Some(caller))
     }
 }
 
@@ -281,7 +282,8 @@ fn settle_fx_receipt<T, S>(
             Err(Rejection::Refused(PlayError::Internal(r.to_string())))
         }
     };
-    let seq = receipt.seq();
+    let seq = state.edit_seq(receipt.seq());
+    state.fx_due_removal.push(seq);
     state.settled.push(HostSettled::Batch { seq, outcome });
     cmds.iter().all(|p| matches!(p, HostPart::Fx(_)))
 }

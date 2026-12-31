@@ -7,7 +7,8 @@ use masonry::{
 
 use super::{App, Ctx, Ui, UiEvent, mount::logical_viewport};
 use crate::{
-    interact::{Input, MOUSE, PointerInput, masonry::masonry_text_event},
+    interact::{Input, MOUSE, PointerInput, PointerPhase, masonry::masonry_text_event, mouse},
+    masonry::retained::pointer_at,
     render::{OsFileEvent, ScrollPosition},
 };
 
@@ -61,6 +62,7 @@ where
         I: IntoIterator<Item = Input<'event>>,
     {
         self.clock = self.clock.advance(elapsed);
+        self.presentation.advance(self.clock.elapsed);
         self.app.tick();
         self.refresh();
         if let Err(error) = self.root.scroll_frame(elapsed, false) {
@@ -87,18 +89,45 @@ where
         if self.root.take_pointer_reset() {
             self.pointers.retire();
         }
+        if let Input::Pointer(pointer) = input
+            && pointer.presses_primary()
+            && let Some(at) = pointer.at
+        {
+            self.presentation.hover(at);
+        }
         let handled = match input {
+            Input::Pointer(pointer) if self.pointers.picker_press(pointer) => self
+                .root
+                .handle_picker_press(pointer)
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, "picker press");
+                    Handled::Yes
+                }),
             Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
                 if pointer.id == MOUSE {
                     self.pointers.locate(pointer, self.scale);
                 }
                 Handled::Yes
             }
-            Input::Pointer(pointer) => self
-                .pointers
-                .event(pointer, self.scale)
-                .map_or(Handled::No, |event| self.pointer_input(event)),
-            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
+            Input::Pointer(p) => {
+                let route = self.presentation.pointer(p, |at| self.root.claim_layer(at));
+                self.retire_layers();
+                if !route {
+                    Handled::Yes
+                } else if let Some(event) = self.pointers.event(p, self.scale) {
+                    self.presentation.admitted(p);
+                    self.pointer_input(event)
+                } else {
+                    Handled::No
+                }
+            }
+            Input::Wheel(scroll) => {
+                let event = self.pointers.wheel(scroll, self.scale);
+                let motion = mouse(PointerPhase::Move, pointer_at(&event));
+                self.presentation
+                    .pointer(motion, |at| self.root.claim_layer(at));
+                self.pointer_input(event)
+            }
             Input::KeyPressed { .. }
             | Input::KeyReleased { .. }
             | Input::InputMethod(_)
@@ -113,10 +142,16 @@ where
     /// Ends the gesture under way, because its pointer can lift where the
     /// document cannot see.
     pub(super) fn lose_pointer(&mut self) {
+        self.presentation.reset_contacts();
         let lost = PointerInput::cancel_every();
         if let Some(event) = self.pointers.event(lost, self.scale) {
             self.pointer_input(event);
         }
+    }
+
+    #[must_use]
+    pub fn needs_frame(&self) -> bool {
+        self.presentation.needs_frame() || self.root.needs_frame()
     }
 
     /// Lights the drop zone under an OS file drag and hands the event to the application.
@@ -143,6 +178,14 @@ where
             })
     }
 
+    pub(super) fn retire_layers(&mut self) {
+        let lead = &mut self.pointers.lead;
+        if self.presentation.release_retired(lead).is_some() {
+            self.root.cancel_for_layout();
+            self.root.take_pointer_reset();
+        }
+    }
+
     pub(super) fn scroll_pointer(&mut self, pointer: PointerInput) -> bool {
         self.root.scroll_pointer(pointer).unwrap_or_else(|error| {
             tracing::error!(%error, "scroll pointer");
@@ -151,26 +194,39 @@ where
     }
 
     fn text(&mut self, event: TextEvent) -> Handled {
-        self.root.handle_text_event(event).unwrap_or_else(|error| {
+        let held = self.root.root().pointer_capture_target().is_some();
+        let handled = self.root.handle_text_event(event).unwrap_or_else(|error| {
             tracing::error!(%error, "masonry text");
             Handled::Yes
-        })
+        });
+        if held && self.root.root().pointer_capture_target().is_none() {
+            self.pointers.retire();
+        }
+        handled
+    }
+
+    pub(crate) fn timestamp_input(&self, since_frame: Duration) -> bool {
+        let pending = self.presentation.needs_frame();
+        self.presentation
+            .advance(self.clock.elapsed.saturating_add(since_frame));
+        !pending && self.presentation.needs_frame()
     }
 
     delegate::delegate! {
         to self.root {
-            /// Satisfies the redraw signals covered by a frame the host completed.
-            ///
-            /// Returns whether another frame is needed. Every unrelated
-            /// platform signal remains queued on the retained root.
+            /// Acknowledge both the widget tree and the displayed layers.
+            #[expr({
+                let pending = $ | self.presentation.complete_frame();
+                self.retire_layers();
+                pending
+            })]
             pub fn complete_frame(&mut self) -> bool;
             /// Whether the widget holding the keyboard takes text input, so a
             /// paste the window reads belongs to it.
             pub fn editing_text(&self) -> bool;
             /// Takes requests for IME, clipboard and other external host actions.
             pub fn take_platform_signals(&mut self) -> Vec<RenderRootSignal>;
-            /// Reports whether the next retained frame would change the picture.
-            pub fn needs_frame(&self) -> bool;
+
             /// Returns an aligned viewport's current position in logical points.
             pub fn scroll_position(&self, path: &str) -> Option<ScrollPosition>;
             /// Takes the cursor the document last asked its window to show.

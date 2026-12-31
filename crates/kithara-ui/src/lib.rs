@@ -18,6 +18,8 @@ pub mod ids;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub(crate) mod mount;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub mod region;
 pub mod registry;
 #[cfg(feature = "render")]
 pub mod render;

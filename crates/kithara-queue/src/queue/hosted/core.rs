@@ -8,8 +8,8 @@ use kithara_play::{
     DeckEvent, DeckMixerConfig, DeckPart, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
     HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
     PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, SessionSampleRate, Settled,
-    SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt, TrackRef,
-    TrackStatus as PlayingStatus,
+    SourceBinding, SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt,
+    TrackRef, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use tracing::warn;
@@ -549,6 +549,11 @@ where
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         let output = self.accept_host_pass(pass, out);
         self.settle_with_output(receipt, Some(&output), out);
+    }
+
+    /// The queue is the player source: its binding stages replacements.
+    fn source_binding(&mut self) -> Option<&mut SourceBinding> {
+        Some(&mut self.source_binding)
     }
 
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {

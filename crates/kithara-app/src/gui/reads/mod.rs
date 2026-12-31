@@ -10,4 +10,7 @@ mod stage;
 mod ui;
 mod value;
 
-pub(super) use self::root::ReadRoot;
+pub(super) use self::{
+    mix::{CeilingDial, MasterSlot},
+    root::ReadRoot,
+};

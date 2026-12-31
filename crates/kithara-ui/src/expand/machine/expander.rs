@@ -31,6 +31,7 @@ use crate::{
     resolve::ModuleSet,
     shader::ShaderCache,
     size::SizeSpec,
+    skin::ColorRole,
     text::TextDoc,
     validate,
 };
@@ -333,6 +334,7 @@ fn finish_control(
             status: extra.status,
             query: extra.query,
             scope: extra.scope,
+            mode: extra.mode,
             zoom: extra.zoom,
             active: extra.active,
             master: extra.master,
@@ -584,6 +586,7 @@ struct Presses<'a> {
     secondary: Option<&'a BindingRef>,
     double: Option<&'a BindingRef>,
     name: Option<&'a str>,
+    hover_background: Option<ColorRole>,
 }
 
 impl Presses<'_> {
@@ -655,6 +658,7 @@ fn expand_pressable(
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
         button: intern_button(context, machine, declared.name, active, &path)?,
         hint: intern_hint(context, machine, extra.hint.as_ref(), &path)?,
+        hover_background: declared.hover_background,
         child: boxed_child(context, child, depth, machine)?,
     })
 }
@@ -678,6 +682,9 @@ fn intern_button(
 /// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
+    layer: Option<&'a str>,
+    layer_clip: Option<crate::module::LayerClip>,
+    layer_opacity: Option<f32>,
     hit_region: Option<&'a HitRegion>,
     decorative: bool,
     pose: &'a Pose,
@@ -717,6 +724,12 @@ fn expand_object(
         None => (driver, None),
     };
     Ok(ExpandedNode::Object {
+        layer: track
+            .layer
+            .map(|key| machine.interner.intern(key, &context.origin))
+            .transpose()?,
+        layer_clip: track.layer_clip.map(Into::into),
+        layer_opacity: track.layer_opacity,
         path: machine.interner.intern(&path, &context.origin)?,
         hit_region: track.hit_region.cloned().map(Box::new),
         decorative: track.decorative,
@@ -821,7 +834,9 @@ fn expand_stage(
     machine.budget.charge(&context.origin)?;
     Ok(ExpandedNode::Stage {
         size,
-        id: machine.interner.intern(&id.0, &context.origin)?,
+        id: machine
+            .interner
+            .intern(&child_path(&context.prefix, id), &context.origin)?,
         children: walk_children(context, children, depth, machine)?,
     })
 }
@@ -902,6 +917,7 @@ pub(in crate::expand) fn walk(
             secondary,
             double,
             button,
+            hover_background,
             child,
             ..
         } => {
@@ -911,11 +927,15 @@ pub(in crate::expand) fn walk(
                 secondary: secondary.as_ref(),
                 double: double.as_ref(),
                 name: button.as_ref().map(|button| button.name.as_str()),
+                hover_background: *hover_background,
             };
             expand_pressable(context, node, id, &declared, child, depth, machine)
         }
         ControlNode::Object {
             id,
+            layer,
+            layer_clip,
+            layer_opacity,
             hit_region,
             decorative,
             transform,
@@ -928,6 +948,9 @@ pub(in crate::expand) fn walk(
             node,
             id,
             Track {
+                layer: layer.as_deref(),
+                layer_clip: *layer_clip,
+                layer_opacity: *layer_opacity,
                 hit_region: hit_region.as_deref(),
                 decorative: *decorative,
                 pose: transform,

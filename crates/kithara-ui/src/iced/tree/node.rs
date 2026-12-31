@@ -19,6 +19,7 @@ use crate::{
     hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
         controls::{Gesture, Paint},
+        hover::hover_filled,
         immediate::{
             Anchored, Modal, ModuleChrome, Placement, Viewport, WheelSurface, drop_outline,
         },
@@ -53,6 +54,11 @@ impl<'a, 'r> IcedHost<'a, 'r> {
 impl<'a> DocumentHost for IcedHost<'a, '_> {
     type Output = Element<'a, Published>;
 
+    fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
+        let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
+        Some((p.slot(count), crate::iced::layer::layer(&p, self.skin)))
+    }
+
     fn control(
         &mut self,
         path: InternId,
@@ -81,6 +87,10 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     }
 
     fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
+        let output = match about.hover() {
+            Some(role) => hover_filled(output, self.skin.rgba(role).into()),
+            None => output,
+        };
         match about.hint() {
             Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
             None => output,
@@ -141,6 +151,27 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         apply_size(Rendered::leading(surface), group.size())
     }
 
+    fn hit_region(
+        &mut self,
+        child: Self::Output,
+        _: InternId,
+        pose: Transform,
+        region: Option<&crate::module::HitRegion>,
+        decorative: bool,
+    ) -> Self::Output {
+        if let Some(p) = self.ctx.presentation
+            && (decorative || region.is_some())
+        {
+            return Element::new(crate::iced::layer::Masked {
+                child,
+                presentation: p.clone(),
+                pose,
+                region: region.filter(|_| !decorative).cloned(),
+            });
+        }
+        child
+    }
+
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
         host::host(child, node, self.ctx, self.skin)
     }
@@ -154,11 +185,14 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Option<Self::Output> {
         let route = self.ctx.ui.route(path);
-        let skin = self.skin.at(self.ctx.ui.resolve(path));
+        let path = self.ctx.ui.resolve(path);
+        let skin = self.skin.at(path);
         let painter = Illustrated::new(skin, spec, size);
         let (grip, event) = Illustrated::input(&frame);
-        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
-        Some(Gesture::with_grip(route, paint, grip, event).map_or_else(Paint::view, Gesture::view))
+        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
+            .recording(self.ctx.presentation.and_then(|p| p.recording(path)))
+            .posed(transform);
+        Some(Gesture::with_grip(route, paint, grip, event))
     }
 
     fn measured(&mut self, plan: MeasuredPlan, branches: Vec<Self::Output>) -> Self::Output {
@@ -262,7 +296,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         } else {
             Space::new().into()
         };
-        let element = Anchored::new(
+        let mut element = Anchored::new(
             anchor,
             content,
             popover.is_open(),
@@ -275,9 +309,11 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 ControlAction::Activate,
             ),
             self.skin,
-        )
-        .into();
-        apply_size(Rendered::leading(element), popover.size())
+        );
+        element.selected = popover
+            .choices
+            .and_then(|rows| rows.selected.map(|id| (self.ctx.ui.route(id), rows.count)));
+        apply_size(Rendered::leading(element.into()), popover.size())
     }
 
     fn pressable(

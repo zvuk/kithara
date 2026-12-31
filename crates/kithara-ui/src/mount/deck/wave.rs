@@ -20,13 +20,20 @@ impl Control for Wave {
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) mod host {
     use bon::Builder;
+    use num_traits::cast::AsPrimitive;
 
     use crate::{
-        atoms::wave::face::{Drawn, Wave as Face},
+        atoms::wave::{
+            face::{Drawn, Wave as Face, cached_extent},
+            snapshot::{OverlayData, WaveformData},
+        },
         expand::Binding,
-        hosts::controls::{Draws, Reading},
+        hosts::{
+            controls::{Draws, Reading},
+            model::derived,
+        },
         module::WaveStyle,
-        render::Skin,
+        render::{ReadValue, Reads, Skin, Zoom},
     };
 
     /// The wave as a host draws it, following the endpoint its zoom reads.
@@ -53,6 +60,45 @@ pub(crate) mod host {
 
         fn painter(&self, skin: &Skin) -> Face {
             Face::new(self.style, skin)
+        }
+    }
+
+    impl Drawn {
+        /// What a reading shows when there is nothing to show.
+        pub(crate) const EM_DASH: &str = "\u{2014}";
+
+        /// Reads deck wave state: shape from its endpoint, playhead, and on hero
+        /// waves, adjacent words from scope siblings.
+        pub(crate) fn read(
+            style: WaveStyle,
+            zoom: impl Into<Zoom>,
+            value: Option<&ReadValue<'_>>,
+            reads: &dyn Reads,
+            scope: &str,
+        ) -> Self {
+            let waveform = match value {
+                Some(ReadValue::Waveform(waveform)) => Some(*waveform),
+                _ => None,
+            };
+            let progress = match reads.get(&derived("deck.playback.position_normalized", scope)) {
+                Some(ReadValue::Scalar(value)) => {
+                    let value: f32 = value.as_();
+                    if value.is_finite() { value } else { 0.0 }
+                }
+                _ => 0.0,
+            };
+            Self {
+                cached: cached_extent(reads, scope, progress),
+                overlay: (style == WaveStyle::Hero).then(|| {
+                    let bpm = waveform
+                        .and_then(|view| view.bpm)
+                        .map_or_else(|| Self::EM_DASH.to_owned(), |value| format!("{value:.2}"));
+                    OverlayData::read(reads, scope, bpm)
+                }),
+                progress,
+                waveform: waveform.map(WaveformData::from),
+                zoom: zoom.into(),
+            }
         }
     }
 }

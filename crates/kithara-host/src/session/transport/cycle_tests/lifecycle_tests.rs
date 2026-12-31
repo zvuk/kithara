@@ -14,8 +14,9 @@ use super::{
     },
     playback_tests::{
         A, LEAD, NOTE, Session, Spec, admit, bind, clear, faulted, fences, frame, hit, launch,
-        replace, rev, run, running, scope, ses, settled_all, take, wake_requests,
+        replace, rev, run, running, scope, ses, settled_all, take,
     },
+    wake_requests,
 };
 use crate::{
     CycleEvent, CycleLimits, CycleReject,

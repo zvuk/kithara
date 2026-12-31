@@ -255,20 +255,6 @@ impl DeckSet {
         true
     }
 
-    /// Sets the common output gain through the same admission transaction as the crossfader.
-    ///
-    /// # Errors
-    /// Returns [`QueueError`] when the gain is invalid or a deck refuses its level.
-    pub fn set_master_volume(&mut self, volume: f32) -> Result<(), QueueError> {
-        self.commit(
-            MixState {
-                group_master: volume,
-                ..self.mix
-            },
-            |record| record.strip,
-        )
-    }
-
     /// The deck's trim before its EQ, in decibels.
     ///
     /// # Errors
@@ -307,7 +293,7 @@ impl DeckSet {
         let deck = record.id();
         let on = !record.shows_sync();
         match host.ask(LinkedHostCommand::Sync { deck, on }) {
-            Ok(()) => record.sync_landed(on),
+            Ok(_) => record.sync_landed(on),
             Err(error) => error!(%deck, on, %error, "sync refused"),
         }
     }

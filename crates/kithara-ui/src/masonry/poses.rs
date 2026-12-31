@@ -17,10 +17,10 @@ use crate::{
     size::SizeSpec,
 };
 
-pub(super) type Placements = BTreeMap<InternId, Transform>;
+pub(crate) type Placements = BTreeMap<InternId, Transform>;
 
 /// Collects one complete revision before the retained tree changes.
-pub(super) fn placements(ctx: Ctx<'_, '_>) -> Result<Placements, GeometryError> {
+pub(crate) fn placements(ctx: Ctx<'_, '_>) -> Result<Placements, GeometryError> {
     let mut poses = Poses::default();
     if ctx.ui.driven {
         let () = render(&ctx.ui.root, ctx, &mut poses);

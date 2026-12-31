@@ -9,6 +9,7 @@ use crate::{
     module::{HitRegion, MeasureAxis},
     render::{ArtFrame, InputOwner},
     size::SizeSpec,
+    skin::ColorRole,
 };
 
 /// The presses a pressable declares besides its primary one.
@@ -26,6 +27,7 @@ pub struct Presses {
 pub struct About<'a> {
     pub(super) button: Option<&'a ButtonSpec>,
     pub(super) hint: Option<HintSpec>,
+    pub(super) hover: Option<ColorRole>,
 }
 
 impl<'a> About<'a> {
@@ -38,6 +40,12 @@ impl<'a> About<'a> {
     #[must_use]
     pub const fn hint(&self) -> Option<&HintSpec> {
         self.hint.as_ref()
+    }
+
+    /// The fill behind the node while the pointer is over it.
+    #[must_use]
+    pub const fn hover(&self) -> Option<ColorRole> {
+        self.hover
     }
 }
 
@@ -57,6 +65,11 @@ pub trait Host {
     /// without a rebuild. Flows mark block children so retained hosts hide
     /// them like out-of-room children.
     const MOUNTS_HIDDEN: bool = false;
+
+    /// Inserts the isolated paint pass at the last participating slot.
+    fn composite(&mut self, _id: InternId, _count: usize) -> Option<(usize, Self::Output)> {
+        None
+    }
 
     /// Mounts one compiled control leaf.
     ///
@@ -115,6 +128,11 @@ pub trait Host {
         _transform: Transform,
     ) -> Option<Self::Output> {
         None
+    }
+
+    /// Routes each keyed subtree through its displayed pose.
+    fn layer(&mut self, child: Self::Output, _path: &str) -> Self::Output {
+        child
     }
 
     /// Mounts the branches of a node that draws whichever one fits its room.

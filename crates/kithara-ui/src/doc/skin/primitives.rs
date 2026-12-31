@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     palette::ColorRole,
-    tones::{bad_metric, check_non_negative},
+    tones::{check_non_negative, check_positive},
 };
 use crate::{error::UiDocError, ids::SourceUri, module::WindowControlsStyle};
 
@@ -212,16 +212,7 @@ impl ScrollSkin {
         ] {
             check_non_negative(field, length, origin)?;
         }
-        let step = self.rack.tick_step;
-        if step.is_finite() && step > 0.0 {
-            return Ok(());
-        }
-        Err(bad_metric(
-            "scroll.rack.tick_step",
-            step,
-            "expected finite value > 0.0",
-            origin,
-        ))
+        check_positive("scroll.rack.tick_step", self.rack.tick_step, origin)
     }
 }
 

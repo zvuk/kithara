@@ -8,7 +8,9 @@ use tracing::{debug, trace, warn};
 
 use super::{
     context::GraphError,
-    protocol::{HostMailbox, SessionError, SessionSampleRate, StartStreamFn, StreamStartError},
+    protocol::{
+        Admitted, HostMailbox, SessionError, SessionSampleRate, StartStreamFn, StreamStartError,
+    },
     state::{DeckNode, OutputPhase, PendingSelectionRollback, SessionState, SessionStream},
     transport::{self, RouteRestartStatus},
 };
@@ -23,8 +25,8 @@ pub(crate) fn run_host_cmd<S, O: HostOwner<S>>(
 
 #[derive_where::derive_where(Default)]
 pub(crate) struct OwnerPosts<C> {
-    closing: Vec<(DeckId, Answer<PlayError>)>,
-    deferred: Vec<Post<C, PlayError>>,
+    closing: Vec<(DeckId, Answer<PlayError, Admitted>)>,
+    deferred: Vec<Post<C, PlayError, Admitted>>,
 }
 
 impl<C> OwnerPosts<C> {
@@ -63,7 +65,7 @@ impl<C> OwnerPosts<C> {
                                 self.closing.push((id, answer));
                             }
                         }
-                        outcome => answer.answer(outcome.map(|_| ())),
+                        outcome => answer.answer(outcome),
                     }
                 }
             }
@@ -86,7 +88,7 @@ impl<C> OwnerPosts<C> {
                     while index < self.closing.len() {
                         if self.closing[index].0 == deck {
                             let (_, answer) = self.closing.remove(index);
-                            answer.answer(Ok(()));
+                            answer.answer(Ok(None));
                         } else {
                             index += 1;
                         }

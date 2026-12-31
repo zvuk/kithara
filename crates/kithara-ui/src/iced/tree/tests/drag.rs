@@ -64,10 +64,46 @@ impl<'a> Rig<'a> {
         rig
     }
 
+    fn edit(&mut self, id: u64, phase: PointerPhase, x: f32, expected: &str) {
+        let messages = self.touch(id, phase, x);
+        assert!(
+            matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)
+        );
+    }
+
+    fn event(&mut self, event: &Event) -> Vec<Published> {
+        self.send(event, Cursor::Unavailable)
+    }
+
     fn layout(&mut self, width: f32) {
         let limits = Limits::new(Size::ZERO, Size::new(width, 100.0));
         let widget = self.element.as_widget_mut();
         self.node = widget.layout(&mut self.tree, &self.renderer, &limits);
+    }
+
+    fn pixels(&mut self, width: u32) -> Vec<u8> {
+        self.element.as_widget().draw(
+            &self.tree,
+            &mut self.renderer,
+            &Theme::Dark,
+            &Style::default(),
+            Layout::new(&self.node),
+            Cursor::Unavailable,
+            &self.node.bounds(),
+        );
+        self.renderer
+            .screenshot(Size::new(width, 100), 1.0, Color::WHITE)
+    }
+
+    fn readings(&mut self) -> Vec<AxisValue> {
+        let mut readings = Readings::default();
+        self.element.as_widget_mut().operate(
+            &mut self.tree,
+            Layout::new(&self.node),
+            &self.renderer,
+            &mut readings,
+        );
+        readings.0
     }
 
     fn replace(&mut self, element: Element<'a, Published>) {
@@ -91,45 +127,20 @@ impl<'a> Rig<'a> {
         messages
     }
 
-    fn event(&mut self, event: &Event) -> Vec<Published> {
-        self.send(event, Cursor::Unavailable)
-    }
-
     fn touch(&mut self, id: u64, phase: PointerPhase, x: f32) -> Vec<Published> {
         self.event(&touch(id, phase, Point::new(x, 50.0)))
     }
+}
 
-    fn edit(&mut self, id: u64, phase: PointerPhase, x: f32, expected: &str) {
-        let messages = self.touch(id, phase, x);
-        assert!(
-            matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)
-        );
-    }
-
-    fn readings(&mut self) -> Vec<AxisValue> {
-        let mut readings = Readings::default();
-        self.element.as_widget_mut().operate(
-            &mut self.tree,
-            Layout::new(&self.node),
-            &self.renderer,
-            &mut readings,
-        );
-        readings.0
-    }
-
-    fn pixels(&mut self, width: u32) -> Vec<u8> {
-        self.element.as_widget().draw(
-            &self.tree,
-            &mut self.renderer,
-            &Theme::Dark,
-            &Style::default(),
-            Layout::new(&self.node),
-            Cursor::Unavailable,
-            &self.node.bounds(),
-        );
-        self.renderer
-            .screenshot(Size::new(width, 100), 1.0, Color::WHITE)
-    }
+#[kithara::test]
+fn an_initial_error_reports_once_across_rebuilds() {
+    let error = || super::frame_root(Space::new().into(), builtin::skin(), None, true);
+    let mut rig = Rig::new(error(), 100.);
+    let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let messages = rig.event(&redraw);
+    assert!(matches!(messages.as_slice(), [Published::Presented(false)]));
+    rig.replace(error());
+    assert!(rig.event(&redraw).is_empty());
 }
 
 fn write(key: &str) -> Published {
@@ -338,7 +349,15 @@ fn a_foreign_press_preserves_escape_focus_and_an_unrelated_lead() {
     assert_eq!(rig.event(&key(Named::Escape)), [write("cancel")]);
     let root = rig.tree.state.downcast_mut::<Root>();
     let extra = touch(4, Down, Point::new(260.0, 50.0));
-    assert!(root.dispatch(&extra, Cursor::Unavailable, false).is_none());
+    assert!(
+        root.dispatch(
+            &extra,
+            Cursor::Unavailable,
+            false,
+            &mut Shell::new(&mut Vec::new())
+        )
+        .is_none()
+    );
     for id in [2, 3, 1] {
         assert!(rig.touch(id, Up, 50.0).is_empty());
     }
@@ -650,4 +669,45 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
             ..
         })
     ));
+}
+
+#[kithara::test]
+fn a_pager_picks_the_pad_at_the_press_before_the_next_move() {
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Direct), 300.0);
+    let position = Point::new(50.0, 50.0);
+    let end = Cursor::Available(Point::new(95.0, 50.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    assert!(rig.send(&moved, end).is_empty());
+    assert_eq!(rig.send(&down, end), [write("preview")]);
+}
+
+#[kithara::test]
+fn presses_share_the_last_move_only_while_the_cursor_is_available() {
+    let mut last = None;
+    let mut cursor_at = |event: &Event, cursor| Root::event_cursor(&mut last, event, cursor);
+    let position = Point::new(10.0, 20.0);
+    let start = Cursor::Available(position);
+    let end = Cursor::Available(Point::new(10.0, 55.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let up = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    assert_eq!(cursor_at(&moved, end), start);
+    assert_eq!(cursor_at(&down, start), start);
+    assert_eq!(cursor_at(&up, start), start);
+    assert_eq!(cursor_at(&down, end), start);
+    for cursor in [Cursor::Unavailable, Cursor::Levitating(position)] {
+        cursor_at(&moved, start);
+        assert_eq!(cursor_at(&down, cursor), cursor);
+        assert_eq!(cursor_at(&down, end), end);
+    }
+    for event in [
+        Event::Mouse(mouse::Event::CursorLeft),
+        Event::Window(window::Event::Unfocused),
+    ] {
+        cursor_at(&moved, start);
+        cursor_at(&event, start);
+        assert_eq!(cursor_at(&down, end), end);
+    }
 }

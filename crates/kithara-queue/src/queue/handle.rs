@@ -187,8 +187,10 @@ where
     /// The ticket reports the owner's outcome; dropping it does not cancel the command.
     ///
     /// # Errors
-    /// Returns a closed mailbox. Observe the ticket off the owner's executor thread.
+    /// Returns `StaleGeneration` after the source's replacement, or a closed
+    /// mailbox. Observe the ticket off the owner's executor thread.
     pub fn post(&self, command: QueueCommand<S>) -> Result<Ticket<QueueError>, QueueError> {
+        self.source_lifetime.check()?;
         self.postbox
             .post(command)
             .map_err(|_| PlayError::Closed.into())

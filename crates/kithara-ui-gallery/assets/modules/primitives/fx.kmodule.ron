@@ -1,0 +1,105 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-fx",
+    root: Column(
+        size: (w: Fill, h: Shrink),
+        gap: Some(8.0),
+        children: [
+            Text(id: "title", style: Section, read: Model(id: "gallery.label.fx")),
+            Popover(
+                id: "list",
+                open: View(id: "list"),
+                dismiss: OnAnyAction,
+                anchor: Column(
+                    id: "slot",
+                    size: (w: Fixed(230.0), h: Fixed(82.0)),
+                    gap: Some(0.0),
+                    background: BgPanel,
+                    children: [
+                        Pressable(
+                            id: "picker",
+                            press: View(id: "list"),
+                            button: Some((name: "Slot 1", active: View(id: "list"))),
+                            hover_background: BgSelect,
+                            child: Row(
+                                size: (w: Fill, h: Fixed(20.0)),
+                                gap: Some(4.0),
+                                pad_x: 6.0,
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                frame_color: LineInner,
+                                children: [
+                                    Text(id: "number", style: Picker, label: "1", color: Muted),
+                                    Text(id: "name", size: (w: Fill, h: Shrink), style: Picker, read: Model(id: "gallery.fx.name")),
+                                ],
+                            ),
+                        ),
+                        Stage(
+                            id: "controls",
+                            size: (w: Fill, h: Fill),
+                            children: [
+                                Optional(
+                                    id: "single",
+                                    hidden: Model(id: "gallery.fx.stands", with: { "choice": "eq" }),
+                                    child: Row(
+                                        id: "single-row",
+                                        size: (w: Fill, h: Fill),
+                                        gap: Some(0.0),
+                                        children: [
+                                            Spacer(id: "before", size: Some((w: Fill, h: Fixed(1.0)))),
+                                            Column(
+                                                size: (w: Fixed(26.0), h: Shrink),
+                                                gap: Some(1.0),
+                                                children: [
+                                                    Knob(
+                                                        id: "dial",
+                                                        style: Small,
+                                                        origin: Start,
+                                                        disabled: Model(id: "gallery.fx.stands", with: { "choice": "empty" }),
+                                                        read: Model(id: "demo.fx.mono"),
+                                                        write: Parameter(id: "demo.fx.mono"),
+                                                    ),
+                                                    Text(id: "caption", size: (w: Fill, h: Fixed(7.0)), style: KnobCaption, align: Center, read: Model(id: "gallery.fx.caption")),
+                                                ],
+                                            ),
+                                            Spacer(id: "after", size: Some((w: Fill, h: Fixed(1.0)))),
+                                        ],
+                                    ),
+                                ),
+                                Optional(
+                                    id: "eq-knobs",
+                                    hidden: Model(id: "gallery.fx.eq.hidden"),
+                                    child: Row(
+                                        id: "bands",
+                                        size: (w: Fill, h: Fill),
+                                        gap: Some(0.0),
+                                        children: [
+                                            Spacer(id: "before-low", size: Some((w: Fill, h: Fixed(1.0)))),
+                                            Include(id: "low", source: "fx-band.kmodule.ron", with: { "band": "low", "label": "LOW" }),
+                                            Spacer(id: "before-mid", size: Some((w: Fill, h: Fixed(1.0)))),
+                                            Include(id: "mid", source: "fx-band.kmodule.ron", with: { "band": "mid", "label": "MID" }),
+                                            Spacer(id: "before-high", size: Some((w: Fill, h: Fixed(1.0)))),
+                                            Include(id: "high", source: "fx-band.kmodule.ron", with: { "band": "high", "label": "HIGH" }),
+                                            Spacer(id: "after-high", size: Some((w: Fill, h: Fixed(1.0)))),
+                                        ],
+                                    ),
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                content: Column(
+                    id: "choices",
+                    size: (w: Fixed(118.0), h: Shrink),
+                    gap: Some(0.0),
+                    background: BgPanel,
+                    children: [
+                        Include(id: "sub", source: "fx-row.kmodule.ron", with: { "choice": "sub", "label": "SUB" }),
+                        Include(id: "eq", source: "fx-row.kmodule.ron", with: { "choice": "eq", "label": "EQ" }),
+                        Include(id: "empty", source: "fx-row.kmodule.ron", with: { "choice": "empty", "label": "EMPTY" }),
+                    ],
+                ),
+            ),
+        ],
+    ),
+)

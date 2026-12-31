@@ -451,6 +451,7 @@ impl TransportState {
                 HostSettingsChange::SampleRate(_)
                 | HostSettingsChange::Metronome(_)
                 | HostSettingsChange::Ducking(_)
+                | HostSettingsChange::MasterVolume(_)
                 | HostSettingsChange::LimiterCeiling(_)
                 | HostSettingsChange::LimiterEnabled(_) => {
                     staged.settings.apply_change(change);

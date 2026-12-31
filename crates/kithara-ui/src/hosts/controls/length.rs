@@ -11,13 +11,14 @@ use crate::{
             select::Select, status_dot::StatusDot, swatch::Swatch,
         },
         icon::glyph::Glyph,
-        knob::Knob,
+        knob::{BipolarKnob, Knob},
         label::Telemetry,
         nav_item::NavItem,
         painter::ControlPainter,
         picture::{lottie::Lottie, sprite::Sprite},
         pivot::{map::PortalMap, range::Range},
         readout::Readout,
+        route::{DualRingKnob, RouteBar},
         tab::TabLarge,
         toggle::Binary,
         vu::{StereoMeter, VerticalVu},
@@ -70,6 +71,10 @@ impl PainterLength for Clock {}
 impl PainterLength for Tempo {}
 
 impl PainterLength for Cell {}
+
+impl PainterLength for BipolarKnob {}
+impl PainterLength for DualRingKnob {}
+impl PainterLength for RouteBar {}
 
 impl PainterLength for Crossfader {}
 

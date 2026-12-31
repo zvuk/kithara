@@ -1,5 +1,6 @@
 mod checks;
 mod pair;
+mod region;
 
 use kithara_ui::{
     builtin,
@@ -289,6 +290,42 @@ mod tests {
             ("faders/volume", "fader"),
         ],
     )]
+    #[case::routing(
+        "routing",
+        "routing",
+        |path| path.starts_with("routing/") && !path.contains("/two-") && !path.contains("/four-"),
+        &[
+            ("routing/controls/arc-alone", "knob"),
+            ("routing/controls/bar-disabled", "knob"),
+            ("routing/controls/bar-insert", "knob"),
+            ("routing/controls/bar-insert-full", "knob"),
+            ("routing/controls/bar-insert-zero", "knob"),
+            ("routing/controls/bar-off", "knob"),
+            ("routing/controls/bar-send", "knob"),
+            ("routing/controls/bar-send-zero", "knob"),
+            ("routing/controls/disabled", "knob"),
+            ("routing/controls/insert-full", "knob"),
+            ("routing/controls/insert-zero", "knob"),
+            ("routing/controls/live", "knob"),
+            ("routing/controls/menu-disabled", "route"),
+            ("routing/controls/menu-insert", "route"),
+            ("routing/controls/menu-insert-full", "route"),
+            ("routing/controls/menu-insert-zero", "route"),
+            ("routing/controls/menu-off", "route"),
+            ("routing/controls/menu-send", "route"),
+            ("routing/controls/menu-send-zero", "route"),
+            ("routing/controls/off", "knob"),
+            ("routing/controls/send-full", "knob"),
+            ("routing/controls/send-zero", "knob"),
+            ("routing/controls/step-disabled", "route"),
+            ("routing/controls/step-insert", "route"),
+            ("routing/controls/step-insert-full", "route"),
+            ("routing/controls/step-insert-zero", "route"),
+            ("routing/controls/step-off", "route"),
+            ("routing/controls/step-send", "route"),
+            ("routing/controls/step-send-zero", "route"),
+        ],
+    )]
     #[case::tree(
         "tree",
         "tree",
@@ -370,6 +407,7 @@ mod tests {
             ("gallery/motion/item", "activation"),
             ("gallery/objects/item", "activation"),
             ("gallery/pivot/item", "activation"),
+            ("gallery/routing/item", "activation"),
             ("gallery/scene/item", "activation"),
             ("gallery/search/item", "activation"),
             ("gallery/settings/item", "activation"),
@@ -416,7 +454,10 @@ mod tests {
             ControlSpec::ContextBar { .. } => &["picker"],
             ControlSpec::Crossfader { .. } => &["crossfader"],
             ControlSpec::Fader { .. } => &["fader"],
-            ControlSpec::Knob { .. } => &["knob"],
+            ControlSpec::Knob { .. }
+            | ControlSpec::BipolarKnob { .. }
+            | ControlSpec::RouteBar { .. } => &["knob"],
+            ControlSpec::DualRingKnob { .. } => &["route"],
             ControlSpec::Segmented { .. } => &["segmented"],
             ControlSpec::Table { .. } => &["track-list"],
             ControlSpec::VuStereo { .. } => &["stereo-meter"],
