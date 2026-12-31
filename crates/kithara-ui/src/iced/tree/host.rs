@@ -66,6 +66,13 @@ pub(super) fn blur_tree(tree: &mut Tree) {
     blur(tree, None);
 }
 
+pub(in crate::iced) fn focus_choices(tree: &mut Tree, selected: &str, count: usize) {
+    if tree.tag == Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        state.engine.focus_choices(selected, count);
+    }
+}
+
 pub(in crate::iced) fn blur_skipped(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
     blur(tree, Some(shell));
 }

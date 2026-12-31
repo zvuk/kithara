@@ -834,6 +834,7 @@ impl<Action> MasonryNode<Action> {
             pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
             pub(crate) fn set_detent(&mut self, detent: Detent);
             pub(crate) fn set_faces(&mut self, faces: Faces);
+            pub(crate) fn set_hover_fill(&mut self, fill: Rgba);
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }
         to self.layers {

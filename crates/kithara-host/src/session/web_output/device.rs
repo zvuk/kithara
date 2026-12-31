@@ -330,7 +330,7 @@ mod tests {
         let (mut control, ticket) = host.post_sampler(sampler).expect("registration");
         assert!(matches!(
             ticket.wait_until_async(Instant::now() + BUDGET).await,
-            Ok(Ok(()))
+            Ok(Ok(None))
         ));
         wait_until(BUDGET, "applied output", || control.snapshot().is_ok())
             .await
@@ -352,7 +352,7 @@ mod tests {
             .expect("tempo");
         assert!(matches!(
             ticket.wait_until_async(Instant::now() + BUDGET).await,
-            Ok(Ok(()))
+            Ok(Ok(Some(_)))
         ));
         assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
         invoke_context(&context, "resume").await?;
@@ -399,7 +399,7 @@ mod tests {
         let (mut control, ticket) = host.post_sampler(sampler).expect("registration");
         assert!(matches!(
             ticket.wait_until_async(Instant::now() + BUDGET).await,
-            Ok(Ok(()))
+            Ok(Ok(None))
         ));
         wait_until(BUDGET, "applied output", || control.snapshot().is_ok())
             .await
@@ -418,7 +418,7 @@ mod tests {
         let closing = host.remove_sampler(&control).expect("post release");
         assert!(matches!(
             closing.wait_until_async(Instant::now() + BUDGET).await,
-            Ok(Ok(()))
+            Ok(Ok(None))
         ));
         assert!(matches!(control.snapshot(), Err(SamplerError::Retired)));
         Ok(())

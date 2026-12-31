@@ -57,15 +57,18 @@ pub(crate) fn run(args: &ParityArgs, ctx: &Ctx) -> Result<()> {
         studio_command(&ctx.root, &studio, profile),
         "the shipped studio pages through both hosts",
     )?;
-    gallery.compare(
-        "the shipped studio pages, host against host",
-        [
-            &studio.join("iced"),
-            &studio.join("masonry"),
-            &studio.join("masks"),
-        ],
-        &ctx.root.join(consts::STUDIO_BUDGET),
-    )
+    for pages in [&studio, &studio.join("master")] {
+        gallery.compare(
+            "the shipped studio pages, host against host",
+            [
+                &pages.join("iced"),
+                &pages.join("masonry"),
+                &pages.join("masks"),
+            ],
+            &ctx.root.join(consts::STUDIO_BUDGET),
+        )?;
+    }
+    Ok(())
 }
 
 fn ui_profile(test: &TestCommandConfig) -> Result<&str> {

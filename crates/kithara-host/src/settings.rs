@@ -45,6 +45,11 @@ pub struct HostSettings {
     /// not at all unless changed.
     #[config(live, builder(default))]
     ducking: SessionDuckingMode,
+    /// Linear volume of the whole session mix, from zero to one, at unity
+    /// unless changed. It scales the mix together with the ducking and leaves
+    /// the metronome alone.
+    #[config(live, check = Self::master_volume_bounds, builder(default = 1.0))]
+    master_volume: f32,
     /// Linear peak the session limiter holds the output under. A Host starts
     /// at the ceiling of the limiter it is built with; a change reaches the
     /// output within 5 ms.
@@ -64,6 +69,17 @@ impl HostSettings {
             limiter_ceiling: limiter.ceiling(),
             limiter_enabled: true,
             ..self
+        }
+    }
+
+    fn master_volume_bounds(master_volume: f32) -> Result<f32, PlayError> {
+        if (0.0..=1.0).contains(&master_volume) {
+            Ok(master_volume)
+        } else {
+            Err(PlayError::InvalidParameter {
+                name: "master_volume".into(),
+                value: master_volume,
+            })
         }
     }
 

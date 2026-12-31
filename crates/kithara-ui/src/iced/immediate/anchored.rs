@@ -31,6 +31,7 @@ pub(crate) struct Placement {
 }
 
 pub(crate) struct Anchored<'a, Message> {
+    pub(crate) selected: Option<(&'a str, usize)>,
     anchor: Element<'a, Message>,
     content: Element<'a, Message>,
     on_dismiss: Message,
@@ -49,6 +50,7 @@ impl<'a, Message> Anchored<'a, Message> {
         skin: &Skin,
     ) -> Self {
         Self {
+            selected: None,
             anchor,
             content,
             open,
@@ -283,6 +285,9 @@ where
             translation,
         );
         let popover = if self.open {
+            if let Some((selected, count)) = self.selected {
+                crate::iced::tree::focus_choices(content_tree, selected, count);
+            }
             Some(overlay::Element::new(Box::new(Popover {
                 pointer,
                 content: &mut self.content,

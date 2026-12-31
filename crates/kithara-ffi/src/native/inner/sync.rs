@@ -35,7 +35,7 @@ impl AudioPlayer {
         let tempo = Tempo::new(beats_per_minute).map_err(|error| FfiError::InvalidArgument {
             reason: error.to_string(),
         })?;
-        session::with_active(|host| host.set_tempo(tempo)).map_err(Into::into)
+        session::with_active(|host| host.set_tempo(tempo).map(drop)).map_err(Into::into)
     }
 
     /// Requests alignment on this queue, preserving other queues' policies.
@@ -48,8 +48,11 @@ impl AudioPlayer {
             .as_ref()
             .ok_or(FfiError::EngineNotRunning)?
             .id();
-        session::with_active(|host| host.ask(LinkedHostCommand::Sync { deck, on: enabled }))
-            .map_err(Into::into)
+        session::with_active(|host| {
+            host.ask(LinkedHostCommand::Sync { deck, on: enabled })
+                .map(drop)
+        })
+        .map_err(Into::into)
     }
 
     /// Applied per-occurrence states, independently of the enable request.

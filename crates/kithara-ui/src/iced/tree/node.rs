@@ -19,6 +19,7 @@ use crate::{
     hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
         controls::{Gesture, Paint},
+        hover::hover_filled,
         immediate::{
             Anchored, Modal, ModuleChrome, Placement, Viewport, WheelSurface, drop_outline,
         },
@@ -81,6 +82,10 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     }
 
     fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
+        let output = match about.hover() {
+            Some(role) => hover_filled(output, self.skin.rgba(role).into()),
+            None => output,
+        };
         match about.hint() {
             Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
             None => output,
@@ -262,7 +267,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         } else {
             Space::new().into()
         };
-        let element = Anchored::new(
+        let mut element = Anchored::new(
             anchor,
             content,
             popover.is_open(),
@@ -275,9 +280,11 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 ControlAction::Activate,
             ),
             self.skin,
-        )
-        .into();
-        apply_size(Rendered::leading(element), popover.size())
+        );
+        element.selected = popover
+            .choices
+            .and_then(|rows| rows.selected.map(|id| (self.ctx.ui.route(id), rows.count)));
+        apply_size(Rendered::leading(element.into()), popover.size())
     }
 
     fn pressable(

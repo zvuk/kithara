@@ -31,6 +31,7 @@ use crate::{
     resolve::ModuleSet,
     shader::ShaderCache,
     size::SizeSpec,
+    skin::ColorRole,
     text::TextDoc,
     validate,
 };
@@ -585,6 +586,7 @@ struct Presses<'a> {
     secondary: Option<&'a BindingRef>,
     double: Option<&'a BindingRef>,
     name: Option<&'a str>,
+    hover_background: Option<ColorRole>,
 }
 
 impl Presses<'_> {
@@ -656,6 +658,7 @@ fn expand_pressable(
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
         button: intern_button(context, machine, declared.name, active, &path)?,
         hint: intern_hint(context, machine, extra.hint.as_ref(), &path)?,
+        hover_background: declared.hover_background,
         child: boxed_child(context, child, depth, machine)?,
     })
 }
@@ -903,6 +906,7 @@ pub(in crate::expand) fn walk(
             secondary,
             double,
             button,
+            hover_background,
             child,
             ..
         } => {
@@ -912,6 +916,7 @@ pub(in crate::expand) fn walk(
                 secondary: secondary.as_ref(),
                 double: double.as_ref(),
                 name: button.as_ref().map(|button| button.name.as_str()),
+                hover_background: *hover_background,
             };
             expand_pressable(context, node, id, &declared, child, depth, machine)
         }

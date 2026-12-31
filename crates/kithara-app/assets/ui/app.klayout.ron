@@ -31,6 +31,23 @@
                     frame: (top: false, right: false, bottom: true, left: false),
                 ),
             )),
+            (from: 493.0, node: Optional(
+                id: "band-block",
+                hidden: Model(id: "ui.module.hidden", with: { "module": "master" }),
+                node: Split(
+                    axis: Horizontal,
+                    measure: Width,
+                    size: (w: Fill, h: Shrink),
+                    children: [
+                        (from: 520.0, node: Module(
+                            instance: "band",
+                            source: "modules/app-overview-band.kmodule.ron",
+                            size: (w: Fill, h: Fixed(82.0)),
+                            frame: (top: false, right: false, bottom: true, left: false),
+                        )),
+                    ],
+                ),
+            )),
             (from: 493.0, weight: 2.1, node: Split(
                 axis: Horizontal,
                 measure: Width,
