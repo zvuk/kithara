@@ -828,7 +828,7 @@ fn assert_join(view: &JoinView<'_>) {
     assert!(reference_amp >= MIN_SIGNAL_AMP);
     let reference_jump = phase_jump_samples((0.0, reference_phase), (0.0, out_phase), view.sine);
     assert!(
-        (-view.behind..=view.ahead).contains(&reference_jump),
+        (-TOLERANCE_SAMPLES..=TOLERANCE_SAMPLES).contains(&reference_jump),
         "AAC reference phase error of {reference_jump} samples on channel {channel}"
     );
     assert_join_phase(&JoinPhase {

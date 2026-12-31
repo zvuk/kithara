@@ -1362,8 +1362,8 @@ mod tests {
         )));
     }
 
-    #[kithara::test]
-    fn get_cached_key_from_memory_store_publishes_mem_cache_acquired() {
+    #[kithara::test(tokio)]
+    async fn get_cached_key_from_memory_store_publishes_mem_cache_acquired() {
         const TEST_BUS_CAPACITY: usize = 8;
         const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
         let url = Url::parse("https://example.com/key.bin").expect("key URL");
