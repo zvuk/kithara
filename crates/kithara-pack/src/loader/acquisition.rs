@@ -131,12 +131,12 @@ impl Transfer {
 #[non_exhaustive]
 pub struct PackLoader<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
-    pools: PoolRegion<S>,
+    pub(super) pools: PoolRegion<S>,
     #[cfg(target_arch = "wasm32")]
-    worker: worker::Worker,
+    worker: super::worker::Worker,
 }
 
-enum Source<S: HasPool<u8> + Send + Sync + 'static> {
+pub(super) enum Source<S: HasPool<u8> + Send + Sync + 'static> {
     Remote(Downloader, Url, PhantomData<fn() -> S>),
     #[cfg(not(target_arch = "wasm32"))]
     Local(std::path::PathBuf, PoolRegion<S>),
@@ -187,7 +187,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             store,
             pools,
             #[cfg(target_arch = "wasm32")]
-            worker: worker::Worker::new(),
+            worker: super::worker::Worker::new(),
         }
     }
 
@@ -317,7 +317,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             .map_err(LoadError::from)
     }
 
-    async fn open(
+    pub(super) async fn open(
         &self,
         identity: AssetSource,
         source: Source<S>,
@@ -361,7 +361,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         }
     }
 
-    fn read_chunks<F>(
+    pub(super) fn read_chunks<F>(
         pools: &PoolRegion<S>,
         pin: PackPin,
         cancel: &CancelToken,
@@ -489,12 +489,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-mod native;
-
 #[cfg(test)]
-#[path = "tests/mod.rs"]
+#[path = "../tests/mod.rs"]
 mod tests;
-
-#[cfg(target_arch = "wasm32")]
-mod worker;

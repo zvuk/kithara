@@ -3,8 +3,6 @@
 
 pub mod atomic;
 mod common;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod fs;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
@@ -14,6 +12,8 @@ mod loom;
 mod system;
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "flash")))]
 pub use backend::{logging, maybe_send, sync, thread, time, tokio};
+#[cfg(not(target_arch = "wasm32"))]
+pub use system::fs;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]

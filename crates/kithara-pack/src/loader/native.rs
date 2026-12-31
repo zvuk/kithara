@@ -8,32 +8,10 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{CancelToken, tokio::task::spawn_sync};
 use kithara_storage::{StorageError, snapshot::SnapshotReader};
 
-use super::{LoadError, PackLoader, Source};
+use super::{LoadError, PackLoader, acquisition::Source};
 use crate::{Directory, Error, Limits, PackPin, ReadyPack, transfer::Stage};
 
 impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
-    /// Copy an absolute local file into a pinned store snapshot on a miss.
-    ///
-    /// # Errors
-    /// Returns source, acquisition or verification errors.
-    pub async fn local(
-        &self,
-        path: &Path,
-        pin: PackPin,
-        limits: Limits,
-        cancel: CancelToken,
-    ) -> Result<ReadyPack<S>, LoadError> {
-        let identity = AssetSource::Local { path: path.into() };
-        self.open(
-            identity,
-            Source::Local(path.into(), self.pools.clone()),
-            pin,
-            limits,
-            cancel,
-        )
-        .await
-    }
-
     pub(super) async fn copy_local(
         path: PathBuf,
         pools: PoolRegion<S>,
@@ -57,5 +35,27 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         })
         .await
         .unwrap_or(Err(LoadError::Interrupted))
+    }
+
+    /// Copy an absolute local file into a pinned store snapshot on a miss.
+    ///
+    /// # Errors
+    /// Returns source, acquisition or verification errors.
+    pub async fn local(
+        &self,
+        path: &Path,
+        pin: PackPin,
+        limits: Limits,
+        cancel: CancelToken,
+    ) -> Result<ReadyPack<S>, LoadError> {
+        let identity = AssetSource::Local { path: path.into() };
+        self.open(
+            identity,
+            Source::Local(path.into(), self.pools.clone()),
+            pin,
+            limits,
+            cancel,
+        )
+        .await
     }
 }

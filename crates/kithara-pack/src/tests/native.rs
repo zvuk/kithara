@@ -34,7 +34,7 @@ use tempfile::tempdir;
 
 use crate::{
     Decoder, Error, Limits, LoadError, PackLoader, PackPin, ReadyPack, Writer,
-    loader::{Transfer, Waiter},
+    loader::acquisition::{Transfer, Waiter},
     transfer::Stage,
 };
 

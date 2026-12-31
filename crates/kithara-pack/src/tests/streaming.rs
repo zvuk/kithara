@@ -16,7 +16,9 @@ use kithara_test_utils::{
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{Decoder, Error, Limits, LoadError, PackLoader, PackPin, Writer, loader::Transfer};
+use crate::{
+    Decoder, Error, Limits, LoadError, PackLoader, PackPin, Writer, loader::acquisition::Transfer,
+};
 
 fn downloader_for(client: HttpClient) -> Downloader {
     let config = DownloaderConfig::for_client(client);
