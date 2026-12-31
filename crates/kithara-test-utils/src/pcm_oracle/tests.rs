@@ -22,6 +22,10 @@ fn tone(frame: usize, hz: f64, rate: u32) -> f64 {
     (TAU * hz * number(frame) / f64::from(rate)).sin()
 }
 
+fn peak() -> f64 {
+    10_f64.powf(-6.0 / 20.0)
+}
+
 fn crossfade() -> Vec<f32> {
     let frames = 2 * SEAM;
     let mut pcm: Vec<f32> = (0..frames)
@@ -69,18 +73,26 @@ fn sub_full_scale_click_marks_only_the_damaged_channel_at_the_seam() {
 }
 
 #[kithara::test]
-#[case::rising_four_khz(4_000.0, 1.0)]
-#[case::descending_four_khz(4_000.0, -1.0)]
-#[case::rising_twelve_khz(12_000.0, 1.0)]
-#[case::descending_twelve_khz(12_000.0, -1.0)]
-#[case::rising_bass(40.0, 1.0)]
-#[case::descending_bass(40.0, -1.0)]
-fn carrier_preserves_fault_onsets(#[case] hz: f64, #[case] direction: f64) {
-    let amplitude = direction * 10_f64.powf(-6.0 / 20.0);
+#[case::rising_four_khz(&[(4_000.0, peak())], 0.01)]
+#[case::descending_four_khz(&[(4_000.0, -peak())], 0.01)]
+#[case::rising_twelve_khz(&[(12_000.0, peak())], 0.01)]
+#[case::descending_twelve_khz(&[(12_000.0, -peak())], 0.01)]
+#[case::rising_bass(&[(40.0, peak())], 0.01)]
+#[case::descending_bass(&[(40.0, -peak())], 0.01)]
+#[case::bass_and_treble(&[(40.0, -0.5), (12_000.0, 0.01)], 0.01)]
+#[case::whole_cycles(&[(100.0, 0.375), (200.0, 0.1875)], 0.01)]
+#[case::dc_onset(&[(500.0, 0.5)], 1e-6)]
+fn carrier_preserves_fault_onsets(#[case] tones: &[(f64, f64)], #[case] tolerance: f64) {
     let pcm: Vec<f32> = (0..2 * SEAM)
-        .map(|frame| (amplitude * tone(frame, hz, RATE)).as_())
+        .map(|frame| {
+            tones
+                .iter()
+                .map(|&(hz, level)| level * tone(frame, hz, RATE))
+                .sum::<f64>()
+                .as_()
+        })
         .collect();
-    check_carrier(&pcm, SEAM, 0.01);
+    check_carrier(&pcm, SEAM, tolerance);
 }
 
 #[kithara::test]
@@ -88,22 +100,6 @@ fn carrier_preserves_fault_onsets(#[case] hz: f64, #[case] direction: f64) {
 #[case::three_tones(&[0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5])]
 fn multitone_cycles_keep_edges(#[case] cycle: &[f32]) {
     let pcm: Vec<_> = cycle.iter().copied().cycle().take(2 * SEAM).collect();
-    check_carrier(&pcm, SEAM, 0.01);
-}
-
-#[kithara::test]
-fn bass_and_treble_keep_edges() {
-    let bass: Vec<f32> = (0..2 * SEAM)
-        .map(|frame| (-0.5 * tone(frame, 40.0, RATE) + 0.01 * tone(frame, 12_000.0, RATE)).as_())
-        .collect();
-    check_carrier(&bass, SEAM, 0.01);
-}
-
-#[kithara::test]
-fn whole_cycles_preserve_the_measured_dc_shift() {
-    let pcm: Vec<f32> = (0..2 * SEAM)
-        .map(|frame| (0.375 * tone(frame, 100.0, RATE) + 0.1875 * tone(frame, 200.0, RATE)).as_())
-        .collect();
     check_carrier(&pcm, SEAM, 0.01);
 }
 
@@ -196,36 +192,28 @@ fn final_frame_needs_no_lookahead_to_report_a_step() {
 }
 
 #[kithara::test]
-#[case::last(481, 480, 10_f32.powf(-6.0 / 20.0))]
-#[case::penultimate(482, 480, 10_f32.powf(-6.0 / 20.0))]
-#[case::head(482, 1, -0.5)]
+#[case::last(481, 480..481, [0.0, 10_f32.powf(-6.0 / 20.0)])]
+#[case::penultimate(482, 480..481, [0.0, 10_f32.powf(-6.0 / 20.0)])]
+#[case::head(482, 1..7, [0.0, -0.5])]
+#[case::shifted(482, 1..7, [0.25, 0.25])]
 fn quarter_rate_impulse_needs_no_return_edge(
     #[case] frames: usize,
-    #[case] at: usize,
-    #[case] amplitude: f32,
+    #[case] onsets: std::ops::Range<usize>,
+    #[case] phase: [f32; 2],
 ) {
-    let pcm: Vec<_> = [0.0, amplitude, 0.0, -amplitude]
-        .into_iter()
-        .cycle()
-        .take(frames)
-        .collect();
+    let [a, b] = phase;
+    let pcm: Vec<_> = [a, b, -a, -b].into_iter().cycle().take(frames).collect();
     ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("quarter rate edge");
-    for height in [-0.5, 0.5] {
-        let mut damaged = pcm.clone();
-        damaged[at] += height;
-        let report = ContinuityOracle::check(STRICT, &damaged, 1, RATE);
-        let click = matching(&report, ContinuityArtifactKind::StepClick, at, 0);
-        assert!(click.magnitude >= 0.5);
-        assert_eq!(report.artifacts.len(), 1, "{report:?}");
+    for at in onsets {
+        for height in [-0.5, 0.5] {
+            let mut damaged = pcm.clone();
+            damaged[at] += height;
+            let report = ContinuityOracle::check(STRICT, &damaged, 1, RATE);
+            let click = matching(&report, ContinuityArtifactKind::StepClick, at, 0);
+            assert!(click.magnitude >= 0.5);
+            assert_eq!(report.artifacts.len(), 1, "{report:?}");
+        }
     }
-}
-
-#[kithara::test]
-fn dc_step_starts_at_the_first_shifted_sample() {
-    let pcm: Vec<f32> = (0..2 * SEAM)
-        .map(|frame| (0.5 * tone(frame, 500.0, RATE)).as_())
-        .collect();
-    check_carrier(&pcm, SEAM, 1e-6);
 }
 
 #[kithara::test]
@@ -410,7 +398,7 @@ fn fifty_ms_rest_between_fades_at_minus_45_dbfs_is_clean() {
 #[case::studio(RATE)]
 fn bass_sweep_and_percussion_are_continuous(#[case] rate: u32) {
     let frames = 2 * SEAM;
-    let amplitude = 10_f64.powf(-6.0 / 20.0);
+    let amplitude = peak();
     let bass: Vec<f32> = (0..frames)
         .map(|frame| (amplitude * tone(frame, 40.0, rate)).as_())
         .collect();
@@ -439,15 +427,11 @@ fn empty_capture_cannot_pass_as_clean() {
 }
 
 #[kithara::test(native)]
+#[case::channels(0, RATE)]
+#[case::rate(1, 0)]
 #[should_panic(expected = "invalid PCM format")]
-fn zero_channels_are_rejected_before_frame_alignment() {
-    ContinuityOracle::check(STRICT, &[0.0], 0, RATE).assert_clean("zero channels");
-}
-
-#[kithara::test(native)]
-#[should_panic(expected = "invalid PCM format")]
-fn zero_sample_rate_cannot_disable_time_windows() {
-    ContinuityOracle::check(STRICT, &[0.0], 1, 0).assert_clean("zero rate");
+fn invalid_format(#[case] channels: u16, #[case] rate: u32) {
+    ContinuityOracle::check(STRICT, &[0.0], channels, rate).assert_clean("format");
 }
 
 #[kithara::test(native)]
@@ -459,19 +443,16 @@ fn zero_dc_window_is_invalid() {
 }
 
 #[kithara::test(native)]
+#[case::infinite_floor(f64::INFINITY, 1.0)]
+#[case::zero_ratio(1.0, 0.0)]
 #[should_panic(expected = "invalid step bound")]
-fn infinite_step_floor_cannot_hide_clicks() {
-    let mut config = OracleConfig::from(STRICT);
-    config.step_floor = f64::INFINITY;
-    ContinuityOracle::check(config, &[0.0, 0.5], 1, RATE).assert_clean("infinite floor");
-}
-
-#[kithara::test(native)]
-#[should_panic(expected = "invalid step bound")]
-fn zero_envelope_ratio_is_invalid() {
-    let mut config = OracleConfig::from(STRICT);
-    config.envelope_ratio = 0.0;
-    ContinuityOracle::check(config, &[0.0], 1, RATE).assert_clean("zero ratio");
+fn invalid_bounds(#[case] step_floor: f64, #[case] envelope_ratio: f64) {
+    let config = OracleConfig {
+        step_floor,
+        envelope_ratio,
+        ..OracleConfig::from(STRICT)
+    };
+    ContinuityOracle::check(config, &[0.0, 0.5], 1, RATE).assert_clean("bounds");
 }
 
 #[kithara::test(native)]

@@ -4,17 +4,17 @@ use kithara_command::{ChannelConfig, Inbox, Receipt, channel};
 use kithara_play::Position;
 use kithara_render::{
     LaneApplied, LaneCommand, LaneProtocol, LoadRefusal,
-    bridge::{DeckProtocol, Fade, Slot},
+    bridge::{DeckProtocol, Fade},
 };
 use kithara_test_utils::kithara;
 use kithara_worker::Worker;
 
 use super::{
-    ActionAtItemEnd, DeckPart, DeckPass, FixtureSource, FrameCount, HostedDeck, LaneFrame, Outbox,
-    Outcome, PlayError, Player, PlayingStatus, Queue, QueueCommand, QueueError, QueueEvent,
-    QueueFixture, Rejection, Returned, Seq, SessionFrame, TestPools, TrackId, TrackReceipt,
-    TrackStatus, When, WorkerOwner, answer_load, empty_queue, mock, tick_fixture, with_outbox,
-    worker_owner,
+    ActionAtItemEnd, DeckPart, FixtureSource, FrameCount, HostedDeck, LaneFrame, Outcome,
+    PlayError, Player, PlayingStatus, Queue, QueueCommand, QueueError, QueueEvent, QueueFixture,
+    Rejection, Returned, Seq, SessionFrame, TestPools, TrackId, TrackReceipt, TrackStatus, When,
+    WorkerOwner, answer_load, empty_queue, lifecycle_restore::tick_live_output, mock, tick_fixture,
+    with_outbox, worker_owner,
 };
 use crate::{
     AdvanceReason, Transition, consts,
@@ -24,7 +24,7 @@ use crate::{
     },
     queue::{
         slots::Slots,
-        state::tests::apply,
+        state::tests::{apply, with_outbox as with_pass},
         types::{MaterialEntry, Placement},
     },
 };
@@ -84,15 +84,7 @@ async fn a_failed_replacement_load_preserves_the_playing_source(
     .unwrap();
     let seq = selected_load_seq(&queue);
     assert_eq!(queue.control().current_signal_origin(), Some(original));
-    let _request = requested_load(&mut rig, seq);
-    rig.opens
-        .resume(seq, (), ())
-        .unwrap()
-        .refuse(LoadRefusal::NoRuntime);
-    let receipt = rig.dispatcher.receipts().next().unwrap();
-    with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::settle(queue, TrackReceipt::Loaded(receipt), out)
-    });
+    refuse_load(&mut queue, &mut rig, seq);
     let after = queue.control().current().unwrap();
     assert_eq!(
         (after.id, after.url, after.status),
@@ -110,6 +102,18 @@ async fn a_failed_replacement_load_preserves_the_playing_source(
     );
     drop((queue, rig));
     dir.finish().await;
+}
+
+fn refuse_load(queue: &mut Queue<TestPools>, rig: &mut mock::DeckRig<TestPools>, seq: Seq) {
+    let _request = requested_load(rig, seq);
+    rig.opens
+        .resume(seq, (), ())
+        .unwrap()
+        .refuse(LoadRefusal::NoRuntime);
+    let receipt = rig.dispatcher.receipts().next().unwrap();
+    with_outbox(queue, rig, |queue, out| {
+        Player::settle(queue, TrackReceipt::Loaded(receipt), out)
+    });
 }
 
 #[kithara::test(tokio)]
@@ -145,6 +149,12 @@ async fn navigation_cancels_an_uncommitted_source_change(#[by_ref] worker_owner:
     dir.finish().await;
 }
 
+type Command = QueueCommand<TestPools>;
+
+fn is_continuation(part: &DeckPart) -> bool {
+    matches!(part, DeckPart::ContinueSource { .. })
+}
+
 fn cut_frames() -> FrameCount {
     FrameCount::for_seconds(consts::MATERIAL_CUT_SECONDS, mock::SAMPLE_RATE)
 }
@@ -162,23 +172,19 @@ struct Opened {
 }
 
 impl Opened {
-    fn answer_seek(&mut self, expected: Position) {
+    fn answer(&mut self, seek: Option<Position>) {
         self.lane.drain();
-        let due = self
-            .lane
-            .next_due(LaneFrame::default(), 1)
-            .expect("incoming seek");
-        let [LaneCommand::Segment { id, from, .. }] = due.commands() else {
-            panic!("one segment seek: {:?}", due.commands());
+        let due = self.lane.next_due(LaneFrame::default(), 1).unwrap();
+        let ready = match (seek, due.commands()) {
+            (Some(to), [LaneCommand::Segment { id, from, .. }]) if to == *from => *id,
+            (None, [LaneCommand::SetHostRate { id, rate }]) if rate.get() == 48_000 => *id,
+            _ => panic!("unexpected lane batch {:?}", due.commands()),
         };
-        assert_eq!(*from, expected);
-        let segment = *id;
         due.apply(LaneApplied {
             source_basis: None,
             engine_latency: FrameCount::new(0),
-            ready: Some(segment),
+            ready: Some(ready),
         });
-        self.assert_idle();
     }
 
     fn assert_idle(&mut self) {
@@ -215,38 +221,35 @@ impl Material {
         self.dir.finish().await;
     }
 
-    fn apply(&mut self, command: QueueCommand<TestPools>) -> Result<Option<Seq>, PlayError> {
+    fn apply(&mut self, command: Command) -> Result<Option<Seq>, PlayError> {
         apply(&mut self.queue, &mut self.deck, command)
+    }
+
+    fn refuse_cut(&mut self, command: Command) {
+        assert!(matches!(
+            self.apply(command),
+            Err(PlayError::Full("material"))
+        ));
+    }
+
+    fn pause(&mut self) {
+        self.apply(Command::Pause { at: When::Next }).unwrap();
+        self.attach();
+        assert!(!self.queue.control().is_playing());
     }
 
     fn select(&mut self, id: TrackId) {
         let transition = Transition::None;
-        self.apply(QueueCommand::Select { id, transition }).unwrap();
+        self.apply(Command::Select { id, transition }).unwrap();
     }
 
     fn deliver_in(&mut self, frames: usize) {
         self.queue.clock = Some((SessionFrame::new(0), FrameCount::new(frames)));
     }
 
-    fn post(&mut self, command: QueueCommand<TestPools>) {
+    fn post(&mut self, command: Command) {
         let ticket = self.queue.control().post(command).unwrap();
-        let (now, delivery) = self.queue.clock.unwrap();
-        let output = mock::output(None).get();
-        let deck = self.queue.deck.mixer.clone();
-        let pass = DeckPass {
-            now,
-            delivery,
-            mix: self.queue.deck.mix,
-            suspended: false,
-            deck_delivery: delivery,
-            output: &output,
-            deck: &deck,
-            planned_tempo: &mock::planned_tempo(),
-            tempo_revision: None,
-        };
-        let mut scope = self.deck.ring.scope(self.deck.scope).unwrap();
-        let mut out = Outbox::new(&mut scope, &mut self.deck.dispatcher).in_pass(pass);
-        HostedDeck::drain(&mut self.queue, pass, &mut out);
+        with_pass(&mut self.queue, &mut self.deck, HostedDeck::drain);
         let answer = ticket.wait_until(kithara_platform::time::Instant::now());
         assert!(matches!(answer, Ok(Ok(()))));
     }
@@ -255,8 +258,8 @@ impl Material {
         fixture_uri(self.dir.path(), name)
     }
 
-    fn replacement(&self, name: &str) -> QueueCommand<TestPools> {
-        QueueCommand::ReplaceSource {
+    fn replacement(&self, name: &str) -> Command {
+        Command::ReplaceSource {
             id: self.first,
             source: self.uri(name).into(),
         }
@@ -266,8 +269,8 @@ impl Material {
         self.apply(self.replacement(name)).unwrap()
     }
 
-    fn entry_at(&self, id: TrackId, name: &str) -> QueueCommand<TestPools> {
-        QueueCommand::ReplaceAt {
+    fn entry_at(&self, id: TrackId, name: &str) -> Command {
+        Command::ReplaceAt {
             id,
             index: 0,
             source: self.uri(name).into(),
@@ -279,7 +282,7 @@ impl Material {
     }
 
     fn append_first(&mut self) {
-        self.apply(QueueCommand::Append {
+        self.apply(Command::Append {
             id: self.first,
             source: self.uri("entry.wav").into(),
             position: Position::ZERO,
@@ -298,7 +301,7 @@ impl Material {
 
     fn seek(&mut self, millis: u64) {
         let to = Position::from_millis(millis);
-        assert_eq!(self.apply(QueueCommand::Seek { to }).unwrap(), None);
+        assert_eq!(self.apply(Command::Seek { to }).unwrap(), None);
         assert!(self.queue.held_position.is_none());
     }
 
@@ -308,6 +311,7 @@ impl Material {
         let request = requested_load(&mut self.deck, seq);
         let (loaded, _packets) = synthetic_loaded(seq, &self.uri("entry.wav"), fixture_chunk());
         answer_open(&mut self.queue, &mut self.deck, seq, loaded);
+        self.attach();
         Opened {
             lane: request.inbox,
             position: request.position,
@@ -317,21 +321,13 @@ impl Material {
     fn refuse(&mut self) {
         answer_maintenance(&mut self.queue, &mut self.deck);
         let seq = selected_load_seq(&self.queue);
-        let _request = requested_load(&mut self.deck, seq);
-        self.deck
-            .opens
-            .resume(seq, (), ())
-            .unwrap()
-            .refuse(LoadRefusal::NoRuntime);
-        let receipt = self.deck.dispatcher.receipts().next().unwrap();
-        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-            Player::settle(queue, TrackReceipt::Loaded(receipt), out)
-        });
+        refuse_load(&mut self.queue, &mut self.deck, seq);
     }
 
-    fn run(&mut self, at: i64) -> Vec<Receipt<DeckProtocol>> {
+    fn run(&mut self, wait: usize) -> Vec<Receipt<DeckProtocol>> {
         answer_maintenance(&mut self.queue, &mut self.deck);
-        self.deck.block(SessionFrame::new(at), 0.0).unwrap()
+        let at = self.queue.clock.unwrap().0 + FrameCount::new(wait);
+        self.deck.block(at, 0.0).unwrap()
     }
 
     fn settle(&mut self, receipts: Vec<Receipt<DeckProtocol>>) {
@@ -343,6 +339,7 @@ impl Material {
             {
                 assert_eq!(*at + cut_frames(), *entry);
                 *at = *entry;
+                self.queue.clock.as_mut().unwrap().0 = *entry;
             }
             let receipt = TrackReceipt::Deck {
                 seq,
@@ -365,11 +362,6 @@ impl Material {
         self.queue.target.and_then(|target| target.material)
     }
 
-    fn slot(&self) -> Slot {
-        let index = self.queue.active_current_index().unwrap();
-        self.queue.active.get(index).unwrap().slot
-    }
-
     fn handover(&mut self) -> Vec<Receipt<DeckProtocol>> {
         let target = self.queue.target.expect("submitted target");
         let seq = self.queue.pending_handover.map_or_else(
@@ -382,9 +374,9 @@ impl Material {
             self.deck.inbox.drain();
             let level = self.deck.inbox.scope(self.deck.scope).unwrap();
             let wait = level
-                .frames_until_due(SessionFrame::new(0))
+                .frames_until_due(self.queue.clock.unwrap().0)
                 .expect("scheduled handover");
-            receipts.extend(self.run(i64::try_from(wait).expect("scheduled frame fits i64")));
+            receipts.extend(self.run(usize::try_from(wait).unwrap()));
             if let Some(receipt) = receipts.iter().find(|receipt| receipt.seq() == seq) {
                 assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
                 return receipts;
@@ -400,7 +392,8 @@ impl Material {
     }
 
     fn enter_cut(&mut self) -> SessionFrame {
-        let from = self.slot();
+        let current = self.queue.active_current_index().unwrap();
+        let from = self.queue.active.get(current).unwrap().slot;
         let pending = self.queue.pending_handover.expect("submitted cut");
         let receipts = self.handover();
         let receipt = receipts.iter().find(|r| r.seq() == pending.seq).unwrap();
@@ -408,11 +401,7 @@ impl Material {
         assert!(
             matches!(parts.first(), Some(DeckPart::MaterialCut { from: cut, .. }) if *cut == from)
         );
-        assert!(
-            !parts
-                .iter()
-                .any(|part| matches!(part, DeckPart::ContinueSource { .. }))
-        );
+        assert!(!parts.iter().any(is_continuation));
         assert!(parts.iter().any(|part| matches!(part,
             DeckPart::Start { slot, fade: Fade::Crossfade(envelope) }
             if *slot == pending.slot && envelope.settings() == consts::MATERIAL_RAMP
@@ -432,7 +421,8 @@ impl Material {
 
     fn enter_all(&mut self, steps: &[(TrackId, &str, u64)]) {
         let mut lanes = Vec::new();
-        let mut previous = None;
+        let (start, delivery) = self.queue.clock.unwrap();
+        let mut previous: Option<SessionFrame> = None;
         for &(id, name, millis) in steps {
             assert_eq!(self.queue.track_ids(), [id]);
             assert_eq!(self.queue.target.map(|target| target.to), Some(id));
@@ -440,7 +430,6 @@ impl Material {
             assert_eq!(source.uri(), Some(self.uri(name).as_str()));
             let mut opened = self.open();
             assert_eq!(opened.position, Position::from_millis(millis));
-            self.attach();
             opened.assert_idle();
             assert!(self.queue.incoming_index(id).is_some());
             if self.queue.current == Some(id) {
@@ -448,13 +437,12 @@ impl Material {
             }
             let marker = self.enter_cut();
             if let Some(previous) = previous {
-                assert_eq!(marker, previous + consts::MATERIAL_DWELL);
+                assert_eq!(marker, previous + delivery.max(consts::MATERIAL_DWELL));
             }
             let since = marker + cut_frames();
             previous = Some(since);
-            assert!(
-                since <= SessionFrame::new(0) + self.queue.frames(consts::MATERIAL_HOLD).unwrap()
-            );
+            assert_eq!(self.queue.clock, Some((since, delivery)));
+            assert!(since <= start + self.queue.frames(consts::MATERIAL_HOLD).unwrap());
             let track = self.queue.current_track().unwrap().snapshot();
             assert_eq!(track.status, PlayingStatus::Playing { since });
             assert_eq!(self.queue.current, Some(id));
@@ -472,11 +460,7 @@ impl Material {
         let mut parts = receipts
             .iter()
             .flat_map(|receipt| &receipt.batch().commands);
-        assert!(
-            parts
-                .clone()
-                .any(|part| matches!(part, DeckPart::ContinueSource { .. }))
-        );
+        assert!(parts.clone().any(is_continuation));
         assert!(!parts.any(|part| matches!(part, DeckPart::MaterialCut { .. })));
         self.settle(receipts);
     }
@@ -506,21 +490,17 @@ async fn reprepare(#[by_ref] worker_owner: &WorkerOwner, #[case] slots: usize, #
         assert_eq!(rig.queue.control().position_seconds(), Some(0.01));
         let at = When::At(SessionFrame::new(2048));
         assert!(matches!(
-            rig.apply(QueueCommand::Play { at }),
+            rig.apply(Command::Play { at }),
             Err(PlayError::NotReady)
         ));
     }
     let mut opened = rig.open();
-    rig.attach();
     if sent {
         let seq = rig.queue.pending_handover.unwrap().seq;
         rig.seek(10);
-        assert!(matches!(
-            rig.apply(QueueCommand::Seek {
-                to: Position::from_millis(20)
-            }),
-            Err(PlayError::Full("material entry"))
-        ));
+        let to = Position::from_millis(20);
+        let duplicate = rig.apply(Command::Seek { to });
+        assert!(matches!(duplicate, Err(PlayError::Full("material entry"))));
         rig.settle_withdrawal(seq);
     } else {
         assert_eq!(rig.entry(), Some(MaterialEntry::Bound(to)));
@@ -528,7 +508,7 @@ async fn reprepare(#[by_ref] worker_owner: &WorkerOwner, #[case] slots: usize, #
         tick_fixture(&mut rig.queue, &mut rig.deck);
         assert!(rig.queue.pending_handover.is_none());
     }
-    opened.answer_seek(to);
+    opened.answer(Some(to));
     rig.attach();
     opened.assert_idle();
     rig.enter_cut();
@@ -543,7 +523,6 @@ async fn late_handover_preserves_seek_and_fifo(#[by_ref] worker_owner: &WorkerOw
     let mut rig = Material::playing(&worker_owner.0, 4).await;
     rig.replace("b.wav").unwrap();
     let mut opened = rig.open();
-    rig.attach();
     let seq = rig.queue.pending_handover.unwrap().seq;
     let replies = rig.run(512);
     let outcome = replies.iter().find(|r| r.seq() == seq).unwrap().outcome();
@@ -554,7 +533,8 @@ async fn late_handover_preserves_seek_and_fifo(#[by_ref] worker_owner: &WorkerOw
     rig.seek(5);
     rig.settle(replies);
     rig.attach();
-    opened.answer_seek(Position::from_millis(10));
+    opened.answer(Some(Position::from_millis(10)));
+    opened.assert_idle();
     rig.attach();
     rig.enter_cut();
     assert_eq!(rig.url(), Some(rig.uri("b.wav")));
@@ -563,32 +543,30 @@ async fn late_handover_preserves_seek_and_fifo(#[by_ref] worker_owner: &WorkerOw
     assert_eq!(rig.url(), Some(rig.uri("c.wav")));
     assert_eq!(rig.position(), Position::from_millis(5));
     assert!(rig.queue.target.is_none());
-    assert!(!rig.queue.material.is_waiting());
+    assert!(rig.queue.material.is_empty());
     rig.close().await;
 }
 
 #[kithara::test(tokio)]
-#[case::applied_free_slot(4, false)]
-#[case::applied_same_slot(1, false)]
-#[case::paused_seat(1, true)]
+#[case::applied_free_slot(4, false, false)]
+#[case::applied_same_slot(1, false, false)]
+#[case::paused_seat(1, true, false)]
+#[case::new_rate_before_ready(1, true, true)]
 async fn committed_seek(
     #[by_ref] worker_owner: &WorkerOwner,
     #[case] slots: usize,
     #[case] paused: bool,
+    #[case] change_rate: bool,
 ) {
     let mut rig = Material::playing(&worker_owner.0, slots).await;
     rig.replace("b.wav").unwrap();
     let mut old = rig.open();
-    rig.attach();
     rig.enter_continued();
     if paused {
-        rig.apply(QueueCommand::Pause { at: When::Next }).unwrap();
-        rig.attach();
-        assert!(!rig.queue.control().is_playing());
+        rig.pause();
     }
     rig.replace("c.wav").unwrap();
     let mut incoming = rig.open();
-    rig.attach();
     let applied = (!paused).then(|| rig.handover());
     rig.seek(10);
     let receipts = applied.unwrap_or_else(|| rig.handover());
@@ -597,12 +575,32 @@ async fn committed_seek(
     let position = Position::from_millis(10);
     if paused {
         assert!(!rig.queue.control().is_playing());
-        rig.apply(QueueCommand::Play { at: When::Next }).unwrap();
+        rig.apply(Command::Play { at: When::Next }).unwrap();
         assert!(rig.queue.target.is_some());
     }
-    incoming.answer_seek(position);
-    rig.attach();
-    rig.attach();
+    if change_rate {
+        rig.attach();
+        let first = rig.queue.current_track().unwrap().snapshot().segment;
+        let mut output = mock::output(None).get();
+        output.sample_rate = kithara_play::SessionSampleRate::new(Some(48_000), 44_100);
+        tick_live_output(&mut rig.queue, &mut rig.deck, &output);
+        incoming.answer(Some(position));
+        let receipts = rig.run(0);
+        rig.settle(receipts);
+        tick_live_output(&mut rig.queue, &mut rig.deck, &output);
+        assert!(rig.queue.current_track().unwrap().snapshot().segment > first);
+        assert!(rig.queue.target.is_some());
+        assert!(!rig.queue.control().is_playing());
+        incoming.answer(None);
+        tick_live_output(&mut rig.queue, &mut rig.deck, &output);
+        let receipts = rig.run(0);
+        rig.settle(receipts);
+    } else {
+        incoming.answer(Some(position));
+        rig.attach();
+        rig.attach();
+    }
+    incoming.assert_idle();
     let snapshot = rig.queue.control().snapshot();
     assert_eq!(snapshot.requested_position, Some(position));
     assert!(snapshot.track.as_ref().unwrap().consumed_epoch.is_none());
@@ -622,7 +620,7 @@ async fn burst(#[by_ref] worker_owner: &WorkerOwner, #[case] hosted: bool, #[cas
     let steps = [("b.wav", 0), ("c.wav", 5), ("d.wav", 10)];
     for (name, millis) in steps {
         let to = Position::from_millis(millis);
-        for command in [rig.replacement(name), QueueCommand::Seek { to }] {
+        for command in [rig.replacement(name), Command::Seek { to }] {
             if hosted {
                 rig.post(command);
             } else {
@@ -631,7 +629,7 @@ async fn burst(#[by_ref] worker_owner: &WorkerOwner, #[case] hosted: bool, #[cas
         }
     }
     rig.enter_all(&steps.map(|(name, ms)| (rig.first, name, ms)));
-    assert!(!rig.queue.material.is_waiting());
+    assert!(rig.queue.material.is_empty());
     assert!(rig.queue.target.is_none());
     rig.close().await;
 }
@@ -646,7 +644,6 @@ async fn a_failed_replacement_drops_its_seek(#[by_ref] worker_owner: &WorkerOwne
     assert!(rig.queue.held_position.is_none());
     assert_eq!(rig.entry(), Some(MaterialEntry::Unbound));
     let _opened = rig.open();
-    rig.attach();
     rig.enter_continued();
     assert_eq!(rig.url(), Some(rig.uri("c.wav")));
     assert_eq!(rig.position(), Position::ZERO);
@@ -664,10 +661,8 @@ async fn mixed_burst(#[by_ref] worker_owner: &WorkerOwner, #[case] entry_first: 
     rig.seek(0);
     let id = if entry_first { third } else { second };
     let entry = rig.entry_at(third, "c.wav");
-    let source = QueueCommand::ReplaceSource {
-        id,
-        source: rig.uri("d.wav").into(),
-    };
+    let source = rig.uri("d.wav").into();
+    let source = Command::ReplaceSource { id, source };
     let (commands, middle, last) = if entry_first {
         ([entry, source], (third, "c.wav", 5), (third, "d.wav", 10))
     } else {
@@ -692,16 +687,18 @@ async fn a_queued_entry_replacement_follows_a_failed_one(#[by_ref] worker_owner:
     rig.replace_at(second, "b.wav").unwrap();
     let id = rig.first;
     let source = rig.uri("entry.wav").into();
+    let append = Command::Append {
+        id,
+        source,
+        position: Position::ZERO,
+    };
+    let source = rig.uri("entry.wav").into();
     for command in [
         rig.entry_at(id, "entry.wav"),
-        QueueCommand::Append {
+        append,
+        Command::Insert {
             id,
             source,
-            position: Position::ZERO,
-        },
-        QueueCommand::Insert {
-            id,
-            source: rig.uri("entry.wav").into(),
             after: None,
         },
     ] {
@@ -751,22 +748,24 @@ async fn backlog_stays_bounded(
         rig.seek(ms);
         id = next;
     }
-    let entry = rig.entry_at(TrackId::allocate(), "e.wav");
-    assert!(matches!(rig.apply(entry), Err(PlayError::Full("material"))));
-    let source = rig.uri("e.wav").into();
-    let rejected = if count == 0 {
-        assert_eq!(rig.queue.track_ids(), [id]);
+    rig.refuse_cut(rig.entry_at(TrackId::allocate(), "e.wav"));
+    if count == 0 {
+        let other = rig.append();
+        rig.refuse_cut(Command::Remove(id));
+        assert_eq!(rig.queue.track_ids(), [id, other]);
         rig.replace("b.wav").unwrap();
-        QueueCommand::Seek { to: Position::ZERO }
+        rig.refuse_cut(Command::Seek { to: Position::ZERO });
+        rig.pause();
+        rig.replace("c.wav").unwrap();
+        rig.seek(10);
+        rig.refuse_cut(Command::Play { at: When::Next });
+        assert!(!rig.queue.target.unwrap().playing);
     } else {
-        QueueCommand::ReplaceSource { id, source }
-    };
-    assert!(matches!(
-        rig.apply(rejected),
-        Err(PlayError::Full("material"))
-    ));
+        let source = rig.uri("e.wav").into();
+        rig.refuse_cut(Command::ReplaceSource { id, source });
+    }
     rig.enter_all(&steps[..count]);
-    assert!(!rig.queue.material.is_waiting());
+    assert!(rig.queue.material.is_empty());
     rig.close().await;
 }
 
@@ -784,13 +783,13 @@ async fn transport_and_navigation_drop_queued_replacements(
     #[case] entries: bool,
 ) {
     let mut rig = Material::playing(&worker_owner.0, 4).await;
-    let other = rig.append();
+    let id = rig.append();
     if command == 3 {
         rig.queue.navigation.commit(
-            Some(other),
+            Some(id),
             rig.first,
             AdvanceReason::UserSelect,
-            &[rig.first, other],
+            &[rig.first, id],
         );
     }
     let (second, third) = (TrackId::allocate(), TrackId::allocate());
@@ -802,28 +801,19 @@ async fn transport_and_navigation_drop_queued_replacements(
         assert_eq!(rig.replace("c.wav"), None);
     }
     rig.seek(10);
-    let listed: Vec<_> = rig
-        .queue
-        .track_ids()
-        .into_iter()
-        .filter(|id| command != 4 || *id != rig.first)
-        .collect();
+    let mut listed = rig.queue.track_ids();
+    listed.retain(|id| command != 4 || *id != rig.first);
+    let at = When::Next;
     let transition = Transition::None;
     rig.apply(match command {
-        0 => QueueCommand::Pause { at: When::Next },
-        1 => QueueCommand::Select {
-            transition,
-            id: other,
-        },
-        2 => QueueCommand::Next {
-            transition,
-            at: When::Next,
-        },
-        3 => QueueCommand::Previous(transition),
-        _ => QueueCommand::Remove(rig.first),
+        0 => Command::Pause { at },
+        1 => Command::Select { transition, id },
+        2 => Command::Next { transition, at },
+        3 => Command::Previous(transition),
+        _ => Command::Remove(rig.first),
     })
     .unwrap();
-    assert!(!rig.queue.material.is_waiting());
+    assert!(rig.queue.material.is_empty());
     assert!(!rig.queue.tracks.is_changing_source(rig.first));
     assert_eq!(rig.queue.track_ids(), listed);
     if !entries && command != 4 {
@@ -840,12 +830,11 @@ async fn transport_and_navigation_drop_queued_replacements(
         assert!(!rig.queue.control().is_playing());
     } else {
         let target = rig.queue.target.unwrap();
-        assert_eq!((target.to, target.playing), (other, true));
+        assert_eq!((target.to, target.playing), (id, true));
         let _opened = rig.open();
-        rig.attach();
         let receipts = rig.handover();
         rig.settle(receipts);
-        assert_eq!(rig.queue.current, Some(other));
+        assert_eq!(rig.queue.current, Some(id));
         assert!(rig.queue.target.is_none());
     }
     assert_eq!(rig.queue.track_ids(), listed);
@@ -853,25 +842,17 @@ async fn transport_and_navigation_drop_queued_replacements(
 }
 
 #[kithara::test(tokio)]
-#[case::clear(false)]
-#[case::close(true)]
-async fn teardown_backlog(#[by_ref] worker_owner: &WorkerOwner, #[case] close: bool) {
+#[case::clear(Command::RemoveAll)]
+#[case::close(Command::Close)]
+async fn teardown_backlog(#[by_ref] worker_owner: &WorkerOwner, #[case] teardown: Command) {
     let mut rig = Material::playing(&worker_owner.0, 4).await;
     rig.replace("b.wav").unwrap();
     assert_eq!(rig.replace("c.wav"), None);
-    assert!(matches!(
-        rig.apply(rig.replacement("d.wav")),
-        Err(PlayError::Full("material"))
-    ));
-    rig.apply(QueueCommand::Tick).unwrap();
-    assert!(rig.queue.material.is_waiting());
-    rig.apply(if close {
-        QueueCommand::Close
-    } else {
-        QueueCommand::RemoveAll
-    })
-    .unwrap();
-    assert!(!rig.queue.material.is_waiting());
+    rig.refuse_cut(rig.replacement("d.wav"));
+    rig.apply(Command::Tick).unwrap();
+    assert!(!rig.queue.material.is_empty());
+    rig.apply(teardown).unwrap();
+    assert!(rig.queue.material.is_empty());
     assert!(rig.queue.target.is_none());
     rig.close().await;
 }
@@ -895,31 +876,25 @@ async fn distinct_material_uses_cut(
     } else {
         let next = rig.append();
         if mode == 2 {
-            with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
-                queue.next_target(
-                    Transition::None,
-                    AdvanceReason::NaturalEof,
-                    When::Next,
-                    true,
-                    Some(&mock::output(None).get()),
-                    out,
-                )
+            with_pass(&mut rig.queue, &mut rig.deck, |queue, pass, out| {
+                let reason = AdvanceReason::NaturalEof;
+                let output = Some(pass.output);
+                queue.next_target(Transition::None, reason, When::Next, true, output, out)
             })
             .unwrap();
         } else {
             rig.select(next);
         }
         if mode != 3 {
-            rig.apply(QueueCommand::Remove(rig.first)).unwrap();
+            rig.apply(Command::Remove(rig.first)).unwrap();
         }
         next
     };
     let opened = rig.open();
     assert_eq!(opened.position, Position::ZERO);
-    rig.attach();
     if mode == 3 {
         let seq = rig.queue.pending_handover.unwrap().seq;
-        rig.apply(QueueCommand::Remove(rig.first)).unwrap();
+        rig.apply(Command::Remove(rig.first)).unwrap();
         rig.settle_withdrawal(seq);
     }
     assert!(rig.queue.target.unwrap().needs_cut());
@@ -937,13 +912,13 @@ async fn removal_failure_drops_dependent_material(#[by_ref] worker_owner: &Worke
     rig.append();
     rig.replace("b.wav").unwrap();
     assert_eq!(rig.replace_at(TrackId::allocate(), "c.wav"), None);
-    assert!(rig.queue.material.is_waiting());
+    assert!(!rig.queue.material.is_empty());
     assert!(matches!(
-        rig.apply(QueueCommand::Remove(rig.first)),
+        rig.apply(Command::Remove(rig.first)),
         Err(PlayError::Full(_))
     ));
     assert!(!rig.queue.track_ids().contains(&rig.first));
-    assert!(!rig.queue.material.is_waiting());
+    assert!(rig.queue.material.is_empty());
     rig.append_first();
     assert!(rig.queue.track_ids().contains(&rig.first));
     rig.close().await;

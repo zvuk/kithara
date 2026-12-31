@@ -6,5 +6,5 @@ mod request;
 mod settle;
 mod submit;
 
-pub(super) use material::MaterialBacklog;
+pub(super) use material::PendingMaterial;
 pub(super) use request::TransitionRequest;

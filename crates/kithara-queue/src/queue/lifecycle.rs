@@ -12,7 +12,9 @@ use super::{
     Queue, Transition,
     slots::{LoadState, Parked, Role},
     transition::TransitionRequest,
-    types::{Continuation, PendingHandover, Placement, SeekPosition, extract_track_name},
+    types::{
+        Continuation, MaterialEntry, PendingHandover, Placement, SeekPosition, extract_track_name,
+    },
 };
 use crate::{
     AdvanceReason, NavigationState, QueueError, QueueEvent, TrackSource, TrackStatus, consts,
@@ -86,7 +88,12 @@ where
                 len: self.tracks.records().len(),
             })?
             .id;
-        self.evict_entry(index, old, Some((id, source)), output, out)
+        if self.listed_material() == Some(old) {
+            return self.queue_material(id, source, self.material_owner());
+        }
+        self.start_material((id, MaterialEntry::Origin), |queue| {
+            queue.evict_entry(index, old, Some((id, source)), output, out)
+        })
     }
 
     pub(super) fn remove_entry(
@@ -126,6 +133,9 @@ where
             .flatten();
         let replaced = incoming.is_some();
         let playing = self.is_entry_playing(id);
+        if playing && replacement.is_some() {
+            self.check_material_room(0)?;
+        }
         let shifted = !replaced && self.current_index().is_some_and(|current| current > index);
         if self.target.is_some_and(|target| target.to == id) {
             self.cancel_target(out)?;

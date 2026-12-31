@@ -211,6 +211,8 @@ where
                 return Err(PlayError::NotReady.into());
             }
             self.refuse_exact_under_custody(id)?;
+        } else if playing {
+            self.check_material_play(at)?;
         }
         let replace_pending_manual =
             matches!(at, When::At(frame) if self.same_frame_pending_manual(id, frame));

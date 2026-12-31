@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use kithara_bufpool::HasPool;
 use kithara_command::{Seq, When};
 use kithara_events::TrackId;
@@ -21,7 +19,7 @@ use super::{
 };
 use crate::{AdvanceReason, QueueError, QueueEvent, TrackSource, consts, track::failure_of};
 
-struct PendingMaterial<S>
+pub(in crate::queue) struct PendingMaterial<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
@@ -29,34 +27,6 @@ where
     entry: Option<Position>,
     replaces: Option<TrackId>,
     id: TrackId,
-}
-
-#[derive_where::derive_where(Default)]
-pub(in crate::queue) struct MaterialBacklog<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    pending: VecDeque<PendingMaterial<S>>,
-    starting: Option<(TrackId, MaterialEntry)>,
-}
-
-impl<S> MaterialBacklog<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    pub(in crate::queue) fn clear(&mut self) {
-        self.pending.clear();
-    }
-
-    pub(in crate::queue) fn is_waiting(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
-    pub(super) fn take_start(&mut self, id: TrackId) -> Option<MaterialEntry> {
-        self.starting
-            .take_if(|(starting, _)| *starting == id)
-            .map(|(_, entry)| entry)
-    }
 }
 
 impl<S, F> Queue<S, F>
@@ -76,21 +46,19 @@ where
     }
 
     pub(in crate::queue) fn has_queued_material(&self, id: TrackId) -> bool {
-        self.material.pending.iter().any(|pending| pending.id == id)
+        self.material.iter().any(|pending| pending.id == id)
     }
 
     pub(in crate::queue) fn depends_on_material(&self, id: TrackId) -> bool {
         self.active_material().is_some_and(|target| target.to == id)
             || self
                 .material
-                .pending
                 .iter()
                 .any(|pending| pending.id == id || pending.replaces == Some(id))
     }
 
-    fn listed_material(&self) -> Option<TrackId> {
+    pub(in crate::queue) fn listed_material(&self) -> Option<TrackId> {
         self.material
-            .pending
             .front()
             .map(|pending| pending.replaces.unwrap_or(pending.id))
             .or_else(|| self.material_owner())
@@ -98,7 +66,6 @@ where
 
     pub(in crate::queue) fn material_owner(&self) -> Option<TrackId> {
         self.material
-            .pending
             .back()
             .map(|pending| pending.id)
             .or_else(|| self.active_material().map(|target| target.to))
@@ -106,7 +73,6 @@ where
 
     pub(in crate::queue) fn material_position(&self) -> Option<Position> {
         self.material
-            .pending
             .iter()
             .rev()
             .find_map(|pending| pending.entry)
@@ -119,7 +85,28 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    fn check_material_room(&self, ahead: usize) -> Result<(), PlayError> {
+    pub(in crate::queue) fn check_material_play(
+        &self,
+        at: When<SessionFrame>,
+    ) -> Result<(), PlayError> {
+        if let Some(target) = self.active_material()
+            && !target.seated()
+            && self.incoming_index(target.to).is_some()
+        {
+            if matches!(at, When::At(_)) {
+                return Err(PlayError::NotReady);
+            }
+            if !target.playing
+                && (!self.material.is_empty()
+                    || !matches!(target.material, Some(MaterialEntry::Unbound)))
+            {
+                self.check_material_room(self.material.len())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::queue) fn check_material_room(&self, ahead: usize) -> Result<(), PlayError> {
         let (now, delivery) = self.clock.ok_or(PlayError::Untimed)?;
         let ramp = self.material_ramp_frames()?;
         let mut entry = self.material_floor(now + delivery) + ramp;
@@ -132,59 +119,21 @@ where
         Ok(())
     }
 
-    fn queue_material(
+    pub(in crate::queue) fn queue_material(
         &mut self,
         id: TrackId,
         source: TrackSource<S>,
         replaces: Option<TrackId>,
     ) -> Result<Option<Seq>, QueueError> {
-        let ahead = self.material.pending.len() + usize::from(self.active_material().is_some());
+        let ahead = self.material.len() + usize::from(self.active_material().is_some());
         self.check_material_room(ahead)?;
-        self.material.pending.push_back(PendingMaterial {
+        self.material.push_back(PendingMaterial {
             source,
             replaces,
             id,
             entry: None,
         });
         Ok(None)
-    }
-
-    pub(in crate::queue) fn admit_entry_replacement(
-        &mut self,
-        index: usize,
-        id: TrackId,
-        source: TrackSource<S>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let old = self.tracks.records().get(index).map(|record| record.id);
-        if old.is_some() && old == self.listed_material() {
-            return self.queue_material(id, source, self.material_owner());
-        }
-        if old == self.current && old.is_some_and(|id| self.is_entry_playing(id)) {
-            self.check_material_room(0)?;
-        }
-        self.start_material((id, MaterialEntry::Origin), |queue| {
-            queue.replace_entry(index, id, source, output, out)
-        })
-    }
-
-    pub(in crate::queue) fn admit_source_replacement(
-        &mut self,
-        id: TrackId,
-        source: TrackSource<S>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        if self.material_owner() == Some(id) {
-            if let Some(loader) = &self.loader {
-                loader.source_config(id, source.clone())?;
-            }
-            return self.queue_material(id, source, None);
-        }
-        self.start_material((id, MaterialEntry::Unbound), |queue| {
-            queue.replace_current_source(id, source, output, out)
-        })
     }
 
     pub(in crate::queue) fn bind_material_seek(
@@ -195,18 +144,18 @@ where
         if self.material_owner().is_none() {
             return Ok(false);
         }
-        let entry = self.material.pending.back().map_or_else(
+        let entry = self.material.back().map_or_else(
             || self.target?.material?.position(),
             |pending| pending.entry,
         );
         if entry.is_some() {
             return Err(PlayError::Full("material entry").into());
         }
-        if self.material.pending.is_empty() && self.target.is_some_and(|target| target.playing) {
+        if self.material.is_empty() && self.target.is_some_and(|target| target.playing) {
             self.check_material_room(0)?;
         }
         self.refuse_material_custody()?;
-        if self.pending_handover.is_some() && self.material.pending.is_empty() {
+        if self.pending_handover.is_some() && self.material.is_empty() {
             let target = self.target.ok_or(PlayError::NotReady)?;
             let index = self.incoming_index(target.to).ok_or(PlayError::NotReady)?;
             self.active
@@ -217,7 +166,7 @@ where
             self.target.as_mut().ok_or(PlayError::NotReady)?.stale =
                 self.pending_handover.map(|pending| pending.seq);
         }
-        if let Some(pending) = self.material.pending.back_mut() {
+        if let Some(pending) = self.material.back_mut() {
             pending.entry = Some(to);
         } else if let Some(target) = &mut self.target {
             target.material = Some(MaterialEntry::Held(to));
@@ -243,17 +192,14 @@ where
         Ok(())
     }
 
-    fn start_material<G>(
+    pub(in crate::queue) fn start_material(
         &mut self,
         start: (TrackId, MaterialEntry),
-        run: G,
-    ) -> Result<Option<Seq>, QueueError>
-    where
-        G: FnOnce(&mut Self) -> Result<Option<Seq>, QueueError>,
-    {
-        self.material.starting = Some(start);
+        run: impl FnOnce(&mut Self) -> Result<Option<Seq>, QueueError>,
+    ) -> Result<Option<Seq>, QueueError> {
+        self.starting_material = Some(start);
         let result = run(self);
-        self.material.starting = None;
+        self.starting_material = None;
         result
     }
 
@@ -291,10 +237,10 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) {
-        if !self.material.is_waiting() || self.shutdown.is_cancelled() {
+        if self.material.is_empty() || self.shutdown.is_cancelled() {
             return;
         }
-        for _ in 0..self.material.pending.len() {
+        for _ in 0..self.material.len() {
             if output.is_none()
                 || out.deck_available() == 0
                 || out.dispatcher_available() == 0
@@ -309,7 +255,7 @@ where
             if out.dispatcher_available() == 0 || out.deck_available() == 0 {
                 return;
             }
-            if let Some(pending) = self.material.pending.pop_front() {
+            if let Some(pending) = self.material.pop_front() {
                 self.activate_material(pending, output, out);
             }
         }

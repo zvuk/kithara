@@ -344,8 +344,9 @@ where
             repeat: None,
             chained: false,
             material: self
-                .material
-                .take_start(id)
+                .starting_material
+                .take_if(|(item, _)| *item == id)
+                .map(|(_, entry)| entry)
                 .or_else(|| MaterialEntry::for_reason(reason)),
         };
         if matches!(bound, Some(TargetBound::At(_))) {

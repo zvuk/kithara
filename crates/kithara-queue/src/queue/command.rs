@@ -14,7 +14,7 @@ use super::{
     Queue, Transition,
     slots::{LoadState, Role},
     transition::TransitionRequest,
-    types::{Placement, SeekPosition, TargetBound},
+    types::{MaterialEntry, Placement, SeekPosition, TargetBound},
 };
 use crate::{
     ActionAtItemEnd, AdvanceReason, PlaybackOrder, QueueError, QueueEvent, QueueRepeatMode,
@@ -68,6 +68,11 @@ where
     },
     /// Sets one entry position for the last replacement, or seeks the shown track.
     Seek {
+        to: Position,
+    },
+    /// Holds a seek only if the rows are unchanged and no receiver is shown.
+    SeekEmpty {
+        revision: u64,
         to: Position,
     },
     /// Rejects the seek if the shown track, receiver or segment changed.
@@ -166,9 +171,16 @@ where
                 output,
                 out,
             ),
-            QueueCommand::ReplaceSource { id, source } => {
-                self.admit_source_replacement(id, source, output, out)
+            QueueCommand::ReplaceSource { id, source } if self.material_owner() == Some(id) => {
+                if let Some(loader) = &self.loader {
+                    loader.source_config(id, source.clone())?;
+                }
+                self.queue_material(id, source, None)
             }
+            QueueCommand::ReplaceSource { id, source } => self
+                .start_material((id, MaterialEntry::Unbound), |queue| {
+                    queue.replace_current_source(id, source, output, out)
+                }),
             QueueCommand::Next { transition, at } => {
                 self.next_target(transition, AdvanceReason::UserNext, at, true, output, out)
             }
@@ -193,6 +205,15 @@ where
             QueueCommand::Pause { at } => self.pause_at(at, out),
             QueueCommand::Seek { to } if self.bind_material_seek(to, out)? => Ok(None),
             QueueCommand::Seek { to } => self.seek_to(to, out),
+            QueueCommand::SeekEmpty { revision, to } => {
+                if revision != self.tracks.revision()
+                    || self.shown_index().is_some()
+                    || self.material_owner().is_some()
+                {
+                    return Err(PlayError::NotReady.into());
+                }
+                self.seek_to(to, out)
+            }
             QueueCommand::SeekTrack {
                 item,
                 signal_origin,
@@ -258,7 +279,7 @@ where
                     && (matches!(command, QueueCommand::ReplaceAt { .. })
                         || self.target.is_some()
                         || self.pending_handover.is_some()
-                        || self.material.is_waiting()))
+                        || !self.material.is_empty()))
         {
             return Err(QueueError::DuplicateTrackId(*id));
         }
@@ -306,7 +327,7 @@ where
                 self.insert_after(id, source, after, output, out)
             }
             QueueCommand::ReplaceAt { index, id, source } => {
-                self.admit_entry_replacement(index, id, source, output, out)
+                self.replace_entry(index, id, source, output, out)
             }
             QueueCommand::Remove(id) => self.remove_entry(id, output, out),
             QueueCommand::RemoveAll => self.clear_entries(out),
@@ -627,15 +648,7 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if matches!(at, When::At(_))
-            && self.target.is_some_and(|target| {
-                target.material.is_some()
-                    && !target.seated()
-                    && self.incoming_index(target.to).is_some()
-            })
-        {
-            return Err(PlayError::NotReady.into());
-        }
+        self.check_material_play(at)?;
         if self.target.is_some_and(|target| {
             target.seated() || target.material.is_some() && self.current == Some(target.to)
         }) {

@@ -90,7 +90,10 @@ where
                 segment: track.segment,
                 to,
             },
-            None => QueueCommand::Seek { to },
+            None => QueueCommand::SeekEmpty {
+                revision: self.revision,
+                to,
+            },
         })
     }
 

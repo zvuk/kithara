@@ -158,16 +158,10 @@ impl ContinuityOracle {
                 artifacts.push(jump);
             }
             let rms_after = after.rms();
-            let backward = if !before.has_trend_window()
+            let head = !before.has_trend_window()
                 && after.has_trend_window()
-                && future.can_extrapolate(rms_after)
-            {
-                let predicted = future.slope(differences(pcm, frame + 1, true));
-                (pcm[frame] - pcm[frame + 1] + predicted).abs()
-            } else {
-                0.0
-            };
-            if first.max(second).max(forward.abs()).max(backward) <= self.config.step_floor {
+                && future.can_extrapolate(rms_after);
+            if !head && first.max(second).max(forward.abs()) <= self.config.step_floor {
                 continue;
             }
             let rms_before = before.rms();
@@ -179,14 +173,15 @@ impl ContinuityOracle {
                 .config
                 .step_floor
                 .max(level * self.config.envelope_ratio);
-            let pulse = if forward.abs() <= bound.max(noise) {
+            let pulse = if head {
+                head_residual(&pcm[frame..], &future)
+            } else if forward.abs() <= bound.max(noise) {
                 0.0
             } else if !after.has_trend_window() && past.can_extrapolate(rms_before) {
                 forward.abs()
             } else {
                 pulse_height(pcm, frame, forward, &future)
             };
-            let pulse = pulse.max(backward);
             let steep = first > bound.max(slope) || pulse > bound.max(noise);
             if steep || second > bound.max(curvature) {
                 if last_click != Some(frame - 1) {
@@ -333,6 +328,24 @@ fn differences(pcm: &[f64], frame: usize, future: bool) -> impl Fn(usize) -> f64
             cycle[0] - cycle[lag - 1]
         }
     }
+}
+
+/// Predict from the clean flank. Exclude all samples in the possible pulse.
+fn head_residual(pcm: &[f64], future: &Prediction) -> f64 {
+    let mut slopes = [0.0; consts::MAX_CLICK_FRAMES + 1];
+    let mut predicted = pcm[slopes.len()];
+    for i in (0..slopes.len()).rev() {
+        let slope = future.slope(|lag| {
+            let j = i + lag;
+            slopes
+                .get(j)
+                .copied()
+                .unwrap_or_else(|| pcm[j + 1] - pcm[j])
+        });
+        slopes[i] = slope;
+        predicted -= slope;
+    }
+    (pcm[0] - predicted).abs()
 }
 
 fn pulse_height(pcm: &[f64], frame: usize, forward: f64, future: &Prediction) -> f64 {

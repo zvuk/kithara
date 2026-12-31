@@ -96,13 +96,16 @@ where
                         Settled::Rejected { seq: answered, .. } if answered == *caller => {
                             self.held_position = None;
                         }
-                        Settled::Applied { seq: answered, .. } if answered == *caller => {
-                            *segment = batch.commands.iter().find_map(|part| match part {
+                        Settled::Applied { seq: answered, .. }
+                            if answered == *caller || segment.is_some() =>
+                        {
+                            let adopted = batch.commands.iter().find_map(|part| match part {
                                 DeckPart::Adopt { slot, segment } if *slot == active.slot => {
                                     Some(*segment)
                                 }
                                 _ => None,
                             });
+                            *segment = (*segment).max(adopted);
                         }
                         _ => {}
                     }
@@ -569,7 +572,7 @@ where
     fn wants_output(&self) -> bool {
         self.target.is_some()
             || self.pending_handover.is_some()
-            || self.material.is_waiting()
+            || !self.material.is_empty()
             || self.active.tracks().any(Track::wants_output)
             || self.initial_load_pending()
     }
