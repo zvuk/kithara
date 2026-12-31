@@ -206,6 +206,22 @@ where
         state.is_current_writer(&self.identity.claim)
     }
 
+    /// Require explicit completion of a full write across writer handoffs.
+    /// Coverage alone cannot commit this session after this call.
+    pub fn require_full_write(&self) -> WriterOutcome<()> {
+        let Some((_occupied, mut state)) = self.current_guard() else {
+            return WriterOutcome::Stale;
+        };
+        state.requires_full_write = true;
+        WriterOutcome::Current(())
+    }
+
+    /// Whether this session needs a full write and explicit commit.
+    #[must_use]
+    pub fn requires_full_write(&self) -> bool {
+        self.identity.session.slot.state.lock().requires_full_write
+    }
+
     /// Release writer ownership while keeping the bytes `[0, written_offset)`
     /// this epoch wrote, for a successor consumer.
     ///
@@ -291,10 +307,9 @@ where
 
     /// Write through the current epoch and commit complete extents before notifying readers.
     ///
-    /// `final_len` is the validated resource extent; `None` leaves completion to the producer.
-    /// A write that completes the extent commits inside its producer delivery
-    /// and leaves cancellation alone. That producer finishes its response, and
-    /// other producers see their next write as stale.
+    /// `final_len` is the validated resource extent. For `None` or after
+    /// [`Self::require_full_write`], the producer must commit explicitly.
+    /// Otherwise, full coverage commits without cancelling the producer.
     ///
     /// # Panics
     /// Panics if an active session loses its canonical writer.
@@ -312,6 +327,7 @@ where
         };
         let result = writer.write_at(offset, data);
         if result.is_ok()
+            && !state.requires_full_write
             && final_len.is_some_and(|len| {
                 state
                     .reader

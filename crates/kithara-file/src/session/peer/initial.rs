@@ -16,12 +16,13 @@ pub(super) struct InitialFetch {
     response: InitialResponse,
     complete: Option<OnCompleteFn>,
     error: Option<NetError>,
+    until_eof: bool,
     writer: WriterFn,
     written: u64,
 }
 
 impl InitialFetch {
-    pub(super) fn new(response: InitialResponse, mut cmd: FetchCmd) -> Self {
+    pub(super) fn new(response: InitialResponse, mut cmd: FetchCmd, replay: bool) -> Self {
         let error = reject_html_response(&response.headers).err();
         if error.is_none()
             && let Some(callback) = cmd.take_on_response()
@@ -35,13 +36,14 @@ impl InitialFetch {
                 .clone(),
             writer: cmd.take_writer().expect("file fetch owns a writer"),
             complete: cmd.take_on_complete(),
+            until_eof: replay || requires_eof(&response.headers),
             response,
             written: 0,
             error,
         }
     }
 
-    /// Poll up to 16 chunks. At a prior extent, probe for EOF even at the watermark.
+    /// Poll up to 16 chunks. A full rewrite must reach EOF even past the watermark.
     pub(super) fn poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -55,12 +57,10 @@ impl InitialFetch {
             return self.finish();
         }
         for _ in 0..16 {
-            let at_extent = total == Some(self.written);
-            if at_extent && !requires_eof(&self.response.headers) {
+            let available = if self.until_eof && total.is_some() {
+                u64::MAX
+            } else if total == Some(self.written) {
                 return self.finish();
-            }
-            let available = if at_extent {
-                1
             } else {
                 watermark.saturating_sub(self.written)
             };

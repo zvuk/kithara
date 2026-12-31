@@ -45,6 +45,7 @@ struct Transfer {
 struct Inflight {
     cancel: CancelToken,
     end_exclusive: Option<u64>,
+    replay: bool,
     start: u64,
 }
 
@@ -140,6 +141,7 @@ where
         *self.transfer.current.lock() = Some(Inflight {
             end_exclusive,
             start,
+            replay: fetch.epoch.requires_full_write(),
             cancel: fetch_cancel.clone(),
         });
 
@@ -230,6 +232,14 @@ where
         let Some(writer) = self.writer_snapshot(lease) else {
             return PeerAction::Pending;
         };
+        if writer.epoch.requires_full_write() {
+            return PeerAction::Fetch(FetchPlan {
+                cancel: writer.cancel,
+                epoch: writer.epoch,
+                start: 0,
+                end_exclusive: None,
+            });
+        }
         let total = inner.declared_total_bytes();
         let accepts_ranges = inner.accepts_ranges();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
@@ -256,14 +266,15 @@ where
     }
 
     fn park_on_running_fetch(&self, inner: &Arc<FileInner<S>>) -> bool {
-        let Some((cancel, end_exclusive, start)) = self
-            .transfer
-            .current
-            .lock()
-            .as_ref()
-            .map(|fetch| (fetch.cancel.clone(), fetch.end_exclusive, fetch.start))
-        else {
-            return false;
+        let (cancel, end_exclusive, start) = {
+            let current = self.transfer.current.lock();
+            let Some(fetch) = current.as_ref() else {
+                return false;
+            };
+            if fetch.replay {
+                return true;
+            }
+            (fetch.cancel.clone(), fetch.end_exclusive, fetch.start)
         };
         let frontier = landed_frontier(&inner.asset.reader, start, end_exclusive);
         let overtaken =
@@ -317,6 +328,7 @@ where
                 drop(response);
                 return false;
             };
+            let replay = writer.epoch.requires_full_write();
             let cmd = self.build_fetch_cmd(
                 inner,
                 FetchPlan {
@@ -326,7 +338,7 @@ where
                     end_exclusive: None,
                 },
             );
-            *active = Some(super::initial::InitialFetch::new(response, cmd));
+            *active = Some(super::initial::InitialFetch::new(response, cmd, replay));
         }
         self.park_on_running_fetch(inner);
         let watermark = self
@@ -676,6 +688,46 @@ mod tests {
             let writer = writer.expect("first consumer is writer");
             let inner = make_inner(reader, lease, coord, EventBus::new(16));
             (store, key, inner, writer)
+        }
+
+        pub(super) fn session_with_tail() -> (TestStore, ResourceKey, Arc<TestInner>, TestPeer) {
+            let (store, key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            let mut partial = Headers::default();
+            partial.insert("content-range", "bytes 3-3/4");
+            partial.insert("content-length", "1");
+            assert!(inner.capture_content_metadata(&partial, 3, None, &epoch));
+            assert!(matches!(
+                epoch.write_at(3, b"x", inner.declared_total_bytes()),
+                WriterOutcome::Current(Ok(()))
+            ));
+            let peer = make_peer(&inner, Some(writer));
+            (store, key, inner, peer)
+        }
+
+        pub(super) fn replay_full_body(inner: &Arc<TestInner>, peer: &TestPeer) {
+            const FULL_LEN: u64 = 4;
+
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(inner, lease) else {
+                panic!("unverified bytes require a new full body");
+            };
+            assert_eq!(plan.start, 0);
+            assert_eq!(plan.end_exclusive, None);
+            let mut fetch = peer.build_fetch_cmd(inner, plan);
+            let mut headers = Headers::default();
+            headers.insert("content-length", "4");
+            fetch.take_on_response().expect("headers")(&headers);
+            let mut write = fetch.take_writer().expect("writer");
+            write(b"a").expect("first byte");
+            assert!(peer.park_on_running_fetch(inner));
+            assert!(!fetch.cancel().expect("cancel token").is_cancelled());
+            write(b"bcd").expect("remaining bytes");
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Active
+            ));
+            fetch.take_on_complete().expect("EOF")(FULL_LEN, Some(&headers), None);
         }
 
         pub(super) fn assert_ready_bytes(store: &TestStore, key: &ResourceKey, expected: &[u8]) {
@@ -1741,7 +1793,6 @@ mod tests {
         #[case::short(b"", None, false)]
         #[case::long(b"bc", None, false)]
         #[case::timeout(b"b", Some(NetError::Timeout), false)]
-        #[case::cancelled(b"b", Some(NetError::Cancelled), false)]
         fn ignored_backfill_validates_the_full_body_before_commit(
             #[case] tail: &[u8],
             #[case] error: Option<NetError>,
@@ -1795,6 +1846,71 @@ mod tests {
                     ResourceStatus::Failed(_)
                 ));
             }
+        }
+
+        #[kithara::test(native, browser)]
+        #[case::source_drops(true)]
+        #[case::fetch_cancelled(false)]
+        fn a_follower_cannot_commit_a_backfill_before_eof(#[case] source_drops: bool) {
+            const PREFIX_LEN: u64 = 3;
+
+            let (store, key, first, peer) = session_with_tail();
+            let coord = make_coord();
+            let (reader, lease, writer) = attach_pending(&store, &key, &coord, None);
+            assert!(writer.is_none());
+            let follower = make_inner(reader, lease, coord, EventBus::default());
+            let successor = make_peer(&follower, writer);
+            let lease = first.resource_lease.as_ref().expect("first lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&first, lease) else {
+                panic!("missing prefix must fetch");
+            };
+            let mut fetch = peer.build_fetch_cmd(&first, plan);
+            let headers = Headers::default();
+            fetch.take_on_response().expect("headers")(&headers);
+            fetch.take_writer().expect("body")(b"old").expect("prefix");
+            assert!(follower.asset.reader.contains_range(0..4));
+            if source_drops {
+                drop(first);
+                assert!(peer.inner.upgrade().is_none());
+            } else {
+                fetch.take_on_complete().expect("completion")(
+                    0,
+                    Some(&headers),
+                    Some(&NetError::Cancelled),
+                );
+            }
+            assert_eq!(store.final_len(&key), None);
+            replay_full_body(&follower, &successor);
+            if source_drops {
+                fetch.take_on_complete().expect("late EOF")(PREFIX_LEN, Some(&headers), None);
+            }
+            assert_ready_bytes(&store, &key, b"abcd");
+        }
+
+        #[kithara::test(native, browser)]
+        fn seek_during_a_partial_backfill_can_restart_without_another_seek_cancel() {
+            const SEEK_TARGET: u64 = 2;
+
+            let (store, key, inner, peer) = session_with_tail();
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("missing prefix must fetch");
+            };
+            let mut fetch = peer.build_fetch_cmd(&inner, plan);
+            let headers = Headers::default();
+            fetch.take_on_response().expect("headers")(&headers);
+            fetch.take_writer().expect("writer")(b"p").expect("prefix");
+            inner.source.coord.set_position(SEEK_TARGET);
+            assert!(peer.park_on_running_fetch(&inner));
+            assert!(fetch.cancel().expect("cancel token").is_cancelled());
+            fetch.take_on_complete().expect("completion")(
+                0,
+                Some(&headers),
+                Some(&NetError::Cancelled),
+            );
+            assert_eq!(store.final_len(&key), None);
+            replay_full_body(&inner, &peer);
+            assert_ready_bytes(&store, &key, b"abcd");
         }
 
         #[kithara::test(native, browser)]
@@ -2436,6 +2552,7 @@ mod tests {
             let cancel = inner.source.cancel.child();
             *peer.transfer.current.lock() = Some(Inflight {
                 cancel: cancel.clone(),
+                replay: false,
                 start,
                 end_exclusive: Some(start + 512),
             });
@@ -2884,6 +3001,7 @@ mod tests {
 
     use fixtures::{
         CountingWake, assert_ready_bytes, attach_pending, completion, fresh_session, make_coord,
-        make_inner, make_inner_with_cancel, make_peer, test_key,
+        make_inner, make_inner_with_cancel, make_peer, replay_full_body, session_with_tail,
+        test_key,
     };
 }

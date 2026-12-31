@@ -55,15 +55,23 @@ where
             if !writer.epoch.is_current() {
                 return;
             }
-            let invalid = writer.inner.upgrade().map_or_else(
-                || response_contract(headers, start, end_exclusive).invalid,
-                |inner| {
-                    !inner.capture_content_metadata(headers, start, end_exclusive, &writer.epoch)
-                },
-            );
-            let mode = if invalid {
+            let Some(inner) = writer.inner.upgrade() else {
+                writer.cancel.cancel();
+                return;
+            };
+            let replay = writer.epoch.requires_full_write();
+            let mode = if (replay && (start != 0 || headers.get("content-range").is_some()))
+                || !inner.capture_content_metadata(headers, start, end_exclusive, &writer.epoch)
+            {
                 ResponseMode::Invalid
-            } else if requires_eof(headers) {
+            } else if replay || requires_eof(headers) {
+                if !replay
+                    && inner.declared_total_bytes().is_some()
+                    && writer.epoch.require_full_write().current().is_none()
+                {
+                    writer.cancel.cancel();
+                    return;
+                }
                 ResponseMode::UntilEof
             } else {
                 ResponseMode::Standard
@@ -194,7 +202,7 @@ where
             );
             return;
         }
-        if completion.mode == ResponseMode::UntilEof {
+        if completion.mode == ResponseMode::UntilEof || epoch.requires_full_write() {
             self.complete_full_body(epoch, completion);
             return;
         }
@@ -217,9 +225,7 @@ where
 
     fn complete_full_body(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
         match completion.error {
-            Some(NetError::Cancelled)
-                if self.declared_total_bytes().is_none() || completion.bytes_written == 0 =>
-            {
+            Some(NetError::Cancelled) => {
                 self.settle_cancelled_fetch(epoch);
             }
             Some(error) => {

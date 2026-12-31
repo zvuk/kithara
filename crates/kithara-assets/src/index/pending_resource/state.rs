@@ -40,6 +40,7 @@ pub(crate) struct DemandState<S> {
     /// A writer left this session for a successor, so it outlives its
     /// consumers until one of them attaches or takes the writer.
     pub(in crate::index) retained: bool,
+    pub(super) requires_full_write: bool,
     pub(super) writer: Option<AssetWriter<S>>,
     pub(super) writer_claim: Option<Arc<WriterClaim>>,
 }
@@ -139,6 +140,7 @@ where
                 entries: vec![consumer],
                 phase: SessionPhase::Active,
                 retained: false,
+                requires_full_write: false,
                 writer_claim: None,
                 reader: Some(reader),
                 writer: Some(writer),
