@@ -24,6 +24,8 @@ pub(crate) struct Fixture {
     pub(crate) resolver: MemResolver,
 }
 
+pub(crate) const FADER: &str = r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),read:Model(id:"level"),write:Parameter(id:"level"))"#;
+
 impl Fixture {
     pub(crate) fn new(root: &str, declaration: &str) -> Self {
         let mut endpoints = MapEndpoints::default();
@@ -63,11 +65,10 @@ impl Fixture {
     }
 
     pub(crate) fn posed(angular: bool, radius: f32, root: &str) -> Self {
-        let fader = r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),read:Model(id:"level"),write:Parameter(id:"level"))"#;
         let curve = format!(
             r#""level":Curved(center:(60.,60.),radius:{radius:?},start_turns:0.,sweep_turns:0.5,clockwise:true,angular:{angular},top:10.,height:100.,range:(0.,10.),detent:(value:5.,low:4.,high:6.),region:AnnularSector(center:(60.,60.),inner:12.,outer:59.,start:0.,end:360.))"#
         );
-        Self::new(&root.replace("{fader}", fader), &curve)
+        Self::new(&root.replace("{fader}", FADER), &curve)
     }
 
     #[cfg(feature = "masonry")]

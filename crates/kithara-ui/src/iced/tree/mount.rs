@@ -237,7 +237,7 @@ where
     )
     .stretch(cx.stretch)
     .posed(cx.transform);
-    paint.binding = cx.ctx.ui.curve(cx.path).map(|(_, mask)| mask);
+    paint.binding = matches!(&grip, Grip::Drag(_)).then_some(&cx.ctx.ui.views().routes);
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)
             .map_or_else(Paint::view, Gesture::view)

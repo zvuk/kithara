@@ -16,7 +16,7 @@ use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,
-    error::UiDocError,
+    error::UiDocError::{Curve, InteractionTarget, Press},
     interact::{CurveError, MOUSE, PressError, PressKind},
     module::ModuleDoc,
     render::{Clock, Ctx, UiEvent, WriteValue, fonts, tree},
@@ -45,29 +45,14 @@ fn module_round_trip_preserves_press_recognition(#[case] declaration: &str) {
 
 #[kithara::test]
 fn invalid_declarations_fail_before_mount() {
-    assert!(matches!(
-        Fixture::curve(false, 0.).compile(),
-        Err(UiDocError::Curve {
-            source: CurveError::Radius,
-            ..
-        })
-    ));
-    assert!(matches!(
-        Fixture::pad(false, "hold_ms:0").compile(),
-        Err(UiDocError::Press {
-            source: PressError::Hold,
-            ..
-        })
-    ));
+    let curve = Fixture::curve(false, 0.).compile();
+    let press = Fixture::pad(false, "hold_ms:0").compile();
+    assert!(matches!(curve, Err(Curve {source,..}) if source == CurveError::Radius));
+    assert!(matches!(press, Err(Press {source,..}) if source == PressError::Hold));
     for key in ["pad", "missing"] {
-        let doc = Fixture::new(
-            r#"Spacer(id:"pad")"#,
-            &format!(r#""{key}":Press(tolerance:0.)"#),
-        );
-        assert!(matches!(
-            doc.compile(),
-            Err(UiDocError::InteractionTarget { .. })
-        ));
+        let policy = format!(r#""{key}":Press(tolerance:0.)"#);
+        let doc = Fixture::new(r#"Spacer(id:"pad")"#, &policy);
+        assert!(matches!(doc.compile(), Err(InteractionTarget { .. })));
     }
 }
 
@@ -77,37 +62,26 @@ fn click(fixture: &Fixture, at: Point) -> Vec<UiEvent> {
         .unwrap_or_else(|e| panic!("compile document: {e:?}"));
     let mut panel = Panel::default();
     let mut view = ViewState::default();
-    let mut renderer = Fallback::Secondary(iced_tiny_skia::Renderer::new(
-        fonts::SANS,
-        iced::Pixels(14.),
-    ));
+    let software = iced_tiny_skia::Renderer::new(fonts::SANS, iced::Pixels(14.));
+    let mut renderer = Fallback::Secondary(software);
     let mut cache = Cache::default();
+    let mut clipboard = clipboard::Null;
+    let size = Size::new(120., 120.);
+    let cursor = Cursor::Available(at);
+    let clock = Clock::new(1, Duration::from_millis(10));
     let start = Instant::now() + Duration::from_secs(60);
     for event in [
         Event::Window(window::Event::RedrawRequested(start)),
         Event::Mouse(Mouse::ButtonPressed(Button::Left)),
         Event::Mouse(Mouse::ButtonReleased(Button::Left)),
     ] {
-        let ctx = Ctx::new(
-            &ui,
-            &panel,
-            &view,
-            builtin::skin_doc(),
-            Clock::new(1, Duration::from_millis(10)),
-        );
+        let ctx = Ctx::new(&ui, &panel, &view, builtin::skin_doc(), clock);
         let element = tree::render(&ui.root, ctx, builtin::skin());
-        let mut interface =
-            UserInterface::build(element, Size::new(120., 120.), cache, &mut renderer);
-        let mut published = Vec::new();
-        let _ = interface.update(
-            &[event],
-            Cursor::Available(at),
-            &mut renderer,
-            &mut clipboard::Null,
-            &mut published,
-        );
-        cache = interface.into_cache();
-        for item in published {
+        let mut ui_tree = UserInterface::build(element, size, cache, &mut renderer);
+        let mut output = Vec::new();
+        let _ = ui_tree.update(&[event], cursor, &mut renderer, &mut clipboard, &mut output);
+        cache = ui_tree.into_cache();
+        for item in output {
             if let Some(event) = ui.views().settle(item, &panel, &mut view) {
                 panel.receive(event);
             }

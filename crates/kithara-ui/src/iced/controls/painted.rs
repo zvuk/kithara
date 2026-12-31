@@ -56,7 +56,7 @@ pub(crate) struct Paint<'skin, Painter>
 where
     Painter: PainterLength,
 {
-    pub(in crate::iced) binding: Option<&'skin Arc<crate::module::HitRegion>>,
+    pub(in crate::iced) binding: Option<&'skin Arc<crate::view::Routes>>,
     text_resources: &'skin TextResources,
     data: Painter::Data,
     pools: Option<DrawBuffers>,
@@ -572,7 +572,7 @@ pub(crate) struct GestureState<Painter>
 where
     Painter: PainterLength,
 {
-    binding: Option<Arc<crate::module::HitRegion>>,
+    binding: Option<Arc<crate::view::Routes>>,
     path: String,
     crossing: Crossing,
     index: IndexPress,

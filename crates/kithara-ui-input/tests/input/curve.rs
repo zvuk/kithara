@@ -66,25 +66,19 @@ fn vertical_projection_ignores_x_and_the_handle_ignores_projection_and_detent() 
     }
     assert_eq!(v.handle(0.4), spec(Angular, Some(BAND)).handle(0.4));
     assert_ne!(v.handle(0.4), v.handle(0.5));
-    assert_eq!(v.project(Pt { x: f32::NAN, y: 0. }, 0.), None);
+    assert_eq!(v.project(pt(f32::NAN, 0.), 0.), None);
 }
 
 #[kithara::test]
 fn detent_includes_both_bounds_before_narrowing() {
     let s = spec(Vertical, Some(BAND));
-    for (raw, expected) in [
-        (0.3, 0.3),
-        (0.4, 0.5),
-        (0.5, 0.5),
-        (0.6, 0.5),
-        (0.7, 0.7),
-        (0.399999999, 0.399999999),
-        (0.600000001, 0.600000001),
-        (-1., 0.),
-        (2., 1.),
-    ] {
-        assert!((s.apply_detent(raw) - expected).abs() < 1e-14);
+    for raw in [0.3, 0.399999999, 0.600000001, 0.7] {
+        assert_eq!(s.apply_detent(raw), raw);
     }
+    for raw in [0.4, 0.5, 0.6] {
+        assert_eq!(s.apply_detent(raw), 0.5);
+    }
+    assert_eq!([-1., 2.].map(|f| s.apply_detent(f)), [0., 1.]);
     let exact = spec(Vertical, Some(band(5., 5., 5.)));
     assert_eq!(exact.apply_detent(0.4), 0.4);
     assert_eq!(exact.apply_detent(0.5), 0.5);
@@ -131,13 +125,10 @@ fn invalid_geometry_and_overflow_fail_before_capture() {
     for radius in [-1., 0.] {
         assert_eq!(build(CENTER, radius, 0., 0.5), Err(CurveError::Radius));
     }
-    for (x, y) in [
-        (f32::MAX, 0.),
-        (f32::MIN, 0.),
-        (0., f32::MAX),
-        (0., f32::MIN),
-    ] {
-        assert_eq!(build(pt(x, y), f32::MAX, 0., 0.5), Err(CurveError::Extent));
+    for n in [f32::MIN, f32::MAX] {
+        for p in [pt(n, 0.), pt(0., n)] {
+            assert_eq!(build(p, f32::MAX, 0., 0.5), Err(CurveError::Extent));
+        }
     }
     let make = |top, h, r, d| CurvedScalar::new(arc(), Vertical, top, h, r, d);
     let range = [0., 10.];
@@ -158,8 +149,8 @@ fn invalid_geometry_and_overflow_fail_before_capture() {
     for n in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let b = f64::from(n);
         for result in [
-            build(Pt { x: n, ..CENTER }, 1., 0., 0.5),
-            build(Pt { y: n, ..CENTER }, 1., 0., 0.5),
+            build(pt(n, CENTER.y), 1., 0., 0.5),
+            build(pt(CENTER.x, n), 1., 0., 0.5),
             build(CENTER, n, 0., 0.5),
             build(CENTER, 1., b, 0.5),
             build(CENTER, 1., 0., b),
@@ -294,6 +285,11 @@ fn narrow_turns_keep_interior_offsets() -> Result<(), CurveError> {
     let arc = Curve::new(pt(-r, 60.), r, -0.07500000000000001, 0.1, Clockwise)?;
     let spec = CurvedScalar::new(arc, Angular, 0., 1., [0., 1.], None)?;
     assert!((spec.handle(0.75).y - (60. - 8. * std::f32::consts::TAU)).abs() < 1e-5);
+    let y = 2_f32.powi(32);
+    let sweep = (f64::from(y) + 60.) * f / f64::from(r);
+    let arc = Curve::new(pt(r, -y), r, 0.5, sweep, Counterclockwise)?;
+    let spec = CurvedScalar::new(arc, Angular, 0., 1., [0., 1.], None)?;
+    assert!(spec.handle(1.).distance(pt(8., 60.)) < 1e-4);
     Ok(())
 }
 

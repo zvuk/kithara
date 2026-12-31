@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use kithara_platform::sync::Arc;
+
 use crate::{
     error::UiDocError,
     expand::{ControlSite, scoped_key},
@@ -54,20 +56,24 @@ pub struct PageStanding {
     pub shown: Option<String>,
 }
 
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct Routes(BTreeMap<String, BTreeMap<Gesture, Target>>);
+
 /// Where each press writes, by the path of the control that publishes it.
 ///
 /// Hosts check this map before notifying the application. Document
 /// state transitions need no application code.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewWrites {
-    by_path: BTreeMap<String, BTreeMap<Gesture, Target>>,
+    pub(crate) routes: Arc<Routes>,
     pages: BTreeMap<String, PageStanding>,
     named: BTreeSet<String>,
 }
 
 impl ViewWrites {
     pub(crate) fn declares(&self, key: &str) -> bool {
-        self.by_path
+        self.routes
+            .0
             .values()
             .flat_map(BTreeMap::values)
             .any(|target| matches!(target, Target::Endpoint(declared) if declared.key == key))
@@ -75,7 +81,7 @@ impl ViewWrites {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.by_path.is_empty()
+        self.routes.0.is_empty()
     }
 
     /// Every state this screen names, on either side.
@@ -97,9 +103,11 @@ impl ViewWrites {
         let at = self.pages.get(state)?;
         Some(view.page(state).unwrap_or(&at.initial))
     }
+}
 
+impl Routes {
     pub(super) fn target(&self, path: &str, gesture: Gesture) -> Option<&Target> {
-        self.by_path.get(path)?.get(&gesture)
+        self.0.get(path)?.get(&gesture)
     }
 }
 
@@ -254,7 +262,7 @@ impl Census {
             .collect();
         Ok(ViewWrites {
             named,
-            by_path: self.writes,
+            routes: Arc::new(Routes(self.writes)),
             pages: self.pages,
         })
     }

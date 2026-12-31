@@ -8,6 +8,7 @@ use masonry::core::{NewWidget, Widget, WidgetId};
 
 use super::super::retained::{
     CustomWidget, MasonryNode,
+    controls::Painted,
     custom::{HostAction, MappedCustom},
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
@@ -17,11 +18,12 @@ use super::super::retained::{
     popover::{PopoverLayer, PopoverState, SurfaceKind},
 };
 use crate::{
+    atoms::picture::illustrated::Illustrated,
     draw::Transform,
     engine::Presses,
     expand::{Binding, ColorSpec, ControlSpec, ExpandedNode},
     hosts::{
-        controls::declared_box,
+        controls::{PainterLength, declared_box},
         event::control_event,
         hosted::{HostedControlPlan, Resolving},
         scroll::{Bar, Window},
@@ -31,13 +33,16 @@ use crate::{
     },
     ids::InternId,
     layout::{Axis, FrameSides, GeometryError},
-    masonry::widgets::{
-        built::{BlockState, ColorTarget, LayerParts},
-        modal::ModalLayer,
-        shader::ShaderLeaf,
-        spot::{Grip, Spot},
-        vis::VisLeaf,
-        window_layer::WindowLayer,
+    masonry::{
+        refresh,
+        widgets::{
+            built::{BlockState, ColorTarget, LayerParts},
+            modal::ModalLayer,
+            shader::ShaderLeaf,
+            spot::{Grip, Spot},
+            vis::VisLeaf,
+            window_layer::WindowLayer,
+        },
     },
     module::{HitRegion, MeasureAxis, TabSide, TextStyle},
     mount::label::text::host::Text,
@@ -610,14 +615,6 @@ where
             || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
-        if let Some((_, region)) = ctx.ui.curve(route) {
-            output.constrain_input(
-                Some(region),
-                false,
-                transform,
-                ctx.ui.driven.then_some(path_id),
-            );
-        }
         output.place(transform);
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
@@ -686,6 +683,50 @@ where
     fn hosted(&mut self, _node: &ExpandedNode, mut child: Self::Output) -> Self::Output {
         child.host_engine(Rc::clone(&self.map_event), self.skin);
         child
+    }
+
+    fn illustrated(
+        &mut self,
+        path: InternId,
+        frame: ArtFrame,
+        spec: Option<&ControlSpec>,
+        size: Option<SizeSpec>,
+        transform: Transform,
+    ) -> Option<Self::Output> {
+        let name = self.ctx.ui.resolve(path);
+        let skin = self.skin.at(name);
+        let mut painter = Illustrated::new(skin, spec, size);
+        let declared = painter.length();
+        let (grip, event) = Illustrated::input(&frame);
+        let route = self.ctx.ui.route(path).to_owned();
+        let plan = self.ctx.ui.press_policy(&route).map(|policy| {
+            HostedControlPlan::illustrated(
+                &route,
+                policy,
+                &frame,
+                &mut painter,
+                Transform::IDENTITY,
+            )
+        });
+        let leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
+            .refreshing(refresh::illustrated(name.to_owned()));
+        let leaf = if plan.is_some() {
+            leaf
+        } else {
+            leaf.interactive(grip, route, Rc::clone(&self.map_event), event)
+        };
+        let mut output = MasonryNode::control_leaf(leaf, declared);
+        if let Some(plan) = plan {
+            output.add_engine_control(plan, true);
+            output.host_engine(Rc::clone(&self.map_event), skin);
+        }
+        output.place(transform);
+        output.watch_snapshot();
+        if self.ctx.ui.driven {
+            output.watch_placement(path);
+        }
+        self.state.tag_path(name, output.widget_id());
+        Some(output)
     }
 
     fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
@@ -924,16 +965,6 @@ where
             fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
             #[call(fit_window)]
             fn window(&mut self, content: Self::Output, resize_edges: bool) -> Self::Output;
-            #[expr(Some($))]
-            #[call(mount_illustrated)]
-            fn illustrated(
-                &mut self,
-                path: InternId,
-                frame: ArtFrame,
-                spec: Option<&ControlSpec>,
-                size: Option<SizeSpec>,
-                transform: Transform,
-            ) -> Option<Self::Output>;
         }
     }
 }

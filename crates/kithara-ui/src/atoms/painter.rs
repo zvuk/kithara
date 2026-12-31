@@ -165,6 +165,9 @@ impl ControlPainter for Fader {
     }
 
     fn gripped(&self, data: &Self::Data, hit: Hit) -> Hit {
+        if data.value.is_none() {
+            return hit.exclude();
+        }
         if let Some((_, mask)) = &self.curve {
             return mask.admit(hit);
         }

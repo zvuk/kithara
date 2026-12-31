@@ -56,8 +56,7 @@ fn late_frame_delivers_each_stage_and_terminal_beats_equality(
         expected.push((kind, 700));
         assert_eq!(trace(ui.app()), expected);
         assert_eq!(ui.next_press_deadline(), None);
-        ui.render().unwrap_or_else(|e| panic!("final frame: {e:?}"));
-        ui.complete_frame();
+        advance(ui, 0);
         ui.frame(ms(900));
         assert!(!ui.needs_frame());
         assert_eq!(ui.app().events.len(), 7);
@@ -81,12 +80,9 @@ fn blur_cancels_the_owner_before_a_late_release() {
 
 fn timed_column(art: &str, probe: impl FnOnce(&mut kithara_ui::app::Ui<'_, Board>)) {
     let root = format!(
-        r#"Scroll(id:"strip",size:(w:Fill,h:Fill),
-        child:Column(gap:0.,pad:0.,children:[
-            Pressable(id:"pad",{art}press:Command(id:"fixture.fire"),
-                child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(40.))))),
-            Spacer(id:"tail",size:Some((w:Fill,h:Fixed(200.))))
-        ])),interactions:{{"pad":Press(hold_ms:500,tolerance:8.)}}"#
+        r#"Scroll(id:"strip",size:(w:Fill,h:Fill),child:Column(gap:0.,pad:0.,children:[
+        Pressable(id:"pad",{art}press:Command(id:"fixture.fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(40.))))),
+        Spacer(id:"tail",size:Some((w:Fill,h:Fixed(200.))))])),interactions:{{"pad":Press(hold_ms:500,tolerance:8.)}}"#
     );
     let mut snap = column();
     snap.slots.insert("demo/pad".to_owned(), 0);
@@ -119,15 +115,10 @@ fn column_preserves_child_until_takeover(#[case] art: &str) {
             assert_eq!(trace(ui.app()), expected);
             assert_eq!(ui.next_press_deadline(), None);
             let events = &ui.app().events;
+            let motion = ScrollPhase::Motion;
             if taken {
                 assert!(!events.iter().any(|e| matches!(e, UiEvent::Write { .. })));
-                assert!(matches!(
-                    events[2],
-                    UiEvent::Scroll {
-                        phase: ScrollPhase::Motion,
-                        ..
-                    }
-                ));
+                assert!(matches!(events[2], UiEvent::Scroll { phase, .. } if phase == motion));
             } else {
                 assert!(!events.iter().any(|e| matches!(e, UiEvent::Scroll { .. })));
             }

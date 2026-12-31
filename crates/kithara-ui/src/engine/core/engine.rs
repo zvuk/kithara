@@ -1,7 +1,7 @@
 use kithara_platform::time::{Duration, Instant};
 
 use super::super::{
-    component::{PickerSnapshot, RetainedComponent, TextInputSnapshot},
+    component::{PickerSnapshot, RetainedComponent, TextInputSnapshot, Timed},
     model::{Descriptor, Emission, Kind, Target},
     router::Router,
 };
@@ -32,12 +32,7 @@ impl Engine {
 
     #[cfg(feature = "iced")]
     pub(crate) fn cancel_pending_press(&mut self) {
-        if let Some(t) = self
-            .components
-            .iter_mut()
-            .filter_map(RetainedComponent::timed_mut)
-            .find(|t| t.state.can_yield_to_scroll())
-        {
+        if let Some((_, t)) = self.timers().find(|(_, t)| t.state.can_yield_to_scroll()) {
             t.state.cancel(t.now, |event| t.events.push(event));
         }
     }
@@ -55,11 +50,8 @@ impl Engine {
     }
 
     fn collect(component: &mut RetainedComponent, events: &mut Vec<(String, PressEvent)>) {
-        if component.timed().is_some_and(|t| !t.events.is_empty()) {
-            let key = component.path().to_owned();
-            if let Some(t) = component.timed_mut() {
-                events.extend(t.events.drain(..).map(|event| (key.clone(), event)));
-            }
+        if let Some((path, t)) = component.timed_mut() {
+            events.extend(t.events.drain(..).map(|event| (path.to_owned(), event)));
         }
     }
 
@@ -75,12 +67,7 @@ impl Engine {
     }
 
     pub(crate) fn fire_press(&mut self, path: &str) {
-        if let Some(timed) = self
-            .components
-            .iter_mut()
-            .find(|c| c.path() == path)
-            .and_then(RetainedComponent::timed_mut)
-        {
+        if let Some((_, timed)) = self.timers().find(|(key, _)| *key == path) {
             timed.fire();
         }
     }
@@ -179,7 +166,7 @@ impl Engine {
             self.router.clear_focus(&mut retained);
         }
         for old in &mut retained {
-            if let Some(timed) = old.timed_mut() {
+            if let Some((_, timed)) = old.timed_mut() {
                 timed.retire();
             }
             Self::collect(old, &mut self.retired);
@@ -205,21 +192,14 @@ impl Engine {
 
     #[cfg(feature = "masonry")]
     pub(crate) fn retire_press_path(&mut self, path: &str) {
-        for component in &mut self.components {
-            if component.path() == path
-                && let Some(timed) = component.timed_mut()
-            {
-                timed.retire();
-            }
+        let matches = self.timers().filter(|(key, _)| *key == path);
+        for (_, timed) in matches {
+            timed.retire();
         }
     }
 
     pub(crate) fn retire_presses(&mut self) {
-        for timed in self
-            .components
-            .iter_mut()
-            .filter_map(RetainedComponent::timed_mut)
-        {
+        for (_, timed) in self.timers() {
             timed.retire();
         }
     }
@@ -240,13 +220,10 @@ impl Engine {
     }
 
     pub(crate) fn set_press_time(&mut self, now: Duration) {
-        self.now = self.now.max(now);
-        for timed in self
-            .components
-            .iter_mut()
-            .filter_map(RetainedComponent::timed_mut)
-        {
-            timed.now = self.now;
+        let now = self.now.max(now);
+        self.now = now;
+        for (_, timed) in self.timers() {
+            timed.now = now;
         }
     }
 
@@ -281,6 +258,12 @@ impl Engine {
         self.components
             .iter()
             .any(|c| c.path() == path && c.timed().is_some())
+    }
+
+    fn timers(&mut self) -> impl Iterator<Item = (&str, &mut Timed)> {
+        self.components
+            .iter_mut()
+            .filter_map(RetainedComponent::timed_mut)
     }
 
     delegate::delegate! {

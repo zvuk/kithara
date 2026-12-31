@@ -103,6 +103,7 @@ where
             for engine in &self.engines {
                 engine.item.route(cancel, None, None, None);
             }
+            self.flush_presses();
         }
         Ok(())
     }

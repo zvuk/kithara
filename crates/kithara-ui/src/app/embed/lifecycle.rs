@@ -229,7 +229,7 @@ where
     pub(super) fn refresh(&mut self) {
         let viewport = logical_viewport(self.size, self.scale);
         self.app.reads(|reads| {
-            self.root.refresh(frame_ctx(
+            self.root.refresh_settled(frame_ctx(
                 self.screens.shown(),
                 reads,
                 &self.view,

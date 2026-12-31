@@ -174,6 +174,12 @@ impl PressState {
             .is_some_and(|p| p.recognition != Recognition::Recognized)
     }
 
+    /// The contact that must receive the terminal event.
+    #[must_use]
+    pub fn contact(&self) -> Option<PointerId> {
+        self.active.as_ref().map(|p| p.down.contact)
+    }
+
     pub fn cancel<F: FnMut(PressEvent)>(&mut self, now: Duration, mut emit: F) {
         if let Some(active) = self.active.take() {
             emit(active.down.with(PressKind::Cancel, now));
@@ -301,7 +307,7 @@ impl PressState {
 
     #[must_use]
     pub fn is_pressed(&self) -> bool {
-        self.active.is_some()
+        self.contact().is_some()
     }
 
     #[must_use]

@@ -251,7 +251,19 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// Returns the invalid transform field before applying any changes.
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
         let poses = placements(ctx)?;
-        self.press_time(ctx.clock.elapsed);
+        while self.fire_due(ctx.clock.elapsed, false) {}
+        self.apply_refresh(ctx, poses);
+        Ok(())
+    }
+
+    pub(crate) fn refresh_settled(&mut self, ctx: Ctx<'_, '_>) {
+        match placements(ctx) {
+            Ok(poses) => self.apply_refresh(ctx, poses),
+            Err(error) => tracing::error!(%error, "rejected geometry update"),
+        }
+    }
+
+    fn apply_refresh(&mut self, ctx: Ctx<'_, '_>, poses: Placements) {
         if self
             .contact_owner()
             .is_some_and(|owner| self.replaces_contact(ctx, owner))
@@ -272,7 +284,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
             self.sync_boxes();
             self.sync_menus();
         }
-        Ok(())
+        self.flush_presses();
     }
 }
 

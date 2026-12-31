@@ -74,16 +74,21 @@ impl RetainedComponent {
         self.component_mut().cancel_pointer();
     }
 
+    #[cfg(feature = "iced")]
+    pub(crate) fn cancel_scalar(&mut self) {
+        if let Self::Scalar(scalar) = self {
+            scalar.cancel_pointer();
+        }
+    }
+
     pub(crate) fn compatible(&self, descriptor: &Descriptor) -> bool {
-        match (self, descriptor) {
-            (Self::Activation(c), Descriptor::Activation { policy, .. }) => {
-                match (&c.timed, policy) {
-                    (Some(t), Some(next)) => Arc::ptr_eq(&t.policy, next),
-                    (None, None) => true,
-                    _ => false,
-                }
-            }
-            _ => true,
+        let Descriptor::Activation { policy, .. } = descriptor else {
+            return true;
+        };
+        match (self.timed(), policy) {
+            (Some(t), Some(next)) => Arc::ptr_eq(&t.policy, next),
+            (None, None) => true,
+            _ => false,
         }
     }
 
@@ -246,9 +251,9 @@ impl RetainedComponent {
         }
     }
 
-    pub(crate) fn timed_mut(&mut self) -> Option<&mut super::activation::Timed> {
+    pub(crate) fn timed_mut(&mut self) -> Option<(&str, &mut super::activation::Timed)> {
         match self {
-            Self::Activation(c) => c.timed.as_deref_mut(),
+            Self::Activation(c) => Some((&c.path, c.timed.as_deref_mut()?)),
             _ => None,
         }
     }

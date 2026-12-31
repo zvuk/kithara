@@ -703,6 +703,13 @@ pub(crate) struct Admission<'shell, 'messages> {
 
 impl Operation for Admission<'_, '_> {
     fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(engine) = state.downcast_ref::<crate::engine::Engine>() {
+            self.claimed |= engine
+                .components
+                .iter()
+                .any(|c| c.timed().and_then(|t| t.state.contact()) == Some(self.pointer.id));
+            return;
+        }
         if let Some(holds) = state.downcast_ref::<Option<PointerInput>>() {
             self.claimed |= holds.is_some_and(|press| press.owns(self.pointer));
             if self.pointer.presses_primary()

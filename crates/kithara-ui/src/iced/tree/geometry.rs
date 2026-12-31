@@ -250,6 +250,12 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
+            ExpandedNode::Object {
+                path,
+                hit_region,
+                decorative,
+                ..
+            } if *decorative || hit_region.is_some() => Self::Leaf(ctx.ui.route(*path).to_owned()),
             ExpandedNode::Object { child, .. }
             | ExpandedNode::Optional { child, .. }
             | ExpandedNode::Reveal { child, .. } => Self::new(child, ctx, skin),

@@ -7,7 +7,7 @@ use super::{
         super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase},
         CurvedScalar, DoubleClick, HeldKeys, wheel,
     },
-    curve::ExactFraction,
+    curve::Sample,
 };
 
 /// How a pointer position becomes a value. A relative track counts travel
@@ -89,8 +89,7 @@ pub struct ScalarState {
     start_direction: f32,
     maximum: Option<f32>,
     wheel_accum: f32,
-    raw_fraction: f64,
-    raw_ratio: Option<ExactFraction>,
+    sample: Sample,
 }
 
 impl ScalarState {
@@ -108,7 +107,6 @@ impl ScalarState {
 
     pub fn cancel_pointer(&mut self) {
         self.active = false;
-        self.raw_ratio = None;
         self.double_click = DoubleClick::default();
     }
 
@@ -124,7 +122,6 @@ impl ScalarState {
     /// A reset stops the drag until the next press.
     fn reset_to(&mut self, value: f32) -> Outcome {
         self.active = false;
-        self.raw_ratio = None;
         self.reset = true;
         Outcome::set(value)
     }
@@ -139,12 +136,10 @@ impl Scalar {
             x: position.x - area.x,
             y: position.y - area.y,
         };
-        let Some(((raw, ratio), value)) = spec.drag(local, (state.raw_fraction, state.raw_ratio))
-        else {
+        let Some((sample, value)) = spec.drag(local, state.sample) else {
             return Outcome::IGNORED;
         };
-        state.raw_fraction = raw;
-        state.raw_ratio = ratio;
+        state.sample = sample;
         Outcome::set(value.as_())
     }
 
@@ -164,57 +159,6 @@ impl Scalar {
         }
     }
 
-    fn on_down(
-        &self,
-        state: &mut ScalarState,
-        pointer: PointerInput,
-        hit: &Hit,
-        now: Instant,
-    ) -> Outcome {
-        let Some(position) = hit.inside() else {
-            return Outcome::IGNORED;
-        };
-        if let Some(value) = self.reset
-            && state.double_click.register(position, now)
-        {
-            return state.reset_to(value);
-        }
-        if let Some((_, current)) = self.curve {
-            if !current.is_finite() || !position.x.is_finite() || !position.y.is_finite() {
-                return Outcome::IGNORED;
-            }
-            state.raw_fraction = f64::from(current.clamp(0., 1.));
-        }
-        state.raw_ratio = None;
-        let travel_position = pointer.at.unwrap_or(position);
-        state.active = self.track.arms();
-        match self.track {
-            Track::RelativeVertical { value, .. } => {
-                state.arm(travel_position.y, value);
-                Outcome::captured()
-            }
-            Track::RelativeHorizontal { value, .. } => {
-                state.start_position = travel_position.x;
-                state.start_value = value;
-                Outcome::captured()
-            }
-            Track::HorizontalPixels {
-                value,
-                direction,
-                maximum,
-                ..
-            } => {
-                state.start_position = travel_position.x;
-                state.start_value = value;
-                state.start_direction = direction;
-                state.maximum = maximum;
-                Outcome::captured()
-            }
-            Track::AbsoluteVertical => self.absolute(state, position, hit.area()),
-            Track::AbsoluteHorizontal | Track::HorizontalClick => seek_across(position, hit.area()),
-        }
-    }
-
     pub fn on_input(
         &self,
         state: &mut ScalarState,
@@ -225,7 +169,49 @@ impl Scalar {
         state.reset = false;
         match input {
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
-                self.on_down(state, pointer, hit, now)
+                let Some(position) = hit.inside() else {
+                    return Outcome::IGNORED;
+                };
+                if let Some(value) = self.reset
+                    && state.double_click.register(position, now)
+                {
+                    return state.reset_to(value);
+                }
+                if let Some((_, current)) = self.curve {
+                    if !current.is_finite() || !position.x.is_finite() || !position.y.is_finite() {
+                        return Outcome::IGNORED;
+                    }
+                    state.sample = (f64::from(current.clamp(0., 1.)), None);
+                }
+                let travel_position = pointer.at.unwrap_or(position);
+                state.active = self.track.arms();
+                match self.track {
+                    Track::RelativeVertical { value, .. } => {
+                        state.arm(travel_position.y, value);
+                        Outcome::captured()
+                    }
+                    Track::RelativeHorizontal { value, .. } => {
+                        state.start_position = travel_position.x;
+                        state.start_value = value;
+                        Outcome::captured()
+                    }
+                    Track::HorizontalPixels {
+                        value,
+                        direction,
+                        maximum,
+                        ..
+                    } => {
+                        state.start_position = travel_position.x;
+                        state.start_value = value;
+                        state.start_direction = direction;
+                        state.maximum = maximum;
+                        Outcome::captured()
+                    }
+                    Track::AbsoluteVertical => self.absolute(state, position, hit.area()),
+                    Track::AbsoluteHorizontal | Track::HorizontalClick => {
+                        seek_across(position, hit.area())
+                    }
+                }
             }
             Input::Pointer(PointerInput {
                 phase: PointerPhase::Move,
@@ -269,7 +255,6 @@ impl Scalar {
             },
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Up && state.active => {
                 state.active = false;
-                state.raw_ratio = None;
                 Outcome::captured()
             }
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {

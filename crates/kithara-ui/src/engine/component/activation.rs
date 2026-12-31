@@ -34,7 +34,7 @@ pub(crate) struct ActivationComponent {
     double: bool,
     held: HeldKeys,
     hover: Hover,
-    path: String,
+    pub(super) path: String,
     press: Press,
 }
 

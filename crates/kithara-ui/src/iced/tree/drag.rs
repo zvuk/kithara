@@ -39,10 +39,11 @@ use crate::{
     },
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
+    view::Routes,
 };
 
 pub(super) struct DragRoot<'a> {
-    ui: Option<&'a crate::compile::CompiledUi>,
+    routes: Arc<Routes>,
     elapsed: Duration,
     child: Element<'a, Published>,
     skin: &'a Skin,
@@ -53,17 +54,17 @@ pub(super) fn drag_root<'a>(
     child: Element<'a, Published>,
     skin: &'a Skin,
 ) -> Element<'a, Published> {
-    timed_root(child, skin, Duration::ZERO, None)
+    timed_root(child, skin, Duration::ZERO, Arc::default())
 }
 
 pub(super) fn timed_root<'a>(
     child: Element<'a, Published>,
     skin: &'a Skin,
     elapsed: Duration,
-    ui: Option<&'a crate::compile::CompiledUi>,
+    routes: Arc<Routes>,
 ) -> Element<'a, Published> {
     Element::new(DragRoot {
-        ui,
+        routes,
         elapsed,
         child,
         skin,
@@ -99,7 +100,7 @@ pub(super) struct Root {
     hovered: Option<String>,
     lead: LeadPointer,
     origin: Point,
-    due: Vec<(String, PressEvent, crate::module::BoundPress)>,
+    routes: Arc<Routes>,
     pending: Vec<Published>,
     modifiers: Modifiers,
     text: RefCell<Option<TextContext>>,
@@ -170,11 +171,6 @@ impl Root {
     }
 
     fn flush(&mut self, shell: &mut Shell<'_, Published>) {
-        self.due
-            .sort_by(|(a, x, _), (b, y, _)| (x.at, a).cmp(&(y.at, b)));
-        for (path, event, _) in self.due.drain(..) {
-            press_events(path, event, |e| shell.publish(e));
-        }
         for message in self.pending.drain(..) {
             shell.publish(message);
         }
@@ -476,15 +472,15 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             root.now = self.elapsed;
             root.last = root.last.and_then(|last| last.checked_add(step));
         }
-        let retired =
-            reconcile_captures(&mut tree.children[0], &self.child, root.now, &mut root.due);
-        root.due.retain(|(path, e, old)| {
-            e.kind != PressKind::Activate
-                || self
-                    .ui
-                    .and_then(|ui| ui.press_policy(path))
-                    .is_some_and(|new| Arc::ptr_eq(old, &new))
-        });
+        let replaced = !Arc::ptr_eq(&root.routes, &self.routes);
+        let mut due = Vec::new();
+        let child = &mut tree.children[0];
+        let retired = reconcile_captures(child, &self.child, root.now, replaced, &mut due);
+        publish(due, &mut Shell::new(&mut root.pending));
+        if replaced {
+            root.pending.retain_mut(|e| root.routes.bind_expired(e));
+            root.routes = Arc::clone(&self.routes);
+        }
         root.retire(retired);
     }
 
@@ -641,7 +637,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             hovered: None,
             lead: LeadPointer::default(),
             origin: Point::ORIGIN,
-            due: Vec::new(),
+            routes: Arc::clone(&self.routes),
             pending: Vec::new(),
             modifiers: Modifiers::default(),
             text: RefCell::new(None),

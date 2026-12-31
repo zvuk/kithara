@@ -23,7 +23,7 @@ impl ViewWrites {
             Published::Host(event) => return Some(event),
             Published::Carry { .. } => return None,
         };
-        match self.target(&path, action.gesture())? {
+        match self.routes.target(&path, action.gesture())? {
             Target::View(state, write) => {
                 view.apply(state, write.into());
                 None
@@ -38,6 +38,28 @@ impl ViewWrites {
                 })
             }
         }
+    }
+}
+
+#[cfg(feature = "iced")]
+impl super::Routes {
+    pub(crate) fn bind_expired(&self, message: &mut Published) -> bool {
+        let Published::Gesture {
+            path,
+            action: ControlAction::Activate,
+        } = message
+        else {
+            return true;
+        };
+        let Some(Target::Endpoint(write)) = self.target(path, crate::validate::Gesture::Press)
+        else {
+            return false;
+        };
+        *message = Published::Host(UiEvent::Write {
+            key: write.key.clone(),
+            value: WriteValue::Trigger,
+        });
+        true
     }
 }
 

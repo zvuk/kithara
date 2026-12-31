@@ -4,7 +4,9 @@ use kithara_platform::{sync::Arc, time::Duration};
 use kithara_ui_input::{
     Curve, CurvedScalar, Detent,
     Direction::{Clockwise, Counterclockwise},
-    PressPolicy, Projection, RepeatPolicy, RepeatStage,
+    PressPolicy,
+    Projection::{Angular, Vertical},
+    RepeatPolicy, RepeatStage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -91,11 +93,7 @@ impl Interaction {
                 } else {
                     Counterclockwise
                 };
-                let projection = if *angular {
-                    Projection::Angular
-                } else {
-                    Projection::Vertical
-                };
+                let projection = if *angular { Angular } else { Vertical };
                 let detent = detent.map(|d| Detent {
                     value: d.value,
                     low: d.low,

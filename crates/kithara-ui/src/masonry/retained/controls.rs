@@ -74,6 +74,10 @@ pub(crate) trait MasonryControl {
         false
     }
 
+    fn hit_test(&self, _hit: Hit) -> bool {
+        true
+    }
+
     fn input(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<HostAction>;
 
     /// How big the control is on the axes it settles for itself. A zero on an

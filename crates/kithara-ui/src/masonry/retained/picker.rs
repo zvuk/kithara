@@ -5,6 +5,7 @@ use std::{
 
 use kithara_platform::time::{Duration, Instant};
 use masonry::{
+    app::RenderRoot,
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
     ui_events::pointer::{PointerInfo, PointerType},
@@ -130,7 +131,7 @@ pub(crate) struct HostedEngine {
     menu_changed: Cell<bool>,
     outlined: Cell<Option<MasonryRect>>,
     focus_color: Rgba,
-    pub(super) engine: Rc<RefCell<Engine>>,
+    engine: Rc<RefCell<Engine>>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
     pointer: SharedPointer,
     /// What draws each table, tree and search face from the engine.
@@ -216,8 +217,12 @@ impl HostedEngine {
         (target.stood.node == self.owner).then_some(path)
     }
 
-    pub(super) fn all(&self) -> impl Iterator<Item = &EngineTarget> {
+    fn all(&self) -> impl Iterator<Item = &EngineTarget> {
         self.targets.iter().map(|target| &target.item)
+    }
+
+    pub(crate) fn bubbles_press(&self) -> bool {
+        self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
     pub(crate) fn captured_node(&self) -> Option<WidgetId> {
@@ -232,10 +237,6 @@ impl HostedEngine {
     /// Capture includes release. A list carry still lets drop targets hear the pointer.
     pub(crate) fn captures_pointer(&self) -> bool {
         self.engine.borrow().captures_pointer()
-    }
-
-    pub(crate) fn bubbles_press(&self) -> bool {
-        self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
     pub(crate) fn carried(&self, table: &str, index: usize) -> Option<Carried> {
@@ -378,6 +379,27 @@ impl HostedEngine {
         (stood.shown() == area).then_some((area, self.focus_color))
     }
 
+    pub(crate) fn pending_press(&self, path: &str) -> bool {
+        self.engine.borrow().pending_press() == Some(path)
+    }
+
+    pub(crate) fn press_actions(&self, root: &mut RenderRoot) -> Vec<HostAction> {
+        let events = self.engine.borrow_mut().take_presses();
+        let mut actions: Vec<HostAction> = Vec::new();
+        for (key, event) in events {
+            if event.kind == crate::interact::PressKind::Cancel {
+                let targets = self.all().filter(|t| {
+                    t.plan.path() == key && t.plan.project_press(&self.engine.borrow()).is_some()
+                });
+                for target in targets {
+                    root.edit_widget(target.stood.node, |mut w| w.ctx.request_paint_only());
+                }
+            }
+            crate::hosts::event::press_events(key, event, |e| actions.push(self.action(e)));
+        }
+        actions
+    }
+
     pub(super) fn press_target(&self, child: WidgetId) -> WidgetId {
         if self.activation().is_some() {
             self.owner
@@ -469,7 +491,7 @@ impl HostedEngine {
         }
     }
 
-    pub(super) fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
+    fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
         self.mounted()
             .filter(|target| target.stood.area.get() != MasonryRect::ZERO)
     }
@@ -549,11 +571,17 @@ impl HostedEngine {
         targets
     }
 
+    pub(crate) fn timed_slot(&self, path: &str, id: WidgetId) -> bool {
+        self.standing()
+            .any(|t| t.stood.node == id && t.plan.path() == path)
+            && self.engine.borrow().timed_press(path)
+    }
+
     delegate::delegate! {
         to self.engine.borrow_mut() {
-            pub(crate) fn fire_press(&self,path:&str);
-            pub(crate) fn set_press_time(&self,now:Duration);
-            pub(crate) fn retire_press_path(&self,path:&str);
+            pub(crate) fn fire_press(&self, path: &str);
+            pub(crate) fn set_press_time(&self, now: Duration);
+            pub(crate) fn retire_press_path(&self, path: &str);
             pub(crate) fn retire_presses(&self);
             pub(crate) fn clear_focus(&self);
             pub(crate) fn retain_visible_input(&self, targets: &[Target<'_>]);

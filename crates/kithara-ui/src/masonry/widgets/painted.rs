@@ -178,6 +178,10 @@ where
         self.interaction.is_some() && self.artwork().is_none_or(|frame| !frame.disabled)
     }
 
+    fn hit_test(&self, hit: Hit) -> bool {
+        self.gripped(&hit).over()
+    }
+
     fn accessible_value(&self) -> Option<&str> {
         Painter::accessible_value(&self.data)
     }

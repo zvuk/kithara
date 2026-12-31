@@ -35,7 +35,7 @@ use vello::peniko::color::palette::css::BLACK;
 
 use super::{
     immediate::Immediate,
-    press_fixture::{Fixture, Panel},
+    press_fixture::{FADER, Fixture, Panel},
 };
 
 fn checked<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
@@ -129,16 +129,11 @@ fn both_hosts_paint_the_handle_at_the_effective_fraction(#[case] angular: bool) 
             ui.app().missing.set(missing);
             ui.app().level.set(value);
             ui.frame(Duration::ZERO);
-            assert_eq!(
-                capture(&mut ui, &mut camera, scale) != blank,
-                !missing && value.is_finite()
-            );
+            let visible = !missing && value.is_finite();
+            assert_eq!(capture(&mut ui, &mut camera, scale) != blank, visible);
             ui.input(Input::Pointer(mouse(P::Down, edge)));
             ui.input(Input::Pointer(mouse(P::Up, edge)));
-            assert_eq!(
-                ui.app().events.len(),
-                usize::from(!missing && value.is_finite())
-            );
+            assert_eq!(ui.app().events.len(), usize::from(visible));
         }
     }
 }
@@ -361,16 +356,17 @@ fn slotted(key: Option<u64>) -> ScrollSnap {
 }
 
 #[kithara::test]
-#[case::recycle(false, Some(20), false, false)]
-#[case::second_tap(true, Some(20), false, false)]
-#[case::unslot(false, None, false, false)]
-#[case::disable(false, Some(10), true, false)]
-#[case::remove(false, Some(10), false, true)]
+#[case::recycle(false, Some(20), false, 100)]
+#[case::second_tap(true, Some(20), false, 100)]
+#[case::unslot(false, None, false, 100)]
+#[case::disable(false, Some(10), true, 100)]
+#[case::remove(false, Some(10), false, 250)]
+#[case::expired(false, Some(10), false, 251)]
 fn deferred_press_retires_in_both_hosts(
     #[case] tap: bool,
     #[case] key: Option<u64>,
     #[case] disabled: bool,
-    #[case] removed: bool,
+    #[case] retirement: u64,
 ) {
     let attrs = r#"label:"Pad",disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus)),double:Command(id:"twice"),"#;
     let policy = r#""pad":Press(double_ms:250,tolerance:8.)"#;
@@ -382,8 +378,8 @@ fn deferred_press_retires_in_both_hosts(
     let mut iced = Immediate::mount(panel(), &compiled, builtin::skin(), (120, 120));
     let mut ui = fixture.mount_panel(1, panel());
     let start = Instant::now() + Duration::from_secs(60);
-    let retirement = if removed { 250 } else { 100 };
-    for time in [0, 100, 150, 250, 300, 401] {
+    let removed = retirement >= 250;
+    for time in [0, 100, 150, retirement.max(250), 300, 401] {
         let delta = MS(time) - ui.clock().elapsed;
         if time == retirement {
             for p in [ui.app(), iced.app()] {
@@ -392,6 +388,7 @@ fn deferred_press_retires_in_both_hosts(
                 p.removed.set(removed);
             }
             if removed {
+                iced.clock = Clock::new(1, MS(time));
                 checked(iced.show(&other));
             }
         }
@@ -404,9 +401,14 @@ fn deferred_press_retires_in_both_hosts(
             }
         }
         let mut expected = [Down, Up].repeat(1 + usize::from(tap && time >= 150));
-        expected.extend((tap && time == 401).then_some(Activate));
+        expected
+            .extend(((tap && time == 401) || (retirement > 250 && time > 250)).then_some(Activate));
         let actual = (kinds(ui.app()), kinds(iced.app()));
         assert_eq!(actual, (expected.clone(), expected), "at {time}");
+    }
+    if retirement > 250 {
+        assert_eq!(ui.app().events, iced.app().events);
+        assert!(matches!(iced.app().events.last(), Some(UiEvent::Write{key,..}) if key=="fire"));
     }
 }
 
@@ -507,18 +509,31 @@ fn timed_button_keeps_focus_across_rebuilds() {
 }
 
 #[kithara::test]
-fn focus_loss_retires_deferred_and_held_presses() {
+#[case::focus_loss(true)]
+#[case::rebuilds(false)]
+fn retirement_preserves_action_order(#[case] blur: bool) {
     let fixture = Fixture::new(
-        r#"Column(gap:0.,pad:0.,children:[Pressable(id:"pad",press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(60.))))),Pressable(id:"held",press:Command(id:"fire"),child:Spacer(id:"other",size:Some((w:Fill,h:Fixed(60.)))))])"#,
+        r#"Column(gap:0.,pad:0.,children:[Pressable(id:"pad",press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(60.))))),Pressable(id:"held",label:"Hold",disabled:Model(id:"off"),art:(normal:Icon(Play)),press:Command(id:"fire"),child:Spacer(id:"other",size:Some((w:Fill,h:Fixed(60.)))))])"#,
         r#""pad":Press(double_ms:250,tolerance:8.),"held":Press(hold_ms:500,tolerance:8.)"#,
     );
     let doc = checked(fixture.compile());
     let mut iced = immediate(&doc);
-    let now = Instant::now() + Duration::from_secs(60);
     let held = Pt { y: 90., ..AT };
-    iced.window_at(held, RedrawRequested(now));
+    let now = begin(&mut iced, held);
     iced.click_at(Pt { x: 60., y: 30. });
     iced.press_at(held);
+    if !blur {
+        iced.app().off.set(true);
+        for ms in [100, 300] {
+            iced.clock = Clock::new(ms, MS(ms));
+            iced.deliver(held.into(), &[]);
+        }
+        iced.window_at(held, RedrawRequested(now + MS(300)));
+        let events = trace(iced.app());
+        assert_eq!(events[..3], [(Down, 0), (Up, 0), (Down, 0)]);
+        assert_eq!(events[3..], [(Cancel, 100), (Activate, 250)]);
+        return;
+    }
     iced.window_at(held, window::Event::Unfocused);
     let expected = [Down, Up, Down, Cancel];
     assert_eq!(kinds(iced.app()), expected);
@@ -632,13 +647,19 @@ const HELD: &str = r#"Pressable(id:"pad",label:"Pad",art:(normal:Icon(Play),pres
 const HOLD: &str = r#""pad":Press(hold_ms:500,tolerance:8.)"#;
 
 #[kithara::test]
-fn repeat_owner_keeps_its_lift_after_another_down() -> Result<(), UiDocError> {
+#[case::slotted(Some(10))]
+#[case::unslotted(None)]
+fn repeat_owner_keeps_its_lift_after_another_down(
+    #[case] key: Option<u64>,
+) -> Result<(), UiDocError> {
     let doc = Fixture::new(
         &strip(""),
         r#""pad":Press(stages:[(start_ms:100,interval_ms:100)],tolerance:8.)"#,
     )
     .compile()?;
-    let mut iced = Immediate::mount(scroll_panel(None), &doc, builtin::skin(), (120, 120));
+    let mut panel = scroll_panel(None);
+    panel.snap = Some(slotted(key));
+    let mut iced = Immediate::mount(panel, &doc, builtin::skin(), (120, 120));
     let start = begin(&mut iced, AT);
     iced.finger_at(1, P::Down, AT);
     iced.window_at(AT, RedrawRequested(start + MS(100)));
@@ -652,29 +673,68 @@ fn repeat_owner_keeps_its_lift_after_another_down() -> Result<(), UiDocError> {
 
 const BACK: &str = r#"Pressable(id:"back",press:Command(id:"twice"),child:Spacer(id:"under",size:Some((w:Fill,h:Fill))))"#;
 
+fn stage(back: &str, top: &str) -> String {
+    format!(r#"Stage(id:"layer",size:(w:Fill,h:Fill),children:[{back},{top}])"#)
+}
+
+fn single_write(panel: &Panel, expected: &str) {
+    assert!(matches!(panel.events.as_slice(), [UiEvent::Write{key,..}] if key==expected));
+}
+
 #[kithara::test]
 fn overlapping_layers_respect_masks_and_press_order() -> Result<(), UiDocError> {
-    let stage =
-        |top: &str| format!(r#"Stage(id:"layer",size:(w:Fill,h:Fill),children:[{BACK},{top}])"#);
-    let doc = Fixture::new(&stage(HELD), HOLD).compile()?;
+    let doc = Fixture::new(&stage(BACK, HELD), HOLD).compile()?;
     let mut iced = immediate(&doc);
     iced.click_at(AT);
     assert_eq!(kinds(iced.app()), [Down, Up, Activate]);
-    let edge = Pt { x: 100., ..AT };
-    let shifted = r#"Object(id:"cover",transform:(position:(30.,0.)),child:Fader(id:"level",size:Some((w:Fixed(90.),h:Fill)),read:Model(id:"level"),write:Parameter(id:"level")))"#;
-    let doc = Fixture::posed(true, 40., &stage(shifted)).compile()?;
+    let nested = format!(r#"Pressable(id:"pad",press:Command(id:"fire"),child:{FADER})"#);
+    let doc = Fixture::new(&stage(BACK, &nested), HOLD).compile()?;
     let mut iced = immediate(&doc);
-    iced.click_at(Pt { x: 110., ..AT });
-    assert!(matches!(iced.app().events.as_slice(), [UiEvent::Write{key,..}] if key=="level"));
-    let hidden = r#"Object(id:"cover",decorative:true,child:{fader})"#;
-    let disk = r#"Object(id:"cover",hit_region:Disk(center:(60.,60.),radius:20.),child:{fader})"#;
-    for (top, point) in [("{fader}", AT), (hidden, edge), (disk, edge)] {
-        let doc = Fixture::posed(true, 40., &stage(top)).compile()?;
+    let edge = Pt { x: 100., ..AT };
+    iced.click_at(edge);
+    single_write(iced.app(), "level");
+    let shifted = r#"Object(id:"cover",transform:(position:(30.,0.)),child:Fader(id:"level",size:Some((w:Fixed(90.),h:Fill)),read:Model(id:"level"),write:Parameter(id:"level")))"#;
+    let check = |back: &str, top: &str, point, expected: &str| {
+        let doc = checked(Fixture::posed(true, 40., &stage(back, top)).compile());
         let mut iced = immediate(&doc);
         iced.click_at(point);
-        assert!(matches!(iced.app().events.as_slice(), [UiEvent::Write{key,..}] if key=="twice"));
+        single_write(iced.app(), expected);
+    };
+    check(BACK, shifted, Pt { x: 110., ..AT }, "level");
+    check(BACK, FADER, AT, "twice");
+    for mask in [
+        "decorative:true",
+        "hit_region:Disk(center:(60.,60.),radius:20.)",
+    ] {
+        let cover = |child: &str| format!(r#"Object(id:"cover",{mask},child:{child})"#);
+        check(BACK, &cover(FADER), edge, "twice");
+        check(FADER, &cover(BACK), edge, "level");
     }
     Ok(())
+}
+
+#[kithara::test]
+#[case::ordinary(false)]
+#[case::curved(true)]
+fn only_visible_faders_block_lower_commands(#[case] curved: bool) {
+    let fixture = fader(&stage(BACK, FADER), curved);
+    let mut ui = fixture.mount(1);
+    let edge = Some(Pt { x: 100., ..AT });
+    let states = [
+        (true, 0., "twice"),
+        (false, 0.5, "level"),
+        (false, f64::NAN, "twice"),
+        (true, 0., "twice"),
+    ];
+    for (i, (missing, value, key)) in states.into_iter().enumerate() {
+        ui.app().missing.set(missing);
+        ui.app().level.set(value);
+        ui.frame(Duration::ZERO);
+        ui.input(Input::Pointer(mouse(P::Down, edge)));
+        ui.input(Input::Pointer(mouse(P::Up, edge)));
+        assert_eq!(ui.app().events.len(), i + 1);
+        assert!(matches!(ui.app().events.last(), Some(UiEvent::Write { key:k,.. }) if k==key));
+    }
 }
 
 #[kithara::test]
@@ -696,16 +756,31 @@ fn changing_focus_preserves_a_deferred_tap() -> Result<(), UiDocError> {
     Ok(())
 }
 
+fn fader(root: &str, curved: bool) -> Fixture {
+    if curved {
+        Fixture::posed(true, 40., root)
+    } else {
+        Fixture::new(root, "")
+    }
+}
+
 #[kithara::test]
-fn replaced_fader_drops_the_old_drag() -> Result<(), UiDocError> {
-    let doc = Fixture::curve(true, 40.).compile()?;
-    let next = Fixture::posed(true,40.,r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),read:Model(id:"level"),write:Parameter(id:"gain"))"#).compile()?;
+#[case::ordinary(false, FADER.to_owned())]
+#[case::hosted(false, stage(BACK, FADER))]
+#[case::curved(true, FADER.to_owned())]
+fn replaced_fader_drops_the_old_drag(
+    #[case] curved: bool,
+    #[case] root: String,
+) -> Result<(), UiDocError> {
+    let doc = fader(&root, curved).compile()?;
+    let gain = root.replace(r#"Parameter(id:"level")"#, r#"Parameter(id:"gain")"#);
+    let next = fader(&gain, curved).compile()?;
     let mut iced = immediate(&doc);
     iced.press_at(Pt { x: 100., ..AT });
     checked(iced.show(&next));
-    iced.hover_at(Pt { y: 100., ..AT });
+    iced.hover_at(Pt { x: 20., ..AT });
     iced.release_at(AT);
-    assert!(matches!(iced.app().events.as_slice(), [UiEvent::Write{key,..}] if key=="level"));
+    single_write(iced.app(), "level");
     Ok(())
 }
 

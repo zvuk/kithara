@@ -5,6 +5,7 @@ use iced::{
     advanced::widget::{Id, Operation},
     widget,
 };
+use kithara_platform::sync::Arc;
 
 use super::{drag::timed_root, node::IcedHost};
 use crate::{
@@ -51,7 +52,8 @@ pub fn try_render<'a>(
 ) -> Result<Element<'a, Published>, Unsupported> {
     admit(ctx.ui)?;
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
-    Ok(timed_root(child, skin, ctx.clock.elapsed, Some(ctx.ui)))
+    let routes = Arc::clone(&ctx.ui.views().routes);
+    Ok(timed_root(child, skin, ctx.clock.elapsed, routes))
 }
 
 pub(super) fn titlebar<'a>(

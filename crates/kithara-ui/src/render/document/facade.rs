@@ -612,7 +612,7 @@ where
 fn mount_pressable<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
 ) -> H::Output
@@ -631,6 +631,10 @@ where
     else {
         unreachable!("mount_pressable is called only for a pressable");
     };
+    let owner = branch.input_owner;
+    if ctx.ui.interactions.contains_key(ctx.ui.route(*path)) {
+        branch.input_owner = InputOwner::Leaf;
+    }
     let child = expanded(child, &address.child(0), branch, ctx, host);
     let presses = Presses {
         secondary: secondary.is_some(),
@@ -640,7 +644,7 @@ where
     let output = host.pressable(
         *path,
         presses,
-        branch.input_owner,
+        owner,
         child,
         effective_size(node, ctx.skin, &ctx),
     );
@@ -801,6 +805,9 @@ fn mount_object<H: Host>(
     };
     branch.transform = track.resolve(ctx).matrix().then(branch.transform);
     branch.decorative |= *decorative;
+    if *decorative || hit_region.is_some() {
+        branch.input_owner = InputOwner::Leaf;
+    }
     let output = expanded(child, &address.child(0), branch, ctx, host);
     let output = host.hit_region(
         output,

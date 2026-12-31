@@ -507,7 +507,8 @@ pub(crate) fn reconcile_captures(
     tree: &mut Tree,
     child: &Element<'_, Published>,
     now: Duration,
-    due: &mut Vec<(String, PressEvent, BoundPress)>,
+    replaced: bool,
+    due: &mut Vec<(String, PressEvent)>,
 ) -> Retired {
     type Slots = Vec<(String, u64)>;
     let slots = |windows: &[&Window], path: &str| -> Slots {
@@ -522,22 +523,21 @@ pub(crate) fn reconcile_captures(
         if let Some(engine) = press_engine(node) {
             engine.set_press_time(now);
             for c in &mut engine.components {
-                if c.timed()
-                    .is_some_and(|t| t.state.is_pressed() || t.state.next_deadline().is_some())
+                if replaced {
+                    c.cancel_scalar();
+                }
+                if let Some((path, t)) = c.timed_mut()
+                    && (t.state.is_pressed() || t.state.next_deadline().is_some())
                 {
-                    let path = c.path().to_owned();
-                    if let Some(t) = c.timed_mut() {
-                        let policy = &t.policy;
-                        t.state.drain_before(policy, now, |e| {
-                            due.push((path.clone(), e, Arc::clone(policy)));
-                        });
-                        presses.push((
-                            slots(windows, &path),
-                            path,
-                            Arc::clone(&t.policy),
-                            std::mem::take(&mut t.state),
-                        ));
-                    }
+                    t.state
+                        .drain_before(&t.policy, now, |e| due.push((path.to_owned(), e)));
+                    let state = std::mem::take(&mut t.state);
+                    presses.push((
+                        slots(windows, path),
+                        path.to_owned(),
+                        Arc::clone(&t.policy),
+                        state,
+                    ));
                 }
             }
         }
@@ -558,11 +558,12 @@ pub(crate) fn reconcile_captures(
             if let Some(engine) = press_engine(node) {
                 engine.set_press_time(now);
                 for c in &mut engine.components {
-                    if let Some(index) = presses.iter().position(|(keys, path, policy, ..)| {
-                        path == c.path()
-                            && *keys == slots(windows, path)
-                            && c.timed().is_some_and(|t| Arc::ptr_eq(&t.policy, policy))
-                    }) && let Some(t) = c.timed_mut()
+                    if let Some((key, t)) = c.timed_mut()
+                        && let Some(index) = presses.iter().position(|(keys, path, policy, ..)| {
+                            path == key
+                                && *keys == slots(windows, key)
+                                && Arc::ptr_eq(&t.policy, policy)
+                        })
                     {
                         t.state = presses.swap_remove(index).3;
                     }

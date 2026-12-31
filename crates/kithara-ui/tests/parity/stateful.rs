@@ -27,7 +27,7 @@ use kithara_ui::{
 use masonry::{
     accesskit::Role,
     app::{RenderRootOptions, WindowSizePolicy},
-    core::WindowEvent,
+    core::{TextEvent, WindowEvent},
     dpi::{PhysicalPosition, PhysicalSize},
     theme::default_property_set,
     ui_events::pointer::{
@@ -914,20 +914,46 @@ fn press_south(root: &mut MasonryRoot<Published>) {
 }
 
 #[kithara::test]
+fn direct_root_flushes_cancel_before_the_next_press() {
+    use kithara_ui::interact::PressKind::{Cancel, Down};
+    let mut f = Fixture::new();
+    f.root(r#"Column(gap:0.,pad:0.,children:[Pressable(id:"top",press:Command(id:"switch"),child:Spacer(id:"a",size:Some((w:Fill,h:Fixed(32.))))),Pressable(id:"go",press:Command(id:"switch"),child:Spacer(id:"b",size:Some((w:Fill,h:Fixed(32.))))) ]),interactions:{"go":Press(hold_ms:500,tolerance:8.)}"#);
+    let doc = f.compile(ArtBackend::Vello).expect("two press targets");
+    let mut root = f.retained(&doc);
+    press_south(&mut root);
+    for focused in [false, true] {
+        root.handle_text_event(TextEvent::WindowFocusChange(focused))
+            .expect("window focus");
+    }
+    let mut top = south_button();
+    top.state.position.y = 8.;
+    root.handle_pointer_event(PointerEvent::Down(top))
+        .expect("top press");
+    let events = root.take_actions();
+    let [first, second, third] = events.as_slice() else {
+        panic!("expected Down, Cancel and activation, got {events:?}");
+    };
+    assert!(matches!(first, Published::Host(UiEvent::Press{event,..}) if event.kind == Down));
+    assert!(matches!(second, Published::Host(UiEvent::Press{event,..}) if event.kind == Cancel));
+    assert!(matches!(third, Published::Gesture{path,..} if path == "demo/top"));
+}
+
+#[kithara::test]
 fn direct_root_advances_stationary_presses() {
-    use kithara_ui::interact::PressKind::{Activate, LongPress, Repeat};
-    for (policy, release, expected) in [
-        ("hold_ms:500", false, vec![LongPress]),
-        (
-            "stages:[(start_ms:300,interval_ms:100)]",
-            false,
-            vec![Repeat; 4],
-        ),
-        ("double_ms:250", true, vec![Activate]),
+    use kithara_ui::interact::PressKind::{Activate, Cancel, LongPress, Repeat};
+    let stages = "stages:[(start_ms:300,interval_ms:100)]";
+    for (policy, release, disable, expected) in [
+        ("hold_ms:500", false, None, vec![LongPress]),
+        ("hold_ms:500", false, Some(500), vec![Cancel]),
+        ("hold_ms:500", false, Some(501), vec![LongPress, Cancel]),
+        (stages, false, None, vec![Repeat; 4]),
+        ("double_ms:250", true, None, vec![Activate]),
     ] {
         let mut f = Fixture::new();
         let extra = if release {
             r#"double:Command(id:"switch"),"#
+        } else if disable.is_some() {
+            r#"label:"Hold",art:(normal:Outline("ring")),disabled:Model(id:"active"),"#
         } else {
             ""
         };
@@ -941,7 +967,8 @@ fn direct_root_advances_stationary_presses() {
         }
         let _ = root.take_actions();
         assert!(root.next_press_deadline().is_some());
-        let elapsed = Duration::from_millis(660);
+        let elapsed = Duration::from_millis(disable.unwrap_or(660));
+        f.panel.active = disable.is_some();
         if release {
             assert!(!root.fire_due(Duration::from_millis(250), false));
         } else {
