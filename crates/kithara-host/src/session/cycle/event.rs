@@ -376,7 +376,7 @@ impl CycleFault {
 #[non_exhaustive]
 pub enum CycleEvent {
     /// The owner accepted a request. `seq` is `None` while a launch or a
-    /// resume waits for a session clock.
+    /// resume waits for a clock and a confirmed session axis.
     Admitted { cycle: CycleId, seq: Option<Seq> },
     /// Only an install refused before identity assignment has `cycle` set to `None`.
     Refused {

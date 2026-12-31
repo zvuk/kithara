@@ -4,7 +4,7 @@ use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_play::PlayError;
 use kithara_signal::{SessionEpoch, SessionFrame};
-use kithara_warp::MapAxis;
+use kithara_warp::SessionAxis;
 
 use super::{
     capacity::{CycleLimits, Reservation},
@@ -256,6 +256,11 @@ fn rejected(reason: Rejection<TransportProcessError>) -> CycleReject {
         Rejection::Late => CycleReject::Late,
         Rejection::Aborted => CycleReject::Aborted,
         Rejection::Unanswered => CycleReject::Unanswered,
+        Rejection::Refused(TransportProcessError::CycleCapacity) => CycleReject::Capacity {
+            resource: "release fences",
+            required: 1,
+            available: 0,
+        },
         Rejection::Refused(_) => CycleReject::Refused,
         Rejection::Stale => CycleReject::StaleRevision,
     }
@@ -376,7 +381,7 @@ impl<T, S> SessionState<T, S> {
     }
 
     pub(crate) fn interrupt_cycles(&mut self) {
-        self.resolve_deferred(false);
+        self.resolve_deferred(None);
         for record in &mut self.cycles.records {
             record.stopping = true;
         }
@@ -412,6 +417,7 @@ impl<T, S> SessionState<T, S> {
     pub(crate) fn retire_runtime(&mut self) {
         self.iteration_clock = None;
         settle_root_receipts(self);
+        self.observe_cycles();
         if !self.cycles.retained() {
             return;
         }
@@ -477,9 +483,8 @@ impl<T, S> SessionState<T, S> {
                 .reservation
                 .shrink(record.limits, record.period, events, &record.bindings);
         }
-        let refused = outcome == Err(CycleReject::Refused);
         match pending.header.operation {
-            Operation::Ack => applied || refused,
+            Operation::Ack => applied,
             Operation::Install => !applied && !faulted,
             _ => false,
         }
@@ -499,7 +504,8 @@ impl<T, S> SessionState<T, S> {
                     origin,
                     grid,
                 };
-                return report(bus, None, self.cycle_install(launch, bus, None));
+                let clock = self.launch_clock();
+                return report(bus, None, self.cycle_install(launch, bus, None, clock));
             }
             CycleEdit::Replace {
                 cycle,
@@ -514,11 +520,31 @@ impl<T, S> SessionState<T, S> {
         report(bus, Some(cycle), outcome)
     }
 
+    fn launch_clock(&self) -> Option<(PassClock, SessionEpoch)> {
+        let clock = self.iteration_clock?;
+        let snapshot = self
+            .transport_observation
+            .as_ref()?
+            .output_buffer()
+            .snapshot()?;
+        let epoch = snapshot.session_epoch();
+        if self
+            .reserved_session_grid
+            .is_some_and(|grid| grid.epoch() != epoch)
+        {
+            return None;
+        }
+        let axis = SessionAxis::new(snapshot.anchor().sample_rate(), epoch);
+        self.timeline.trajectory_on(axis)?;
+        Some((clock, epoch))
+    }
+
     fn cycle_install(
         &mut self,
         launch: Launch,
         bus: &EventBus,
         assigned: Option<CycleId>,
+        clock: Option<(PassClock, SessionEpoch)>,
     ) -> Result<Attempt, CycleReject> {
         validate_bindings(&launch.bindings)?;
         let snapshot = &launch.snapshot;
@@ -532,7 +558,7 @@ impl<T, S> SessionState<T, S> {
             self.cycles.next_id = id.checked_add(1).ok_or(CycleReject::Overflow)?;
             CycleId::scoped(u64::from(self.root.id()), id)
         };
-        let seq = if let Some(clock) = self.iteration_clock {
+        let seq = if let Some(clock) = clock {
             Some(self.cycle_launch(clock, launch, limits, bus, cycle)?)
         } else {
             self.cycles.deferred.push(Deferred {
@@ -549,22 +575,15 @@ impl<T, S> SessionState<T, S> {
 
     fn cycle_launch(
         &mut self,
-        clock: PassClock,
+        (clock, epoch): (PassClock, SessionEpoch),
         launch: Launch,
         limits: CycleLimits,
         bus: &EventBus,
         cycle: CycleId,
     ) -> Result<Seq, CycleReject> {
-        let epoch = self.cycle_epoch().ok_or(CycleReject::Untimed)?;
-        let MapAxis::Session(axis) = self.root.grid().axis() else {
-            return Err(CycleReject::StaleProjection);
-        };
-        let Some(trajectory) = self.timeline.trajectory_on(axis) else {
-            return Err(CycleReject::StaleProjection);
-        };
         let lead = cycle_lead(&launch.bindings);
         let resolved = resolve_launch(
-            trajectory,
+            self.timeline.trajectory(),
             launch.origin,
             launch.grid,
             launch_window(clock.now, clock.delivery, lead),
@@ -678,17 +697,23 @@ impl<T, S> SessionState<T, S> {
             .map_err(refused)
     }
 
-    pub(crate) fn pump_cycles(&mut self) {
+    fn observe_cycles(&mut self) {
         if let Some(output) = self.cycle_observation.as_mut() {
             self.cycles.observe(*output.read());
         }
+    }
+
+    pub(crate) fn pump_cycles(&mut self) {
+        self.observe_cycles();
         self.post_acks();
-        if self.iteration_clock.is_some() && !self.cycles.deferred.is_empty() {
-            self.resolve_deferred(true);
+        if !self.cycles.deferred.is_empty()
+            && let Some(clock) = self.launch_clock()
+        {
+            self.resolve_deferred(Some(clock));
         }
     }
 
-    fn resolve_deferred(&mut self, timed: bool) {
+    fn resolve_deferred(&mut self, clock: Option<(PassClock, SessionEpoch)>) {
         for Deferred {
             cycle, bus, edit, ..
         } in std::mem::take(&mut self.cycles.deferred)
@@ -703,8 +728,8 @@ impl<T, S> SessionState<T, S> {
                 );
             }
             let outcome = match edit {
-                _ if !timed => Err(CycleReject::Aborted),
-                Waiting::Launch(launch, _) => self.cycle_install(launch, &bus, Some(cycle)),
+                _ if clock.is_none() => Err(CycleReject::Aborted),
+                Waiting::Launch(launch, _) => self.cycle_install(launch, &bus, Some(cycle), clock),
                 Waiting::Resume(rev) => {
                     self.cycle_change(cycle, rev, Operation::Resume, None, &bus)
                 }
@@ -717,9 +742,16 @@ impl<T, S> SessionState<T, S> {
 impl<T, S: HasPool<f32> + Send + Sync + 'static> SessionState<T, S> {
     pub(crate) fn apply_cycle(&mut self, request: CycleRequest) -> Result<Option<Seq>, PlayError> {
         let CycleRequest { edit, bus } = request;
-        let waiting = matches!(edit, CycleEdit::Install { .. } | CycleEdit::Resume { .. });
-        if waiting && self.stream.is_none() {
-            ensure_ctx(self)?;
+        if self.stream.is_none()
+            && matches!(edit, CycleEdit::Install { .. } | CycleEdit::Resume { .. })
+            && let Err(error) = ensure_ctx(self)
+        {
+            let cycle = match edit {
+                CycleEdit::Resume { cycle, .. } => Some(cycle),
+                _ => None,
+            };
+            report(&bus, cycle, Err(CycleReject::Refused));
+            return Err(error.into());
         }
         Ok(self.cycle_admit(edit, &bus))
     }

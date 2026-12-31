@@ -5,13 +5,13 @@ use num_traits::cast::ToPrimitive;
 
 use super::{
     command::{CyclePart, EditHeader, Operation, decode},
-    event::{Binding, CycleFault, CycleState, CycleSummary, DestinationId},
+    event::{CycleFault, CycleState, CycleSummary},
     launch::lead_frames,
     observation::CycleObservation,
-    runtime::{CycleRuntime, Fence, Occurrence, Sequence, SlotState, Staged},
+    runtime::{CycleRuntime, Occurrence, Sequence, SlotState, Staged},
 };
 use crate::{
-    consts::{CYCLE_MAX_BINDINGS, CYCLE_MAX_DESTINATIONS, CYCLE_OUTSTANDING_EVENTS},
+    consts::{CYCLE_DESTINATION_RELEASES, CYCLE_MAX_DESTINATIONS, CYCLE_OUTSTANDING_EVENTS},
     rt::AppliedSpans,
     session::{
         queue::{HostPart, HostProtocol},
@@ -68,14 +68,17 @@ impl CycleRuntime {
         if header.operation != Operation::Ack && (header.epoch != epoch || timed) {
             return Err(TransportProcessError::CycleEdit);
         }
-        if header.operation == Operation::Install {
-            self.reclaim();
-        }
         let index = self.slot_for(header)?;
-        match header.operation {
-            Operation::Ack => self.slots[index].recycle(),
-            _ if self.holds(parts) => self.stage(index, header, parts),
-            _ => return Err(TransportProcessError::CycleEdit),
+        if header.operation.carries_snapshot() && !self.has_free_fence() {
+            return Err(TransportProcessError::CycleCapacity);
+        }
+        if header.operation == Operation::Ack {
+            self.slots[index].recycle();
+        } else {
+            if header.operation == Operation::Install {
+                self.bind_outputs(index, parts)?;
+            }
+            self.stage(index, header, parts);
         }
         Ok(())
     }
@@ -100,69 +103,68 @@ impl CycleRuntime {
         index.ok_or(TransportProcessError::CycleEdit)
     }
 
-    fn holds(&self, parts: &[HostPart]) -> bool {
-        let mut fresh = [None; CYCLE_MAX_BINDINGS];
+    // A slot and its undelivered fences pin their output indices across revisions.
+    fn bind_outputs(
+        &mut self,
+        index: usize,
+        parts: &[HostPart],
+    ) -> Result<(), TransportProcessError> {
+        let used = self
+            .slots
+            .iter()
+            .map(|slot| slot.outputs)
+            .chain(self.fences.iter().map(|fence| fence.pending))
+            .fold(0, |used, mask| used | mask);
+        let mut routes = std::array::from_fn::<_, CYCLE_MAX_DESTINATIONS, _>(|i| {
+            self.outputs[i].binding.filter(|_| used & (1 << i) != 0)
+        });
+        let mut mask = 0u8;
+        let mut lead = 0;
         for part in parts {
             let HostPart::Cycle(CyclePart::Binding(binding)) = part else {
                 continue;
             };
-            let known = self
-                .outputs
+            let known = routes
                 .iter()
-                .find(|output| output.destination == Some(binding.destination));
-            if known.is_some_and(|output| output.lead != binding.lead) {
-                return false;
+                .position(|route| route.is_some_and(|b| b.destination == binding.destination));
+            let i = known
+                .or_else(|| routes.iter().position(Option::is_none))
+                .ok_or(TransportProcessError::CycleEdit)?;
+            if mask & (1 << i) != 0 || routes[i].is_some_and(|held| held != *binding) {
+                return Err(TransportProcessError::CycleEdit);
             }
-            if known.is_none()
-                && !fresh.contains(&Some(binding.destination))
-                && let Some(free) = fresh.iter_mut().find(|entry| entry.is_none())
-            {
-                *free = Some(binding.destination);
-            }
+            routes[i] = Some(*binding);
+            mask |= 1 << i;
+            lead = lead.max(binding.lead);
         }
-        let free = self
-            .outputs
-            .iter()
-            .filter(|output| output.destination.is_none())
-            .count();
-        fresh.iter().filter(|entry| entry.is_some()).count() <= free
+        self.registrations += 1;
+        for (i, output) in self.outputs.iter_mut().enumerate() {
+            if used & (1 << i) != 0 {
+                continue;
+            }
+            output.binding = routes[i];
+            output.generation = self.registrations;
+        }
+        self.slots[index].outputs = mask;
+        self.slots[index].lead = lead;
+        Ok(())
     }
 
     fn stage(&mut self, index: usize, header: EditHeader, parts: &[HostPart]) {
-        let spare = 1 - self.slots[index].active;
         let slot = &mut self.slots[index];
-        if header.operation == Operation::Install {
-            slot.recycle();
-        }
+        let spare = 1 - slot.active;
         if header.operation.carries_snapshot() {
-            let [first, second] = &mut slot.banks;
-            let (bank, active) = if spare == 0 {
-                (first, second)
-            } else {
-                (second, first)
-            };
+            let bank = &mut slot.banks[spare];
             bank.events.clear();
-            bank.bindings.clear();
             for part in parts {
-                match part {
-                    HostPart::Cycle(CyclePart::Event(event)) => bank.events.push(*event),
-                    HostPart::Cycle(CyclePart::Binding(binding)) => bank.bindings.push(*binding),
-                    _ => {}
-                }
-            }
-            if header.operation == Operation::Replace {
-                bank.bindings.extend_from_slice(&active.bindings);
+                let HostPart::Cycle(CyclePart::Event(event)) = part else {
+                    continue;
+                };
+                bank.events.push(*event);
             }
             bank.revision = header.revision;
-            bank.lead = bank
-                .bindings
-                .iter()
-                .map(|binding| binding.lead)
-                .max()
-                .unwrap_or(0);
         }
         if header.operation == Operation::Install {
-            self.registrations = self.registrations.saturating_add(1).max(1);
             slot.order = self.registrations;
             slot.verify = true;
             slot.id = header.cycle;
@@ -188,31 +190,7 @@ impl CycleRuntime {
                 revision: header.revision,
             });
         }
-        self.bind_outputs(index);
         self.refresh_leads();
-    }
-
-    fn bind_outputs(&mut self, index: usize) {
-        for bank in &self.slots[index].banks {
-            for binding in &bank.bindings {
-                if self
-                    .outputs
-                    .iter()
-                    .any(|output| output.destination == Some(binding.destination))
-                {
-                    continue;
-                }
-                let output = self
-                    .outputs
-                    .iter_mut()
-                    .find(|output| output.destination.is_none());
-                if let Some(output) = output {
-                    output.destination = Some(binding.destination);
-                    output.lead = binding.lead;
-                    output.generation = self.registrations;
-                }
-            }
-        }
     }
 
     fn refresh_leads(&mut self) {
@@ -220,26 +198,19 @@ impl CycleRuntime {
             .slots
             .iter()
             .filter(|slot| slot.live() || slot.next.is_some())
-            .map(|slot| {
-                slot.banks[slot.active]
-                    .lead
-                    .max(slot.next.map_or(0, |staged| slot.banks[staged.bank].lead))
-            })
+            .map(|slot| slot.lead)
             .max()
             .unwrap_or(0);
     }
 
-    fn keep_fence(&mut self, fence: Fence) {
-        let owner = self
-            .slots
-            .iter()
-            .position(|slot| slot.taken() && slot.id == fence.scope.cycle);
-        if self.fences.len() < self.fences.capacity() {
-            self.fences.push(fence);
-        } else if let Some(index) = owner {
-            self.slots[index].faults = self.slots[index].faults.saturating_add(1);
-            self.slots[index].last_fault = Some(CycleFault::Capacity);
+    // Each live or paused revision owns one fence. A staged replacement owns another.
+    fn has_free_fence(&self) -> bool {
+        let mut reserved = self.fences.len();
+        for slot in &self.slots {
+            reserved += usize::from(slot.live() || slot.state == SlotState::Paused);
+            reserved += usize::from(slot.next.is_some_and(|s| s.operation == Operation::Replace));
         }
+        reserved < CYCLE_DESTINATION_RELEASES
     }
 
     pub(crate) fn project(
@@ -319,24 +290,6 @@ impl CycleRuntime {
         self.laws.is_empty()
     }
 
-    fn reclaim(&mut self) {
-        let mut released = [false; CYCLE_MAX_DESTINATIONS];
-        for (released, output) in released.iter_mut().zip(&self.outputs) {
-            *released = output
-                .destination
-                .is_some_and(|destination| !self.bound(destination));
-        }
-        let freed = self
-            .outputs
-            .iter_mut()
-            .zip(released)
-            .filter(|(_, freed)| *freed);
-        for (output, _) in freed {
-            output.destination = None;
-            output.lead = 0;
-        }
-    }
-
     pub(crate) fn interrupt(&mut self, root: &mut LevelInbox<'_, HostProtocol>, at: SessionFrame) {
         let Some(cutoff) = self.cutoff.as_mut().map(|output| *output.read()) else {
             return;
@@ -360,6 +313,7 @@ impl CycleRuntime {
     }
 
     pub(crate) fn restart(&mut self, at: SessionFrame) {
+        self.block = None;
         self.frontier.reset();
         for index in 0..self.slots.len() {
             self.fault(index, CycleFault::AxisRestarted, at);
@@ -372,26 +326,16 @@ impl CycleRuntime {
             return Ok(());
         }
         self.slots[index].verify = false;
-        let origin = self.slots[index].origin;
-        let beat = SessionBeat::new(origin).map_err(|_| CycleFault::Timing)?;
-        let law = self
-            .laws
-            .partition_point(|(_, anchor)| anchor.beat() <= beat)
-            .saturating_sub(1);
-        let frame = self.laws[law]
-            .1
-            .frame_at(beat)
-            .map_err(|_| CycleFault::Timing)?;
-        if frame == self.slots[index].frame {
-            Ok(())
-        } else {
-            Err(CycleFault::StaleProjection)
+        let slot = &self.slots[index];
+        if self.frame_at(slot.origin)? != slot.frame {
+            return Err(CycleFault::StaleProjection);
         }
+        Ok(())
     }
 
     fn generate(&mut self, index: usize, end: SessionFrame) -> Result<(), CycleFault> {
         let slot = &self.slots[index];
-        let limit = end + lead_frames(slot.banks[slot.active].lead);
+        let limit = end + lead_frames(slot.lead);
         let mut work = 0usize;
         if let Some(staged) = slot.next.filter(|staged| staged.target < limit) {
             self.advance_to(index, staged.target, &mut work)?;
@@ -437,6 +381,10 @@ impl CycleRuntime {
         };
         let slot = &self.slots[index];
         let beats = slot.origin + f64::from(iteration) * slot.period + event.offset();
+        self.frame_at(beats).map(Some)
+    }
+
+    fn frame_at(&self, beats: f64) -> Result<SessionFrame, CycleFault> {
         let beat = SessionBeat::new(beats).map_err(|_| CycleFault::Timing)?;
         let law = self
             .laws
@@ -445,7 +393,6 @@ impl CycleRuntime {
         self.laws[law]
             .1
             .frame_at(beat)
-            .map(Some)
             .map_err(|_| CycleFault::Timing)
     }
 
@@ -455,30 +402,18 @@ impl CycleRuntime {
         let slot = &mut self.slots[index];
         let event = slot.banks[sequence.bank].events[sequence.index];
         let revision = slot.banks[sequence.bank].revision;
-        let bindings = u8::try_from(slot.banks[sequence.bank].bindings.len())
-            .map_err(|_| CycleFault::Capacity)?;
         if target >= sequence.frame && !(event.wraps() && sequence.iteration == 0) {
             if slot.outstanding.len() == slot.outstanding.capacity() {
                 return Err(CycleFault::Capacity);
             }
-            let mut destinations = [DestinationId::new(0); CYCLE_MAX_BINDINGS];
-            let mut leads = [0; CYCLE_MAX_BINDINGS];
-            for (position, binding) in slot.banks[sequence.bank].bindings.iter().enumerate() {
-                destinations[position] = binding.destination;
-                leads[position] = binding.lead;
-            }
             slot.outstanding.push(Occurrence {
                 target,
-                cycle: slot.id,
                 revision,
                 iteration: u64::from(sequence.iteration),
                 ordinal: u16::try_from(sequence.index).map_err(|_| CycleFault::Capacity)?,
                 event: event.event(),
                 pairing: event.pairing(),
-                destinations,
-                leads,
-                bindings,
-                delivered: 0,
+                pending: slot.outputs,
             });
         }
         slot.sequence = Some(Sequence {
@@ -578,7 +513,7 @@ impl CycleRuntime {
                 return;
             };
             let slot = &mut self.slots[index];
-            let fence = slot.fence(frame, false);
+            self.fences.push(slot.fence(frame, false));
             slot.active = staged.bank;
             slot.frame = frame;
             slot.next = None;
@@ -588,7 +523,6 @@ impl CycleRuntime {
                 index: index_in_bank,
                 frame,
             });
-            self.keep_fence(fence);
             self.refresh_leads();
             return;
         }
@@ -604,28 +538,13 @@ impl CycleRuntime {
         }
         let slot = &mut self.slots[index];
         slot.next = None;
-        let fence = match staged.operation {
-            Operation::Clear => {
-                let fence = slot.fence(frame, false);
-                slot.sequence = None;
-                if slot.live() {
-                    self.active = self.active.saturating_sub(1);
-                }
-                slot.state = SlotState::Clearing;
-                Some(fence)
-            }
-            Operation::Pause => {
-                if slot.live() {
-                    slot.state = SlotState::Paused;
-                    self.active = self.active.saturating_sub(1);
-                }
-                None
-            }
-            Operation::Install | Operation::Replace | Operation::Resume => None,
-            Operation::Ack => None,
-        };
-        if let Some(fence) = fence {
-            self.keep_fence(fence);
+        self.active = self.active.saturating_sub(usize::from(slot.live()));
+        if staged.operation == Operation::Clear {
+            self.fences.push(slot.fence(frame, false));
+            slot.sequence = None;
+            slot.state = SlotState::Clearing;
+        } else {
+            slot.state = SlotState::Paused;
         }
         self.refresh_leads();
     }
@@ -659,7 +578,9 @@ impl CycleRuntime {
             fence.scope.frame = at;
             fence.immediate = true;
         }
-        let fence = (slot.state != SlotState::Clearing).then(|| slot.fence(at, true));
+        if slot.state != SlotState::Clearing {
+            self.fences.push(slot.fence(at, true));
+        }
         self.active = self.active.saturating_sub(usize::from(slot.live()));
         slot.faults = slot.faults.saturating_add(1);
         slot.last_fault = Some(fault);
@@ -667,16 +588,13 @@ impl CycleRuntime {
         slot.next = None;
         slot.outstanding.clear();
         slot.state = SlotState::Faulted;
-        if let Some(fence) = fence {
-            self.keep_fence(fence);
-        }
         self.refresh_leads();
     }
 
     fn settle_slots(&mut self, start: SessionFrame) {
         for slot in &mut self.slots {
             slot.outstanding
-                .retain(|occurrence| occurrence.delivered != (1u8 << occurrence.bindings) - 1);
+                .retain(|occurrence| occurrence.pending != 0);
             if slot.state == SlotState::Clearing
                 && slot.outstanding.is_empty()
                 && !self.fences.iter().any(|fence| fence.scope.cycle == slot.id)
@@ -686,18 +604,6 @@ impl CycleRuntime {
                 slot.state = SlotState::Running;
             }
         }
-    }
-
-    fn bound(&self, destination: DestinationId) -> bool {
-        let bound = |binding: &Binding| binding.destination == destination;
-        self.slots.iter().filter(|slot| slot.taken()).any(|slot| {
-            slot.banks
-                .iter()
-                .any(|bank| bank.bindings.iter().any(bound))
-        }) || self
-            .fences
-            .iter()
-            .any(|fence| fence.bindings[..usize::from(fence.count)].iter().any(bound))
     }
 
     fn observe(&mut self, end: SessionFrame, epoch: SessionEpoch) {

@@ -132,6 +132,8 @@ pub(crate) enum TransportProcessError {
     SessionAxisRestarted,
     #[error("{}", Self::CycleEdit.message())]
     CycleEdit,
+    #[error("{}", Self::CycleCapacity.message())]
+    CycleCapacity,
 }
 
 impl TransportProcessError {
@@ -155,6 +157,7 @@ impl TransportProcessError {
                 "the session frame axis restarted before the change's frame"
             }
             Self::CycleEdit => "the transport refused a cycle edit",
+            Self::CycleCapacity => "no release fence is free for this cycle edit",
         }
     }
 }

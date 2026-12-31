@@ -1,26 +1,28 @@
 use std::ops::Range;
 
 use firewheel::node::{ProcInfo, ProcStore};
-use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
+use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::SessionAnchor;
 use triple_buffer::Input;
 
 use super::{
     command::{Cutoff, EditHeader, Operation},
     event::{
-        Binding, CycleFault, CycleId, CycleRevision, DestinationId, EventBatch, MusicalEvent,
-        Pairing, PreparedEvent, ReleaseScope, ScheduledEvent,
+        Binding, CycleFault, CycleId, CycleRevision, EventBatch, MusicalEvent, Pairing,
+        PreparedEvent, ReleaseScope, ScheduledEvent,
     },
     frontier::Frontier,
     observation::CycleObservation,
 };
 use crate::{
     consts::{
-        CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_BINDINGS, CYCLE_MAX_CYCLES,
+        CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES,
         CYCLE_MAX_DESTINATIONS, CYCLE_MAX_EVENTS, CYCLE_OUTSTANDING_EVENTS,
     },
     session::transport::TransportState,
 };
+
+const _: () = assert!(CYCLE_MAX_DESTINATIONS <= u8::BITS as usize);
 
 /// The view of one output block that the transport published for cycles.
 #[non_exhaustive]
@@ -51,7 +53,9 @@ impl<'block> CycleBlock<'block> {
     #[must_use]
     pub fn batch(&self, binding: Binding) -> EventBatch<'block, MusicalEvent> {
         self.runtime
-            .output(binding)
+            .outputs
+            .iter()
+            .find(|output| output.binding == Some(binding))
             .map_or_else(EventBatch::empty, |output| EventBatch {
                 releases: &output.releases,
                 scheduled: &output.scheduled,
@@ -72,9 +76,7 @@ pub(super) enum SlotState {
 #[derive(Debug)]
 pub(super) struct Bank {
     pub(super) events: Vec<PreparedEvent>,
-    pub(super) bindings: Vec<Binding>,
     pub(super) revision: CycleRevision,
-    pub(super) lead: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,34 +95,21 @@ pub(super) struct Staged {
     pub(super) revision: CycleRevision,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Readiness {
-    None,
-    Later,
-    Ready(SessionFrame),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Occurrence {
     pub(super) target: SessionFrame,
-    pub(super) cycle: CycleId,
     pub(super) revision: CycleRevision,
     pub(super) iteration: u64,
     pub(super) ordinal: u16,
     pub(super) event: MusicalEvent,
     pub(super) pairing: Pairing,
-    pub(super) destinations: [DestinationId; CYCLE_MAX_BINDINGS],
-    pub(super) leads: [u32; CYCLE_MAX_BINDINGS],
-    pub(super) bindings: u8,
-    pub(super) delivered: u8,
+    pub(super) pending: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Fence {
     pub(super) scope: ReleaseScope,
-    pub(super) bindings: [Binding; CYCLE_MAX_BINDINGS],
-    pub(super) count: u8,
-    pub(super) delivered: u8,
+    pub(super) pending: u8,
     pub(super) immediate: bool,
 }
 
@@ -135,6 +124,8 @@ pub(super) struct Slot {
     pub(super) period: f64,
     pub(super) origin: f64,
     pub(super) frame: SessionFrame,
+    pub(super) outputs: u8,
+    pub(super) lead: u32,
     pub(super) banks: [Bank; 2],
     pub(super) active: usize,
     pub(super) sequence: Option<Sequence>,
@@ -146,8 +137,8 @@ pub(super) struct Slot {
 
 #[derive(Debug, Default)]
 pub(super) struct Output {
-    pub(super) destination: Option<DestinationId>,
-    pub(super) lead: u32,
+    pub(super) binding: Option<Binding>,
+    pub(super) plan: Vec<(usize, usize)>,
     pub(super) generation: u32,
     pub(super) scheduled: Vec<ScheduledEvent>,
     pub(super) releases: Vec<ReleaseScope>,
@@ -157,7 +148,6 @@ pub(crate) struct CycleRuntime {
     pub(super) slots: Box<[Slot]>,
     pub(super) outputs: Box<[Output]>,
     pub(super) fences: Vec<Fence>,
-    pub(super) plans: Box<[Vec<(usize, usize)>]>,
     pub(super) laws: Vec<(SessionFrame, SessionAnchor)>,
     pub(super) frontier: Frontier,
     pub(super) observation: Option<Input<CycleObservation>>,
@@ -167,24 +157,6 @@ pub(crate) struct CycleRuntime {
     pub(super) max_lead: u32,
     pub(super) active: usize,
     pub(super) published: bool,
-}
-
-impl Bank {
-    fn spare() -> Self {
-        Self {
-            events: Vec::with_capacity(CYCLE_MAX_EVENTS),
-            bindings: Vec::with_capacity(CYCLE_MAX_BINDINGS),
-            revision: CycleRevision::first(),
-            lead: 0,
-        }
-    }
-
-    fn clear(&mut self) {
-        self.events.clear();
-        self.bindings.clear();
-        self.revision = CycleRevision::first();
-        self.lead = 0;
-    }
 }
 
 impl Slot {
@@ -199,7 +171,12 @@ impl Slot {
             period: 0.0,
             origin: 0.0,
             frame: SessionFrame::new(0),
-            banks: [Bank::spare(), Bank::spare()],
+            outputs: 0,
+            lead: 0,
+            banks: std::array::from_fn(|_| Bank {
+                events: Vec::with_capacity(CYCLE_MAX_EVENTS),
+                revision: CycleRevision::first(),
+            }),
             active: 0,
             sequence: None,
             next: None,
@@ -225,6 +202,8 @@ impl Slot {
 
     pub(super) fn recycle(&mut self) {
         self.state = SlotState::Empty;
+        self.outputs = 0;
+        self.lead = 0;
         self.verify = false;
         self.frame = SessionFrame::new(0);
         self.active = 0;
@@ -234,27 +213,20 @@ impl Slot {
         self.faults = 0;
         self.last_fault = None;
         for bank in &mut self.banks {
-            bank.clear();
+            bank.events.clear();
         }
     }
 
     pub(super) fn fence(&self, frame: SessionFrame, immediate: bool) -> Fence {
-        let bank = &self.banks[self.active];
-        let mut bindings = [Binding::default(); CYCLE_MAX_BINDINGS];
-        for (slot, binding) in bindings.iter_mut().zip(&bank.bindings) {
-            *slot = *binding;
-        }
         Fence {
             scope: ReleaseScope {
                 cycle: self.id,
-                revision: bank.revision,
+                revision: self.banks[self.active].revision,
                 generation: 0,
                 epoch: self.epoch,
                 frame,
             },
-            bindings,
-            count: u8::try_from(bank.bindings.len()).unwrap_or(u8::MAX),
-            delivered: 0,
+            pending: self.outputs,
             immediate,
         }
     }
@@ -267,58 +239,20 @@ impl Slot {
     }
 }
 
-impl Occurrence {
-    pub(super) fn readiness(&self, destination: DestinationId, end: SessionFrame) -> Readiness {
-        let mut readiness = Readiness::None;
-        for index in 0..usize::from(self.bindings) {
-            if self.destinations[index] != destination || (self.delivered >> index) & 1 == 1 {
-                continue;
-            }
-            let dispatch = self.target
-                - FrameCount::new(usize::try_from(self.leads[index]).unwrap_or(usize::MAX));
-            if dispatch < end {
-                return Readiness::Ready(dispatch);
-            }
-            readiness = Readiness::Later;
-        }
-        readiness
-    }
-
-    pub(super) fn claim(
-        &mut self,
-        destination: DestinationId,
-        end: SessionFrame,
-    ) -> Option<SessionFrame> {
-        let Readiness::Ready(dispatch) = self.readiness(destination, end) else {
-            return None;
-        };
-        let free = (0..usize::from(self.bindings)).find(|&index| {
-            self.destinations[index] == destination && (self.delivered >> index) & 1 == 0
-        });
-        if let Some(index) = free {
-            self.delivered |= 1 << index;
-        }
-        Some(dispatch)
-    }
-}
-
 impl CycleRuntime {
     pub(crate) fn new(observation: Option<Input<CycleObservation>>, root_capacity: usize) -> Self {
-        let outputs: Vec<Output> = (0..CYCLE_MAX_DESTINATIONS)
+        let outputs = (0..CYCLE_MAX_DESTINATIONS)
             .map(|_| Output {
+                plan: Vec::with_capacity(CYCLE_DESTINATION_EVENTS),
                 scheduled: Vec::with_capacity(CYCLE_DESTINATION_EVENTS),
                 releases: Vec::with_capacity(CYCLE_DESTINATION_RELEASES),
                 ..Output::default()
             })
             .collect();
-        let plans: Vec<Vec<(usize, usize)>> = (0..CYCLE_MAX_DESTINATIONS)
-            .map(|_| Vec::with_capacity(CYCLE_DESTINATION_EVENTS))
-            .collect();
         Self {
             slots: (0..CYCLE_MAX_CYCLES).map(|_| Slot::empty()).collect(),
-            outputs: outputs.into_boxed_slice(),
-            fences: Vec::with_capacity(4 * CYCLE_MAX_CYCLES),
-            plans: plans.into_boxed_slice(),
+            outputs,
+            fences: Vec::with_capacity(CYCLE_DESTINATION_RELEASES),
             laws: Vec::with_capacity(2 * root_capacity.saturating_add(2)),
             frontier: Frontier::new(root_capacity),
             observation,
@@ -339,11 +273,5 @@ impl CycleRuntime {
 
     pub(crate) fn quiescent(&self) -> bool {
         self.active == 0 && self.fences.is_empty()
-    }
-
-    fn output(&self, binding: Binding) -> Option<&Output> {
-        self.outputs.iter().find(|output| {
-            output.destination == Some(binding.destination) && output.lead == binding.lead
-        })
     }
 }

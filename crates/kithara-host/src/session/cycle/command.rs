@@ -130,7 +130,7 @@ pub(crate) fn decode(parts: &[HostPart]) -> Option<EditHeader> {
             .all(|part| matches!(part, HostPart::Cycle(CyclePart::Binding(_))));
     let counted = match header.operation {
         Operation::Install => events > 0 && bindings > 0,
-        Operation::Replace => events > 0,
+        Operation::Replace => events > 0 && bindings == 0,
         _ => events == 0 && bindings == 0,
     };
     (shaped && counted).then_some(*header)

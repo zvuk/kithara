@@ -1,41 +1,41 @@
-use kithara_signal::SessionFrame;
+use kithara_signal::{FrameCount, SessionFrame};
 
 use super::{
-    event::{CycleFault, DestinationId, OccurrenceId, ScheduledEvent},
+    event::{CycleFault, OccurrenceId, ScheduledEvent},
     launch::lead_frames,
-    runtime::{CycleRuntime, Readiness, Slot},
+    runtime::{CycleRuntime, Slot},
 };
 use crate::consts::{CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES};
 
 fn plan_block(
     slots: &[Slot],
-    destination: DestinationId,
+    mask: u8,
+    lead: FrameCount,
     end: SessionFrame,
     plan: &mut Vec<(usize, usize)>,
 ) -> Option<usize> {
     let mut cursors = [0usize; CYCLE_MAX_CYCLES];
     loop {
-        let mut best: Option<(usize, SessionFrame)> = None;
+        let mut best = None;
         for (index, slot) in slots.iter().enumerate() {
+            if slot.outputs & mask == 0 {
+                continue;
+            }
             let position = &mut cursors[index];
             while let Some(occurrence) = slot.outstanding.get(*position) {
-                match occurrence.readiness(destination, end) {
-                    Readiness::None => *position += 1,
-                    Readiness::Later => break,
-                    Readiness::Ready(dispatch) => {
-                        let first = best.is_none_or(|(leader, leading)| {
-                            dispatch < leading
-                                || (dispatch == leading && slot.order < slots[leader].order)
-                        });
-                        if first {
-                            best = Some((index, dispatch));
-                        }
-                        break;
-                    }
+                if occurrence.pending & mask == 0 {
+                    *position += 1;
+                    continue;
                 }
+                let dispatch = occurrence.target - lead;
+                let key = (dispatch, slot.order, index);
+                if dispatch < end && best.is_none_or(|leader| key < leader) {
+                    best = Some(key);
+                }
+                break;
             }
         }
-        let (index, _) = best?;
+        let (_, _, index) = best?;
         if plan.len() == CYCLE_DESTINATION_EVENTS {
             return Some(index);
         }
@@ -53,13 +53,14 @@ impl CycleRuntime {
     fn plan_all(&mut self, start: SessionFrame, end: SessionFrame) {
         loop {
             let mut overflow = None;
-            for (output, plan) in self.plans.iter_mut().enumerate() {
-                plan.clear();
-                let destination = self.outputs[output].destination;
-                if let Some(destination) = destination
-                    && overflow.is_none()
-                {
-                    overflow = plan_block(&self.slots, destination, end, plan);
+            for (i, output) in self.outputs.iter_mut().enumerate() {
+                output.plan.clear();
+                if let Some(binding) = output.binding {
+                    let lead = lead_frames(binding.lead);
+                    overflow = plan_block(&self.slots, 1 << i, lead, end, &mut output.plan);
+                    if overflow.is_some() {
+                        break;
+                    }
                 }
             }
             match overflow {
@@ -70,66 +71,46 @@ impl CycleRuntime {
     }
 
     fn commit(&mut self, end: SessionFrame) {
-        self.release_fences(end);
-        for (output, plan) in self.plans.iter().enumerate() {
-            let Some(destination) = self.outputs[output].destination else {
+        for (i, output) in self.outputs.iter_mut().enumerate() {
+            let Some(binding) = output.binding else {
                 continue;
             };
-            let generation = self.outputs[output].generation;
-            for &(index, position) in plan {
-                let occurrence = self.slots[index].outstanding[position];
-                let claimed = self.slots[index].outstanding[position].claim(destination, end);
-                let Some(dispatch_frame) = claimed else {
+            let mask = 1u8 << i;
+            let lead = lead_frames(binding.lead);
+            for fence in self.fences.iter_mut().rev() {
+                if fence.pending & mask == 0
+                    || (!fence.immediate && fence.scope.frame - lead >= end)
+                {
                     continue;
-                };
-                self.outputs[output].scheduled.push(ScheduledEvent {
+                }
+                if output.releases.len() == CYCLE_DESTINATION_RELEASES {
+                    break;
+                }
+                let mut scope = fence.scope;
+                scope.generation = output.generation;
+                output.releases.push(scope);
+                fence.pending &= !mask;
+            }
+            for &(index, position) in &output.plan {
+                let slot = &mut self.slots[index];
+                let occurrence = &mut slot.outstanding[position];
+                occurrence.pending &= !mask;
+                output.scheduled.push(ScheduledEvent {
                     id: OccurrenceId {
-                        cycle: occurrence.cycle,
+                        cycle: slot.id,
                         revision: occurrence.revision,
                         iteration: occurrence.iteration,
                         ordinal: occurrence.ordinal,
-                        generation,
+                        generation: output.generation,
                     },
-                    epoch: self.slots[index].epoch,
+                    epoch: slot.epoch,
                     target_frame: occurrence.target,
-                    dispatch_frame,
+                    dispatch_frame: occurrence.target - lead,
                     pairing: occurrence.pairing,
                     event: occurrence.event,
                 });
             }
         }
-    }
-
-    fn release_fences(&mut self, end: SessionFrame) {
-        for index in (0..self.fences.len()).rev() {
-            let fence = self.fences[index];
-            for (position, &binding) in fence
-                .bindings
-                .iter()
-                .enumerate()
-                .take(usize::from(fence.count))
-            {
-                if (fence.delivered >> position) & 1 == 1 {
-                    continue;
-                }
-                let due = fence.immediate || fence.scope.frame - lead_frames(binding.lead) < end;
-                let Some(output) = self.outputs.iter().position(|output| {
-                    output.destination == Some(binding.destination) && output.lead == binding.lead
-                }) else {
-                    continue;
-                };
-                if !due || self.outputs[output].releases.len() == CYCLE_DESTINATION_RELEASES {
-                    continue;
-                }
-                let mut scope = fence.scope;
-                scope.generation = self.outputs[output].generation;
-                self.outputs[output].releases.push(scope);
-                self.fences[index].delivered |= 1 << position;
-            }
-            let fence = self.fences[index];
-            if fence.delivered == (1u8 << fence.count) - 1 {
-                self.fences.swap_remove(index);
-            }
-        }
+        self.fences.retain(|fence| fence.pending != 0);
     }
 }

@@ -41,6 +41,8 @@ use crate::{
     },
 };
 
+mod lifecycle_tests;
+
 const BEAT: i64 = 24_000;
 const NOTE: &[(f64, u8, u16)] = &[(0.0, 60, 1)];
 const OTHER: &[(f64, u8, u16)] = &[(0.0, 62, 1)];
@@ -470,15 +472,11 @@ fn committed_and_withdrawn_lookahead() {
 fn stalled_owner_matches_serviced_run() {
     let (mut serviced, bus, mut events) = ses();
     let notes = &[(0.0, 60, 1), (0.5, 62, 2)];
-    let cycle = launch(&mut serviced, &mut events, &bus, (1.0, notes, &[A], 4.0));
+    let spec: Spec<'_> = (1.0, notes, &[A], 4.0);
+    let cycle = launch(&mut serviced, &mut events, &bus, spec);
     let expected = hit(&run(&mut serviced, 1, 600, &[A]), A, cycle);
     let (mut stalled, other, mut other_hits) = ses();
-    launch(
-        &mut stalled,
-        &mut other_hits,
-        &other,
-        (1.0, notes, &[A], 4.0),
-    );
+    launch(&mut stalled, &mut other_hits, &other, spec);
     publish(&mut stalled);
     let mut actual = Vec::new();
     for index in 1..601 {
@@ -617,29 +615,33 @@ fn one_pending_edit_and_one_terminal_result() {
 }
 
 fn resolve_first(state: &mut Session, events: &mut Events) -> CycleId {
+    begin_pass_at(state, 0);
+    state.pump_cycles();
+    let [Admitted { cycle, seq: None }] = take(events)[..] else {
+        panic!("expected one deferred launch");
+    };
     render(state, 0).expect("invariant: the first block renders");
-    observe_commits(state);
     begin_pass_at(state, bf(1));
     state.pump_cycles();
-    match take(events).as_slice() {
-        [Admitted { cycle, seq: None }, Admitted { cycle: id, seq }]
-            if cycle == id && seq.is_some() =>
-        {
-            *cycle
-        }
-        events => panic!("expected one deferred launch and its resolution, got {events:?}"),
-    }
+    observe_commits(state);
+    assert!(matches!(take(events)[..], [Admitted { cycle: id, seq: Some(_) }] if cycle == id));
+    cycle
 }
 
 #[kithara::test]
-fn midi_only_wakes_and_releases_output() {
+#[case::cold(false)]
+#[case::clock_before_snapshot(true)]
+fn midi_only_wakes_and_releases_output(#[case] clock: bool) {
     let mut state = owned_session();
+    if clock {
+        begin_pass_at(&mut state, 0);
+    }
     let bus = EventBus::new(256);
     let mut events = bus.subscribe::<CycleEvent>();
     let install = ins((1.0, NOTE, &[A], 4.0), &bus);
     state
         .apply_cycle(install)
-        .expect("invariant: owner takes the request");
+        .expect("invariant: launch accepted");
     let cycle = resolve_first(&mut state, &mut events);
     let delivered = run(&mut state, 1, 300, &[A]);
     begin_pass_at(&mut state, bf(301));
@@ -919,13 +921,8 @@ fn bounded_projection_under_full_load() {
     let target = i64::from(frame_of(&trajectory, 26.0));
     let notes = (1..=128_u16).map(|index| (f64::from(index - 1) * 0.0002, 60, index));
     let snapshot = snap(1.0 / 32.0, &notes.collect::<Vec<_>>());
-    let head = header(
-        Operation::Install,
-        77,
-        5,
-        target,
-        (1.0 / 32.0, 26.0, 128, 1),
-    );
+    let shape = (1.0 / 32.0, 26.0, 128, 1);
+    let head = header(Operation::Install, 77, 5, target, shape);
     let queue = channel(&mut state);
     queue
         .send(
