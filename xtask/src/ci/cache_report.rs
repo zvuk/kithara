@@ -8,9 +8,12 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod consts {
+    pub(super) const RECORD_LIMIT: usize = 128;
+}
+
 /// Maximum bytes read from one cache observation.
 pub const INPUT_LIMIT: usize = 8 * 1024 * 1024;
-const RECORD_LIMIT: usize = 128;
 
 /// Parse one bounded JSON observation; unavailable data remains unknown.
 #[must_use]
@@ -189,7 +192,7 @@ pub fn observations(
     let causes = explain["causes"].as_array().map(|causes| {
         causes
             .iter()
-            .take(RECORD_LIMIT)
+            .take(consts::RECORD_LIMIT)
             .map(|cause| {
                 let category = cause["why"].as_str().and_then(|why| match why {
                     "built before with this exact key, but the entry was gone" => {
@@ -407,9 +410,9 @@ fn retained_history_records(events: &[Value]) -> impl Iterator<Item = &Value> {
     let reserved = events
         .iter()
         .filter(|event| compiled(event))
-        .take(RECORD_LIMIT)
+        .take(consts::RECORD_LIMIT)
         .count();
-    let mut remaining = RECORD_LIMIT - reserved;
+    let mut remaining = consts::RECORD_LIMIT - reserved;
     events
         .iter()
         .filter(move |event| {
@@ -422,7 +425,7 @@ fn retained_history_records(events: &[Value]) -> impl Iterator<Item = &Value> {
                 false
             }
         })
-        .take(RECORD_LIMIT)
+        .take(consts::RECORD_LIMIT)
 }
 
 fn key_groups() -> impl Iterator<Item = &'static str> {
