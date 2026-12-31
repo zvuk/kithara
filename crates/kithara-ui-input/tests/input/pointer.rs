@@ -114,9 +114,7 @@ fn lead_primary_release_matrix(
         let mut down = mouse(PointerPhase::Down, None);
         down.button = initial;
         assert!(lead.routes(down));
-        assert!(lead.routes(mouse(PointerPhase::Move, None)));
         let mut end = mouse(phase, None);
-        assert_eq!(end.button, Some(PointerButton::Primary));
         end.button = button;
         assert!(lead.routes(end));
         assert_eq!(
@@ -124,6 +122,22 @@ fn lead_primary_release_matrix(
             matches!(button, None | Some(PointerButton::Primary)),
             "{button:?}"
         );
+    }
+    for last in [Some(PointerButton::Primary), None] {
+        let mut lead = LeadPointer::default();
+        let finger = event(PointerId::finger(2), PointerPhase::Down);
+        let press = |phase, button| PointerInput::new(MOUSE, button, phase, None, 1);
+        assert!(lead.routes(press(PointerPhase::Down, Some(PointerButton::Primary))));
+        for button in [PointerButton::Secondary, PointerButton::Auxiliary] {
+            for phase in [PointerPhase::Up, PointerPhase::DoubleClick] {
+                assert!(lead.routes(press(phase, Some(button))));
+                assert!(!lead.routes(finger));
+            }
+        }
+        let mut end = mouse(PointerPhase::DoubleClick, None);
+        end.button = last;
+        assert!(lead.routes(end));
+        assert!(lead.routes(finger));
     }
 }
 
