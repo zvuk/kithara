@@ -5,7 +5,7 @@ use iced::{
 };
 
 use crate::{
-    engine::EngineEvent,
+    engine::{Engine, EngineEvent},
     hosts::event::{carry_event, control_event},
     interact::{
         Input, MOUSE, Outcome, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
@@ -49,6 +49,46 @@ pub(super) fn document_input(event: &Event, cursor: Cursor) -> Option<Input<'_>>
         cursor.position().map(Into::into),
         1,
     )))
+}
+
+pub(super) fn captures_event(
+    input: Option<Input<'_>>,
+    answered: bool,
+    scroll_answered: bool,
+    control_pointer_answered: bool,
+    pointer_captured: bool,
+) -> bool {
+    let routed_answered = answered
+        && matches!(
+            input,
+            Some(
+                Input::InputMethod(_)
+                    | Input::KeyPressed { .. }
+                    | Input::KeyReleased { .. }
+                    | Input::Wheel(_)
+            )
+        );
+    let pointer_retained = pointer_captured && matches!(input, Some(Input::Pointer(_)));
+    scroll_answered || routed_answered || control_pointer_answered || pointer_retained
+}
+
+pub(super) fn control_pointer_answered(
+    engine: &Engine,
+    input: Input<'_>,
+    path: &str,
+    answered: bool,
+) -> bool {
+    answered
+        && matches!(
+            input,
+            Input::Pointer(pointer)
+                if matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up)
+        )
+        && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
+}
+
+pub(super) fn pointer_down(input: Option<Input<'_>>) -> bool {
+    matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
 }
 
 /// Carry a recognizer's verdict out to the toolkit. The recognizer decides

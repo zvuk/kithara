@@ -840,7 +840,7 @@ where
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
         let route = self.ctx.ui.route(path);
-        self.place(&mut output, path, transform, route);
+        self.place(&mut output, path, transform, self.ctx.ui.resolve(path));
         let plan = HostedControlPlan::Activation {
             art: None,
             policy: self.ctx.ui.press_policy(route),
