@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::path::Path;
+
 use sha2::{Digest, Sha256};
 
 use super::AssetSource;
@@ -72,6 +74,15 @@ fn fingerprint_url_leaf(leaf: &str, query: Option<&str>) -> String {
     hex::encode(&digest[..consts::HASH_PREFIX_BYTES])
 }
 
+/// Browser WASM paths have a root but no platform prefix for `Path::is_absolute`.
+pub(super) fn is_absolute_path(path: &Path) -> bool {
+    if cfg!(target_arch = "wasm32") {
+        path.has_root()
+    } else {
+        path.is_absolute()
+    }
+}
+
 pub(crate) fn validate_path(path: &str) -> AssetsResult<()> {
     if path.is_empty() || path.starts_with(['/', '\\']) {
         return Err(AssetsError::InvalidKey);
@@ -99,7 +110,7 @@ pub(crate) fn validate_source(source: &AssetSource) -> AssetsResult<()> {
         AssetSource::Remote { url, .. } => {
             !url.scheme().is_empty() && url.host().is_some() && url.path_segments().is_some()
         }
-        AssetSource::Local { path } => path.is_absolute(),
+        AssetSource::Local { path } => is_absolute_path(path),
     };
     if valid {
         Ok(())
@@ -312,12 +323,16 @@ mod tests {
             url: Url::parse("file:///tmp/track.mp3").expect("file URL"),
             discriminator: None,
         };
+        let absolute = AssetSource::Local {
+            path: consts::TEST_LOCAL_PATH.into(),
+        };
         let local = AssetSource::Local {
             path: PathBuf::from("relative.mp3"),
         };
 
         assert!(validate_source(&remote).is_ok());
         assert!(validate_source(&file_url).is_err());
+        assert!(validate_source(&absolute).is_ok());
         assert!(validate_source(&local).is_err());
     }
 

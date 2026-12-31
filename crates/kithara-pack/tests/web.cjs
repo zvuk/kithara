@@ -1,4 +1,3 @@
-// Run against wasm-bindgen --target nodejs output from this crate's web feature.
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 const {execFileSync} = require('node:child_process');
