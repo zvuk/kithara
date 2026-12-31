@@ -27,7 +27,7 @@ use iced_wgpu::{
 use kithara_platform::sync::Arc;
 use num_traits::cast::AsPrimitive;
 
-use super::iced_canvas::{layer_ranges, ordered};
+use super::{LinearGeometry as _, iced_canvas};
 use crate::{
     draw::{DrawCmd, Pt, Rect, ink, union},
     render::presentation::{Group, LayerState},
@@ -73,16 +73,9 @@ impl Composite {
         let w = (source.x + source.w).ceil() - x;
         let h = (source.y + source.h).ceil() - y;
         let origin = pose.apply(Pt { x, y });
-        let params = [
-            pose.xx * w / bounds.width,
-            pose.xy * h / bounds.width,
-            origin.x / bounds.width,
-            state.opacity,
-            pose.yx * w / bounds.height,
-            pose.yy * h / bounds.height,
-            origin.y / bounds.height,
-            0.0,
-        ];
+        let u = [pose.xx * w, pose.xy * h, origin.x];
+        let v = [pose.yx * w, pose.yy * h, origin.y];
+        let params = quad(bounds, u, v, state.opacity, false);
         let mut runs: Vec<(Rect, Vec<Mesh>, Vec<Image>)> = Vec::new();
         let mut largest = 0;
         for part in group.picture.iter() {
@@ -91,15 +84,13 @@ impl Composite {
             offset.y -= y;
             let leaf = Rect::from(Rectangle::with_size(Size::new(offset.w, offset.h)));
             let region = ink(&part.list).map_or(leaf, |ink| union(leaf, ink));
-            largest = largest.max(image_limit(part.list.commands()));
-            for range in layer_ranges(&part.list) {
+            let commands = part.list.commands();
+            largest = largest.max(image_limit(commands));
+            for range in iced_canvas::layer_ranges(&part.list) {
                 let mut frame = Frame::new(renderer, Size::new(w, h));
-                ordered(&part.list.commands()[range], &mut frame, resources, region);
-                if let Geometry::Live {
-                    mut meshes, images, ..
-                } = frame.into_geometry()
-                {
-                    meshes.iter_mut().for_each(super::linear::linearize);
+                iced_canvas::ordered(&commands[range], &mut frame, resources, region);
+                let geometry = Renderer::linearize(frame.into_geometry());
+                if let Geometry::Live { meshes, images, .. } = geometry {
                     runs.push((offset, meshes, images));
                 }
             }
@@ -137,6 +128,13 @@ fn buffer(device: &Device, contents: &[u8], usage: BufferUsages) -> wgpu::Buffer
         contents,
         usage,
     })
+}
+
+fn quad(bounds: Rectangle, x: [f32; 3], y: [f32; 3], alpha: f32, raster: bool) -> [f32; 8] {
+    let [xx, xy, tx] = x.map(|n| n / bounds.width);
+    let [yx, yy, ty] = y.map(|n| n / bounds.height);
+    let raster = if raster { 1.0 } else { 0.0 };
+    [xx, xy, tx, alpha, yx, yy, ty, raster]
 }
 
 fn scissor(local: Rectangle, offset: Rect, clip: Rectangle, scale: f32) -> Option<Rectangle<u32>> {
@@ -296,19 +294,11 @@ impl Program {
                 pixels,
             );
             let (sin, cos) = image.rotation.0.sin_cos();
-            let (w, h) = (local.width, local.height);
             let (xx, yx) = (rect.width * cos, rect.width * sin);
             let (xy, yy) = (-rect.height * sin, rect.height * cos);
-            let params = [
-                xx / w,
-                xy / w,
-                (offset.x + rect.center_x() - (xx + xy) * 0.5) / w,
-                image.opacity,
-                yx / h,
-                yy / h,
-                (offset.y + rect.center_y() - (yx + yy) * 0.5) / h,
-                1.0,
-            ];
+            let x = offset.x + rect.center_x() - (xx + xy) * 0.5;
+            let y = offset.y + rect.center_y() - (yx + yy) * 0.5;
+            let params = quad(local, [xx, xy, x], [yx, yy, y], image.opacity, true);
             let view = texture.create_view(&TextureViewDescriptor::default());
             let binding = self.bind(device, Some(&view), &params);
             pass.set_pipeline(&self.pipeline);

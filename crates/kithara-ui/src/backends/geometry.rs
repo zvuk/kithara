@@ -25,7 +25,7 @@ impl LinearGeometry for GpuRenderer {
         geometry
     }
 
-    fn primary(&self) -> Option<&GpuRenderer> {
+    fn primary(&self) -> Option<&Self> {
         Some(self)
     }
 }

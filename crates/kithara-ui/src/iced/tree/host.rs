@@ -545,9 +545,9 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         operation: &mut dyn Operation,
     ) {
         let bounds = layout.bounds();
-        operation.custom(None, bounds, &mut tree.state.downcast_mut::<State>().zone);
+        let state = tree.state.downcast_mut::<State>();
+        operation.custom(None, bounds, &mut state.zone);
         let Some(probe) = Pick::request(operation, bounds) else {
-            let state = tree.state.downcast_mut::<State>();
             if let Some(holder) = state.holder {
                 let mut retire = Retire(None);
                 operation.custom(None, bounds, &mut retire);
@@ -564,12 +564,8 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 .operate(&mut tree.children[0], layout, renderer, operation);
             return;
         };
-        if self
-            .layout
-            .picker_snapshots(&tree.state.downcast_ref::<State>().engine)
-            .iter()
-            .any(|(_, snapshot)| snapshot.open)
-        {
+        let snapshots = self.layout.picker_snapshots(&state.engine);
+        if snapshots.iter().any(|(_, snapshot)| snapshot.open) {
             Pick::report(operation, bounds, Picked::surface(PressKind::Blocked));
             return;
         }
@@ -583,7 +579,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             &self.layout,
             layout,
             probe.cursor(),
-            &tree.state.downcast_ref::<State>().engine,
+            &state.engine,
             found,
             &misses,
         );

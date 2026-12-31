@@ -637,10 +637,7 @@ impl Presentation {
     pub fn take_error(&self) -> Option<Rejected> {
         self.reject_backend();
         let (scope, revision, key) = self.inner.borrow_mut().refusal.take()?;
-        let cause = TransitionError::Unsupported {
-            key,
-            operation: "group renderer or texture dimensions",
-        };
+        let cause = key.unsupported("group renderer or texture dimensions");
         Some(Rejected {
             scope,
             revision,

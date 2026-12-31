@@ -23,7 +23,7 @@ use crate::{
     layout::FrameCorners,
     module::{ChromeStyle, HitRegion},
     render::{
-        ArtBackend, Ctx, Reads,
+        ArtBackend, Ctx, ReadValue, Reads,
         document::{extent, flow, object_pose},
     },
     size::{self, consts::NOTHING, is_hidden},
@@ -189,10 +189,7 @@ fn content(
     paths: &mut Members,
     hidden: &mut Members,
 ) -> Result<(), TransitionError> {
-    let refused = || TransitionError::Unsupported {
-        key: key.clone(),
-        operation: "layer content",
-    };
+    let refused = || key.clone().unsupported("layer content");
     let children = match node {
         Node::Control { spec, .. } if unsupported(spec, backend) => return Err(refused()),
         Node::Pressable {
@@ -273,10 +270,8 @@ fn collect(
         Node::Object {
             layer: Some(name), ..
         } => {
-            return Err(TransitionError::Unsupported {
-                key: LayerKey::try_new(ctx.ui.resolve(*name))?,
-                operation: "outside stage",
-            });
+            let key = LayerKey::try_new(ctx.ui.resolve(*name))?;
+            return Err(key.unsupported("outside stage"));
         }
         Node::Row { .. } | Node::Column { .. } | Node::Slot { .. } => {
             return ctx
@@ -332,12 +327,8 @@ fn collect(
             } else {
                 size::branch(measure, base, steps, &ctx)
             };
-            stages.branches.push(
-                steps
-                    .iter()
-                    .position(|(_, child)| std::ptr::eq(node, child))
-                    .unwrap_or(steps.len()),
-            );
+            let step = steps.iter().position(|(_, n)| std::ptr::eq(node, n));
+            stages.branches.push(step.unwrap_or(steps.len()));
             return collect(node, ctx, backend, room, stages);
         }
         Node::Control { .. } => {}
@@ -361,9 +352,9 @@ impl Presentation {
                 .ok_or_else(|| reject(TransitionError::MissingViewport))?;
             for (module, mut room) in visible {
                 if let CompiledNode::Adaptive { axis, steps, .. } = module {
-                    stages
-                        .branches
-                        .push(steps.partition_point(|(from, _)| *from <= extent(*axis, room)));
+                    let length = extent(*axis, room);
+                    let step = steps.partition_point(|(from, _)| *from <= length);
+                    stages.branches.push(step);
                     continue;
                 }
                 let CompiledNode::Module {
@@ -376,9 +367,7 @@ impl Presentation {
                     continue;
                 };
                 let folded = ctx.get(ctx.ui.resolve(*collapsed));
-                if *chrome == ChromeStyle::Full
-                    && matches!(folded, Some(crate::render::ReadValue::Bool(true)))
-                {
+                if *chrome == ChromeStyle::Full && matches!(folded, Some(ReadValue::Bool(true))) {
                     continue;
                 }
                 let size = size::with_module_chrome(NOTHING, *chrome, ctx.skin);
@@ -398,10 +387,8 @@ impl Presentation {
             !s.parts.is_empty() || !s.hidden.is_empty() || rule.is_some_and(|r| r.scope == *name)
         });
         let requested = rule.map(|r| &r.scope);
-        let scope = requested
-            .or_else(|| scopes.keys().next())
-            .cloned()
-            .unwrap_or_default();
+        let selected = requested.or_else(|| scopes.keys().next());
+        let scope = selected.cloned().unwrap_or_default();
         if requested.is_some() && !scopes.contains_key(&scope) {
             return Err(reject(TransitionError::InvalidScope));
         }
@@ -461,22 +448,16 @@ fn stage_children(
                 continue;
             }
             if stage.gap {
-                return Err(TransitionError::Unsupported {
-                    key,
-                    operation: "interleaved stage",
-                });
+                return Err(key.unsupported("interleaved stage"));
             }
             stage.slot = count;
             stage.parts.insert(key.clone(), paths);
-            stage.layers.push(Endpoint::new(
-                key,
-                LayerState {
-                    pose: object_pose(root, ctx),
-                    clip: *layer_clip,
-                    opacity: layer_opacity.unwrap_or(1.0),
-                },
-                *decorative,
-            ));
+            let state = LayerState {
+                pose: object_pose(root, ctx),
+                clip: *layer_clip,
+                opacity: layer_opacity.unwrap_or(1.0),
+            };
+            stage.layers.push(Endpoint::new(key, state, *decorative));
         } else {
             if hidden {
                 continue;

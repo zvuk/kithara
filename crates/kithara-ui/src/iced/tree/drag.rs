@@ -449,9 +449,61 @@ impl DragRoot<'_> {
     }
 
     fn pending(&self) -> bool {
-        self.ticket
-            .as_ref()
-            .map_or(self.automatic, |ready| !ready.get())
+        let ticket = self.ticket.as_ref();
+        ticket.map_or(self.automatic, |ready| !ready.get())
+    }
+
+    fn replay(
+        &mut self,
+        tree: &mut Tree,
+        (event, cursor): (&Event, Cursor),
+        (layout, viewport): (Layout<'_>, &Rectangle),
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Published>,
+    ) -> bool {
+        let staged = self.pending() || tree.children.len() > 1 || self.skipped > 0;
+        self.skipped = self.skipped.saturating_sub(1);
+        if !self.settle(tree, shell) {
+            if let Some(prior) = tree.children.get_mut(1)
+                && !matches!(event, Event::Window(RedrawRequested(_)))
+            {
+                let root = prior.state.downcast_mut::<Root>();
+                root.deferred.push((event.clone(), cursor));
+            }
+            return true;
+        }
+        let mut events = std::mem::take(&mut tree.state.downcast_mut::<Root>().deferred);
+        let remaining = std::mem::take(&mut self.skipped);
+        let current = events.len();
+        if staged || current > 0 {
+            events.push((event.clone(), cursor));
+        }
+        for (i, (input, at)) in events.into_iter().enumerate() {
+            let mut messages = Vec::new();
+            let mut local = Shell::new(&mut messages);
+            if let Some(overlay) = self.overlay(tree, layout, renderer, viewport, Vector::ZERO) {
+                let mut overlay = Nested::new(overlay);
+                let node = overlay.layout(renderer, viewport.size());
+                let surface = Layout::new(&node);
+                overlay.update(&input, surface, at, renderer, clipboard, &mut local);
+            }
+            if !local.is_event_captured() {
+                self.update(
+                    tree, &input, layout, at, renderer, clipboard, &mut local, viewport,
+                );
+            }
+            if i == current {
+                self.skipped = remaining;
+                shell.merge(local, std::convert::identity);
+                return true;
+            }
+            super::host::absorb_effects(shell, &local);
+            for m in messages {
+                shell.publish(m);
+            }
+        }
+        false
     }
 
     fn settle(&mut self, tree: &mut Tree, shell: &mut Shell<'_, Published>) -> bool {
@@ -693,44 +745,10 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
-        let staged = self.pending() || tree.children.len() > 1 || self.skipped > 0;
-        self.skipped = self.skipped.saturating_sub(1);
-        if !self.settle(tree, shell) {
-            if let Some(prior) = tree.children.get_mut(1)
-                && !matches!(event, Event::Window(RedrawRequested(_)))
-            {
-                let root = prior.state.downcast_mut::<Root>();
-                root.deferred.push((event.clone(), cursor));
-            }
+        let input = (event, cursor);
+        let area = (layout, viewport);
+        if self.replay(tree, input, area, renderer, clipboard, shell) {
             return;
-        }
-        let mut events = std::mem::take(&mut tree.state.downcast_mut::<Root>().deferred);
-        let remaining = std::mem::take(&mut self.skipped);
-        let current = events.len();
-        if staged || current > 0 {
-            events.push((event.clone(), cursor));
-        }
-        for (i, (input, at)) in events.into_iter().enumerate() {
-            let mut messages = Vec::new();
-            let mut local = Shell::new(&mut messages);
-            if let Some(overlay) = self.overlay(tree, layout, renderer, viewport, Vector::ZERO) {
-                let mut overlay = Nested::new(overlay);
-                let node = overlay.layout(renderer, viewport.size());
-                let surface = Layout::new(&node);
-                overlay.update(&input, surface, at, renderer, clipboard, &mut local);
-            }
-            if !local.is_event_captured() {
-                self.update(
-                    tree, &input, layout, at, renderer, clipboard, &mut local, viewport,
-                );
-            }
-            if i == current {
-                self.skipped = remaining;
-                shell.merge(local, std::convert::identity);
-                return;
-            }
-            super::host::absorb_effects(shell, &local);
-            messages.into_iter().for_each(|m| shell.publish(m));
         }
         let Tree {
             state, children, ..

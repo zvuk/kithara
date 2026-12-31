@@ -24,10 +24,7 @@ use crate::{
     render::Published,
 };
 
-impl<Action> MasonryRoot<Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
+impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     fn bank_pointer(&self, event: &PointerEvent) {
         let Some(point) = press_point(event) else {
             return;

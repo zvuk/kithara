@@ -560,10 +560,7 @@ where
     }
 }
 
-impl<Action> Host for MasonryHost<'_, Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
+impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> {
     type Output = MasonryNode<Action>;
 
     /// Hidden blocks can return without a rebuild.

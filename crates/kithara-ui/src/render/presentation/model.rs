@@ -28,6 +28,13 @@ impl LayerKey {
         }
         Ok(Self(name))
     }
+
+    pub(super) fn unsupported(self, operation: &'static str) -> TransitionError {
+        TransitionError::Unsupported {
+            key: self,
+            operation,
+        }
+    }
 }
 
 /// An ordered request in logical parent coordinates.

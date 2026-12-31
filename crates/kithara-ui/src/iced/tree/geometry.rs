@@ -309,10 +309,7 @@ pub(super) fn apply_box<'a>(
 }
 
 pub(super) enum HostedLayout {
-    Layer {
-        member: Recording,
-        child: Box<Self>,
-    },
+    Layer(Recording, Box<Self>),
     Chrome {
         drop: Option<HostedControlPlan<()>>,
         header: Option<String>,
@@ -491,14 +488,10 @@ impl HostedLayout {
             },
         };
         if let ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. } = node
-            && let Some(member) = ctx
-                .presentation
-                .and_then(|p| p.recording(ctx.ui.resolve(*path)))
+            && let Some(p) = ctx.presentation
+            && let Some(member) = p.recording(ctx.ui.resolve(*path))
         {
-            return Self::Layer {
-                member,
-                child: Box::new(child),
-            };
+            return Self::Layer(member, Box::new(child));
         }
         child
     }
@@ -518,7 +511,7 @@ impl HostedLayout {
             }
             Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
             Self::Group { .. }
-            | Self::Layer { .. }
+            | Self::Layer(..)
             | Self::Measured { .. }
             | Self::Slot { .. }
             | Self::Stage { .. }
@@ -606,9 +599,7 @@ impl HostedLayout {
                     child.for_each_layout(visit);
                 }
             }
-            Self::Layer { child, .. }
-            | Self::Scroll { child, .. }
-            | Self::Wrapper { child, .. } => {
+            Self::Layer(_, child) | Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
                 child.for_each_layout(visit);
             }
             Self::Pressable {
@@ -827,7 +818,7 @@ pub(super) fn append_targets<'a>(
     }
     visit(node);
     match node {
-        HostedLayout::Layer { member, child } => {
+        HostedLayout::Layer(member, child) => {
             let start = targets.len();
             let cursor = member.cursor(cursor);
             append_targets(child, layout, cursor, engine, targets, visit, scroll);
@@ -840,34 +831,21 @@ pub(super) fn append_targets<'a>(
             header,
             collapsed,
         } => {
-            let shell = if let Some(plan) = drop {
+            if let Some(plan) = drop {
                 targets.push(Target::new(
                     plan.path(),
                     iced_interact::hit(layout.bounds(), cursor),
                 ));
-                let Some(shell) = first_child(layout) else {
-                    return;
-                };
-                shell
-            } else {
-                layout
-            };
+            }
             let Some(path) = header else {
                 return;
             };
-            let Some(body) = first_child(shell) else {
+            let Some(header) = sized_child(layout, drop.is_some())
+                .and_then(first_child)
+                .and_then(first_child)
+                .and_then(|content| sized_child(content, !*collapsed))
+            else {
                 return;
-            };
-            let Some(content) = first_child(body) else {
-                return;
-            };
-            let header = if *collapsed {
-                content
-            } else {
-                let Some(header) = first_child(content) else {
-                    return;
-                };
-                header
             };
             targets.push(Target::new(
                 path,
@@ -998,11 +976,8 @@ pub(super) fn group_children(
     first_child(layout)
 }
 
-pub(super) fn slot_children(mut layout: Layout<'_>, sized: bool) -> Option<Layout<'_>> {
-    if sized {
-        layout = first_child(layout)?;
-    }
-    first_child(layout)
+pub(super) fn slot_children(layout: Layout<'_>, sized: bool) -> Option<Layout<'_>> {
+    first_child(sized_child(layout, sized)?)
 }
 
 fn sized_child(layout: Layout<'_>, sized: bool) -> Option<Layout<'_>> {
