@@ -260,6 +260,8 @@ fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 )]
 #[case::no_travel("dual_ring_knob", "drag_range: 0.0", "dual_ring_knob.drag_range")]
 #[case::negative_touch("dual_ring_knob", "touch_slop: -1.0", "dual_ring_knob.touch_slop")]
+#[case::zero_touch("dual_ring_knob", "touch_slop: 0.0", "dual_ring_knob.touch_slop")]
+#[case::long_touch("dual_ring_knob", "touch_slop: 10.0", "dual_ring_knob.touch_slop")]
 #[case::endless_touch("dual_ring_knob", "touch_slop: inf", "dual_ring_knob.touch_slop")]
 #[case::no_list(
     "dual_ring_knob",

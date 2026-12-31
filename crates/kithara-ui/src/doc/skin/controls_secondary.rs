@@ -530,7 +530,7 @@ pub struct DualRingKnobSkin {
     pub ring_width: f32,
     /// One arrow key.
     pub step: f32,
-    /// A finger that moves no farther than this along the dial still taps.
+    /// The vertical tap limit must be four logical pixels.
     pub touch_slop: f32,
     /// One wheel tick.
     pub wheel_step: f32,
@@ -573,6 +573,8 @@ pub struct DualRingKnobPatch {
 }
 
 impl DualRingKnobSkin {
+    pub(crate) const TOUCH_SLOP: f32 = 4.0;
+
     pub(crate) fn patch(&mut self, patch: DualRingKnobPatch) {
         super::patch::patch_field(&mut self.amount_text, patch.amount_text);
         super::patch::patch_field(&mut self.code_text, patch.code_text);
@@ -608,6 +610,14 @@ impl DualRingKnobSkin {
     /// # Errors
     /// Returns [`UiDocError::BadSkinMetric`] for a metric that no dial can have.
     pub(crate) fn validate(&self, origin: &SourceUri) -> Result<(), UiDocError> {
+        if self.touch_slop.to_bits() != Self::TOUCH_SLOP.to_bits() {
+            return Err(bad_metric(
+                "dual_ring_knob.touch_slop",
+                self.touch_slop,
+                "must be four logical pixels",
+                origin,
+            ));
+        }
         for (field, value) in [
             ("dual_ring_knob.amount_lift", self.amount_lift),
             ("dual_ring_knob.mark_size", self.mark_size),
@@ -616,7 +626,6 @@ impl DualRingKnobSkin {
             ("dual_ring_knob.menu_title_padding", self.menu_title_padding),
             ("dual_ring_knob.pip_gap", self.pip_gap),
             ("dual_ring_knob.pip_lift", self.pip_lift),
-            ("dual_ring_knob.touch_slop", self.touch_slop),
         ] {
             check_non_negative(field, value, origin)?;
         }

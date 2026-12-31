@@ -86,6 +86,51 @@ fn routing_step_wraps_and_held_keys_do_not_repeat() {
 }
 
 #[kithara::test]
+fn a_selector_accepts_one_press_until_release_or_cancel() {
+    check(
+        "Step",
+        1,
+        &[Press, Press, Release, Press, Release],
+        &[Index(2), Index(0)],
+    );
+    check(
+        "Step",
+        1,
+        &[
+            Press,
+            Secondary,
+            RightUp,
+            RING,
+            Press,
+            Travel(0.0, 14.0),
+            Release,
+        ],
+        &[Index(2)],
+    );
+    for kind in ["Menu", "Scroll"] {
+        check(kind, 1, &[Press, Press, Release, DOWN, ENTER], &[Index(2)]);
+    }
+    check(
+        "Bar",
+        1,
+        &[Travel(45.0, 0.0), Press, Press, Blur, Press, Release],
+        &[Index(2), Index(2)],
+    );
+    check(
+        "Bar",
+        1,
+        &[
+            Travel(45.0, 0.0),
+            Press,
+            Travel(-100.0, 0.0),
+            Press,
+            Release,
+        ],
+        &[Index(2)],
+    );
+}
+
+#[kithara::test]
 fn routing_ring_keeps_the_hand_across_the_disc_and_restores_the_first_value() {
     for selector in ["Step", "Menu"] {
         check(
@@ -215,6 +260,42 @@ fn routing_menu_choice_and_dismissal_leave_the_keys_on_the_dial() {
 }
 
 #[kithara::test]
+fn a_secondary_press_outside_the_menu_dismisses_it_without_a_write() {
+    check(
+        "Menu",
+        1,
+        &[
+            Press,
+            Release,
+            WIDE,
+            Travel(100.0, 0.0),
+            Secondary,
+            RightUp,
+            END,
+        ],
+        &[Scalar(1.0)],
+    );
+}
+
+#[kithara::test]
+fn a_secondary_press_focuses_the_part_of_the_bar_it_hits() {
+    check(
+        "Bar",
+        1,
+        &[Travel(-55.0, 0.0), Secondary, RightUp, END],
+        &[Scalar(1.0)],
+    );
+    for (across, mode) in [(0.0, 0), (22.0, 1), (45.0, 2)] {
+        check(
+            "Bar",
+            1,
+            &[Travel(across, 0.0), Secondary, RightUp, SPACE],
+            &[Index(mode)],
+        );
+    }
+}
+
+#[kithara::test]
 fn routing_bar_selects_directly_and_stops_at_its_ends() {
     let last = Travel(45.0, 0.0);
     let first = Travel(-55.0, 0.0);
@@ -245,6 +326,26 @@ fn routing_menu_follows_the_dial_when_its_parent_scrolls() {
             Travel(92.0, 0.0),
             Wheel,
             Travel(-70.0, -79.0),
+            Press,
+            Release,
+        ],
+        &[Index(2)],
+    );
+}
+
+#[kithara::test]
+#[case::over_visible_row(7.0)]
+#[case::below_flipped_menu(-79.0)]
+fn a_resized_menu_blocks_the_wheel_only_over_its_visible_rows(#[case] up: f32) {
+    check(
+        "Scroll",
+        0,
+        &[
+            Press,
+            Release,
+            Act::Resize((160, 200)),
+            Travel(42.0, up),
+            Wheel,
             Press,
             Release,
         ],

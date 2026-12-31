@@ -47,7 +47,6 @@ struct RoutePlan {
 enum RouteFace {
     Dial {
         disc: Disc,
-        touch_slop: f32,
         menu: Option<Rc<PickerMenu>>,
     },
     Bar {
@@ -88,12 +87,7 @@ impl KnobPlan {
         let input =
             (!self.route.as_deref().is_some_and(RoutePlan::locks)).then(|| self.input.get());
         if let Some(RoutePlan {
-            face:
-                RouteFace::Dial {
-                    disc,
-                    touch_slop,
-                    menu,
-                },
+            face: RouteFace::Dial { disc, menu },
             items,
             mode,
             ..
@@ -109,7 +103,6 @@ impl KnobPlan {
                 } else {
                     DualRingSelector::Step
                 },
-                touch_slop: *touch_slop,
             };
             descriptors.push(Descriptor::route(self.path.clone(), route, owner));
             return;
@@ -271,7 +264,6 @@ impl KnobPlan {
                 let steps = *selector == DualRingSelector::Step;
                 let face = RouteFace::Dial {
                     disc: Disc::new(skin, steps),
-                    touch_slop: metrics.touch_slop,
                     menu: (!steps).then(|| {
                         let title = title.map(|title| ctx.ui.resolve(title).to_owned());
                         Rc::new(PickerMenu::marked(skin, title))

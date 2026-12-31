@@ -1,5 +1,3 @@
-//! What a document is refused for, asked of the compiler that refuses it.
-
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,
@@ -32,6 +30,16 @@ fn registry() -> MapEndpoints {
             EndpointCategory::Parameter,
             "deck.tempo.rate",
             EndpointDesc::new(ValueKind::Scalar),
+        ),
+        (
+            EndpointCategory::Command,
+            "deck.tempo.rate",
+            EndpointDesc::new(ValueKind::Index),
+        ),
+        (
+            EndpointCategory::Model,
+            "deck.level",
+            EndpointDesc::new(ValueKind::Scalar).with_scope("deck"),
         ),
         (
             EndpointCategory::Model,
@@ -789,7 +797,6 @@ fn a_signed_dial_refuses_a_field_it_does_not_know(#[case] field: &str) {
     assert!(matches!(&error, UiDocError::Syntax { .. }), "{error:?}");
 }
 
-/// A control of a mode and an amount, with these fields in place of its own.
 fn routed(kind: &str, without: &str, fields: &str) -> Result<CompiledUi, UiDocError> {
     const ROUTED: [(&str, &str); 5] = [
         ("read", r#"read: Parameter(id: "deck.tempo.rate")"#),
@@ -848,6 +855,12 @@ fn a_control_of_a_mode_names_the_binding_it_misses(#[case] missing: &str) {
 #[kithara::test]
 #[case::no_mode("items", "items: []", "items")]
 #[case::off_past_the_end("", "off_index: Some(3)", "off_index")]
+#[case::shared_read("mode", r#"mode: Parameter(id: "deck.tempo.rate")"#, "mode")]
+#[case::shared_write(
+    "write_mode",
+    r#"write_mode: Command(id: "deck.tempo.rate")"#,
+    "write_mode"
+)]
 fn a_control_of_a_mode_refuses_modes_it_cannot_select(
     #[case] without: &str,
     #[case] fields: &str,
@@ -861,6 +874,27 @@ fn a_control_of_a_mode_refuses_modes_it_cannot_select(
                 if path == "demo/route" && *field == named),
             "{kind}: {error:?}"
         );
+    }
+}
+
+#[kithara::test]
+fn routing_reads_distinguish_scopes_of_the_same_endpoint() {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let control = |deck: &str| {
+            module_root(&format!(
+                r#"{kind}(id: "route", items: ["OFF", "SND"],
+                    read: Model(id: "deck.level", with: {{"deck": "a"}}),
+                    mode: Model(id: "deck.level", with: {{"deck": "{deck}"}}),
+                    write: Parameter(id: "deck.tempo.rate"),
+                    write_mode: Command(id: "library.select_scope"))"#
+            ))
+        };
+        accepted(control("b"));
+        let error = refused(control("a"));
+        assert!(matches!(
+            error,
+            UiDocError::InvalidModes { field: "mode", .. }
+        ));
     }
 }
 

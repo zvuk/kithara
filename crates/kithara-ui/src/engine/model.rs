@@ -311,7 +311,6 @@ pub(crate) struct RouteInput {
     pub(crate) mode: Option<usize>,
     pub(crate) modes: usize,
     pub(crate) selector: DualRingSelector,
-    pub(crate) touch_slop: f32,
 }
 
 impl Descriptor {

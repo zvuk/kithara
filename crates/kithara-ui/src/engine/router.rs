@@ -211,7 +211,11 @@ impl Router {
                 let _ = component.handle(held, &target.hit, target.index, now);
             }
             let (outcome, child) = component.handle(input, &target.hit, target.index, now);
-            if outcome == Outcome::IGNORED && !(targeting && target.blocks) {
+            if outcome == Outcome::IGNORED {
+                if targeting && target.blocks {
+                    self.focus_on_press(components, input, targets);
+                    return None;
+                }
                 continue;
             }
             let dismissed = press
