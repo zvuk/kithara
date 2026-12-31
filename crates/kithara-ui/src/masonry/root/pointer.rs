@@ -304,7 +304,9 @@ where
             self.contact = None;
         }
     }
+}
 
+impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// Routes captured input to its owner and other input in reverse paint order.
     fn route_engines(
         &mut self,

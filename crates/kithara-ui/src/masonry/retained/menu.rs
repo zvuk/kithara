@@ -99,18 +99,18 @@ impl Widget for PickerLayer {
         let Some(open) = self.engine.open_picker() else {
             return;
         };
-        let layer = open.look.layer(
+        let layer = open.menu.look.layer(
             &mut self.text,
             open.bounds,
-            open.items.iter().map(String::as_str),
-            (open.highlighted, open.selected),
+            open.menu.items.iter().map(String::as_str),
+            (open.highlighted, open.menu.selected),
         );
         replay_and_append(
             &mut self.scratch,
             scene,
             layer.draw(),
             layer.bounds(),
-            open.map,
+            open.node.map.get(),
         );
     }
 

@@ -31,7 +31,7 @@ use crate::{
         immediate::{clipped, corner_radius, frame_overlay},
         skin::IcedSkin,
     },
-    interact::{PointerId, PointerInput, iced as iced_interact},
+    interact::{Input, PointerId, PointerInput, iced as iced_interact},
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
@@ -622,6 +622,19 @@ impl HostedLayout {
         engine.reconcile(descriptors);
         engine.retain_visible_input(&targets);
         targets
+    }
+
+    pub(super) fn targets_for_input(
+        &self,
+        engine: &Engine,
+        input: Option<Input<'_>>,
+        (layout, cursor, room): (Layout<'_>, Cursor, Rect),
+    ) -> Vec<Target<'_>> {
+        match input {
+            None => Vec::new(),
+            Some(Input::Wheel(_)) => self.targets_with_engine(layout, cursor, Some(engine)),
+            Some(_) => self.targets_in(room, layout, cursor, engine),
+        }
     }
 
     /// Hit-test open menus in the same viewport as their overlays.

@@ -17,7 +17,10 @@ use iced::{
 };
 use kithara_platform::time::Instant;
 
-use super::geometry::{Capture, HostedLayout, Pick, Picked, PressKind};
+use super::{
+    event::{document_input, host_input},
+    geometry::{Capture, HostedLayout, Pick, Picked, PressKind},
+};
 use crate::{
     backends::rect_rectangle,
     consts,
@@ -34,10 +37,7 @@ use crate::{
         text_input::{blur_field, sync_text_input},
         tree::{engine as engine_event, measure},
     },
-    interact::{
-        Hit, Input, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase,
-        iced as iced_interact,
-    },
+    interact::{Hit, Input, PointerId, PointerPhase, iced as iced_interact},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
     skin::ColorRole,
@@ -644,21 +644,12 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
         let menu_open = picker_before.iter().any(|(_, snapshot)| snapshot.open);
-        let input = if menu_open {
-            document_input(event, cursor)
-        } else {
-            iced_interact::input_at(event, cursor)
-        };
+        let input = host_input(event, cursor, menu_open);
         let text_before = state.engine.text_input_snapshots();
         let room = (*viewport).into();
-        let targets = match input {
-            None => Vec::new(),
-            Some(Input::Wheel(_)) => {
-                self.layout
-                    .targets_with_engine(layout, cursor, Some(&state.engine))
-            }
-            Some(_) => self.layout.targets_in(room, layout, cursor, &state.engine),
-        };
+        let targets = self
+            .layout
+            .targets_for_input(&state.engine, input, (layout, cursor, room));
         let child_first = self.child_first(input, &targets, &state.engine, menu_open);
         if child_first {
             let mut messages = Vec::new();
@@ -771,30 +762,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
     }
 }
 
-pub(super) fn document_input(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
-    let (button, phase) = match event {
-        Event::Mouse(mouse::Event::ButtonPressed(button)) => (button, PointerPhase::Down),
-        Event::Mouse(mouse::Event::ButtonReleased(button)) => (button, PointerPhase::Up),
-        _ => return iced_interact::input_at(event, cursor),
-    };
-    let button = match *button {
-        mouse::Button::Left | mouse::Button::Right => {
-            return iced_interact::input_at(event, cursor);
-        }
-        mouse::Button::Middle => PointerButton::Auxiliary,
-        mouse::Button::Back => PointerButton::Back,
-        mouse::Button::Forward => PointerButton::Forward,
-        mouse::Button::Other(id) => PointerButton::Other(u32::from(id)),
-    };
-    Some(Input::Pointer(PointerInput::new(
-        MOUSE,
-        Some(button),
-        phase,
-        cursor.position().map(Into::into),
-        1,
-    )))
-}
-
+/// Rebuild after the batch when the last menu closes so Iced keeps pending releases.
 fn route_open_picker(
     layout_tree: &HostedLayout,
     state: &mut State,
@@ -826,15 +794,17 @@ fn route_open_picker(
         });
     }
     let emission = engine.handle(input, &targets, Instant::now());
-    if state.holder.is_some() != engine.captures_pointer()
-        || before != layout_tree.picker_snapshots(engine)
-    {
-        // Layout clears the old holder and its viewport marks together.
+    let after = layout_tree.picker_snapshots(engine);
+    if state.holder.is_some() != engine.captures_pointer() || before != after {
         if state.holder.is_none() {
             note_holder(state, Some(input));
         }
         shell.request_redraw();
-        shell.invalidate_layout();
+        if after.iter().any(|(_, menu)| menu.open) {
+            shell.invalidate_layout();
+        } else {
+            shell.invalidate_widgets();
+        }
     }
     let Some(emission) = emission else {
         return false;

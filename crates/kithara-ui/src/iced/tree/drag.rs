@@ -82,7 +82,7 @@ impl Root {
             }
             _ => {}
         }
-        let Some(Input::Pointer(pointer)) = super::host::document_input(event, cursor) else {
+        let Some(Input::Pointer(pointer)) = super::event::document_input(event, cursor) else {
             return Some((cursor, None));
         };
         if matches!(pointer.button, Some(PointerButton::Other(_))) {

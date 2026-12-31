@@ -24,7 +24,7 @@ use crate::{
     hosts::{
         drag::Carried,
         hosted::{HostedControlPlan, SearchPlan, TablePlan, TreePlan},
-        picker::{Menu, PickerMenu, raise_menu},
+        picker::{Menu, raise_menu},
     },
     interact::{
         CursorShape, Input, Outcome, PointerInput, PointerPhase,
@@ -99,17 +99,16 @@ impl EngineTarget {
             .map(|snapshot| (menu, snapshot))
     }
 
-    fn picker(&self, engine: &Engine, room: Option<MasonryRect>) -> Option<OpenPicker> {
+    fn picker(&self, engine: &Engine, room: Option<MasonryRect>) -> Option<OpenPicker<'_>> {
         let (menu, snapshot) = self.open_menu(engine)?;
         let anchor = part(engine, self, menu.path)?;
         let shape = menu.look.shape;
         (!self.stood.local.get().is_zero_area()).then(|| OpenPicker {
             bounds: shape.bounds(anchor, menu.items.len(), self.local_menu_room(room)),
-            map: self.stood.map.get(),
+            anchor,
+            node: &self.stood,
             highlighted: snapshot.highlighted,
-            items: menu.items.to_vec(),
-            look: Rc::clone(menu.look),
-            selected: menu.selected,
+            menu,
         })
     }
 }
@@ -323,13 +322,12 @@ impl HostedEngine {
     }
 }
 
-pub(crate) struct OpenPicker {
+pub(crate) struct OpenPicker<'host> {
+    anchor: Rect,
     pub(crate) highlighted: Option<usize>,
-    pub(crate) selected: Option<usize>,
     pub(crate) bounds: Rect,
-    pub(crate) map: Affine,
-    pub(crate) items: Vec<String>,
-    pub(crate) look: Rc<PickerMenu>,
+    pub(crate) node: &'host NodeBox,
+    pub(crate) menu: Menu<'host>,
 }
 
 impl HostedEngine {
@@ -350,18 +348,6 @@ impl HostedEngine {
         let engine = self.engine.borrow();
         self.standing()
             .any(|target| target.open_menu(&engine).is_some())
-    }
-
-    pub(crate) fn picker_at(&self, at: Pt) -> bool {
-        let engine = self.engine.borrow();
-        self.targets(&engine, Some(at), None, None)
-            .iter()
-            .any(|target| {
-                target.hit.over()
-                    && engine
-                        .picker_snapshot(target.path)
-                        .is_some_and(|menu| menu.open)
-            })
     }
 
     pub(crate) fn input_method_area(&self) -> Option<Rect> {
@@ -387,7 +373,7 @@ impl HostedEngine {
     }
 
     /// The visible menu, its local bounds, and the active option.
-    pub(crate) fn open_picker(&self) -> Option<OpenPicker> {
+    pub(crate) fn open_picker(&self) -> Option<OpenPicker<'_>> {
         let engine = self.engine.borrow();
         self.standing()
             .find_map(|target| target.picker(&engine, self.menu_room.get()))
@@ -401,6 +387,14 @@ impl HostedEngine {
             let local = masonry_rect(part(&engine, target, path)?);
             let area = target.stood.map.get().transform_rect_bbox(local);
             (target.stood.shown().intersect(area) == area).then_some((area, self.focus_color))
+        })
+    }
+
+    pub(crate) fn picker_at(&self, at: Pt) -> bool {
+        self.open_picker().is_some_and(|open| {
+            open.node
+                .point(at)
+                .is_some_and(|point| open.anchor.contains(point) || open.bounds.contains(point))
         })
     }
 }
@@ -518,7 +512,7 @@ impl HostedEngine {
     pub(crate) fn take_changed_menu(&self) -> Option<WidgetId> {
         let drawn = self
             .open_picker()
-            .map(|open| (open.bounds, open.map, open.selected));
+            .map(|open| (open.bounds, open.node.map.get(), open.menu.selected));
         let moved = self.menu_drawn.replace(drawn) != drawn;
         let changed = self.menu_changed.replace(false);
         (changed || moved).then(|| self.menu.get())?

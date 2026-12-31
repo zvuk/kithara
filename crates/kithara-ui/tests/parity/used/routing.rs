@@ -1,6 +1,7 @@
 use kithara_test_utils::kithara;
 use kithara_ui::{
-    interact::PointerPhase::{Down, Move, Up},
+    builtin,
+    interact::PointerPhase::{Cancel, Down, Move, Up},
     render::{
         ScrollPhase, UiEvent, WriteValue,
         WriteValue::{Index, Scalar},
@@ -17,9 +18,10 @@ use super::{
         DIAL, DOWN, Desk, END, ENTER, ESC, HOME, MODULES, SPACE, UP, WIDE, adaptive, documents,
         published, row, write,
     },
-    modal::{Step, both, centre, laid, page, with_retained},
+    modal::{Step, WINDOW, both, centre, compiled, laid, page, with_retained},
     rack::pt,
 };
+use crate::immediate::Immediate;
 
 const RING: Act = Travel(17.0, 0.0);
 const BACK: Act = Travel(-17.0, 0.0);
@@ -516,6 +518,29 @@ fn a_menu_dismissal_blocks_a_second_pan_until_release() {
 }
 
 #[kithara::test]
+#[case::dismiss(false)]
+#[case::next_finger(true)]
+fn a_menu_dismissal_in_one_frame_releases_the_viewport(#[case] next_finger: bool) {
+    for module in MODULES {
+        let resolver = page(module, SNAP_LIST, false);
+        let dial = with_retained(&resolver, routing_page(None), |ui| centre(laid(ui, DIAL)));
+        let document = compiled(&resolver);
+        for end in [Up, Cancel] {
+            let mut host = Immediate::mount(routing_page(None), &document, builtin::skin(), WINDOW);
+            assert!(host.touch_at(dial), "{module}");
+            if next_finger {
+                host.fingers_before_redraw([(1, Down, dial), (1, end, dial), (2, Down, dial)]);
+                host.finger_at(2, Cancel, dial);
+            } else {
+                host.fingers_before_redraw([(1, Down, dial), (1, end, dial)]);
+            }
+            host.wheel_at(pt(dial.x + 160.0, dial.y), -1.0);
+            assert!(advanced(&host.app().published), "{module} {end:?}");
+        }
+    }
+}
+
+#[kithara::test]
 fn a_menu_leaves_the_wheel_outside_its_rows_to_the_snap_viewport() {
     for module in MODULES {
         let resolver = page(module, SNAP_LIST, false);
@@ -535,15 +560,21 @@ fn a_menu_leaves_the_wheel_outside_its_rows_to_the_snap_viewport() {
 }
 
 #[kithara::test]
-fn the_wheel_over_a_menu_row_cannot_turn_the_page() {
+#[case::row("Menu", 34.0, 34.0)]
+#[case::title(r#"Menu, title: "ROUTE""#, 27.0, 54.0)]
+fn the_wheel_over_a_menu_cannot_turn_the_page(
+    #[case] menu: &str,
+    #[case] wheel: f32,
+    #[case] row: f32,
+) {
     for module in MODULES {
-        let resolver = page(module, SNAP_LIST, false);
+        let resolver = page(module, &SNAP_LIST.replace("Menu", menu), false);
         let dial = with_retained(&resolver, routing_page(None), |ui| centre(laid(ui, DIAL)));
-        let first = pt(dial.x + 42.0, dial.y + 34.0);
+        let over = |offset| pt(dial.x + 42.0, dial.y + offset);
         let steps = [
             Step::Click(dial),
-            Step::Wheel(first, -1.0),
-            Step::Click(first),
+            Step::Wheel(over(wheel), -1.0),
+            Step::Click(over(row)),
         ];
         for events in both(&resolver, || routing_page(None), &steps) {
             assert_eq!(events, [write("fixture.scope", Index(0))], "{module}");
