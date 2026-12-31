@@ -6,22 +6,16 @@ use std::{
 
 use masonry::core::{NewWidget, Widget, WidgetId};
 
-use super::{
+use super::super::retained::{
     CustomWidget, MasonryNode,
-    built::{BlockState, ColorTarget, LayerParts},
     controls::Painted,
     custom::{HostAction, MappedCustom},
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
-    modal::ModalLayer,
     mount::{Cx, Design, NodeLayout, Viewport, alignment, pointer_owner},
     node::{Detent, Face, Faces, Node},
     picker::SharedPointer,
     popover::{PopoverLayer, PopoverState, SurfaceKind},
-    shader::ShaderLeaf,
-    spot::{Grip, Spot},
-    vis::VisLeaf,
-    window_layer::WindowLayer,
 };
 use crate::{
     atoms::picture::illustrated::Illustrated,
@@ -39,11 +33,22 @@ use crate::{
     },
     ids::InternId,
     layout::{Axis, FrameSides, GeometryError},
-    masonry::refresh,
+    masonry::{
+        refresh,
+        widgets::{
+            built::{BlockState, ColorTarget, LayerParts},
+            modal::ModalLayer,
+            shader::ShaderLeaf,
+            spot::{Grip, Spot},
+            vis::VisLeaf,
+            window_layer::WindowLayer,
+        },
+    },
     module::{HitRegion, MeasureAxis, TabSide, TextStyle},
     mount::label::text::host::Text,
     render::{
-        ArtFrame, ControlAction, CustomSkin, InputOwner, Published, ReadValue, Reads, Skin,
+        ArtFrame, ControlAction, InputOwner, Published, ReadValue, Reads, Skin,
+        custom::AxisValue,
         document::{
             About, Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
             SplitMount, StageMount,
@@ -70,8 +75,9 @@ pub struct MasonryHost<'a, Action = Published> {
 /// Retained host state shared across Masonry document rebuilds.
 #[derive(Clone, Default)]
 pub struct MasonryState {
+    pub(super) axes: Rc<RefCell<BTreeMap<String, [AxisValue; 2]>>>,
     hinted: Rc<RefCell<Vec<WidgetId>>>,
-    paths: Rc<RefCell<BTreeMap<String, Vec<WidgetId>>>>,
+    pub(super) paths: Rc<RefCell<BTreeMap<String, Vec<WidgetId>>>>,
     placed: Rc<RefCell<Vec<(AreaKind, WidgetId)>>>,
     popovers: Rc<RefCell<BTreeMap<String, Rc<PopoverState>>>>,
     windows: Rc<RefCell<Windows>>,
@@ -119,14 +125,6 @@ impl MasonryState {
 
     pub(crate) fn tag_hint(&self, id: WidgetId) {
         self.hinted.borrow_mut().push(id);
-    }
-
-    pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
-        self.paths
-            .borrow_mut()
-            .entry(path.to_owned())
-            .or_default()
-            .push(id);
     }
 
     pub(crate) fn tag_placed(&self, kind: AreaKind, id: WidgetId) {
@@ -255,34 +253,50 @@ where
         self.event(move || control_event(&path, action.clone()))
     }
 
-    /// Dress custom leaves at mount. Installed paths have no skin kind.
-    pub(crate) fn custom_leaf(
-        &self,
-        widget: Box<dyn CustomWidget<Action = HostAction>>,
-        kind: Option<&str>,
-        declared: Size<Length>,
-    ) -> MasonryNode<Action> {
-        MasonryNode::document(
-            NodeLayout::Leaf(Leaf::Custom {
-                widget,
-                skin: kind.map_or_else(CustomSkin::default, |kind| self.skin.custom(kind).clone()),
-                text: Box::new(TextContext::from(self.skin.text_resources.as_ref())),
-                pictures: Vec::new(),
-            }),
-            declared,
-            Vec::new(),
-            false,
-            None,
-            None,
-        )
-    }
-
     pub(crate) fn event(
         &self,
         event: impl Fn() -> Published + 'static,
     ) -> Box<dyn Fn() -> HostAction> {
         let map = Rc::clone(&self.map_event);
         Box::new(move || map(event()))
+    }
+
+    fn fit_window(
+        &self,
+        mut content: MasonryNode<Action>,
+        resize_edges: bool,
+    ) -> MasonryNode<Action> {
+        if let Some(viewport) = self.ctx.ui.viewport {
+            content = MasonryNode::document(
+                NodeLayout::Design(Design {
+                    viewport,
+                    fit: None,
+                }),
+                Size::new(Length::Fill, Length::Fill),
+                vec![content],
+                false,
+                None,
+                None,
+            );
+        }
+        let drops = content.drops();
+        if !resize_edges && !drops {
+            return content;
+        }
+        let ghost = drops.then(|| DragGhost::new(None, self.skin));
+        let pointer = Rc::clone(&self.state.pointer);
+        let layer = WindowLayer::new(
+            ghost,
+            resize_edges,
+            Rc::clone(&pointer),
+            Rc::clone(&self.map_event),
+            self.skin,
+        );
+        let layer = NewWidget::new(layer);
+        let layer_id = layer.id();
+        content.add_layer(layer.erased());
+        content.set_window_layer(pointer, layer_id, drops);
+        content
     }
 
     fn flow(
@@ -334,18 +348,6 @@ where
             output.set_window_tracker(window);
         }
         output.add_layer(layer);
-    }
-
-    /// Keep installed content addressable by its document path.
-    fn installed(
-        &self,
-        widget: Box<dyn CustomWidget<Action = HostAction>>,
-        path: &str,
-        declared: Size<Length>,
-    ) -> MasonryNode<Action> {
-        let mut output = self.custom_leaf(widget, None, declared);
-        output.watch_custom(path);
-        output
     }
 
     fn mount_group(
@@ -456,6 +458,10 @@ where
         }
     }
 
+    pub(crate) fn previous_axes(&self, path: &str) -> Option<[AxisValue; 2]> {
+        self.state.axes.borrow().get(path).copied()
+    }
+
     pub(crate) fn shader_leaf(
         &self,
         spec: crate::shader::ShaderSpec,
@@ -552,44 +558,6 @@ where
         leaf.register_vis();
         leaf
     }
-
-    fn fit_window(
-        &self,
-        mut content: MasonryNode<Action>,
-        resize_edges: bool,
-    ) -> MasonryNode<Action> {
-        if let Some(viewport) = self.ctx.ui.viewport {
-            content = MasonryNode::document(
-                NodeLayout::Design(Design {
-                    viewport,
-                    fit: None,
-                }),
-                Size::new(Length::Fill, Length::Fill),
-                vec![content],
-                false,
-                None,
-                None,
-            );
-        }
-        let drops = content.drops();
-        if !resize_edges && !drops {
-            return content;
-        }
-        let ghost = drops.then(|| DragGhost::new(None, self.skin));
-        let pointer = Rc::clone(&self.state.pointer);
-        let layer = WindowLayer::new(
-            ghost,
-            resize_edges,
-            Rc::clone(&pointer),
-            Rc::clone(&self.map_event),
-            self.skin,
-        );
-        let layer = NewWidget::new(layer);
-        let layer_id = layer.id();
-        content.add_layer(layer.erased());
-        content.set_window_layer(pointer, layer_id, drops);
-        content
-    }
 }
 
 impl<Action> Host for MasonryHost<'_, Action>
@@ -638,6 +606,7 @@ where
             declared,
             owner: owns_pointer,
             path: route,
+            reading_path: path,
             plan: plan.as_ref(),
             read,
             skin: self.skin.at(path),
@@ -696,15 +665,6 @@ where
         output
     }
 
-    delegate::delegate! {
-        to self {
-            #[call(mount_group)]
-            fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
-            #[call(fit_window)]
-            fn window(&mut self, content: Self::Output, resize_edges: bool) -> Self::Output;
-        }
-    }
-
     fn hit_region(
         &mut self,
         mut child: Self::Output,
@@ -715,11 +675,6 @@ where
     ) -> Self::Output {
         let driven = self.ctx.ui.driven.then_some(path);
         child.constrain_input(region, decorative, transform, driven);
-        child
-    }
-
-    fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
-        child.reject_geometry(error);
         child
     }
 
@@ -753,6 +708,11 @@ where
         }
         self.state.tag_path(name, output.widget_id());
         Some(output)
+    }
+
+    fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
+        child.reject_geometry(error);
+        child
     }
 
     fn measured(&mut self, plan: Measured, branches: Vec<Self::Output>) -> Self::Output {
@@ -975,6 +935,15 @@ where
             })
             .collect();
         MasonryNode::stage(size, children)
+    }
+
+    delegate::delegate! {
+        to self {
+            #[call(mount_group)]
+            fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
+            #[call(fit_window)]
+            fn window(&mut self, content: Self::Output, resize_edges: bool) -> Self::Output;
+        }
     }
 }
 

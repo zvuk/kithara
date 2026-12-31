@@ -432,7 +432,9 @@ impl<'a> Outbox<'a> {
         self.dispatcher.available()
     }
 
-    pub(crate) fn is_grouped(&self) -> bool {
+    /// A grouped deck command gets its sequence when the batch closes.
+    #[must_use]
+    pub fn is_grouped(&self) -> bool {
         self.group.is_some()
     }
 

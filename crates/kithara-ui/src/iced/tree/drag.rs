@@ -1,7 +1,7 @@
 use std::{any::Any, cell::RefCell};
 
 use iced::{
-    Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Renderer as _, Shell, Widget as IcedWidget,
         clipboard::Null,
@@ -10,6 +10,7 @@ use iced::{
         overlay, renderer,
         widget::{
             self, Operation, Tree,
+            operation::focusable,
             tree::{State, Tag},
         },
     },
@@ -22,7 +23,11 @@ use crate::{
         drag::{Carried, DragSession},
         window::DragGhost,
     },
-    iced::{immediate::Admission, layer::draw_host_layer, table::carried},
+    iced::{
+        immediate::{Admission, Release, Retired, cancel_captures, captured, reconcile_captures},
+        layer::draw_host_layer,
+        table::carried,
+    },
     interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
@@ -45,6 +50,8 @@ pub(super) struct Root {
     ghost: DragGhost,
     hovered: Option<String>,
     lead: LeadPointer,
+    origin: Point,
+    pending: Vec<Published>,
     modifiers: Modifiers,
     text: RefCell<Option<TextContext>>,
 }
@@ -55,6 +62,7 @@ impl Root {
         event: &Event,
         cursor: Cursor,
         independent: bool,
+        shell: &mut Shell<'_, Published>,
     ) -> Option<(Cursor, Option<Event>)> {
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -62,7 +70,6 @@ impl Root {
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 self.modifiers = Modifiers::default();
-                self.session = DragSession::default();
             }
             _ => {}
         }
@@ -79,11 +86,29 @@ impl Root {
         let before = (pointer.phase == PointerPhase::Down).then_some(Event::Keyboard(
             keyboard::Event::ModifiersChanged(self.modifiers),
         ));
-        (independent || self.lead.admits(pointer)).then_some((at, before))
+        let allowed = if independent && pointer.phase == PointerPhase::Down {
+            true
+        } else {
+            self.lead.routes(pointer) || independent
+        };
+        if allowed && !independent && pointer.phase == PointerPhase::Cancel && self.session.cancel()
+        {
+            self.ghost.carry(None);
+            shell.invalidate_layout();
+            shell.request_redraw();
+        }
+        allowed.then_some((at, before))
+    }
+
+    fn flush(&mut self, shell: &mut Shell<'_, Published>) {
+        for message in self.pending.drain(..) {
+            shell.publish(message);
+        }
     }
 
     fn follow(
         &mut self,
+        event: &Event,
         shell: &mut Shell<'_, Published>,
         update: impl FnOnce(&mut Shell<'_, Published>),
         mut operate: impl FnMut(&mut dyn Operation),
@@ -92,6 +117,13 @@ impl Root {
         let mut local = Shell::new(&mut published);
         update(&mut local);
         super::host::absorb_shell(shell, &local);
+        if local.is_event_captured()
+            && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+        {
+            let mut release = Release::default();
+            operate(&mut release);
+            self.retire(release.0);
+        }
         let mut followed = false;
         for event in published {
             if matches!(&event, Published::Host(UiEvent::Window(command)) if command.takes_pointer())
@@ -122,6 +154,16 @@ impl Root {
         self.ghost.carry(self.session.label());
         shell.request_redraw();
     }
+
+    fn retire(&mut self, retired: Retired) {
+        for (id, action) in retired {
+            self.lead.admits(PointerInput {
+                id,
+                ..PointerInput::cancel_every()
+            });
+            self.pending.extend(action);
+        }
+    }
 }
 
 struct DragOverlay<'a> {
@@ -130,6 +172,15 @@ struct DragOverlay<'a> {
 }
 
 impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        let overlay = self.overlay.as_overlay_mut();
+        let node = overlay.layout(renderer, bounds);
+        let mut release = Release::default();
+        overlay.operate(Layout::new(&node), renderer, &mut release);
+        self.root.retire(release.0);
+        node
+    }
+
     fn overlay<'b>(
         &'b mut self,
         layout: Layout<'b>,
@@ -151,12 +202,14 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
-        let Some((cursor, before)) = self.root.dispatch(event, cursor, false) else {
+        self.root.flush(shell);
+        let Some((cursor, before)) = self.root.dispatch(event, cursor, false, shell) else {
             shell.capture_event();
             return;
         };
         let overlay = RefCell::new(&mut self.overlay);
         self.root.follow(
+            event,
             shell,
             |local| {
                 for event in before.iter().chain([event]) {
@@ -177,7 +230,6 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
 
     delegate::delegate! {
         to self.overlay.as_overlay_mut() {
-            fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node;
             fn operate(
                 &mut self,
                 layout: Layout<'_>,
@@ -249,7 +301,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
     fn diff(&self, tree: &mut Tree) {
         let root = tree.state.downcast_mut::<Root>();
         root.ghost = DragGhost::new(root.session.label(), self.skin);
-        tree.diff_children(std::slice::from_ref(&self.child));
+        root.retire(reconcile_captures(&mut tree.children[0], &self.child));
     }
 
     fn draw(
@@ -295,13 +347,22 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         let Tree {
             state, children, ..
         } = tree;
-        let node = self
-            .child
-            .as_widget_mut()
-            .layout(&mut children[0], renderer, limits);
+        let child = self.child.as_widget_mut();
+        let node = child.layout(&mut children[0], renderer, limits);
         let root = state.downcast_mut::<Root>();
-        if super::measure::opened(&mut children[0]) {
-            root.session = DragSession::default();
+        let mut release = Release::default();
+        super::measure::retired(&mut children[0], &mut release.0);
+        let opened = super::measure::opened(&mut children[0]);
+        if opened {
+            cancel_captures(&mut children[0], &mut release.0);
+        } else if captured(&children[0]) {
+            let layout = Layout::with_offset(root.origin - node.bounds().position(), &node);
+            child.operate(&mut children[0], layout, renderer, &mut release);
+        }
+        root.retire(release.0);
+        if opened {
+            root.session.cancel();
+            root.ghost.carry(None);
             root.lead.admits(PointerInput::cancel_every());
             super::host::blur_tree(&mut children[0]);
             self.child.as_widget_mut().update(
@@ -311,7 +372,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                 Cursor::Unavailable,
                 renderer,
                 &mut Null,
-                &mut Shell::new(&mut Vec::new()),
+                &mut Shell::new(&mut root.pending),
                 &node.bounds(),
             );
         }
@@ -389,6 +450,8 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             ghost: DragGhost::new(None, self.skin),
             hovered: None,
             lead: LeadPointer::default(),
+            origin: Point::ORIGIN,
+            pending: Vec::new(),
             modifiers: Modifiers::default(),
             text: RefCell::new(None),
         })
@@ -413,28 +476,46 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             state, children, ..
         } = tree;
         let root = state.downcast_mut::<Root>();
-        let independent = if let Event::Touch(_) = event
-            && let Some(Input::Pointer(pointer)) = iced_interact::input(event)
+        let child = self.child.as_widget_mut();
+        let origin = layout.position();
+        if std::mem::replace(&mut root.origin, origin) != origin && captured(&children[0]) {
+            let mut release = Release::default();
+            child.operate(&mut children[0], layout, renderer, &mut release);
+            root.retire(release.0);
+        }
+        root.flush(shell);
+        let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
+            iced_interact::input(event)
+            && (matches!(event, Event::Touch(_)) || pointer.presses_primary())
         {
             let mut admission = Admission {
                 shell,
                 pointer,
                 claimed: false,
+                preserve_focus: None,
             };
-            self.child
-                .as_widget_mut()
-                .operate(&mut children[0], layout, renderer, &mut admission);
+            child.operate(&mut children[0], layout, renderer, &mut admission);
             if admission.shell.is_event_captured() {
                 return;
             }
-            admission.claimed
+            (
+                matches!(event, Event::Touch(_)) && admission.claimed,
+                admission.preserve_focus,
+            )
         } else {
-            false
+            (false, None)
         };
-        let Some((cursor, before)) = root.dispatch(event, cursor, independent) else {
+        let Some((cursor, before)) = root.dispatch(event, cursor, independent, shell) else {
             shell.capture_event();
             return;
         };
+        if let Some(Input::Pointer(pointer)) = iced_interact::input(event)
+            && pointer.presses_primary()
+            && preserve_focus.is_none()
+        {
+            let mut blur = focusable::unfocus();
+            child.operate(&mut children[0], layout, renderer, &mut blur);
+        }
         if root.session.label().is_some()
             && matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
         {
@@ -442,6 +523,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
         let child = RefCell::new((&mut self.child, &mut children[0]));
         root.follow(
+            event,
             shell,
             |local| {
                 let (child, tree) = &mut *child.borrow_mut();
@@ -458,6 +540,18 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                     .operate(tree, layout, renderer, operation);
             },
         );
+        if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
+            let mut lost = Vec::new();
+            let (_, tree) = &mut *child.borrow_mut();
+            cancel_captures(tree, &mut lost);
+            root.retire(lost);
+            root.flush(shell);
+        } else if let Some(id) = preserve_focus {
+            let (child, tree) = &mut *child.borrow_mut();
+            child
+                .as_widget_mut()
+                .operate(tree, layout, renderer, &mut focusable::focus::<()>(id));
+        }
     }
 
     delegate::delegate! {
@@ -467,3 +561,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/drag.rs"]
+mod tests;

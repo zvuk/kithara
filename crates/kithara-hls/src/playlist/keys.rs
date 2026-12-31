@@ -149,19 +149,7 @@ where
         }
 
         let Some(request) = registry.prepare(url) else {
-            let headers = self.merged_headers(url, None);
-            let key = self
-                .key_peer
-                .fetch_validated_in_transaction(
-                    cache_key,
-                    url,
-                    headers,
-                    validated_key_bytes,
-                    |_| true,
-                )
-                .await?;
-            self.keys.insert(url.clone(), key.clone());
-            return Ok(key);
+            return self.fetch_plain_key_from_network(cache_key, url).await;
         };
         let (cmd, processor, auth) = self.prepared_request(request);
         let (raw_key, latency_ms) = self.fetch_processed_body(url, cmd, auth.as_ref()).await?;
@@ -251,7 +239,7 @@ where
             return Err(error);
         }
         self.keys.insert(url.clone(), bytes.clone());
-        publish_key_acquired(&self.bus, url, KeySource::DiskCache, bytes.len(), None);
+        publish_key_acquired(&self.bus, url, self.asset_cache_source(), bytes.len(), None);
         Ok(bytes)
     }
 
@@ -273,21 +261,47 @@ where
         }
 
         let cache_key = self.scope.key(&AssetResource::Url(url.clone()))?;
-        let Some(registry) = self.key_registry.as_ref() else {
-            let headers = self.merged_headers(url, None);
-            let key = self
-                .key_peer
-                .fetch_validated(&cache_key, url, headers, validated_key_bytes, |_| true)
-                .await?;
-            self.keys.insert(url.clone(), key.clone());
-            return Ok(key);
-        };
         let store = self.scope.store().clone();
         store
             .with_resource_transaction(&cache_key, || {
-                self.fetch_registered_key(&cache_key, url, registry)
+                self.fetch_key_in_transaction(&cache_key, url)
             })
             .await
+    }
+
+    async fn fetch_key_in_transaction(
+        &self,
+        cache_key: &ResourceKey,
+        url: &Url,
+    ) -> HlsResult<Bytes> {
+        if let Some(registry) = self.key_registry.as_ref() {
+            return self.fetch_registered_key(cache_key, url, registry).await;
+        }
+        if let Some(cached) = self.keys.get(url).map(|entry| entry.value().clone()) {
+            publish_key_acquired(&self.bus, url, KeySource::MemCache, cached.len(), None);
+            return Ok(cached);
+        }
+        if let Some(cached) = self.validated_key_cache(cache_key, url).await? {
+            return Ok(cached);
+        }
+        self.fetch_plain_key_from_network(cache_key, url).await
+    }
+
+    async fn fetch_plain_key_from_network(
+        &self,
+        cache_key: &ResourceKey,
+        url: &Url,
+    ) -> HlsResult<Bytes> {
+        let headers = self.merged_headers(url, None);
+        let started_at = Instant::now();
+        let key = self
+            .key_peer
+            .fetch_validated_in_transaction(cache_key, url, headers, validated_key_bytes, |_| true)
+            .await?;
+        let latency_ms = u64::try_from(started_at.elapsed().as_millis()).ok();
+        self.keys.insert(url.clone(), key.clone());
+        publish_key_acquired(&self.bus, url, KeySource::Network, key.len(), latency_ms);
+        Ok(key)
     }
 
     fn merged_headers(
@@ -378,6 +392,14 @@ where
         Ok(decrypted)
     }
 
+    fn asset_cache_source(&self) -> KeySource {
+        if self.scope.store().ephemeral_cache_capacity().is_some() {
+            KeySource::MemCache
+        } else {
+            KeySource::DiskCache
+        }
+    }
+
     async fn validated_key_cache(
         &self,
         cache_key: &ResourceKey,
@@ -395,13 +417,15 @@ where
             self.key_peer.invalidate(cache_key).await?;
             return Ok(None);
         }
+        let source = self.asset_cache_source();
         tracing::info!(
             url = %RedactedUrl::new(url),
             bytes = bytes.len(),
-            "drm key: served from disk cache"
+            ?source,
+            "drm key: served from asset cache"
         );
         self.keys.insert(url.clone(), bytes.clone());
-        publish_key_acquired(&self.bus, url, KeySource::DiskCache, bytes.len(), None);
+        publish_key_acquired(&self.bus, url, source, bytes.len(), None);
         Ok(Some(bytes))
     }
 
@@ -1151,6 +1175,239 @@ mod tests {
                 bytes: 16,
                 latency_ms: Some(_),
             }) if host == "127.0.0.1"
+        )));
+    }
+
+    #[kithara::test(tokio)]
+    async fn plain_key_fetch_success_publishes_network_acquired() {
+        const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
+        const TEST_BUS_CAPACITY: usize = 8;
+        let bus = EventBus::new(TEST_BUS_CAPACITY);
+        let mut events = bus.subscribe();
+        let store = make_store(&bus, CancelToken::never(), None);
+        let server = spawn_key_server().await;
+        let url = server.url("/key.bin");
+
+        let key = store
+            .get_raw_key(&url, None)
+            .await
+            .expect("key fetch succeeds");
+        assert_eq!(key.as_ref(), consts::VALID_KEY);
+
+        let events = collect_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TestEvent::Drm(DrmEvent::KeyAcquired {
+                key_host: Some(host),
+                source: KeySource::Network,
+                bytes: VALID_KEY_BYTES,
+                latency_ms: Some(_),
+            }) if host == "127.0.0.1"
+        )));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, TestEvent::Drm(DrmEvent::KeyAcquired { .. })))
+                .count(),
+            1
+        );
+    }
+
+    #[kithara::test(tokio)]
+    async fn unmatched_registry_plain_key_publishes_network_acquired() {
+        const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
+        const TEST_BUS_CAPACITY: usize = 8;
+        let bus = EventBus::new(TEST_BUS_CAPACITY);
+        let mut events = bus.subscribe();
+        let registry = registry_for("example.test", Arc::new(Ok::<Bytes, DrmError>));
+        let store = make_store(&bus, CancelToken::never(), Some(registry));
+        let server = spawn_key_server().await;
+        let url = server.url("/key.bin");
+
+        let key = store
+            .get_raw_key(&url, None)
+            .await
+            .expect("unmatched registry key fetch succeeds");
+        assert_eq!(key.as_ref(), consts::VALID_KEY);
+
+        let events = collect_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TestEvent::Drm(DrmEvent::KeyAcquired {
+                source: KeySource::Network,
+                bytes: VALID_KEY_BYTES,
+                latency_ms: Some(_),
+                ..
+            })
+        )));
+    }
+
+    #[kithara::test(tokio)]
+    async fn persisted_plain_key_publishes_disk_cache_acquired() {
+        const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
+        const TEST_BUS_CAPACITY: usize = 8;
+        let (server, requests) =
+            spawn_key_server_with_body(Bytes::from_static(consts::VALID_KEY)).await;
+        let url = server.url("/key.bin");
+        let dir = tempdir().expect("tempdir");
+        let assets = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Disk {
+                root: dir.path().into(),
+            })
+            .cancel(CancelToken::never())
+            .build();
+        commit_key(&assets, &url, consts::VALID_KEY);
+        assets.checkpoint().expect("persist key");
+        drop(assets);
+
+        let bus = EventBus::new(TEST_BUS_CAPACITY);
+        let mut events = bus.subscribe();
+        let reopened = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Disk {
+                root: dir.path().into(),
+            })
+            .cancel(CancelToken::never())
+            .build();
+        let store = make_store_with_assets(&bus, CancelToken::never(), None, &reopened);
+        assert_eq!(
+            store
+                .get_raw_key(&url, None)
+                .await
+                .expect("cached key")
+                .as_ref(),
+            consts::VALID_KEY
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        let events = collect_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TestEvent::Drm(DrmEvent::KeyAcquired {
+                source: KeySource::DiskCache,
+                bytes: VALID_KEY_BYTES,
+                latency_ms: None,
+                ..
+            })
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            TestEvent::Drm(DrmEvent::KeyAcquired {
+                source: KeySource::Network,
+                ..
+            })
+        )));
+    }
+
+    #[kithara::test(tokio)]
+    async fn shared_memory_store_plain_key_publishes_mem_cache_acquired() {
+        const TEST_BUS_CAPACITY: usize = 8;
+        let (server, requests) =
+            spawn_key_server_with_body(Bytes::from_static(consts::VALID_KEY)).await;
+        let url = server.url("/key.bin");
+        let assets = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Memory)
+            .cancel(CancelToken::never())
+            .build();
+        let bus = EventBus::new(TEST_BUS_CAPACITY);
+        let mut events = bus.subscribe();
+        let first = make_store_with_assets(&bus, CancelToken::never(), None, &assets);
+        let second = make_store_with_assets(&bus, CancelToken::never(), None, &assets);
+
+        assert_eq!(
+            first
+                .get_raw_key(&url, None)
+                .await
+                .expect("network key")
+                .as_ref(),
+            consts::VALID_KEY
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let _ = collect_events(&mut events);
+
+        assert_eq!(
+            second
+                .get_raw_key(&url, None)
+                .await
+                .expect("shared memory key")
+                .as_ref(),
+            consts::VALID_KEY
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let events = collect_events(&mut events);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    TestEvent::Drm(DrmEvent::KeyAcquired {
+                        source: KeySource::MemCache,
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, TestEvent::Drm(DrmEvent::KeyAcquired { .. })))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            TestEvent::Drm(DrmEvent::KeyAcquired {
+                source: KeySource::DiskCache | KeySource::Network,
+                ..
+            })
+        )));
+    }
+
+    #[kithara::test(tokio)]
+    async fn get_cached_key_from_memory_store_publishes_mem_cache_acquired() {
+        const TEST_BUS_CAPACITY: usize = 8;
+        const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
+        let url = Url::parse("https://example.com/key.bin").expect("key URL");
+        let assets = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Memory)
+            .cancel(CancelToken::never())
+            .build();
+        commit_key(&assets, &url, consts::VALID_KEY);
+        let bus = EventBus::new(TEST_BUS_CAPACITY);
+        let mut events = bus.subscribe();
+        let keys = make_store_with_assets(&bus, CancelToken::never(), None, &assets);
+
+        let bytes = keys.get_cached_key(&url).expect("cached key");
+        assert_eq!(bytes.as_ref(), consts::VALID_KEY);
+
+        let events = collect_events(&mut events);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    TestEvent::Drm(DrmEvent::KeyAcquired {
+                        source: KeySource::MemCache,
+                        bytes: VALID_KEY_BYTES,
+                        latency_ms: None,
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, TestEvent::Drm(DrmEvent::KeyAcquired { .. })))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            TestEvent::Drm(DrmEvent::KeyAcquired {
+                source: KeySource::DiskCache | KeySource::Network,
+                ..
+            })
         )));
     }
 

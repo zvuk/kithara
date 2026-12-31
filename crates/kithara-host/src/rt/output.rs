@@ -293,7 +293,7 @@ impl<S> SessionOutput<S> {
         )
     }
 
-    fn limiter_at(&self, settings: HostSettings) -> LimiterConfig {
+    pub(crate) fn limiter_at(&self, settings: HostSettings) -> LimiterConfig {
         LimiterConfig::builder()
             .ceiling(settings.limiter_ceiling())
             .release_ms(self.limiter.release_ms())

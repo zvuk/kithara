@@ -640,7 +640,7 @@ fn stretch_backend_event_preserves_kind_and_backend() {
         }) if (beats_per_minute - 128.5).abs() < f64::EPSILON
     ));
 
-    let sync_state = FfiSyncSnapshot {
+    let mut sync_state = FfiSyncSnapshot {
         requested: true,
         key_lock: Some(true),
         tracks: vec![FfiTrackSync {
@@ -649,6 +649,13 @@ fn stretch_backend_event_preserves_kind_and_backend() {
             reason: Some("loading".to_owned()),
         }],
     };
+    for (item, status) in [(2, FfiSyncStatus::Preparing), (3, FfiSyncStatus::Scheduled)] {
+        sync_state.tracks.push(FfiTrackSync {
+            item: TrackId(item),
+            status,
+            reason: None,
+        });
+    }
     let encoded_sync = encode::encode(&FfiPlayerEvent::SynchronizationChanged {
         state: sync_state.clone(),
     });

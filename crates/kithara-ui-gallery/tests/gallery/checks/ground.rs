@@ -47,7 +47,9 @@ fn every_page_paints_over_the_whole_window() {
             let stride: usize = AsPrimitive::<usize>::as_(width);
             let pixels = rgba.len() / 4;
             let bare: Vec<(usize, u8)> = rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| pixel[3])
                 .enumerate()
                 .filter(|(_, alpha)| *alpha != u8::MAX)

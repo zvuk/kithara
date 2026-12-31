@@ -171,18 +171,21 @@ pub(crate) type DerivedId = (MaterializationKey, TypeId, ConversionLaw, usize);
 pub(crate) struct AnyPage {
     pub(crate) touched: u64,
     pub(crate) bytes: usize,
+    pub(crate) owner: Option<u64>,
     page: Arc<dyn Any + Send + Sync>,
 }
 
 impl AnyPage {
     pub(crate) fn new<B: PlaneStorage + Send + Sync + 'static>(
         page: Arc<Page<B>>,
+        owner: Option<u64>,
         touched: u64,
     ) -> Self {
         let bytes = super::page_bytes(&page.samples);
         Self {
             touched,
             bytes,
+            owner,
             page,
         }
     }

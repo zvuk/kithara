@@ -1,5 +1,3 @@
-//! 24-bit linear PCM integer carriers aligned in 4-byte storage with 3-byte wire packing.
-
 use crate::{
     error::SampleError,
     policy::FullScale,
@@ -66,20 +64,19 @@ pub struct I24 {
 }
 
 impl I24 {
-    pub const MIN: i32 = -(1 << 23);
     pub const MAX: i32 = (1 << 23) - 1;
+    pub const MIN: i32 = -(1 << 23);
     /// Physical silence (`0`).
     pub const ZERO: Self = Self { raw: 0 };
 
-    /// Construct a validated `I24` from a sign-extended `i32`.
-    /// # Errors
-    /// Returns [`SampleError::InvalidRawCarrier`] if `raw` lies outside `[Self::MIN, Self::MAX]`.
+    /// Unpack a 3-byte big-endian signed 24-bit sample with sign extension.
+    #[must_use]
     #[inline]
-    pub const fn try_new(raw: i32) -> Result<Self, SampleError> {
-        if raw < Self::MIN || raw > Self::MAX {
-            return Err(SampleError::InvalidRawCarrier);
+    pub const fn from_be_bytes(b: [u8; 3]) -> Self {
+        let s = if b[0] & 0x80 != 0 { 0xff } else { 0 };
+        Self {
+            raw: i32::from_be_bytes([s, b[0], b[1], b[2]]),
         }
-        Ok(Self { raw })
     }
 
     /// Unpack a 3-byte little-endian signed 24-bit sample with sign extension.
@@ -92,14 +89,15 @@ impl I24 {
         }
     }
 
-    /// Unpack a 3-byte big-endian signed 24-bit sample with sign extension.
-    #[must_use]
+    /// Construct a validated `I24` from a sign-extended `i32`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidRawCarrier`] if `raw` lies outside `[Self::MIN, Self::MAX]`.
     #[inline]
-    pub const fn from_be_bytes(b: [u8; 3]) -> Self {
-        let s = if b[0] & 0x80 != 0 { 0xff } else { 0 };
-        Self {
-            raw: i32::from_be_bytes([s, b[0], b[1], b[2]]),
+    pub const fn try_new(raw: i32) -> Result<Self, SampleError> {
+        if raw < Self::MIN || raw > Self::MAX {
+            return Err(SampleError::InvalidRawCarrier);
         }
+        Ok(Self { raw })
     }
 }
 
@@ -113,20 +111,18 @@ pub struct U24 {
 }
 
 impl U24 {
-    pub const MIN: u32 = 0;
     pub const MAX: u32 = (1 << 24) - 1;
     /// Physical silence midpoint (`2^23`).
     pub const MIDPOINT: Self = Self { raw: 1 << 23 };
+    pub const MIN: u32 = 0;
 
-    /// Construct a validated `U24` from a zero-extended `u32`.
-    /// # Errors
-    /// Returns [`SampleError::InvalidRawCarrier`] if any upper 8 bits are set.
+    /// Unpack a 3-byte big-endian unsigned 24-bit sample.
+    #[must_use]
     #[inline]
-    pub const fn try_new(raw: u32) -> Result<Self, SampleError> {
-        if raw > Self::MAX {
-            return Err(SampleError::InvalidRawCarrier);
+    pub const fn from_be_bytes(b: [u8; 3]) -> Self {
+        Self {
+            raw: u32::from_be_bytes([0, b[0], b[1], b[2]]),
         }
-        Ok(Self { raw })
     }
 
     /// Unpack a 3-byte little-endian unsigned 24-bit sample.
@@ -138,13 +134,15 @@ impl U24 {
         }
     }
 
-    /// Unpack a 3-byte big-endian unsigned 24-bit sample.
-    #[must_use]
+    /// Construct a validated `U24` from a zero-extended `u32`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidRawCarrier`] if any upper 8 bits are set.
     #[inline]
-    pub const fn from_be_bytes(b: [u8; 3]) -> Self {
-        Self {
-            raw: u32::from_be_bytes([0, b[0], b[1], b[2]]),
+    pub const fn try_new(raw: u32) -> Result<Self, SampleError> {
+        if raw > Self::MAX {
+            return Err(SampleError::InvalidRawCarrier);
         }
+        Ok(Self { raw })
     }
 }
 

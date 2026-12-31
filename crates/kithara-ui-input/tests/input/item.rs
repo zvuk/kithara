@@ -139,3 +139,23 @@ fn the_cursor_grabs_only_while_the_drag_runs() {
     drag.on_input(pointer(PointerPhase::Up), &at(60.0));
     assert_eq!(drag.cursor(), CursorShape::None);
 }
+
+#[kithara::test]
+fn cancelled_item_drag_ignores_the_later_release() {
+    let mut drag = ItemDrag::default();
+    drag.on_input(pointer(PointerPhase::Down), &at(10.));
+    drag.on_input(moved(10.), &at(10.));
+    assert_eq!(
+        drag.on_input(moved(60.), &at(60.)),
+        Outcome::observed(DragEvent::Started)
+    );
+    assert_eq!(
+        drag.on_input(pointer(PointerPhase::Cancel), &gone()),
+        Outcome::IGNORED
+    );
+    assert!(!drag.is_held());
+    assert_eq!(
+        drag.on_input(pointer(PointerPhase::Up), &gone()),
+        Outcome::IGNORED
+    );
+}

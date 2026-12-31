@@ -372,14 +372,13 @@ fn stale_reader_retirement_returns_every_packet_off_the_callback() {
 }
 
 fn apply_history(track: &mut Track, history: Vec<(LaneFrame, SpeedCurve)>) -> Vec<Seq> {
-    let segment = track.segment.id;
     history
         .into_iter()
         .map(|(at, speed)| {
             let seq = track
                 .send_lane(LaneCommand::SetSpeed(speed), When::At(at))
                 .expect("admitted speed history");
-            assert_eq!(track.lane_commands.applied(seq, at, segment).count(), 1);
+            assert_eq!(track.lane_commands.applied(seq, at).count(), 1);
             seq
         })
         .collect()

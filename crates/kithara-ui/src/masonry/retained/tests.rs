@@ -57,7 +57,7 @@ use crate::{
         Carry, ControlAction, CustomSkin, PortalMapView, PortalTarget, Published, ReadValue, Reads,
         ScalarRange, ScrollSnap, Skin, SnapMode, StereoLevels, TableCell, TableRow, TreeRow,
         UiEvent, WaveBands, WaveBucket, WaveformView, WindowCommand, WindowEdge,
-        custom::CustomKinds,
+        custom::{CustomKinds, PairAction, Surface, TwoAxis},
         document::{self, Clock, Ctx},
     },
     shaping::{FontPolicy, TextContext},
@@ -812,11 +812,11 @@ fn a_cell_comes_back_when_the_room_grows_to_reach_it() {
     );
 }
 
-const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
+fn stashed_branches(width: u32) -> Vec<bool> {
+    const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
     base: Spacer(id: "narrow", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
     steps: [(from: 200.0, node: Spacer(id: "wide", size: Some((w: Fixed(40.0), h: Fixed(20.0)))))])"#;
 
-fn stashed_branches(width: u32) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("adaptive-block", ADAPTIVE_BLOCK, &registry);
@@ -873,11 +873,6 @@ fn a_rebuilt_host_keeps_only_the_current_trees_paths() {
     }
 }
 
-const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
-    gap: 0.0, pad: 0.0, children: [
-        Reveal(from: 200.0, child: WindowControls(id: "controls")),
-    ])"#;
-
 fn composes_a_picture<Action>(root: &mut MasonryRoot<Action>) -> bool
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -890,6 +885,11 @@ where
 }
 
 fn controls_draw(width: u32, resizes: &[u32]) -> Vec<bool> {
+    const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
+    gap: 0.0, pad: 0.0, children: [
+        Reveal(from: 200.0, child: WindowControls(id: "controls")),
+    ])"#;
+
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-controls", REVEALING_CONTROLS, &registry);
@@ -1217,6 +1217,10 @@ fn custom_pointer_capture_keeps_moves_after_the_pointer_leaves() {
             .all(|signal| !matches!(signal, RenderRootSignal::StartIme)),
         "a pointer-only custom component must not start a platform IME session"
     );
+    let mut foreign = pointer_info();
+    foreign.pointer_id = PointerId::new(2);
+    root.handle_pointer_event(PointerEvent::Cancel(foreign))
+        .expect("foreign cancellation is ignored");
     assert_eq!(
         root.handle_pointer_event(pointer_move(150.0, 50.0))
             .unwrap_or_else(|error| panic!("captured move must remain typed: {error}")),
@@ -5006,6 +5010,48 @@ fn a_table_with_write_width_resizes_the_column_dragged_by_its_border() {
 }
 
 #[kithara::test(timeout(Long))]
+fn cancel_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, _, _| hand(root, PointerEvent::Cancel(pointer_info())));
+}
+
+#[kithara::test(timeout(Long))]
+fn blur_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, _, _| {
+        root.handle_text_event(TextEvent::WindowFocusChange(false))
+            .unwrap_or_else(|error| panic!("focus loss must route: {error}"));
+    });
+}
+
+#[kithara::test(timeout(Long))]
+fn modal_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, ui, reads| {
+        for open in [true, false] {
+            reads.modal.set(open);
+            root.refresh(ctx(ui, reads));
+        }
+    });
+}
+
+fn check_drag_cancel(
+    cancel: impl FnOnce(&mut MasonryRoot<TestAction>, &CompiledUi, &drop_fixture::DropReads),
+) {
+    let ui = drop_fixture::compiled_with_modal();
+    let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
+    let mut root = dropping_root(&ui, &reads);
+    let skin = builtin::skin();
+    let accent = skin.rgba(skin.chrome.drop_zone_color);
+    let idle = painted_in(&mut root, accent);
+    pick_up_and_carry(&mut root);
+    assert!(painted_in(&mut root, accent) > idle);
+    drop(document_actions(&mut root));
+    cancel(&mut root, &ui, &reads);
+    assert_eq!(painted_in(&mut root, accent), idle);
+    let released =
+        drop_fixture::DropHost::let_go(&mut root, &ui, &reads, drop_fixture::OVER_THE_DECK);
+    assert!(released.is_empty(), "{released:?}");
+}
+
+#[kithara::test(timeout(Long))]
 fn a_zone_is_lit_only_while_a_carried_row_is_over_it() {
     let ui = drop_fixture::compiled();
     let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
@@ -5278,6 +5324,73 @@ impl Reads for SnapReads {
     fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
         Some(&self.0)
     }
+}
+
+#[kithara::test]
+fn page_contacts_and_retired_edits_stay_in_their_column() {
+    let ui = fixture_ui(
+        "columns",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Scroll(id: "left", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "pair", size: (w: Fixed(100.0), h: Fill))),
+            Scroll(id: "right", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "blank", size: (w: Fixed(200.0), h: Fill))),
+        ])"#,
+        &fixture_registry(),
+    );
+    let mut reads = SnapReads(
+        ScrollSnap::builder()
+            .axis(ScrollAxis::Horizontal)
+            .snap(SnapMode::Page)
+            .keys(vec![1, 2])
+            .slots([("demo/pair".into(), 1)].into())
+            .build(),
+    );
+    let area = Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
+        .expect("area");
+    let pair = TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair");
+    let cx = ctx(&ui, &reads);
+    let host = MasonryHost::map_actions(cx, builtin::skin(), |_| None);
+    let host = host.with_custom("demo/pair", pair, Some);
+    let mut root = masonry_root(document::render(&ui.root, cx, host), 200, 100);
+    root.redraw().expect("layout");
+    let finger = |mut event: PointerEvent| {
+        let pointer = match &mut event {
+            PointerEvent::Down(button) => &mut button.pointer,
+            PointerEvent::Move(update) => &mut update.pointer,
+            _ => panic!("finger event"),
+        };
+        pointer.pointer_id = PointerId::new(2);
+        event
+    };
+    hand(&mut root, pointer_down(95.0, 50.0));
+    hand(&mut root, finger(pointer_down(50.0, 50.0)));
+    assert!(root.take_actions().is_empty());
+    hand(&mut root, pointer_move(75.0, 50.0));
+    let left = root.scroll_position("demo/left").expect("left");
+    assert_eq!(left.offset, 20.0);
+    hand(&mut root, PointerEvent::Cancel(pointer_info()));
+    assert_eq!(root.take_actions(), [None]);
+    hand(&mut root, pointer_down(50.0, 50.0));
+    let preview = PairAction::Preview(7, [0.5; 2]);
+    assert_eq!(root.take_actions(), [Some(preview)]);
+    hand(&mut root, finger(pointer_down(180.0, 50.0)));
+    reads.0.slots.insert("demo/pair".into(), 2);
+    root.refresh(ctx(&ui, &reads));
+    assert_eq!(root.take_actions(), [Some(PairAction::Cancel(7, [0.5; 2]))]);
+    assert!(root.take_pointer_reset());
+    hand(&mut root, finger(pointer_move(150.0, 50.0)));
+    let right = root.scroll_position("demo/right").expect("right");
+    assert_eq!(right.offset, 30.0);
+    reads.0.slots.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_down(50.0, 50.0));
+    assert!(root.root().pointer_capture_target().is_some());
+    reads.0.keys.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_move(60.0, 50.0));
+    assert!(root.take_pointer_reset());
+    assert!(root.root().pointer_capture_target().is_none());
 }
 
 #[kithara::test]

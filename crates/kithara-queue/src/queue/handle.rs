@@ -246,25 +246,31 @@ where
         self.call(QueueCommand::ResetEq)
     }
 
-    /// Seeks the sounding track in media seconds.
+    /// Seeks the shown track in media seconds. An empty queue holds the target.
     /// # Errors
     /// Returns an invalid finite position, the track's refusal or a closed mailbox.
     pub fn seek(&self, seconds: f64) -> Result<(), QueueError> {
+        self.call(self.snapshot().seek_command(seconds)?)
+    }
+
+    pub(super) fn seek_position(
+        seconds: f64,
+        duration: Option<Duration>,
+    ) -> Result<Position, PlayError> {
         let seconds = if seconds.is_finite() {
             seconds
         } else if seconds == f64::INFINITY {
-            self.duration_seconds().unwrap_or_default()
+            duration.unwrap_or_default().as_secs_f64()
         } else {
             0.0
         };
         let value = seconds.to_f32().ok_or_else(|| {
             PlayError::Internal("position diagnostic cannot be represented as f32".into())
         })?;
-        let to = Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
+        Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
             value,
             name: "position".into(),
-        })?;
-        self.call(QueueCommand::Seek { to })
+        })
     }
 
     /// Selects an identity; the published current item changes on its receipt.

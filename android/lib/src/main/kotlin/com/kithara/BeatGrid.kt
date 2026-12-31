@@ -37,8 +37,8 @@ internal fun BeatGridSource.toFfi(): FfiBeatGridSource = when (this) {
     is BeatGridSource.InlineJson -> FfiBeatGridSource.Json(value)
 }
 
-/** Applied alignment, independently of synchronization request intent. */
-enum class SyncStatus { Off, On, WaitingForGrid, Unsyncable, Correcting }
+/** Only On and Correcting confirm synchronized playback. */
+enum class SyncStatus { Off, On, WaitingForGrid, Unsyncable, Correcting, Preparing, Scheduled }
 
 /** A point on the native renderer's accepted crossfade law. */
 data class CrossfadeGains(val outgoing: Float, val incoming: Float)
@@ -73,4 +73,6 @@ private fun FfiSyncStatus.toPublic(): SyncStatus = when (this) {
     FfiSyncStatus.WAITING_FOR_GRID -> SyncStatus.WaitingForGrid
     FfiSyncStatus.UNSYNCABLE -> SyncStatus.Unsyncable
     FfiSyncStatus.CORRECTING -> SyncStatus.Correcting
+    FfiSyncStatus.PREPARING -> SyncStatus.Preparing
+    FfiSyncStatus.SCHEDULED -> SyncStatus.Scheduled
 }

@@ -16,6 +16,7 @@ use quote::ToTokens;
 use syn::{
     Attribute, Expr, Fields, FnArg, GenericArgument, GenericParam, ImplItem, Item, ItemImpl,
     ItemStruct, Lit, Member, Meta, Pat, Path, PathArguments, Stmt, Token, Type, Visibility,
+    ext::IdentExt as _,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
     spanned::Spanned,
@@ -108,36 +109,41 @@ pub(super) fn attrs_match_config(attrs: &[Attribute], configured: &[String]) -> 
     if configured.is_empty() {
         return false;
     }
-    attrs.iter().any(|attr| {
-        path_matches_config(attr.path(), configured)
-            || (attr.path().is_ident("cfg_attr") && cfg_attr_matches_config(&attr.meta, configured))
-    })
+    let matches = |meta: &Meta| path_matches_config(meta.path(), configured);
+    attrs.iter().any(|attr| meta_matches(&attr.meta, &matches))
 }
 
-fn cfg_attr_matches_config(meta: &Meta, configured: &[String]) -> bool {
+pub(super) fn attr_path_is(path: &Path, name: &str) -> bool {
+    path.get_ident().is_some_and(|ident| ident.unraw() == name)
+}
+
+pub(super) fn meta_matches(meta: &Meta, predicate: &impl Fn(&Meta) -> bool) -> bool {
+    if predicate(meta) {
+        return true;
+    }
+    if !attr_path_is(meta.path(), "cfg_attr") {
+        return false;
+    }
     let Meta::List(list) = meta else {
         return false;
     };
-    let Ok(arguments) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-    else {
-        return false;
-    };
-    arguments
-        .iter()
-        .skip(1)
-        .any(|nested| meta_matches_config(nested, configured))
-}
-
-fn meta_matches_config(meta: &Meta, configured: &[String]) -> bool {
-    path_matches_config(meta.path(), configured)
-        || (meta.path().is_ident("cfg_attr") && cfg_attr_matches_config(meta, configured))
+    list.parse_args_with(|input: ParseStream<'_>| {
+        if input.peek(syn::LitBool) {
+            input.parse::<syn::LitBool>()?;
+        } else {
+            input.parse::<Meta>()?;
+        }
+        input.parse::<Token![,]>()?;
+        Punctuated::<Meta, Token![,]>::parse_terminated(input)
+    })
+    .is_ok_and(|attrs| attrs.iter().any(|nested| meta_matches(nested, predicate)))
 }
 
 fn path_matches_config(path: &Path, configured: &[String]) -> bool {
     let path = path
         .segments
         .iter()
-        .map(|segment| segment.ident.to_string())
+        .map(|segment| segment.ident.unraw().to_string())
         .collect::<Vec<_>>()
         .join("::");
     configured
@@ -373,10 +379,14 @@ fn has_nontrivial_generics(item: &Item) -> bool {
         })
 }
 
+pub(super) fn conditional_attr(attr: &Attribute) -> bool {
+    meta_matches(&attr.meta, &|meta| attr_path_is(meta.path(), "cfg"))
+}
+
 pub(super) fn cfg_tokens(attrs: &[Attribute]) -> Vec<String> {
     attrs
         .iter()
-        .filter(|attr| attr.path().is_ident("cfg"))
+        .filter(|attr| conditional_attr(attr))
         .map(|attr| attr.meta.to_token_stream().to_string())
         .collect()
 }
@@ -414,6 +424,7 @@ fn self_field_member(stmts: &[Stmt], mutable: bool) -> Option<Member> {
 
 pub(super) fn impl_range(src: &str, impl_block: &ItemImpl) -> Range<usize> {
     let mut range = impl_block.span().byte_range();
+    let impl_end = range.end;
     let start = line_start(src, range.start);
     if src[start..range.start]
         .bytes()
@@ -427,7 +438,7 @@ pub(super) fn impl_range(src: &str, impl_block: &ItemImpl) -> Range<usize> {
     if range.end < src.len()
         && let Some(last_newline) = src[..range.end].rfind('\n')
     {
-        range.end = last_newline + 1;
+        range.end = (last_newline + 1).max(impl_end);
     }
     range
 }
@@ -870,7 +881,7 @@ fn add_derive(src: &str, item: &Item, derive: &str, item_start: usize, candidate
         }
         candidate.replacements.push(Replacement {
             range,
-            text: merge_derive(existing, derive),
+            text: merge_derive(existing, attr, derive),
         });
         return;
     }
@@ -880,37 +891,31 @@ fn add_derive(src: &str, item: &Item, derive: &str, item_start: usize, candidate
     });
 }
 
-pub(super) fn merge_derive(existing: &str, derive: &str) -> String {
-    let Some(close) = existing.rfind(')') else {
+pub(super) fn merge_derive(existing: &str, attr: &Attribute, derive: &str) -> String {
+    let Meta::List(list) = &attr.meta else {
         return existing.to_owned();
     };
-    if !existing.contains('\n') {
-        let mut merged = existing.to_owned();
-        merged.insert_str(close, &format!(", {derive}"));
+    let start = attr.span().byte_range().start;
+    let close = list.delimiter.span().close().byte_range().start - start;
+    let mut merged = existing.to_owned();
+    let Some(last) = list.tokens.clone().into_iter().last() else {
+        merged.insert_str(close, derive);
         return merged;
-    }
-    let close_line = existing[..close].rfind('\n').map_or(0, |pos| pos + 1);
-    let closing_indent = &existing[close_line..close];
-    let before_close = existing[..close_line].trim_end_matches([' ', '\t', '\n']);
-    let entry_start = before_close.rfind('\n').map_or(0, |pos| pos + 1);
-    let entry_line = &before_close[entry_start..];
-    let entry_indent: String = entry_line
-        .chars()
-        .take_while(char::is_ascii_whitespace)
-        .collect();
-    let indent = if entry_line.trim().is_empty() {
-        format!("{closing_indent}    ")
-    } else {
-        entry_indent
     };
-    let comma = if before_close.ends_with(',') { "" } else { "," };
-    format!(
-        "{}{}\n{indent}{derive},\n{}{}",
-        before_close,
-        comma,
-        &existing[close_line..close],
-        &existing[close..]
-    )
+    let end = last.span().byte_range().end - start;
+    let close_line = line_start(existing, close);
+    if end < close_line && existing[close_line..close].trim().is_empty() {
+        let entry = indent_attribute(existing, line_start(existing, end), &format!("{derive},"));
+        merged.insert_str(close_line, &entry);
+    } else if existing[..close].ends_with(char::is_whitespace) {
+        merged.insert_str(close, derive);
+    } else {
+        merged.insert_str(close, &format!(" {derive}"));
+    }
+    if !matches!(last, proc_macro2::TokenTree::Punct(punct) if punct.as_char() == ',') {
+        merged.insert(end, ',');
+    }
+    merged
 }
 
 fn item_declaration_start(src: &str, item: &Item) -> usize {

@@ -737,6 +737,7 @@ impl<S> DeckRig<S> {
             deck_delivery: FrameCount::new(0),
             output: &output,
             deck: &self.observation,
+            tempo_revision: None,
             planned_tempo: &planned_tempo(),
         };
         Ok(run(

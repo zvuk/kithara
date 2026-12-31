@@ -29,8 +29,6 @@ struct State {
     resource: Url,
     resumes: u32,
     consumed: u64,
-    /// Minimum number of bytes from the first requested offset to the resource end.
-    min_len: u64,
     to_skip: u64,
     span_remaining: Option<u64>,
 }
@@ -38,27 +36,15 @@ struct State {
 impl State {
     fn accept_resumed(&mut self, resumed: ByteStream) -> Result<(), NetError> {
         let total = resumed.response.total;
-        if let Some(expected) = self.first.total {
-            if total != Some(expected) {
-                return Err(NetError::Decode(format!(
-                    "resumed response for {} changed total from {expected} to {total:?}",
-                    self.resource
-                )));
-            }
-        } else if let Some(size) = total {
-            if size.saturating_sub(self.first.resume.start) < self.min_len {
-                return Err(NetError::Decode(format!(
-                    "resumed response for {} ends before a prior interval",
-                    self.resource
-                )));
-            }
-            self.first.total = Some(size);
-        } else if let Some(span) = resumed.response.span {
-            let len = self.consumed.checked_add(span).ok_or_else(|| {
-                NetError::Decode(format!("resume interval overflow for {}", self.resource))
-            })?;
-            self.min_len = self.min_len.max(len);
+        if let Some(expected) = self.first.total
+            && total != Some(expected)
+        {
+            return Err(NetError::Decode(format!(
+                "resumed response for {} changed total from {expected} to {total:?}",
+                self.resource
+            )));
         }
+        self.first.total = total;
         if let Some(observer) = self.observer.as_ref() {
             observer
                 .0
@@ -77,11 +63,9 @@ impl State {
     }
 
     fn has_missing_bytes(&self) -> bool {
-        self.consumed < self.first.expected_len().unwrap_or(self.min_len)
-    }
-
-    fn needs_more_at_eof(&self) -> bool {
-        self.to_skip > 0 || self.has_missing_bytes() || self.span_remaining.is_some()
+        self.first
+            .expected_len()
+            .is_some_and(|expected| self.consumed < expected)
     }
 
     fn next_range(&self) -> Result<RangeSpec, NetError> {
@@ -183,7 +167,7 @@ async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
             () = st.cancel.cancelled() => Some(Err(NetError::Cancelled)),
         }
     };
-    if item.is_none() && st.needs_more_at_eof() {
+    if item.is_none() && (st.to_skip > 0 || st.has_missing_bytes()) {
         return Some(Err(NetError::Network(
             "HTTP body ended before representation completion".to_owned(),
         )));
@@ -212,7 +196,6 @@ pub(crate) fn resumable_body(
         resource,
         resumes: 0,
         consumed: 0,
-        min_len: first.response.span.unwrap_or_default(),
         to_skip,
         span_remaining: first.response.span,
     };

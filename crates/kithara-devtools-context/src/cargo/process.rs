@@ -124,7 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "invoked by the compiler precedence parent"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-context) & test(=cargo::process::tests::compiler_selection_obeys_cargo_environment_precedence)'"]
     fn selected_compiler_child() {
         assert_eq!(
             rustc("configured-rustc").get_program(),

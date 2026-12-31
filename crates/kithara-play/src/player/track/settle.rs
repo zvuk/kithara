@@ -227,7 +227,7 @@ impl PlayerImpl {
             {
                 let seq = match self.send_lane(
                     LaneCommand::Segment {
-                        id: segment,
+                        id: segment.id,
                         from: position,
                         speed: SpeedCurve::Constant(self.projected_settings().speed()),
                     },
@@ -242,7 +242,8 @@ impl PlayerImpl {
                     }
                 };
                 self.select_segment(
-                    Segment::issued(segment, Some(position), self.segment.speed).with_request(seq),
+                    Segment::issued(segment.id, Some(position), self.segment.speed)
+                        .with_request(seq),
                 );
                 self.observed_source = None;
             }

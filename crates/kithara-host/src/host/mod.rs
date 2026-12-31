@@ -5,6 +5,7 @@ mod offline;
 mod owner;
 mod platform;
 mod publication;
+mod retirement;
 mod tempo;
 
 pub use core::HostCore;

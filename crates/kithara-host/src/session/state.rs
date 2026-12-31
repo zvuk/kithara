@@ -7,7 +7,7 @@ use firewheel::{
     node::{AudioNode, NodeID},
 };
 use kithara_bufpool::HasPool;
-use kithara_command::{Live, ScopedConfig, ScopedSender, Seq, When};
+use kithara_command::{Live, ScopeId, ScopedConfig, ScopedSender, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
@@ -21,6 +21,7 @@ use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_warp::{
     BeatGridId, BeatGridRevision, BeatGridSnapshot, BeatGridStamp, MapAxis, SessionAxis,
 };
+use ringbuf::HeapProd;
 use tracing::{debug, warn};
 use triple_buffer::Output;
 
@@ -264,9 +265,11 @@ pub(crate) enum SessionStream<T = DeviceBackend> {
 }
 
 pub(crate) struct DeckNode {
+    pub(crate) sampler: Option<crate::sampler::SamplerLink>,
     pub(crate) id: DeckId,
     pub(crate) node: NodeID,
     pub(crate) bus: Option<EventBus>,
+    pub(crate) bus_taps: Vec<NodeID>,
     #[cfg(feature = "offline")]
     pub(crate) offline: Option<kithara_render::OfflineDeck<super::transport::TransportState>>,
 }
@@ -303,6 +306,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) iteration_clock: Option<crate::PassClock>,
     pub(crate) delivery_delay: Option<Duration>,
     pub(crate) deck_nodes: Vec<DeckNode>,
+    pub(crate) sampler_interruption: Option<crate::InterruptionKind>,
     pub(crate) retired_decks: Vec<RetiredDeck>,
     pub(crate) channel_config: ScopedConfig,
     pub(crate) root: HostRoot,
@@ -321,6 +325,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) session_output_node_id: Option<NodeID>,
     pub(crate) session_send_node_ids: Vec<NodeID>,
     pub(crate) stream: Option<SessionStream<T>>,
+    pub(crate) abandoned_scopes: Option<HeapProd<ScopeId>>,
     pub(crate) channel: Option<ScopedSender<HostProtocol, DeckProtocol>>,
     pub(crate) transport_observation: Option<Output<TransportObservation>>,
     pub(crate) root_view: RootView,
@@ -398,6 +403,7 @@ impl<T, S> SessionState<T, S> {
             ctx: None,
             retired_contexts: Vec::new(),
             stream: None,
+            abandoned_scopes: None,
             channel: None,
             transport_observation: None,
             taps: Taps::default(),
@@ -412,6 +418,7 @@ impl<T, S> SessionState<T, S> {
             iteration_clock: None,
             delivery_delay: None,
             deck_nodes: Vec::new(),
+            sampler_interruption: None,
             retired_decks: Vec::new(),
         };
         state.publish_root();
@@ -534,6 +541,22 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
+    pub(crate) fn has_live_sampler(&self) -> bool {
+        self.deck_nodes
+            .iter()
+            .any(|deck| deck.sampler.as_ref().is_some_and(|link| !link.retired()))
+    }
+
+    /// Reports a held output whose callbacks do not run, so no callback can
+    /// acknowledge a scope closure.
+    pub(crate) fn output_cannot_retire_scopes(&self) -> bool {
+        self.stream.is_some()
+            && self
+                .ctx
+                .as_ref()
+                .is_some_and(|ctx| ctx.readiness.as_ref().is_some_and(|ready| !ready()))
+    }
+
     pub(crate) fn record_route_change(&mut self, reason: kithara_play::RouteChangeReason) {
         let previous_route = self.active_route_description();
         self.pending_route_change = Some(PendingRouteChange {
@@ -569,7 +592,18 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
+    pub(crate) fn publish_samplers(&self) {
+        let links = self
+            .deck_nodes
+            .iter()
+            .filter_map(|deck| deck.sampler.as_ref());
+        for link in links {
+            link.publish(self);
+        }
+    }
+
     pub(crate) fn publish_root(&self) {
+        self.publish_samplers();
         self.root_view.publish_fx(&self.fx_values);
         self.root_view.publish(
             &self.root,
@@ -681,7 +715,7 @@ fn create_firewheel_context<T, S: 'static>(
     let session_grid = state
         .reserved_session_grid
         .ok_or_else(|| SessionError::Graph("session grid generation is missing".to_owned()))?;
-    let (channel, transport_observation) = match install(
+    let (channel, transport_observation, abandoned_scopes) = match install(
         &mut ctx,
         session_grid,
         *state.settings.config(),
@@ -714,6 +748,7 @@ fn create_firewheel_context<T, S: 'static>(
     };
     state.ctx = Some(ctx);
     state.stream = Some(stream);
+    state.abandoned_scopes = Some(abandoned_scopes);
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
     state.sync_activated_fx();

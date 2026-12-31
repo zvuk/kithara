@@ -1,11 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Error, Result};
+use syn::{Data, DeriveInput, Error, Fields, Result, ext::IdentExt};
 
 pub(crate) fn derive(input: &DeriveInput) -> Result<TokenStream> {
-    if matches!(input.data, Data::Union(_)) {
-        return Err(Error::new_spanned(input, "`Event` needs a struct or enum"));
-    }
     if !input.generics.params.is_empty() {
         return Err(Error::new_spanned(
             &input.generics,
@@ -14,9 +11,40 @@ pub(crate) fn derive(input: &DeriveInput) -> Result<TokenStream> {
     }
 
     let ident = &input.ident;
+    let name = ident.unraw().to_string();
+    let topic = name
+        .strip_suffix("Event")
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(&name)
+        .to_lowercase();
+    let kind = match &input.data {
+        Data::Struct(_) => quote!(#name),
+        Data::Enum(data) => {
+            let arms = data.variants.iter().map(|variant| {
+                let id = &variant.ident;
+                let kind = id.unraw().to_string();
+                let fields = match variant.fields {
+                    Fields::Unit => quote!(),
+                    Fields::Unnamed(_) => quote!((..)),
+                    Fields::Named(_) => quote!({ .. }),
+                };
+                quote!(Self::#id #fields => #kind)
+            });
+            quote!(match *self { #(#arms,)* })
+        }
+        Data::Union(_) => {
+            return Err(Error::new_spanned(input, "`Event` needs a struct or enum"));
+        }
+    };
 
     Ok(quote! {
-        impl ::kithara_events::Event for #ident {}
+        impl ::kithara_events::Event for #ident {
+            const TOPIC: &'static str = #topic;
+
+            fn kind(&self) -> &'static str {
+                #kind
+            }
+        }
     })
 }
 
@@ -32,32 +60,34 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn a_plain_struct_gets_one_empty_impl() {
+    fn a_struct_uses_its_name_as_kind() {
         let input: DeriveInput = parse_quote! {
             struct FileEvent {
                 bytes: u64,
             }
         };
 
-        assert_eq!(
-            expansion(&input),
-            "impl :: kithara_events :: Event for FileEvent { }"
-        );
+        let expanded = expansion(&input);
+        assert!(expanded.contains("impl :: kithara_events :: Event for FileEvent"));
+        assert!(expanded.contains("= \"file\""));
+        assert!(expanded.contains("{ \"FileEvent\" }"));
     }
 
     #[kithara::test(native)]
-    fn an_enum_gets_one_empty_impl() {
+    fn an_enum_names_each_variant_without_its_fields() {
         let input: DeriveInput = parse_quote! {
             enum PlayerEvent {
                 Started,
-                Stopped,
+                Loaded(u64),
+                Seek { frame: u64 },
             }
         };
 
-        assert_eq!(
-            expansion(&input),
-            "impl :: kithara_events :: Event for PlayerEvent { }"
-        );
+        let expanded = expansion(&input);
+        assert!(expanded.contains("= \"player\""));
+        for variant in ["Started", "Loaded", "Seek"] {
+            assert!(expanded.contains(&format!("=> \"{variant}\"")));
+        }
     }
 
     #[kithara::test(native)]

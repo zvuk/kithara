@@ -15,7 +15,7 @@ use kithara::{
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig, DownloaderEvent},
     events::{EventBus, EventReceiver, ScopeLabel, TrackId, TryRecvError},
-    hls::HlsEvent,
+    hls::{DrmEvent, HlsEvent, KeyFailureStage, KeySource},
     host::HostConfig,
     net::NetOptions,
     platform::{
@@ -83,6 +83,33 @@ fn source_load_progress_includes_attributed_hls_settlement() {
                 false,
             ),
             (HlsEvent::EndOfStream, false),
+        ] {
+            bus.publish(event);
+            let event = events.try_recv().expect("source event");
+            assert_eq!(
+                kithara_integration_tests::user_sim::harness::is_track_source_progress(&event, id),
+                progress && track == Some(id),
+                "track={track:?}, event={event:?}",
+            );
+        }
+        for (event, progress) in [
+            (
+                DrmEvent::KeyAcquired {
+                    key_host: None,
+                    source: KeySource::Network,
+                    bytes: 16,
+                    latency_ms: Some(1),
+                },
+                true,
+            ),
+            (
+                DrmEvent::KeyFetchFailed {
+                    key_host: None,
+                    stage: KeyFailureStage::Network,
+                    detail: "key fetch failed".to_owned(),
+                },
+                false,
+            ),
         ] {
             bus.publish(event);
             let event = events.try_recv().expect("source event");

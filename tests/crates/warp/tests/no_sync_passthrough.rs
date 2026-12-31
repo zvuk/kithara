@@ -76,7 +76,7 @@ async fn no_sync_active_keylock_scales_rate_markers(
 #[kithara::test(tokio, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[ignore = "writes opt-in listening artifacts; run explicitly with KITHARA_AUDIO_ARTIFACT_DIR"]
+#[ignore = "run: just test audio-artifacts \"$PWD/audio-artifacts\""]
 async fn record_no_sync_unity_playback_artifacts(
     source_pcm: &'static [u8],
     #[case] backend: StretchKind,
@@ -87,7 +87,7 @@ async fn record_no_sync_unity_playback_artifacts(
 #[kithara::test(tokio, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
-#[ignore = "writes opt-in listening artifacts; run explicitly with KITHARA_AUDIO_ARTIFACT_DIR"]
+#[ignore = "run: just test audio-artifacts \"$PWD/audio-artifacts\""]
 async fn record_no_sync_active_keylock_artifacts(
     source_pcm: &'static [u8],
     marked_source_pcm: &'static [u8],

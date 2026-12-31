@@ -1,4 +1,4 @@
-use std::{convert::Infallible, ops::Range};
+use std::{convert::Infallible, num::NonZeroU64, ops::Range};
 
 use kithara_command::{Batch, Protocol, Seq, When};
 use kithara_signal::{SessionEpoch, SessionFrame};
@@ -10,7 +10,21 @@ use crate::{Adsr, Lfo, ModRoute, SlotConfig, VoiceFilter};
 
 /// Monotonic identity minted when a voice starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct VoiceId(pub(crate) u64);
+#[non_exhaustive]
+pub struct VoiceId {
+    pub(crate) scope: Option<NonZeroU64>,
+    pub(crate) serial: u64,
+}
+
+/// Scoped stereo output bus identity within one sampler instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
+#[non_exhaustive]
+pub struct BusId {
+    pub(crate) scope: NonZeroU64,
+    #[field(get, copy)]
+    pub(crate) index: usize,
+}
 
 /// Index of one bank slot below the configured slot capacity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -109,6 +123,8 @@ pub enum Refusal {
     DroneVoices,
     #[error("voice {0:?} is not active")]
     Unknown(VoiceId),
+    #[error("bus {0:?} is unknown or retired")]
+    Bus(BusId),
     #[error("slot {0:?} exceeds bank slot capacity")]
     Slot(SlotId),
     #[error("slot {0:?} has no sample backing")]
@@ -139,7 +155,9 @@ pub enum Refusal {
     Tail,
     #[error("operation on voice {0:?} requires resident PCM")]
     Unbuffered(VoiceId),
-    #[error("session epoch changed before timed batch frame")]
+    #[error("the sampler suspended or stopped before execution")]
+    Inactive,
+    #[error("session epoch changed before execution")]
     Epoch,
 }
 

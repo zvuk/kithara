@@ -554,6 +554,7 @@ async fn a_settled_receipt_does_not_make_an_older_snapshot_authoritative(#[case]
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &stale,
+        tempo_revision: None,
         planned_tempo: &planned_tempo,
     });
     selected

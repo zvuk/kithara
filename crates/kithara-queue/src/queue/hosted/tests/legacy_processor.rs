@@ -186,6 +186,7 @@ impl ThresholdRig {
                     deck_delivery: delivery,
                     output: &output,
                     deck: &deck,
+                    tempo_revision: None,
                     planned_tempo: &mock::planned_tempo(),
                 };
                 HostedDeck::tick(queue, pass, out);
@@ -849,7 +850,7 @@ async fn handover_uses_buffered_eof_when_duration_is_overestimated(
     assert_eq!(rig.ends, 0, "first full block must not emit EOF");
 }
 
-fn real_outbox<Value>(
+pub(super) fn real_outbox<Value>(
     queue: &mut Queue<TestPools>,
     mixer: &mut mock::MixerRig,
     loads: &mut mock::DeckRig<TestPools>,
@@ -871,6 +872,7 @@ fn real_outbox<Value>(
         deck_delivery: FrameCount::new(usize::try_from(frames).expect("delivery frames fit usize")),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = mixer.ring.scope(mixer.scope).expect("real deck scope");
@@ -881,7 +883,7 @@ fn real_outbox<Value>(
 }
 
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-fn real_block(
+pub(super) fn real_block(
     queue: &mut Queue<TestPools>,
     mixer: &mut mock::MixerRig,
     loads: &mut mock::DeckRig<TestPools>,

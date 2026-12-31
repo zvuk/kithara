@@ -100,6 +100,7 @@ impl Custody {
             deck_delivery: FrameCount::new(128),
             output: &output,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = self.deck.ring.scope(self.deck.scope).expect("deck scope");

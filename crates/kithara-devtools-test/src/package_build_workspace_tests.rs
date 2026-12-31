@@ -356,7 +356,7 @@ fn qualify_lane(
 }
 
 #[test]
-#[ignore = "manual: just test run --lane=affected-native-parity -- --ignored --exact"]
+#[ignore = "run: just test run --lane=affected-native-parity -- --ignored --exact"]
 fn real_workspace_draft_admissions_match_native_builds_and_inventories() {
     let root = super::repository_tests::root();
     let project = ProjectConfig::load(&root).unwrap();

@@ -168,6 +168,9 @@ impl SimCapture {
                         !matches!(event.event, TestEvent::Bus(BusEvent::Overflow { .. })),
                         "source event bus overflow"
                     );
+                    if matches!(event.event, TestEvent::Drm(_)) {
+                        continue;
+                    }
                     self.source_events.push(format!("{event:?}"));
                 }
                 Err(TryRecvError::Empty) => break,
@@ -320,15 +323,18 @@ fn scenario_store(
     specs: &[TrackSpec],
 ) -> (AssetStore<TestPools>, Option<EventReceiver<BusEvent>>) {
     let builder = AssetStore::builder(pools());
-    if let [track] = specs
-        && SourceProtocol::initial(&ResourceSrc::Url(track.url.clone()))
-            == Some(SourceProtocol::Hls)
+    if !specs.is_empty()
+        && specs.iter().all(|track| {
+            SourceProtocol::initial(&ResourceSrc::Url(track.url.clone()))
+                == Some(SourceProtocol::Hls)
+        })
     {
         let events = EventBus::new(1);
         let released = events.subscribe::<BusEvent>();
+        let capacity = 128usize.saturating_mul(specs.len());
         let store = builder
             .backend(StorageBackend::Memory)
-            .cache_capacity(NonZeroUsize::new(128).expect("retain the full HLS ladder"))
+            .cache_capacity(NonZeroUsize::new(capacity).expect("nonzero HLS cache capacity"))
             .event_bus(events)
             .build();
         (store, Some(released))
@@ -763,13 +769,20 @@ impl SimHarness {
     async fn do_select_at(&mut self, idx: usize) {
         let bounded = idx % self.track_ids.len();
         let id = self.track_ids[bounded];
+        let mut rx = self.queue.subscribe();
         self.queue
             .run(move |queue| queue.select(id, Transition::None))
             .await
             .unwrap_or_else(|e| panic!("[SelectAt({bounded})] select failed: {e}"));
-        wait_for_loaded(&self.queue, id, Duration::from_secs(20))
-            .await
-            .unwrap_or_else(|e| panic!("[SelectAt({bounded})] load: {e}"));
+        wait_for_loaded_from(
+            &self.queue,
+            id,
+            Duration::from_secs(20),
+            Duration::from_secs(1),
+            &mut rx,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("[SelectAt({bounded})] load: {e}"));
         // Drive turns until the player becomes this track - the
         // engine handover happens after `Loaded` and reaches the queue cursor
         // on a later tick. Without this step `do_render_for` captures
@@ -923,14 +936,21 @@ impl SimHarness {
             "enter_track({idx}) before select; warmup={warmup:?}"
         ));
         let id = self.track_ids[idx];
+        let mut rx = self.queue.subscribe();
         self.queue
             .run(move |queue| queue.select(id, Transition::None))
             .await
             .unwrap_or_else(|e| panic!("select track {idx}: {e}"));
 
-        wait_for_loaded(&self.queue, id, Duration::from_secs(30))
-            .await
-            .unwrap_or_else(|e| panic!("enter_track[{idx}] load: {e}"));
+        wait_for_loaded_from(
+            &self.queue,
+            id,
+            Duration::from_secs(30),
+            Duration::from_secs(1),
+            &mut rx,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("enter_track[{idx}] load: {e}"));
 
         let warmup_secs = warmup.as_secs_f64();
         let warmed = self
@@ -1198,13 +1218,27 @@ where
 
 /// [`wait_for_loaded`] with an explicit idle budget: the longest the awaited
 /// track can go without a status change or source-loading progress.
-#[kithara::flash(io)]
-#[kithara_test_utils::kithara::hang_watchdog(timeout = idle, ctx = String)]
 pub async fn wait_for_loaded_within_idle<S>(
     queue: &QueueControl<S>,
     id: TrackId,
     deadline: Duration,
     idle: Duration,
+) -> Result<(), String>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    let mut rx = queue.subscribe();
+    wait_for_loaded_from(queue, id, deadline, idle, &mut rx).await
+}
+
+#[kithara::flash(io)]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = idle, ctx = String)]
+async fn wait_for_loaded_from<S>(
+    queue: &QueueControl<S>,
+    id: TrackId,
+    deadline: Duration,
+    idle: Duration,
+    rx: &mut EventReceiver<TestEvent>,
 ) -> Result<(), String>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -1219,7 +1253,6 @@ where
             | TrackStatus::Cancelled => {}
         }
     }
-    let mut rx = queue.subscribe();
     let mut previous = queue.track(id).map(|entry| entry.status);
     let wait = async {
         loop {
@@ -1316,6 +1349,7 @@ pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> boo
                     AudioEvent::FormatDetected { .. }
                         | AudioEvent::PlaybackResamplerConfigured { .. }
                 )
+                | TestEvent::Drm(DrmEvent::KeyAcquired { .. })
         )
 }
 
@@ -1347,7 +1381,7 @@ mod capture_tests {
         assets::{AssetResource, AssetSource},
         download::{CancelReason, RequestId},
         events::ScopeLabel,
-        hls::{Hls, KeySource},
+        hls::{DrmEvent, Hls, KeyFailureStage, KeySource},
         net::NetError,
     };
     use kithara_test_utils::kithara;
@@ -1375,6 +1409,32 @@ mod capture_tests {
         assert!(matches!(release.try_recv(), Err(TryRecvError::Empty)));
         drop(resource);
         assert!(matches!(release.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    #[kithara::test(native)]
+    fn all_hls_scenarios_use_memory_store_and_mixed_scenarios_keep_disk() {
+        let temp = kithara_test_utils::temp_dir();
+        let hls = TrackSpec::new(
+            Url::parse("https://fixture.test/master.m3u8").expect("fixture URL"),
+            DecoderBackend::default(),
+        );
+        let file = TrackSpec::new(
+            Url::parse("https://fixture.test/track.mp3").expect("fixture URL"),
+            DecoderBackend::default(),
+        );
+        let (multi, release) = scenario_store(temp.path(), &[hls.clone(), hls.clone()]);
+        let release = release.expect("all-HLS fixture tracks cache release");
+        assert_eq!(
+            multi.ephemeral_cache_capacity().map(NonZeroUsize::get),
+            Some(256)
+        );
+        drop(release);
+        let (mixed, release) = scenario_store(temp.path(), &[hls, file]);
+        assert!(release.is_none());
+        assert!(mixed.ephemeral_cache_capacity().is_none());
+        let (empty, release) = scenario_store(temp.path(), &[]);
+        assert!(release.is_none());
+        assert!(empty.ephemeral_cache_capacity().is_none());
     }
 
     #[kithara::test(native)]
@@ -1484,6 +1544,18 @@ mod capture_tests {
                 expected,
                 "track={track:?}"
             );
+            bus.publish(DrmEvent::KeyAcquired {
+                key_host: None,
+                source: KeySource::Network,
+                bytes: 16,
+                latency_ms: Some(1),
+            });
+            let envelope = receiver.try_recv().expect("source envelope");
+            assert_eq!(
+                is_track_source_progress(&envelope, id),
+                expected,
+                "track={track:?}"
+            );
         }
     }
 
@@ -1529,12 +1601,20 @@ mod capture_tests {
             let envelope = receiver.try_recv().expect("source envelope");
             assert!(!is_track_source_progress(&envelope, id), "{envelope:?}");
         }
+        bus.publish(DrmEvent::KeyFetchFailed {
+            key_host: None,
+            stage: KeyFailureStage::Network,
+            detail: "key fetch failed".to_owned(),
+        });
+        let envelope = receiver.try_recv().expect("source envelope");
+        assert!(!is_track_source_progress(&envelope, id), "{envelope:?}");
     }
 
     #[kithara::test(native)]
     fn source_capture_subscribes_to_drm_and_reader_topics_with_envelopes() {
         let bus = EventBus::new(4);
         let mut receiver = bus.subscribe::<CaptureSourceEvent>();
+        let mut test_events = bus.subscribe::<TestEvent>();
         bus.publish(DrmEvent::KeyAcquired {
             key_host: Some("fixture.test".to_owned()),
             source: KeySource::MemCache,
@@ -1545,6 +1625,12 @@ mod capture_tests {
             from_offset: 7,
             to_offset: 11,
         });
+        let drm = test_events.try_recv().expect("drm test event");
+        assert!(matches!(
+            drm.event,
+            TestEvent::Drm(DrmEvent::KeyAcquired { .. })
+        ));
+        assert!(matches!(test_events.try_recv(), Err(TryRecvError::Empty)));
         let mut envelopes = Vec::new();
         drain_source_topics(&mut receiver, &mut envelopes, false).expect("complete source topics");
         assert_eq!(
@@ -1568,6 +1654,11 @@ mod capture_tests {
                 .all(|event| event.contains(&format!("origin: {}", bus.id()))
                     && event.contains("ts_micros:"))
         );
+        let captured = envelopes
+            .iter()
+            .filter(|event| event.contains("Drm(KeyAcquired"))
+            .count();
+        assert_eq!(captured, 1);
     }
 
     #[kithara::test(native)]
