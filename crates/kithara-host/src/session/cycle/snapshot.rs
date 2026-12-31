@@ -10,17 +10,11 @@ pub struct CycleSnapshot {
 }
 
 impl CycleSnapshot {
-    /// Compiles the events of one period of `period` beats. Each note-off
-    /// names the note-on it ends, also when it wraps into the next iteration.
+    /// Pairs notes across the boundary of a cycle of `period` beats.
     ///
     /// # Errors
-    ///
-    /// Returns the first of these faults: [`CycleReject::Empty`],
-    /// [`CycleReject::NonFinite`], [`CycleReject::Period`],
-    /// [`CycleReject::PeriodTooShort`], [`CycleReject::Events`],
-    /// [`CycleReject::Offset`], [`CycleReject::Unordered`],
-    /// [`CycleReject::Payload`], [`CycleReject::Duplicate`], or
-    /// [`CycleReject::Unpaired`].
+    /// Returns the first [`CycleReject`] for the period, event count, offsets,
+    /// payloads or note pairs.
     pub fn compile(period: f64, events: &[TimedEvent]) -> Result<Self, CycleReject> {
         if events.is_empty() {
             return Err(CycleReject::Empty);
@@ -44,28 +38,27 @@ impl CycleSnapshot {
         })
     }
 
-    /// The period in beats.
-    #[must_use]
-    pub const fn period(&self) -> f64 {
-        self.period
-    }
-
     /// The compiled events, ordered by offset.
     #[must_use]
     pub fn events(&self) -> &[PreparedEvent] {
         &self.events
     }
 
-    /// The number of compiled events.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.events.len()
+    delegate::delegate! {
+        to self.events {
+            /// Whether the snapshot holds no event.
+            #[must_use]
+            pub const fn is_empty(&self) -> bool;
+            /// The number of compiled events.
+            #[must_use]
+            pub fn len(&self) -> usize;
+        }
     }
 
-    /// Whether the snapshot holds no event.
+    /// The period in beats.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.events.is_empty()
+    pub const fn period(&self) -> f64 {
+        self.period
     }
 }
 

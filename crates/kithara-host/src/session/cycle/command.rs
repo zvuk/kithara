@@ -106,8 +106,8 @@ pub(crate) fn encode(
             .map(|&binding| HostPart::Cycle(CyclePart::Binding(binding))),
     );
     Batch {
-        basis: Vec::new(),
         commands,
+        basis: Vec::new(),
     }
 }
 

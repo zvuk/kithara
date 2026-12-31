@@ -454,6 +454,7 @@ fn launched(host: &TempoTrajectory, origin: f64, period: f64, start: SessionFram
         .unwrap_or_else(|reject| panic!("the window admits a launch: {reject}"))
         .frame
 }
+
 #[kithara::test]
 fn launch_matches_link_entry() {
     let plain = || source_grid(&grid(24_000, 0, None, 480_000));
@@ -461,18 +462,11 @@ fn launch_matches_link_entry() {
     let flat = || trajectory(120.0, 4);
     let fast = || stepped(36_000, 150.0);
     let slow = || stepped(36_000, 90.0);
+    let crossing = stepped(47_400, 150.0);
     let cases = [
         (flat(), plain(), 30_000, 1.0, false, 48_000, Some(54_000)),
         (fast(), plain(), 48_000, 1.0, false, 36_000, Some(45_648)),
-        (
-            stepped(47_400, 150.0),
-            plain(),
-            48_000,
-            1.0,
-            false,
-            45_000,
-            None,
-        ),
+        (crossing, plain(), 48_000, 1.0, false, 45_000, None),
         (slow(), plain(), 48_000, 1.0, false, 36_000, Some(51_920)),
         (slow(), plain(), 48_000, 1.0, false, 24_000, Some(24_000)),
         (fast(), metered(), 48_000, 4.0, false, 36_000, Some(45_648)),
@@ -488,17 +482,14 @@ fn launch_matches_link_entry() {
         };
         let frame = launched(&host, origin, period, start);
         let linked = entry(&host, &source, cue, Bound::AtOrAfter(start));
-        match expected {
-            Some(expected) => {
-                let expected = SessionFrame::new(expected);
-                assert_eq!(linked, Some(expected));
-                assert_eq!(frame, expected);
-            }
-            None => {
-                assert_eq!(linked, Some(frame));
-                let bpm = host.tempo_at(frame).beats_per_minute();
-                assert!((120.0..150.0).contains(&bpm));
-            }
+        if let Some(expected) = expected {
+            let expected = SessionFrame::new(expected);
+            assert_eq!(linked, Some(expected));
+            assert_eq!(frame, expected);
+        } else {
+            assert_eq!(linked, Some(frame));
+            let bpm = host.tempo_at(frame).beats_per_minute();
+            assert!((120.0..150.0).contains(&bpm));
         }
     }
 }

@@ -2,6 +2,8 @@ use kithara_command::Seq;
 use kithara_events::Event;
 use kithara_signal::{SessionEpoch, SessionFrame};
 
+use crate::consts::CYCLE_MAX_CYCLES;
+
 /// Identity of one cycle: its Host and its number inside that Host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -13,7 +15,7 @@ pub struct CycleId {
 impl CycleId {
     #[must_use]
     pub const fn new(value: u64) -> Self {
-        Self { scope: 0, value }
+        Self { value, scope: 0 }
     }
 
     /// Cycle number `index` on the Host with beat grid identity `scope`.
@@ -34,11 +36,6 @@ pub struct CycleRevision {
 }
 
 impl CycleRevision {
-    #[must_use]
-    pub const fn first() -> Self {
-        Self { value: 1 }
-    }
-
     /// # Errors
     /// Returns [`CycleReject::Overflow`] when the revision space is exhausted.
     pub const fn checked_next(self) -> Result<Self, CycleReject> {
@@ -46,6 +43,11 @@ impl CycleRevision {
             Some(value) => Ok(Self { value }),
             None => Err(CycleReject::Overflow),
         }
+    }
+
+    #[must_use]
+    pub const fn first() -> Self {
+        Self { value: 1 }
     }
 
     #[must_use]
@@ -150,14 +152,20 @@ impl PreparedEvent {
         }
     }
 
+    /// The attack iteration, or `None` for a wrapped note-off at iteration zero.
     #[must_use]
-    pub const fn offset(self) -> f64 {
-        self.offset
+    pub fn attack_iteration(self, iteration: u64) -> Option<u64> {
+        iteration.checked_sub(u64::from(self.wraps()))
     }
 
     #[must_use]
     pub const fn event(self) -> MusicalEvent {
         self.event
+    }
+
+    #[must_use]
+    pub const fn offset(self) -> f64 {
+        self.offset
     }
 
     #[must_use]
@@ -169,13 +177,6 @@ impl PreparedEvent {
     #[must_use]
     pub const fn wraps(self) -> bool {
         self.pairing.back == 1
-    }
-
-    /// The iteration whose note this event belongs to. `None` when a
-    /// note-off of iteration zero ends a note that started before the launch.
-    #[must_use]
-    pub fn attack_iteration(self, iteration: u64) -> Option<u64> {
-        iteration.checked_sub(u64::from(self.pairing.back))
     }
 }
 
@@ -399,4 +400,46 @@ pub enum CycleEvent {
     /// The state, the revision, the pending edit or the fault count of a
     /// cycle changed on the transport.
     Observed { summary: CycleSummary },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CycleObservation {
+    pub(super) epoch: SessionEpoch,
+    pub(super) frame: SessionFrame,
+    summaries: [CycleSummary; CYCLE_MAX_CYCLES],
+    len: usize,
+}
+
+impl CycleObservation {
+    const NO_CYCLE: CycleSummary = CycleSummary {
+        cycle: CycleId::new(0),
+        state: CycleState::Faulted,
+        revision: CycleRevision::first(),
+        pending: None,
+        epoch: SessionEpoch::new(0),
+        phase: 0.0,
+        frame: SessionFrame::new(0),
+        faults: 0,
+        last_fault: None,
+    };
+
+    pub(crate) const fn empty() -> Self {
+        Self {
+            epoch: SessionEpoch::new(0),
+            frame: SessionFrame::new(0),
+            summaries: [Self::NO_CYCLE; CYCLE_MAX_CYCLES],
+            len: 0,
+        }
+    }
+
+    pub(super) fn push(&mut self, summary: CycleSummary) {
+        if let Some(slot) = self.summaries.get_mut(self.len) {
+            *slot = summary;
+            self.len += 1;
+        }
+    }
+
+    pub(crate) fn summaries(&self) -> &[CycleSummary] {
+        &self.summaries[..self.len]
+    }
 }

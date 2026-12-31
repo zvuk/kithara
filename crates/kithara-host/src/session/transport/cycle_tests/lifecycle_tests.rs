@@ -5,9 +5,17 @@ use kithara_signal::FrameCount;
 use kithara_test_utils::kithara;
 
 use super::{
-    A, LEAD, NOTE, Session, Spec, admit, begin_pass_at, bf, bind, clear, faulted, fences, frame,
-    hit, launch, ok, owned_session, proc_info_at, proc_store, process_transport, publish, replace,
-    restart_axis, rev, run, running, scope, ses, settled_all, take, wake_requests,
+    super::{
+        process::process_transport,
+        tests::{
+            begin_pass_at, block_frame as bf, owned_session, proc_info_at, proc_store, publish,
+            restart_axis,
+        },
+    },
+    playback_tests::{
+        A, LEAD, NOTE, Session, Spec, admit, bind, clear, faulted, fences, frame, hit, launch,
+        replace, rev, run, running, scope, ses, settled_all, take, wake_requests,
+    },
 };
 use crate::{
     CycleEvent, CycleLimits, CycleReject,
@@ -53,7 +61,8 @@ fn last_clear_block(#[case] restart: bool) {
     }
     drop(state);
     let events = take(&mut events);
-    assert_eq!(settled_all(&events, id), [ok(96_000), ok(121_568)]);
+    let expected = [Ok(frame(96_000)), Ok(frame(121_568))];
+    assert_eq!(settled_all(&events, id), expected);
     assert_eq!(faulted(&events, id), None);
 }
 
@@ -75,7 +84,8 @@ fn rebind_one_output_with_seven_survivors() {
     admit(&mut state, bf(202), clear(ids[0], rev(), &bus));
     run(&mut state, 202, 3, &[]);
     let applied = take(&mut events);
-    assert_eq!(settled_all(&applied, ids[0]), [ok(96_000), ok(bf(203))]);
+    let expected = [Ok(frame(96_000)), Ok(frame(bf(203)))];
+    assert_eq!(settled_all(&applied, ids[0]), expected);
     let new = (9, 2048);
     let id = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[new], 5.0));
     let hits = run(&mut state, 205, 46, &[A, (8, 0), new]);
@@ -109,7 +119,7 @@ fn replacement_pressure_reserves_interrupt_releases(
     }
     let installed = take(&mut events);
     for &id in &ids {
-        assert_eq!(settled_all(&installed, id), [ok(96_000)]);
+        assert_eq!(settled_all(&installed, id), [Ok(frame(96_000))]);
     }
     let mut revision = rev();
     for round in 0..rounds {
@@ -125,7 +135,7 @@ fn replacement_pressure_reserves_interrupt_releases(
         let events = take(&mut events);
         let outcome = if round < accepted {
             revision = revision.checked_next().expect("next revision");
-            ok(now + 128 + 2048)
+            Ok(frame(now + 128 + 2048))
         } else {
             Err(CycleReject::Capacity {
                 resource: "release fences",

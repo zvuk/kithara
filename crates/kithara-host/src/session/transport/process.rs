@@ -37,6 +37,8 @@ pub(super) struct TransportFrame {
 /// beat anchor on the render clock, split at the frames where changes
 /// applied. Also holds the inbox that the session owner sends changes
 /// through, and the cycles it projects on that anchor.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct TransportState {
     pub(super) abandoned: Option<HeapCons<ScopeId>>,
     pub(super) inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
@@ -47,6 +49,7 @@ pub(crate) struct TransportState {
     snapshot: Option<SessionTransportSnapshot>,
     session_grid: SessionGridGeneration,
     activity: Option<OutputActivity>,
+    #[field(get, vis = "pub(crate)")]
     pub(super) cycles: CycleRuntime,
 }
 
@@ -152,11 +155,6 @@ impl TransportState {
             activity: None,
             cycles,
         }
-    }
-
-    /// The cycles the transport projects on its anchor.
-    pub(crate) fn cycles(&self) -> &CycleRuntime {
-        &self.cycles
     }
 
     /// Puts the beat anchor on the first block of a stream: session beat 0 on

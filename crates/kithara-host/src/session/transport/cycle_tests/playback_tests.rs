@@ -4,14 +4,14 @@ use std::{
 };
 
 use kithara_command::{Batch, Port, Publication, PublicationState, ScopedSender, When};
-use kithara_events::{EventBus, EventReceiver};
+use kithara_events::{EventBus as Bus, EventReceiver};
 use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{SessionBeat, TempoTrajectory};
 use kithara_test_utils::{bufpool::TestPools, kithara};
 use kithara_warp::BeatGridId;
 
-use super::{
+use super::super::{
     TransportObservation,
     node::SessionTransportProcessor,
     observe_commits,
@@ -22,11 +22,11 @@ use super::{
     },
 };
 use crate::{
-    Binding, CycleEdit, CycleEvent,
+    BeatCycle, Binding, CycleEdit, CycleEvent,
     CycleEvent::Admitted,
-    CycleFault, CycleId, CycleReject, CycleRequest, CycleRevision, CycleSnapshot, DestinationId,
-    EventBatch, HostSettingsChange, HostSettingsExec, NoteId, ReleaseScope, ScheduledEvent,
-    TimedEvent,
+    CycleFault, CycleId, CycleReject, CycleRequest, CycleRevision as Revision, CycleSnapshot,
+    DestinationId, EventBatch, EventSink, HostSettingsChange, HostSettingsExec, MusicalEvent,
+    NoteId, ReleaseScope, ScheduledEvent, TimedEvent,
     api::Tempo,
     consts::TRANSPORT_BLOCK_FRAMES as BLOCK,
     open_cycle_block,
@@ -41,22 +41,20 @@ use crate::{
     },
 };
 
-mod lifecycle_tests;
-
 const BEAT: i64 = 24_000;
-const NOTE: &[(f64, u8, u16)] = &[(0.0, 60, 1)];
+pub(super) const NOTE: &[(f64, u8, u16)] = &[(0.0, 60, 1)];
 const OTHER: &[(f64, u8, u16)] = &[(0.0, 62, 1)];
-const OFF: &[(f64, u8, u16)] = &[(0.25, 62, 1)];
-const HALF: &[(f64, u8, u16)] = &[(0.5, 64, 1)];
-const A: (u16, u32) = (1, 0);
-const B: (u16, u32) = (2, 0);
-const LEAD: (u16, u32) = (2, 2048);
+pub(super) const A: Route = (1, 0);
+const B: Route = (2, 0);
+pub(super) const LEAD: Route = (2, 2048);
 
-type Session = SessionState<(), TestPools>;
+pub(super) type Session = SessionState<(), TestPools>;
 type Events = EventReceiver<CycleEvent>;
-type Hit = ((u16, u32), ScheduledEvent);
+type Route = (u16, u32);
+type Settlement = Result<SessionFrame, CycleReject>;
+type Hit = (Route, ScheduledEvent);
 
-fn bind(lead: (u16, u32)) -> Binding {
+pub(super) fn bind(lead: Route) -> Binding {
     Binding::new(DestinationId::new(lead.0), lead.1)
 }
 
@@ -76,11 +74,11 @@ fn channel(state: &mut Session) -> &mut ScopedSender<HostProtocol, DeckProtocol>
     state.channel.as_mut().expect("owner channel")
 }
 
-fn req(edit: CycleEdit, bus: &EventBus) -> CycleRequest {
-    CycleRequest::new(edit, EventBus::clone(bus))
+fn req(edit: CycleEdit, bus: &Bus) -> CycleRequest {
+    CycleRequest::new(edit, Bus::clone(bus))
 }
 
-fn ins((period, notes, leads, origin): Spec<'_>, bus: &EventBus) -> CycleRequest {
+fn ins((period, notes, leads, origin): Spec<'_>, bus: &Bus) -> CycleRequest {
     let edit = CycleEdit::Install {
         snapshot: snap(period, notes),
         bindings: leads.iter().copied().map(bind).collect(),
@@ -90,7 +88,7 @@ fn ins((period, notes, leads, origin): Spec<'_>, bus: &EventBus) -> CycleRequest
     req(edit, bus)
 }
 
-fn replace(cycle: CycleId, expected: CycleRevision, period: f64, bus: &EventBus) -> CycleRequest {
+pub(super) fn replace(cycle: CycleId, expected: Revision, period: f64, bus: &Bus) -> CycleRequest {
     let edit = CycleEdit::Replace {
         cycle,
         expected,
@@ -99,28 +97,24 @@ fn replace(cycle: CycleId, expected: CycleRevision, period: f64, bus: &EventBus)
     req(edit, bus)
 }
 
-fn later() -> CycleRevision {
+fn later() -> Revision {
     rev().checked_next().expect("second revision")
 }
 
-fn ok(at: i64) -> Result<SessionFrame, CycleReject> {
-    Ok(frame(at))
-}
-
-fn ses() -> (Session, EventBus, Events) {
+pub(super) fn ses() -> (Session, Bus, Events) {
     let mut state = owned_session();
     render(&mut state, 0).expect("invariant: the first block renders");
-    let bus = EventBus::new(256);
-    (state, EventBus::clone(&bus), bus.subscribe::<CycleEvent>())
+    let bus = Bus::new(256);
+    (state, Bus::clone(&bus), bus.subscribe::<CycleEvent>())
 }
 
-fn take(events: &mut Events) -> Vec<CycleEvent> {
+pub(super) fn take(events: &mut Events) -> Vec<CycleEvent> {
     std::iter::from_fn(|| events.try_recv().ok())
         .map(|envelope| envelope.event)
         .collect()
 }
 
-fn settled_all(events: &[CycleEvent], id: CycleId) -> Vec<Result<SessionFrame, CycleReject>> {
+pub(super) fn settled_all(events: &[CycleEvent], id: CycleId) -> Vec<Settlement> {
     events
         .iter()
         .filter_map(|event| match event {
@@ -130,7 +124,7 @@ fn settled_all(events: &[CycleEvent], id: CycleId) -> Vec<Result<SessionFrame, C
         .collect()
 }
 
-fn settled(events: &[CycleEvent], cycle: CycleId) -> Option<Result<SessionFrame, CycleReject>> {
+fn settled(events: &[CycleEvent], cycle: CycleId) -> Option<Settlement> {
     settled_all(events, cycle).pop()
 }
 
@@ -144,41 +138,41 @@ fn refused(events: &[CycleEvent]) -> Vec<CycleReject> {
         .collect()
 }
 
-fn faulted(events: &[CycleEvent], id: CycleId) -> Option<CycleFault> {
+pub(super) fn faulted(events: &[CycleEvent], id: CycleId) -> Option<CycleFault> {
     events.iter().find_map(|event| match event {
         CycleEvent::Faulted { cycle, fault, .. } if *cycle == id => Some(*fault),
         _ => None,
     })
 }
 
-fn admit(state: &mut Session, now: i64, request: CycleRequest) {
+pub(super) fn admit(state: &mut Session, now: i64, request: CycleRequest) {
     begin_pass_at(state, now);
     state.apply_cycle(request).expect("owner accepts request");
 }
 
-type Spec<'spec> = (f64, &'spec [(f64, u8, u16)], &'spec [(u16, u32)], f64);
+pub(super) type Spec<'spec> = (f64, &'spec [(f64, u8, u16)], &'spec [Route], f64);
 
-fn rev() -> CycleRevision {
-    CycleRevision::first()
+pub(super) fn rev() -> Revision {
+    Revision::first()
 }
 
 fn step(bpm: f64) -> HostSettingsChange {
     HostSettingsChange::Tempo(tempo(bpm))
 }
 
-fn clear(cycle: CycleId, expected: CycleRevision, bus: &EventBus) -> CycleRequest {
+pub(super) fn clear(cycle: CycleId, expected: Revision, bus: &Bus) -> CycleRequest {
     req(CycleEdit::Clear { cycle, expected }, bus)
 }
 
-fn pause(cycle: CycleId, expected: CycleRevision, bus: &EventBus) -> CycleRequest {
+fn pause(cycle: CycleId, expected: Revision, bus: &Bus) -> CycleRequest {
     req(CycleEdit::Pause { cycle, expected }, bus)
 }
 
-fn resume(cycle: CycleId, expected: CycleRevision, bus: &EventBus) -> CycleRequest {
+fn resume(cycle: CycleId, expected: Revision, bus: &Bus) -> CycleRequest {
     req(CycleEdit::Resume { cycle, expected }, bus)
 }
 
-pub(in crate::session) fn wake_requests(bus: &EventBus) -> [(CycleEvent, CycleRequest); 2] {
+pub(in crate::session) fn wake_requests(bus: &Bus) -> [(CycleEvent, CycleRequest); 2] {
     let id = CycleId::new(1);
     let refusal = |cycle| CycleEvent::Refused {
         cycle,
@@ -190,10 +184,12 @@ pub(in crate::session) fn wake_requests(bus: &EventBus) -> [(CycleEvent, CycleRe
     ]
 }
 
-fn launch(state: &mut Session, events: &mut Events, bus: &EventBus, spec: Spec<'_>) -> CycleId {
-    let now = state.iteration_clock.map_or(bf(1), |pass| pass.now.into());
+pub(super) fn launch(state: &mut Session, rx: &mut Events, bus: &Bus, spec: Spec<'_>) -> CycleId {
+    let now = state
+        .iteration_clock
+        .map_or_else(|| bf(1), |pass| pass.now.into());
     admit(state, now, ins(spec, bus));
-    match take(events).as_slice() {
+    match take(rx).as_slice() {
         [Admitted { cycle, seq }] if seq.is_some() => *cycle,
         events => panic!("expected one timed admission, got {events:?}"),
     }
@@ -209,41 +205,58 @@ fn render_at(state: &mut Session, index: usize) {
     process_transport(&info, proc_store(state)).expect("invariant: the block renders");
 }
 
-fn batch(state: &mut Session, clock: i64, lead: (u16, u32)) -> EventBatch<'_> {
-    open_cycle_block(proc_store(state), &proc_info_at(clock))
-        .map_or_else(EventBatch::empty, |block| block.batch(bind(lead)))
+#[derive(Default)]
+struct Capture {
+    scheduled: Vec<ScheduledEvent>,
+    releases: Vec<ReleaseScope>,
 }
 
-fn got(state: &mut Session, clock: i64, lead: (u16, u32)) -> Vec<ScheduledEvent> {
-    batch(state, clock, lead).scheduled.to_vec()
+impl EventSink<MusicalEvent> for Capture {
+    fn handle_batch(&mut self, batch: EventBatch<'_>) {
+        self.release_revisions(batch.releases);
+        self.scheduled.extend_from_slice(batch.scheduled);
+    }
+
+    fn release_revisions(&mut self, releases: &[ReleaseScope]) {
+        self.releases.extend_from_slice(releases);
+    }
 }
 
-fn fences(state: &mut Session, clock: i64, lead: (u16, u32)) -> Vec<ReleaseScope> {
-    batch(state, clock, lead).releases.to_vec()
+fn batch(state: &mut Session, clock: i64, lead: Route) -> Capture {
+    let mut capture = Capture::default();
+    if let Some(block) = open_cycle_block(proc_store(state), &proc_info_at(clock)) {
+        BeatCycle::new(bind(lead)).deliver(&block, &mut capture);
+    }
+    capture
 }
 
-fn running(state: &mut Session) -> bool {
+fn got(state: &mut Session, clock: i64, lead: Route) -> Vec<ScheduledEvent> {
+    batch(state, clock, lead).scheduled
+}
+
+pub(super) fn fences(state: &mut Session, clock: i64, lead: Route) -> Vec<ReleaseScope> {
+    batch(state, clock, lead).releases
+}
+
+pub(super) fn running(state: &mut Session) -> bool {
     proc_store(state)
         .try_get::<TransportState>()
         .is_some_and(|transport| !transport.cycles().quiescent())
 }
 
-fn run(state: &mut Session, first: usize, blocks: usize, leads: &[(u16, u32)]) -> Vec<Hit> {
+pub(super) fn run(state: &mut Session, first: usize, blocks: usize, leads: &[Route]) -> Vec<Hit> {
     let mut hits = Vec::new();
     for index in first..first + blocks {
         blk(state, bf(index));
         for &lead in leads {
-            hits.extend(
-                got(state, bf(index), lead)
-                    .into_iter()
-                    .map(|event| (lead, event)),
-            );
+            let events = got(state, bf(index), lead);
+            hits.extend(events.into_iter().map(|event| (lead, event)));
         }
     }
     hits
 }
 
-fn hit(hits: &[Hit], lead: (u16, u32), cycle: CycleId) -> Vec<SessionFrame> {
+pub(super) fn hit(hits: &[Hit], lead: Route, cycle: CycleId) -> Vec<SessionFrame> {
     hits.iter()
         .filter(|(bound, event)| *bound == lead && event.id.cycle == cycle)
         .map(|(_, event)| event.target_frame)
@@ -251,17 +264,14 @@ fn hit(hits: &[Hit], lead: (u16, u32), cycle: CycleId) -> Vec<SessionFrame> {
 }
 
 fn beats(values: &[i64]) -> Vec<SessionFrame> {
-    values
-        .iter()
-        .map(|&beat| SessionFrame::new(beat * BEAT))
-        .collect()
+    values.iter().map(|&beat| frame(beat * BEAT)).collect()
 }
 
-fn frame(value: i64) -> SessionFrame {
+pub(super) fn frame(value: i64) -> SessionFrame {
     SessionFrame::new(value)
 }
 
-fn scope(cycle: CycleId, revision: CycleRevision, at: SessionFrame) -> ReleaseScope {
+pub(super) fn scope(cycle: CycleId, revision: Revision, at: SessionFrame) -> ReleaseScope {
     ReleaseScope {
         cycle,
         revision,
@@ -285,8 +295,8 @@ fn common_launch_three_and_four() {
     let hits = run(&mut state, 1, 1000, &[A, B]);
     let events = take(&mut events);
 
-    assert_eq!(settled(&events, three), Some(ok(8 * BEAT)));
-    assert_eq!(settled(&events, four), Some(ok(8 * BEAT)));
+    assert_eq!(settled(&events, three), Some(Ok(frame(8 * BEAT))));
+    assert_eq!(settled(&events, four), Some(Ok(frame(8 * BEAT))));
     assert_eq!(hit(&hits, A, three), beats(&[8, 11, 14, 17, 20]));
     assert_eq!(hit(&hits, A, four), beats(&[8, 12, 16, 20]));
     assert_eq!(hit(&hits, B, four), beats(&[8, 12, 16, 20]));
@@ -294,6 +304,9 @@ fn common_launch_three_and_four() {
 
 #[kithara::test]
 fn sampler_bindings_remain_independent() {
+    const OFF: &[(f64, u8, u16)] = &[(0.25, 62, 1)];
+    const HALF: &[(f64, u8, u16)] = &[(0.5, 64, 1)];
+
     let (mut state, bus, mut events) = ses();
     let first_cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A], 4.0));
     let second = launch(&mut state, &mut events, &bus, (1.0, OFF, &[B], 4.0));
@@ -318,7 +331,7 @@ fn sampler_bindings_remain_independent() {
     let events = take(&mut events);
 
     assert!(hit(&before, A, second).is_empty() && hit(&before, B, first_cycle).is_empty());
-    let settled_first = vec![ok(96_000), ok(120_960), ok(168_960)];
+    let settled_first = vec![Ok(frame(96_000)), Ok(frame(120_960)), Ok(frame(168_960))];
     assert_eq!(settled_all(&events, first_cycle), settled_first);
     let fresh = after
         .iter()
@@ -341,7 +354,7 @@ fn sampler_bindings_remain_independent() {
 
 #[kithara::test]
 fn projection_is_partition_invariant() {
-    let hits = |blocks: usize, lead: (u16, u32)| -> Vec<(SessionFrame, SessionFrame)> {
+    let hits = |blocks: usize, lead: Route| -> Vec<(SessionFrame, SessionFrame)> {
         let (mut state, bus, mut events) = ses();
         let notes = &[(0.0, 60, 1), (0.5, 62, 2), (1.25, 64, 3)];
         let cycle = launch(&mut state, &mut events, &bus, (4.0, notes, &[lead], 4.0));
@@ -391,8 +404,8 @@ fn projection_is_partition_invariant() {
 
 fn root_batch(commands: Vec<HostPart>) -> Batch<HostProtocol> {
     Batch {
-        basis: Vec::new(),
         commands,
+        basis: Vec::new(),
     }
 }
 
@@ -488,11 +501,8 @@ fn stalled_owner_matches_serviced_run() {
 
     assert_eq!(actual, expected);
     assert_eq!(expected.first(), Some(&frame(96_000)));
-    assert!(
-        expected
-            .windows(2)
-            .all(|pair| i64::from(pair[1]) - i64::from(pair[0]) == 12_000)
-    );
+    let mut gaps = expected.windows(2);
+    assert!(gaps.all(|pair| i64::from(pair[1]) - i64::from(pair[0]) == 12_000));
 }
 
 #[kithara::test]
@@ -507,11 +517,8 @@ fn atomic_swap_fences_leaded_events() {
 
     blk(&mut state, now);
     assert!(fences(&mut state, now, lead).is_empty());
-    assert!(
-        got(&mut state, now, lead)
-            .iter()
-            .all(|event| event.target_frame < fence)
-    );
+    let before = got(&mut state, now, lead);
+    assert!(before.iter().all(|event| event.target_frame < fence));
     blk(&mut state, now + 480);
     let releases = fences(&mut state, now + 480, lead);
     let scheduled = got(&mut state, now + 480, lead);
@@ -609,9 +616,9 @@ fn one_pending_edit_and_one_terminal_result() {
 
     assert_eq!(actual.len(), 3);
     assert_eq!(refused(&refused_events), vec![CycleReject::Busy]);
-    assert_eq!(settled(&settled_events, cycle), Some(ok(96_000)));
+    assert_eq!(settled(&settled_events, cycle), Some(Ok(frame(96_000))));
     assert_eq!(refused(&events), vec![CycleReject::Busy]);
-    assert_eq!(settled_all(&events, cycle), vec![ok(bf(302))]);
+    assert_eq!(settled_all(&events, cycle), vec![Ok(frame(bf(302)))]);
     assert!(hit(&paused, A, cycle).is_empty());
 }
 
@@ -637,7 +644,7 @@ fn midi_only_wakes_and_releases_output(#[case] clock: bool) {
     if clock {
         begin_pass_at(&mut state, 0);
     }
-    let bus = EventBus::new(256);
+    let bus = Bus::new(256);
     let mut events = bus.subscribe::<CycleEvent>();
     let install = ins((1.0, NOTE, &[A], 4.0), &bus);
     state
@@ -653,7 +660,7 @@ fn midi_only_wakes_and_releases_output(#[case] clock: bool) {
 
     assert_eq!(delivered.len(), 3);
     assert!(!state.stream_activity.continuous);
-    assert_eq!(settled(&events, cycle), Some(ok(bf(302))));
+    assert_eq!(settled(&events, cycle), Some(Ok(frame(bf(302)))));
     assert_eq!(state.cycles.demand(), 0);
     assert!(!running(&mut state));
 }
@@ -668,10 +675,8 @@ fn interrupt_before_install(#[case] origin: f64) {
     state.interrupt_cycles();
     blk(&mut state, bf(200));
     assert!(got(&mut state, bf(200), A).is_empty());
-    assert_eq!(
-        settled_all(&take(&mut events), cycle),
-        [Err(CycleReject::Aborted)]
-    );
+    let events = take(&mut events);
+    assert_eq!(settled_all(&events, cycle), [Err(CycleReject::Aborted)]);
     assert_eq!(state.cycles.demand(), 0);
     assert!(!running(&mut state));
 }
@@ -688,10 +693,8 @@ fn launch_after_empty_restart() {
     assert_eq!(state.cycles.demand(), 1);
     let hits = run(&mut state, 1, 201, &[A]);
     assert_eq!(hit(&hits, A, cycle), [frame(4 * BEAT - bf(1))]);
-    assert_eq!(
-        settled_all(&take(&mut events), cycle),
-        [ok(4 * BEAT - bf(1))]
-    );
+    let events = take(&mut events);
+    assert_eq!(settled_all(&events, cycle), [Ok(frame(4 * BEAT - bf(1)))]);
 }
 
 #[kithara::test]
@@ -706,10 +709,8 @@ fn retire_paused_runtime(#[case] idle: bool, #[case] dispose: bool) {
     run(&mut state, 202, 3, &[A]);
     assert_eq!(state.cycles.demand(), 0);
     assert!(state.cycles.retained());
-    assert_eq!(
-        settled_all(&take(&mut events), cycle),
-        [ok(96_000), ok(bf(203))]
-    );
+    let expected = [Ok(frame(96_000)), Ok(frame(bf(203)))];
+    assert_eq!(settled_all(&take(&mut events), cycle), expected);
     if idle {
         graph::idle(&mut state).expect("the stream stops");
         assert!(state.stream.is_none());
@@ -769,7 +770,7 @@ fn deferred_shape_change() {
     fill(&mut state, &bus, &mut events, 1..203, 4);
 }
 
-fn fill(state: &mut Session, bus: &EventBus, events: &mut Events, blocks: Range<usize>, beat: i32) {
+fn fill(state: &mut Session, bus: &Bus, events: &mut Events, blocks: Range<usize>, beat: i32) {
     let notes = chord(31);
     let cycles: Vec<_> = (0..8)
         .map(|_| launch(state, events, bus, (1.0, &notes, &[A], f64::from(beat))))
@@ -779,7 +780,7 @@ fn fill(state: &mut Session, bus: &EventBus, events: &mut Events, blocks: Range<
     let target = i64::from(beat) * BEAT;
     for cycle in cycles {
         assert_eq!(hit(&hits, A, cycle), [frame(target); 31]);
-        assert_eq!(settled_all(&applied, cycle), [ok(target)]);
+        assert_eq!(settled_all(&applied, cycle), [Ok(frame(target))]);
     }
 }
 
@@ -804,11 +805,10 @@ fn full_channel_retirement_and_refill() {
     blk(&mut state, bf(204));
     assert!(!state.cycles.retained());
     let retired = take(&mut events);
-    assert!(
-        !retired
-            .iter()
-            .any(|e| matches!(e, CycleEvent::Settled { .. }))
-    );
+    let settled = retired
+        .iter()
+        .any(|e| matches!(e, CycleEvent::Settled { .. }));
+    assert!(!settled);
     fill(&mut state, &bus, &mut events, 205..403, 8);
 }
 
@@ -819,12 +819,12 @@ fn full_channel_retirement_and_refill() {
 fn fault_ownership(#[case] clear_at: Option<usize>, #[case] expected: CycleFault) {
     let (mut state, bus, mut events) = ses();
     let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A, LEAD], 4.0));
-    let mut outcomes = vec![ok(4 * BEAT)];
+    let mut outcomes = vec![Ok(frame(4 * BEAT))];
     run(&mut state, 1, 247, &[A, LEAD]);
     for index in 248..=249 {
         if clear_at == Some(index) {
             admit(&mut state, bf(index), clear(cycle, rev(), &bus));
-            outcomes.push(ok(bf(index + 1) + i64::from(LEAD.1)));
+            outcomes.push(Ok(frame(bf(index + 1) + i64::from(LEAD.1))));
         }
         blk(&mut state, bf(index));
     }

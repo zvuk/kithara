@@ -1,28 +1,79 @@
 use std::ops::Range;
 
 use firewheel::node::{ProcInfo, ProcStore};
+use kithara_command::{Due, LevelInbox};
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::SessionAnchor;
 use triple_buffer::Input;
 
 use super::{
-    command::{Cutoff, EditHeader, Operation},
+    command::{Cutoff, CyclePart, EditHeader, Operation, decode},
     event::{
-        Binding, CycleFault, CycleId, CycleRevision, EventBatch, MusicalEvent, Pairing,
-        PreparedEvent, ReleaseScope, ScheduledEvent,
+        Binding, CycleFault, CycleId, CycleObservation, CycleRevision, EventBatch, MusicalEvent,
+        Pairing, PreparedEvent, ReleaseScope, ScheduledEvent,
     },
     frontier::Frontier,
-    observation::CycleObservation,
 };
 use crate::{
     consts::{
         CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES,
         CYCLE_MAX_DESTINATIONS, CYCLE_MAX_EVENTS, CYCLE_OUTSTANDING_EVENTS,
     },
-    session::transport::TransportState,
+    session::{
+        queue::{HostPart, HostProtocol},
+        transport::{TransportProcessError, TransportState},
+    },
 };
 
 const _: () = assert!(CYCLE_MAX_DESTINATIONS <= u8::BITS as usize);
+
+/// A source of cycle occurrences for one output block.
+pub trait EventSource {
+    /// Payload of each scheduled occurrence.
+    type Event;
+
+    /// Borrow the releases and scheduled occurrences for this block and binding.
+    fn events<'block>(&self, block: &CycleBlock<'block>) -> EventBatch<'block, Self::Event>;
+}
+
+/// A bound destination of cycle occurrences.
+pub trait EventSink<E> {
+    /// Apply the release fences to sustained notes before the attacks in this batch.
+    fn handle_batch(&mut self, batch: EventBatch<'_, E>);
+
+    /// Release the sustained notes of the specified revisions outside a batch.
+    fn release_revisions(&mut self, releases: &[ReleaseScope]);
+}
+
+/// One binding of one cycle, read from the view the transport published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BeatCycle {
+    binding: Binding,
+}
+
+impl BeatCycle {
+    #[must_use]
+    pub const fn new(binding: Binding) -> Self {
+        Self { binding }
+    }
+
+    /// Sends the complete block for this binding to the destination.
+    pub fn deliver<S>(&self, block: &CycleBlock<'_>, sink: &mut S)
+    where
+        S: EventSink<MusicalEvent> + ?Sized,
+    {
+        sink.handle_batch(self.events(block));
+    }
+}
+
+impl EventSource for BeatCycle {
+    type Event = MusicalEvent;
+
+    fn events<'block>(&self, block: &CycleBlock<'block>) -> EventBatch<'block, MusicalEvent> {
+        block.batch(self.binding)
+    }
+}
 
 /// The view of one output block that the transport published for cycles.
 #[non_exhaustive]
@@ -186,18 +237,35 @@ impl Slot {
         }
     }
 
-    pub(super) fn live(&self) -> bool {
-        matches!(self.state, SlotState::Launching | SlotState::Running)
+    pub(super) fn fence(&self, frame: SessionFrame, immediate: bool) -> Fence {
+        Fence {
+            scope: ReleaseScope {
+                frame,
+                cycle: self.id,
+                revision: self.banks[self.active].revision,
+                generation: 0,
+                epoch: self.epoch,
+            },
+            pending: self.outputs,
+            immediate,
+        }
     }
 
-    pub(super) fn taken(&self) -> bool {
-        self.state != SlotState::Empty
+    pub(super) fn live(&self) -> bool {
+        matches!(self.state, SlotState::Launching | SlotState::Running)
     }
 
     pub(super) fn matches(&self, header: EditHeader) -> bool {
         self.id == header.cycle
             && self.generation == header.generation
             && self.epoch == header.epoch
+    }
+
+    pub(super) fn phase(&self) -> f64 {
+        self.sequence.map_or(0.0, |sequence| {
+            f64::from(sequence.iteration) * self.period
+                + self.banks[sequence.bank].events[sequence.index].offset()
+        })
     }
 
     pub(super) fn recycle(&mut self) {
@@ -217,25 +285,19 @@ impl Slot {
         }
     }
 
-    pub(super) fn fence(&self, frame: SessionFrame, immediate: bool) -> Fence {
-        Fence {
-            scope: ReleaseScope {
-                cycle: self.id,
-                revision: self.banks[self.active].revision,
-                generation: 0,
-                epoch: self.epoch,
-                frame,
-            },
-            pending: self.outputs,
-            immediate,
-        }
+    pub(super) fn taken(&self) -> bool {
+        self.state != SlotState::Empty
     }
+}
 
-    pub(super) fn phase(&self) -> f64 {
-        self.sequence.map_or(0.0, |sequence| {
-            f64::from(sequence.iteration) * self.period
-                + self.banks[sequence.bank].events[sequence.index].offset()
-        })
+fn takes(state: SlotState, operation: Operation) -> bool {
+    match operation {
+        Operation::Replace | Operation::Pause => {
+            state == SlotState::Launching || state == SlotState::Running
+        }
+        Operation::Clear => state != SlotState::Clearing && state != SlotState::Faulted,
+        Operation::Resume => state == SlotState::Paused,
+        Operation::Install | Operation::Ack => false,
     }
 }
 
@@ -265,6 +327,142 @@ impl CycleRuntime {
         }
     }
 
+    pub(crate) fn apply_due(
+        &mut self,
+        due: &Due<'_, HostProtocol>,
+        epoch: SessionEpoch,
+    ) -> Result<(), TransportProcessError> {
+        let parts = due.commands();
+        if !parts.iter().any(|part| matches!(part, HostPart::Cycle(_))) {
+            return Ok(());
+        }
+        let Some(header) = decode(parts) else {
+            return Err(TransportProcessError::CycleEdit);
+        };
+        let timed = header.operation != Operation::Ack && header.target < due.at();
+        if header.operation != Operation::Ack && (header.epoch != epoch || timed) {
+            return Err(TransportProcessError::CycleEdit);
+        }
+        let index = self.slot_for(header)?;
+        if header.operation.carries_snapshot() && !self.has_free_fence() {
+            return Err(TransportProcessError::CycleCapacity);
+        }
+        if header.operation == Operation::Ack {
+            self.slots[index].recycle();
+        } else {
+            if header.operation == Operation::Install {
+                self.bind_outputs(index, parts)?;
+            }
+            self.stage(index, header, parts);
+        }
+        Ok(())
+    }
+
+    /// A slot and its undelivered fences pin their output indices across revisions.
+    fn bind_outputs(
+        &mut self,
+        index: usize,
+        parts: &[HostPart],
+    ) -> Result<(), TransportProcessError> {
+        let used = self
+            .slots
+            .iter()
+            .map(|slot| slot.outputs)
+            .chain(self.fences.iter().map(|fence| fence.pending))
+            .fold(0, |used, mask| used | mask);
+        let mut routes = std::array::from_fn::<_, CYCLE_MAX_DESTINATIONS, _>(|i| {
+            self.outputs[i].binding.filter(|_| used & (1 << i) != 0)
+        });
+        let mut mask = 0u8;
+        let mut lead = 0;
+        for part in parts {
+            let HostPart::Cycle(CyclePart::Binding(binding)) = part else {
+                continue;
+            };
+            let known = routes
+                .iter()
+                .position(|route| route.is_some_and(|b| b.destination == binding.destination));
+            let i = known
+                .or_else(|| routes.iter().position(Option::is_none))
+                .ok_or(TransportProcessError::CycleEdit)?;
+            if mask & (1 << i) != 0 || routes[i].is_some_and(|held| held != *binding) {
+                return Err(TransportProcessError::CycleEdit);
+            }
+            routes[i] = Some(*binding);
+            mask |= 1 << i;
+            lead = lead.max(binding.lead);
+        }
+        self.registrations += 1;
+        for (i, output) in self.outputs.iter_mut().enumerate() {
+            if used & (1 << i) != 0 {
+                continue;
+            }
+            output.binding = routes[i];
+            output.generation = self.registrations;
+        }
+        self.slots[index].outputs = mask;
+        self.slots[index].lead = lead;
+        Ok(())
+    }
+
+    pub(super) fn fault(&mut self, index: usize, fault: CycleFault, at: SessionFrame) {
+        let slot = &mut self.slots[index];
+        if !slot.taken() || slot.state == SlotState::Faulted {
+            return;
+        }
+        let pending = self
+            .fences
+            .iter_mut()
+            .filter(|fence| fence.scope.cycle == slot.id);
+        for fence in pending {
+            fence.scope.frame = at;
+            fence.immediate = true;
+        }
+        if slot.state != SlotState::Clearing {
+            self.fences.push(slot.fence(at, true));
+        }
+        self.active = self.active.saturating_sub(usize::from(slot.live()));
+        slot.faults = slot.faults.saturating_add(1);
+        slot.last_fault = Some(fault);
+        slot.sequence = None;
+        slot.next = None;
+        slot.outstanding.clear();
+        slot.state = SlotState::Faulted;
+        self.refresh_leads();
+    }
+
+    /// Each live or paused revision owns one fence. A staged replacement owns another.
+    fn has_free_fence(&self) -> bool {
+        let mut reserved = self.fences.len();
+        for slot in &self.slots {
+            reserved += usize::from(slot.live() || slot.state == SlotState::Paused);
+            reserved += usize::from(slot.next.is_some_and(|s| s.operation == Operation::Replace));
+        }
+        reserved < CYCLE_DESTINATION_RELEASES
+    }
+
+    pub(crate) fn interrupt(&mut self, root: &mut LevelInbox<'_, HostProtocol>, at: SessionFrame) {
+        let Some(cutoff) = self.cutoff.as_mut().map(|output| *output.read()) else {
+            return;
+        };
+        if cutoff.interrupted == 0 {
+            return;
+        }
+        root.abort_scheduled(|parts| {
+            decode(parts).is_some_and(|header| header.generation < cutoff.interrupted)
+        });
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            if slot.taken() && slot.generation < cutoff.interrupted {
+                let retired = slot.generation < cutoff.retired;
+                self.fault(index, CycleFault::Interrupted, at);
+                if retired {
+                    self.slots[index].recycle();
+                }
+            }
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         !self.published
             && self.slots.iter().all(|slot| slot.state == SlotState::Empty)
@@ -273,5 +471,87 @@ impl CycleRuntime {
 
     pub(crate) fn quiescent(&self) -> bool {
         self.active == 0 && self.fences.is_empty()
+    }
+
+    pub(super) fn refresh_leads(&mut self) {
+        self.max_lead = self
+            .slots
+            .iter()
+            .filter(|slot| slot.live() || slot.next.is_some())
+            .map(|slot| slot.lead)
+            .max()
+            .unwrap_or(0);
+    }
+
+    pub(crate) fn restart(&mut self, at: SessionFrame) {
+        self.block = None;
+        self.frontier.reset();
+        for index in 0..self.slots.len() {
+            self.fault(index, CycleFault::AxisRestarted, at);
+        }
+        self.max_lead = 0;
+    }
+
+    fn slot_for(&self, header: EditHeader) -> Result<usize, TransportProcessError> {
+        let index = match header.operation {
+            Operation::Install => self
+                .slots
+                .iter()
+                .position(|slot| slot.state == SlotState::Empty && self.registrations != u32::MAX),
+            Operation::Ack => self
+                .slots
+                .iter()
+                .position(|slot| slot.state == SlotState::Faulted && slot.matches(header)),
+            operation => self.slots.iter().position(|slot| {
+                slot.taken()
+                    && slot.matches(header)
+                    && slot.next.is_none()
+                    && takes(slot.state, operation)
+            }),
+        };
+        index.ok_or(TransportProcessError::CycleEdit)
+    }
+
+    fn stage(&mut self, index: usize, header: EditHeader, parts: &[HostPart]) {
+        let slot = &mut self.slots[index];
+        let spare = 1 - slot.active;
+        if header.operation.carries_snapshot() {
+            let bank = &mut slot.banks[spare];
+            bank.events.clear();
+            for part in parts {
+                let HostPart::Cycle(CyclePart::Event(event)) = part else {
+                    continue;
+                };
+                bank.events.push(*event);
+            }
+            bank.revision = header.revision;
+        }
+        if header.operation == Operation::Install {
+            slot.order = self.registrations;
+            slot.verify = true;
+            slot.id = header.cycle;
+            slot.generation = header.generation;
+            slot.epoch = header.epoch;
+            slot.period = header.period;
+            slot.origin = header.origin;
+            slot.frame = header.target;
+            slot.active = spare;
+            slot.sequence = Some(Sequence {
+                bank: spare,
+                iteration: 0,
+                index: 0,
+                frame: header.target,
+            });
+            slot.state = SlotState::Launching;
+            self.active += 1;
+        } else {
+            slot.next = Some(Staged {
+                operation: header.operation,
+                bank: spare,
+                target: header.target,
+                revision: header.revision,
+            });
+        }
+        self.refresh_leads();
     }
 }

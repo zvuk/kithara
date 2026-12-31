@@ -9,9 +9,11 @@ use kithara_warp::SessionAxis;
 use super::{
     capacity::{CycleLimits, Reservation},
     command::{Cutoff, EditHeader, Operation, encode, stage_frame},
-    event::{Binding, CycleEvent, CycleFault, CycleId, CycleReject, CycleRevision, CycleState},
+    event::{
+        Binding, CycleEvent, CycleFault, CycleId, CycleObservation, CycleReject, CycleRevision,
+        CycleState,
+    },
     launch::{launch_window, resolve_launch, validate_bindings},
-    observation::CycleObservation,
     snapshot::CycleSnapshot,
 };
 use crate::{
@@ -176,6 +178,23 @@ pub(crate) struct CycleLedger {
 }
 
 impl CycleLedger {
+    pub(crate) fn connect(&mut self) -> triple_buffer::Output<Cutoff> {
+        let (input, output) = triple_buffer::triple_buffer(&Cutoff::default());
+        self.cutoff = Some(input);
+        output
+    }
+
+    pub(crate) fn demand(&self) -> usize {
+        self.deferred.len()
+            + self
+                .records
+                .iter()
+                .filter(|record| {
+                    record.phase != Phase::Paused || record.pending.is_some() || record.stopping
+                })
+                .count()
+    }
+
     fn observe(&mut self, observation: CycleObservation) {
         let summaries = observation.summaries();
         self.records.retain_mut(|record| {
@@ -208,25 +227,51 @@ impl CycleLedger {
         });
     }
 
-    pub(crate) fn connect(&mut self) -> triple_buffer::Output<Cutoff> {
-        let (input, output) = triple_buffer::triple_buffer(&Cutoff::default());
-        self.cutoff = Some(input);
-        output
-    }
-
     pub(crate) fn retained(&self) -> bool {
         !self.records.is_empty() || !self.deferred.is_empty()
     }
 
-    pub(crate) fn demand(&self) -> usize {
-        self.deferred.len()
-            + self
-                .records
-                .iter()
-                .filter(|record| {
-                    record.phase != Phase::Paused || record.pending.is_some() || record.stopping
-                })
-                .count()
+    fn settle(
+        &mut self,
+        index: usize,
+        pending: &Pending,
+        outcome: Result<SessionFrame, CycleReject>,
+    ) -> bool {
+        let applied = outcome.is_ok();
+        let record = &mut self.records[index];
+        let replaced = (pending.header.operation == Operation::Replace).then_some(record.events);
+        if applied {
+            match pending.header.operation {
+                Operation::Install | Operation::Resume => record.phase = Phase::Running,
+                Operation::Pause => record.phase = Phase::Paused,
+                Operation::Clear => {
+                    record.phase = Phase::Clearing(stage_frame(pending.header.target, record.lead));
+                }
+                Operation::Replace => {
+                    record.events = usize::from(pending.header.events);
+                    record.revision = pending.header.revision;
+                }
+                Operation::Ack => {}
+            }
+        }
+        let faulted = record.reported_fault.is_some();
+        if faulted {
+            record.phase = Phase::Faulted;
+        }
+        if let Some(replaced) = replaced {
+            let events = if applied {
+                replaced
+            } else {
+                usize::from(pending.header.events)
+            };
+            self.reservation
+                .shrink(record.limits, record.period, events, &record.bindings);
+        }
+        match pending.header.operation {
+            Operation::Ack => applied,
+            Operation::Install => !applied && !faulted,
+            _ => false,
+        }
     }
 
     pub(crate) fn tempo_lead(&self) -> u32 {
@@ -258,17 +303,6 @@ fn cycle_lead(bindings: &[Binding]) -> u32 {
         .map(|binding| binding.lead)
         .max()
         .unwrap_or(0)
-}
-
-fn refused(error: SendError<HostProtocol>) -> CycleReject {
-    match error {
-        SendError::Full(_) => CycleReject::Capacity {
-            resource: "root batches",
-            required: 1,
-            available: 0,
-        },
-        _ => CycleReject::Unanswered,
-    }
 }
 
 fn rejected(reason: Rejection<TransportProcessError>) -> CycleReject {
@@ -314,7 +348,7 @@ pub(crate) fn settle_cycle_receipt<T, S>(
         Outcome::Applied { .. } => Ok(pending.header.target),
         Outcome::Rejected(reason) => Err(rejected(*reason)),
     };
-    if state.cycle_settle(index, &pending, outcome) {
+    if state.cycles.settle(index, &pending, outcome) {
         let record = state.cycles.records.remove(index);
         record.release(&mut state.cycles.reservation);
     }
@@ -355,161 +389,6 @@ fn report(
 }
 
 impl<T, S> SessionState<T, S> {
-    fn cycle_epoch(&mut self) -> Option<SessionEpoch> {
-        self.transport_observation
-            .as_mut()
-            .map(|view| view.read().session_grid().epoch())
-    }
-
-    fn cycle_limits(&self) -> CycleLimits {
-        if let Some(shape) = dispatch::stream_shape(self) {
-            return CycleLimits::new(shape.sample_rate.get(), shape.max_block_frames.get());
-        }
-        CycleLimits::new(
-            self.settings.config().sample_rate().get(),
-            CYCLE_MAX_BLOCK_FALLBACK,
-        )
-    }
-
-    fn cycle_record(
-        &mut self,
-        cycle: CycleId,
-        expected: CycleRevision,
-    ) -> Result<usize, CycleReject> {
-        let epoch = self.cycle_epoch();
-        let index = self
-            .cycles
-            .records
-            .iter()
-            .position(|record| record.cycle == cycle)
-            .ok_or(CycleReject::Unknown)?;
-        let record = &self.cycles.records[index];
-        if record.phase == Phase::Faulted {
-            return Err(CycleReject::Faulted);
-        }
-        if epoch != Some(record.epoch) {
-            return Err(CycleReject::StaleEpoch);
-        }
-        if record.revision != expected {
-            return Err(CycleReject::StaleRevision);
-        }
-        let clearing = matches!(record.phase, Phase::Clearing(_));
-        if record.pending.is_some() || record.stopping || clearing {
-            return Err(CycleReject::Busy);
-        }
-        Ok(index)
-    }
-
-    pub(crate) fn interrupt_cycles(&mut self) {
-        self.resolve_deferred(None);
-        for record in &mut self.cycles.records {
-            record.stopping = true;
-        }
-        if let Some(cutoff) = self.cycles.cutoff.as_mut() {
-            cutoff.write(Cutoff {
-                interrupted: self.cycles.next_generation,
-                retired: self.cycles.retired,
-            });
-        }
-    }
-
-    pub(crate) fn post_acks(&mut self) {
-        let Some(channel) = self.channel.as_mut() else {
-            return;
-        };
-        for record in &mut self.cycles.records {
-            if record.reported_fault.is_none() || record.pending.is_some() {
-                continue;
-            }
-            let key = (record.cycle, record.generation, record.epoch);
-            let zero = SessionFrame::new(0);
-            let Ok(header) = EditHeader::try_new(Operation::Ack, key, record.revision, zero, None)
-            else {
-                break;
-            };
-            let Ok(seq) = channel.send(When::Next, encode(header, None, &[])) else {
-                break;
-            };
-            record.pending = Some(Pending::new(seq, header, &record.bus));
-        }
-    }
-
-    pub(crate) fn retire_runtime(&mut self) {
-        self.iteration_clock = None;
-        settle_root_receipts(self);
-        self.observe_cycles();
-        if !self.cycles.retained() {
-            return;
-        }
-        self.cycles.retired = self.cycles.next_generation;
-        self.interrupt_cycles();
-        for record in self.cycles.records.drain(..) {
-            let edit = record
-                .pending
-                .filter(|pending| pending.header.operation != Operation::Ack);
-            if let Some(pending) = edit {
-                pending.bus.publish(CycleEvent::Settled {
-                    cycle: record.cycle,
-                    revision: pending.header.revision,
-                    outcome: Err(CycleReject::Unanswered),
-                });
-            }
-            let live = record.reported_fault.is_none() && record.phase != Phase::Launching;
-            if live {
-                record.bus.publish(CycleEvent::Faulted {
-                    cycle: record.cycle,
-                    revision: record.revision,
-                    fault: CycleFault::AxisRestarted,
-                });
-            }
-        }
-        self.cycles.reservation = Reservation::default();
-    }
-
-    fn cycle_settle(
-        &mut self,
-        index: usize,
-        pending: &Pending,
-        outcome: Result<SessionFrame, CycleReject>,
-    ) -> bool {
-        let applied = outcome.is_ok();
-        let record = &mut self.cycles.records[index];
-        let replaced = (pending.header.operation == Operation::Replace).then_some(record.events);
-        if applied {
-            match pending.header.operation {
-                Operation::Install | Operation::Resume => record.phase = Phase::Running,
-                Operation::Pause => record.phase = Phase::Paused,
-                Operation::Clear => {
-                    record.phase = Phase::Clearing(stage_frame(pending.header.target, record.lead));
-                }
-                Operation::Replace => {
-                    record.events = usize::from(pending.header.events);
-                    record.revision = pending.header.revision;
-                }
-                _ => {}
-            }
-        }
-        let faulted = record.reported_fault.is_some();
-        if faulted {
-            record.phase = Phase::Faulted;
-        }
-        if let Some(replaced) = replaced {
-            let events = if applied {
-                replaced
-            } else {
-                usize::from(pending.header.events)
-            };
-            self.cycles
-                .reservation
-                .shrink(record.limits, record.period, events, &record.bindings);
-        }
-        match pending.header.operation {
-            Operation::Ack => applied,
-            Operation::Install => !applied && !faulted,
-            _ => false,
-        }
-    }
-
     fn cycle_admit(&mut self, edit: CycleEdit, bus: &EventBus) -> Option<Seq> {
         let (cycle, expected, operation, snapshot) = match edit {
             CycleEdit::Install {
@@ -540,23 +419,64 @@ impl<T, S> SessionState<T, S> {
         report(bus, Some(cycle), outcome)
     }
 
-    fn launch_clock(&self) -> Option<(PassClock, SessionEpoch)> {
-        let clock = self.iteration_clock?;
-        let snapshot = self
-            .transport_observation
-            .as_ref()?
-            .output_buffer()
-            .snapshot()?;
-        let epoch = snapshot.session_epoch();
-        if self
-            .reserved_session_grid
-            .is_some_and(|grid| grid.epoch() != epoch)
-        {
-            return None;
+    fn cycle_change(
+        &mut self,
+        cycle: CycleId,
+        expected: CycleRevision,
+        operation: Operation,
+        snapshot: Option<&CycleSnapshot>,
+        bus: &EventBus,
+    ) -> Result<Attempt, CycleReject> {
+        let index = self.cycle_record(cycle, expected)?;
+        let record = &self.cycles.records[index];
+        let paused = record.phase == Phase::Paused;
+        if paused && matches!(operation, Operation::Pause | Operation::Replace) {
+            return Err(CycleReject::Paused);
         }
-        let axis = SessionAxis::new(snapshot.anchor().sample_rate(), epoch);
-        self.timeline.trajectory_on(axis)?;
-        Some((clock, epoch))
+        let lead = record.lead;
+        if operation == Operation::Resume {
+            if !paused {
+                return Err(CycleReject::State);
+            }
+            if self.iteration_clock.is_none() {
+                if self.cycles.deferred.iter().any(|edit| edit.cycle == cycle) {
+                    return Err(CycleReject::Busy);
+                }
+                self.cycles.deferred.push(Deferred {
+                    cycle,
+                    lead,
+                    edit: Waiting::Resume(expected),
+                    bus: EventBus::clone(bus),
+                });
+                return Ok((cycle, None));
+            }
+        }
+        let clock = self.iteration_clock.ok_or(CycleReject::Untimed)?;
+        let period = record.period;
+        let mut next = self.cycles.reservation;
+        let (revision, events) = if let Some(snapshot) = snapshot {
+            if snapshot.period() != period {
+                return Err(CycleReject::PeriodChanged);
+            }
+            next.grow(record.limits, period, snapshot.len(), &record.bindings)?;
+            (expected.checked_next()?, snapshot.len())
+        } else {
+            (expected, 0)
+        };
+        let target = launch_window(clock.now, clock.delivery, lead).start;
+        let key = (cycle, record.generation, record.epoch);
+        let shape = (period, record.origin, events, 0);
+        let header = EditHeader::try_new(operation, key, revision, target, Some(shape))?;
+        let seq = self.cycle_send(header, snapshot, &[], lead)?;
+        self.cycles.reservation = next;
+        self.cycles.records[index].pending = Some(Pending::new(seq, header, bus));
+        Ok((cycle, Some(seq)))
+    }
+
+    fn cycle_epoch(&mut self) -> Option<SessionEpoch> {
+        self.transport_observation
+            .as_mut()
+            .map(|view| view.read().session_grid().epoch())
     }
 
     fn cycle_install(
@@ -645,58 +565,43 @@ impl<T, S> SessionState<T, S> {
         Ok(seq)
     }
 
-    fn cycle_change(
+    fn cycle_limits(&self) -> CycleLimits {
+        if let Some(shape) = dispatch::stream_shape(self) {
+            return CycleLimits::new(shape.sample_rate.get(), shape.max_block_frames.get());
+        }
+        CycleLimits::new(
+            self.settings.config().sample_rate().get(),
+            CYCLE_MAX_BLOCK_FALLBACK,
+        )
+    }
+
+    fn cycle_record(
         &mut self,
         cycle: CycleId,
         expected: CycleRevision,
-        operation: Operation,
-        snapshot: Option<&CycleSnapshot>,
-        bus: &EventBus,
-    ) -> Result<Attempt, CycleReject> {
-        let index = self.cycle_record(cycle, expected)?;
+    ) -> Result<usize, CycleReject> {
+        let epoch = self.cycle_epoch();
+        let index = self
+            .cycles
+            .records
+            .iter()
+            .position(|record| record.cycle == cycle)
+            .ok_or(CycleReject::Unknown)?;
         let record = &self.cycles.records[index];
-        let paused = record.phase == Phase::Paused;
-        if paused && matches!(operation, Operation::Pause | Operation::Replace) {
-            return Err(CycleReject::Paused);
+        if record.phase == Phase::Faulted {
+            return Err(CycleReject::Faulted);
         }
-        let lead = record.lead;
-        if operation == Operation::Resume {
-            if !paused {
-                return Err(CycleReject::State);
-            }
-            if self.iteration_clock.is_none() {
-                if self.cycles.deferred.iter().any(|edit| edit.cycle == cycle) {
-                    return Err(CycleReject::Busy);
-                }
-                self.cycles.deferred.push(Deferred {
-                    cycle,
-                    lead,
-                    edit: Waiting::Resume(expected),
-                    bus: EventBus::clone(bus),
-                });
-                return Ok((cycle, None));
-            }
+        if epoch != Some(record.epoch) {
+            return Err(CycleReject::StaleEpoch);
         }
-        let clock = self.iteration_clock.ok_or(CycleReject::Untimed)?;
-        let period = record.period;
-        let mut next = self.cycles.reservation;
-        let (revision, events) = if let Some(snapshot) = snapshot {
-            if snapshot.period() != period {
-                return Err(CycleReject::PeriodChanged);
-            }
-            next.grow(record.limits, period, snapshot.len(), &record.bindings)?;
-            (expected.checked_next()?, snapshot.len())
-        } else {
-            (expected, 0)
-        };
-        let target = launch_window(clock.now, clock.delivery, lead).start;
-        let key = (cycle, record.generation, record.epoch);
-        let shape = (period, record.origin, events, 0);
-        let header = EditHeader::try_new(operation, key, revision, target, Some(shape))?;
-        let seq = self.cycle_send(header, snapshot, &[], lead)?;
-        self.cycles.reservation = next;
-        self.cycles.records[index].pending = Some(Pending::new(seq, header, bus));
-        Ok((cycle, Some(seq)))
+        if record.revision != expected {
+            return Err(CycleReject::StaleRevision);
+        }
+        let clearing = matches!(record.phase, Phase::Clearing(_));
+        if record.pending.is_some() || record.stopping || clearing {
+            return Err(CycleReject::Busy);
+        }
+        Ok(index)
     }
 
     fn cycle_send(
@@ -714,12 +619,72 @@ impl<T, S> SessionState<T, S> {
             .as_mut()
             .ok_or(CycleReject::Unanswered)?
             .send(when, encode(header, snapshot, bindings))
-            .map_err(refused)
+            .map_err(|error| match error {
+                SendError::Full(_) => CycleReject::Capacity {
+                    resource: "root batches",
+                    required: 1,
+                    available: 0,
+                },
+                _ => CycleReject::Unanswered,
+            })
+    }
+
+    pub(crate) fn interrupt_cycles(&mut self) {
+        self.resolve_deferred(None);
+        for record in &mut self.cycles.records {
+            record.stopping = true;
+        }
+        if let Some(cutoff) = self.cycles.cutoff.as_mut() {
+            cutoff.write(Cutoff {
+                interrupted: self.cycles.next_generation,
+                retired: self.cycles.retired,
+            });
+        }
+    }
+
+    fn launch_clock(&self) -> Option<(PassClock, SessionEpoch)> {
+        let clock = self.iteration_clock?;
+        let snapshot = self
+            .transport_observation
+            .as_ref()?
+            .output_buffer()
+            .snapshot()?;
+        let epoch = snapshot.session_epoch();
+        if self
+            .reserved_session_grid
+            .is_some_and(|grid| grid.epoch() != epoch)
+        {
+            return None;
+        }
+        let axis = SessionAxis::new(snapshot.anchor().sample_rate(), epoch);
+        self.timeline.trajectory_on(axis)?;
+        Some((clock, epoch))
     }
 
     fn observe_cycles(&mut self) {
         if let Some(output) = self.cycle_observation.as_mut() {
             self.cycles.observe(*output.read());
+        }
+    }
+
+    pub(crate) fn post_acks(&mut self) {
+        let Some(channel) = self.channel.as_mut() else {
+            return;
+        };
+        for record in &mut self.cycles.records {
+            if record.reported_fault.is_none() || record.pending.is_some() {
+                continue;
+            }
+            let key = (record.cycle, record.generation, record.epoch);
+            let zero = SessionFrame::new(0);
+            let Ok(header) = EditHeader::try_new(Operation::Ack, key, record.revision, zero, None)
+            else {
+                break;
+            };
+            let Ok(seq) = channel.send(When::Next, encode(header, None, &[])) else {
+                break;
+            };
+            record.pending = Some(Pending::new(seq, header, &record.bus));
         }
     }
 
@@ -756,6 +721,38 @@ impl<T, S> SessionState<T, S> {
             };
             report(&bus, Some(cycle), outcome);
         }
+    }
+
+    pub(crate) fn retire_runtime(&mut self) {
+        self.iteration_clock = None;
+        settle_root_receipts(self);
+        self.observe_cycles();
+        if !self.cycles.retained() {
+            return;
+        }
+        self.cycles.retired = self.cycles.next_generation;
+        self.interrupt_cycles();
+        for record in self.cycles.records.drain(..) {
+            let edit = record
+                .pending
+                .filter(|pending| pending.header.operation != Operation::Ack);
+            if let Some(pending) = edit {
+                pending.bus.publish(CycleEvent::Settled {
+                    cycle: record.cycle,
+                    revision: pending.header.revision,
+                    outcome: Err(CycleReject::Unanswered),
+                });
+            }
+            let live = record.reported_fault.is_none() && record.phase != Phase::Launching;
+            if live {
+                record.bus.publish(CycleEvent::Faulted {
+                    cycle: record.cycle,
+                    revision: record.revision,
+                    fault: CycleFault::AxisRestarted,
+                });
+            }
+        }
+        self.cycles.reservation = Reservation::default();
     }
 }
 

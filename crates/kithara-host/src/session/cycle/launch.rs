@@ -22,17 +22,14 @@ pub struct ResolvedLaunch {
     pub ordinal: u64,
 }
 
-/// The window a launch frame MUST lie in. The owner delivers an edit
-/// `delivery` frames after `now`, and a leaded dispatch runs `lead` frames
-/// before its target.
+/// A launch must leave time for owner delivery and the destination lead.
 #[must_use]
 pub(crate) fn launch_window(
     now: SessionFrame,
     delivery: FrameCount,
     lead: u32,
 ) -> Range<SessionFrame> {
-    now + delivery + FrameCount::new(usize::try_from(lead).unwrap_or(usize::MAX))
-        ..SessionFrame::new(i64::MAX)
+    now + delivery + lead_frames(lead)..SessionFrame::new(i64::MAX)
 }
 
 fn stride(grid: Option<f64>) -> Result<f64, CycleReject> {
@@ -43,10 +40,8 @@ fn stride(grid: Option<f64>) -> Result<f64, CycleReject> {
     }
 }
 
-/// Resolves the first grid point at or after the window start. `grid` `None`
-/// is `origin` alone. A grid point is `origin + ordinal * grid` for ordinal
-/// from zero. The frame comes from `TempoTrajectory::try_frame_at` only, so it
-/// is bit-exact with `kithara_sync::entry`.
+/// Resolves the first `origin + ordinal * grid` in the window for `ordinal >= 0`.
+/// Without a grid, only `origin` qualifies. Frames use `TempoTrajectory::try_frame_at`.
 ///
 /// # Errors
 /// Returns [`CycleReject::Grid`] if the grid is nonpositive, non-finite or too fine.
@@ -69,7 +64,7 @@ pub fn resolve_launch(
     } else {
         0.0
     };
-    if !(density <= CYCLE_LAUNCH_POINTS_PER_FRAME) {
+    if density.is_nan() || density > CYCLE_LAUNCH_POINTS_PER_FRAME {
         return Err(CycleReject::Grid);
     }
     let first = ((base - origin) / stride)
