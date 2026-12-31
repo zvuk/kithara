@@ -12,7 +12,7 @@ use super::super::{
     Queue, Transition,
     command::play_error,
     slots::{LoadState, Role},
-    types::{Target, TargetBound},
+    types::{Continuation, Target, TargetBound},
 };
 use crate::{AdvanceReason, QueueError, RepeatMode, TrackStatus};
 
@@ -280,7 +280,7 @@ where
     /// A seat exchanging the current receiver: it waits for its own receipt
     /// before `target` can be released.
     pub(in crate::queue) fn seat_in_flight(&self, target: Target) -> bool {
-        target.seated()
+        matches!(target.continued, Some(Continuation::Seat(_)))
             && self
                 .active_current_index()
                 .and_then(|index| self.active.get(index))

@@ -139,11 +139,7 @@ fn check_carrier(pcm: &[f32], seam: usize, tolerance: f64) {
 #[case::minus_six_dbfs(10_f32.powf(-6.0 / 20.0), 2)]
 #[case::below_full_scale(0.49, 5)]
 fn short_steps_keep_their_onset(#[case] amplitude: f32, #[case] max_width: usize) {
-    let pcm: Vec<_> = [0.0, -amplitude, 0.0, amplitude]
-        .into_iter()
-        .cycle()
-        .take(2 * SEAM)
-        .collect();
+    let pcm = [0.0, -amplitude, 0.0, amplitude].repeat(SEAM / 2);
     ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("quarter rate");
     for width in 1..=max_width {
         let mut damaged = pcm.clone();
@@ -192,18 +188,19 @@ fn final_frame_needs_no_lookahead_to_report_a_step() {
 }
 
 #[kithara::test]
-#[case::last(481, 480..481, [0.0, 10_f32.powf(-6.0 / 20.0)])]
-#[case::penultimate(482, 480..481, [0.0, 10_f32.powf(-6.0 / 20.0)])]
-#[case::head(482, 1..7, [0.0, -0.5])]
-#[case::shifted(482, 1..7, [0.25, 0.25])]
-fn quarter_rate_impulse_needs_no_return_edge(
+#[case::last(481, 480..481, &[0.0, 10_f32.powf(-6.0 / 20.0)])]
+#[case::penultimate(482, 480..481, &[0.0, 10_f32.powf(-6.0 / 20.0)])]
+#[case::head(482, 1..7, &[0.0, -0.5])]
+#[case::shifted(482, 1..7, &[0.25, 0.25])]
+#[case::six_frame_cycle(482, 7..9, &[0.0, 0.25, 0.25])]
+fn impulse_at_the_capture_edge(
     #[case] frames: usize,
     #[case] onsets: std::ops::Range<usize>,
-    #[case] phase: [f32; 2],
+    #[case] half: &[f32],
 ) {
-    let [a, b] = phase;
-    let pcm: Vec<_> = [a, b, -a, -b].into_iter().cycle().take(frames).collect();
-    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("quarter rate edge");
+    let period = half.iter().copied().chain(half.iter().map(|x| -x));
+    let pcm: Vec<_> = period.cycle().take(frames).collect();
+    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("clean edge");
     for at in onsets {
         for height in [-0.5, 0.5] {
             let mut damaged = pcm.clone();
@@ -217,27 +214,19 @@ fn quarter_rate_impulse_needs_no_return_edge(
 }
 
 #[kithara::test]
-fn dc_means_need_each_complete_configured_window() {
-    let mut pcm = vec![0.25; 480];
-    pcm[240..].fill(0.5);
-    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("incomplete DC windows");
+#[case::whole(RATE, 240)]
+#[case::fractional(44_100, 221)]
+fn dc_windows_round_up_on_both_sides(#[case] rate: u32, #[case] flank: usize) {
+    let mut pcm = vec![0.25; 2 * flank];
+    pcm[flank..].fill(0.5);
+    ContinuityOracle::check(STRICT, &pcm, 1, rate).assert_clean("incomplete DC windows");
     let mut config = OracleConfig::from(STRICT);
     config.dc_window_ms = 5;
-    let report = ContinuityOracle::check(config, &pcm, 1, RATE);
-    matching(&report, ContinuityArtifactKind::DcJump, 240, 0);
-}
-
-#[kithara::test]
-fn fractional_dc_windows_round_up_on_both_sides() {
-    let mut config = OracleConfig::from(STRICT);
-    config.dc_window_ms = 5;
-    let mut pcm = [0.25; 442];
-    pcm[221..].fill(0.5);
-    for clipped in [&pcm[1..], &pcm[..441]] {
-        ContinuityOracle::check(config, clipped, 1, 44_100).assert_clean("short DC flank");
+    for clipped in [&pcm[1..], &pcm[..pcm.len() - 1]] {
+        ContinuityOracle::check(config, clipped, 1, rate).assert_clean("short DC flank");
     }
-    let report = ContinuityOracle::check(config, &pcm, 1, 44_100);
-    let jump = matching(&report, ContinuityArtifactKind::DcJump, 221, 0);
+    let report = ContinuityOracle::check(config, &pcm, 1, rate);
+    let jump = matching(&report, ContinuityArtifactKind::DcJump, flank, 0);
     assert_eq!(report.artifacts.len(), 1);
     assert!((jump.magnitude - 0.25).abs() < f64::EPSILON);
     assert!((jump.rms_before - 0.25).abs() < f64::EPSILON);
@@ -276,15 +265,12 @@ fn dropout_needs_the_first_whole_frame_at_the_limit(
     #[case] rate: u32,
     #[case] length: usize,
 ) {
-    let short = audio_with_gap(rate, length - 1);
-    let report = ContinuityOracle::check(profile, &short, 1, rate);
+    let check = |frames| ContinuityOracle::check(profile, &audio_with_gap(rate, frames), 1, rate);
+    let report = check(length - 1);
     let gap = ContinuityArtifactKind::DigitalDropout;
-    assert!(
-        report.artifacts.iter().all(|hit| hit.kind != gap),
-        "{report:?}"
-    );
-    let pcm = audio_with_gap(rate, length);
-    let report = ContinuityOracle::check(profile, &pcm, 1, rate);
+    let hits = &report.artifacts;
+    assert!(hits.iter().all(|hit| hit.kind != gap), "{hits:?}");
+    let report = check(length);
     let gap = matching(&report, gap, SEAM, 0);
     assert!((gap.duration_ms - number(length) * 1_000.0 / f64::from(rate)).abs() < 1e-9);
     assert!(gap.rms_before > 0.17 && gap.rms_after > 0.17);

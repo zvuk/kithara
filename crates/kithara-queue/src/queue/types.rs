@@ -97,6 +97,8 @@ pub(super) enum Continuation {
     /// A replacement seated stopped on its slot: the executor owns the
     /// exchange until its receipt settles.
     Seat(Seq),
+    /// Retry the stopped exchange before applying the requested transport.
+    RetrySeat(Seq),
     Removal {
         seq: Seq,
         handover: Seq,
@@ -112,6 +114,7 @@ impl Continuation {
             | Self::Entry(seq)
             | Self::Pause(seq)
             | Self::Seat(seq)
+            | Self::RetrySeat(seq)
             | Self::Removal { seq, .. } => seq,
         }
     }
@@ -180,18 +183,17 @@ impl Target {
         )
     }
 
-    /// Whether a replacement seat is in flight; its receipt alone applies
-    /// the requested play state.
-    pub(super) fn seated(&self) -> bool {
-        matches!(self.continued, Some(Continuation::Seat(_)))
+    pub(super) fn awaits_seat(&self) -> bool {
+        matches!(
+            self.continued,
+            Some(Continuation::Seat(_) | Continuation::RetrySeat(_))
+        )
     }
 
     pub(super) fn set_playing(&mut self, playing: bool) {
         if self.playing != playing
-            && !matches!(
-                self.continued,
-                Some(Continuation::Removal { .. } | Continuation::Seat(_))
-            )
+            && !self.awaits_seat()
+            && !matches!(self.continued, Some(Continuation::Removal { .. }))
         {
             self.continued = None;
         }

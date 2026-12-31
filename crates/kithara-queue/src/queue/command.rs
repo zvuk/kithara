@@ -614,7 +614,7 @@ where
         at: When<SessionFrame>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if let Some(target) = self.target.as_mut().filter(|target| target.seated()) {
+        if let Some(target) = self.target.as_mut().filter(|target| target.awaits_seat()) {
             target.set_playing(false);
             return Ok(None);
         }
@@ -650,7 +650,7 @@ where
     ) -> Result<Option<Seq>, QueueError> {
         self.check_material_play(at)?;
         if self.target.is_some_and(|target| {
-            target.seated() || target.material.is_some() && self.current == Some(target.to)
+            target.awaits_seat() || target.material.is_some() && self.current == Some(target.to)
         }) {
             self.play_seated_at(at)?;
             return self.enter_armed(out).map_err(Into::into);

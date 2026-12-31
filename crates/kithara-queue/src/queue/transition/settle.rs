@@ -374,18 +374,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    fn continuation_rejected(
-        &mut self,
-        reason: &Rejection<PlayError>,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        if timing_rejection(reason) {
-            Ok(())
-        } else {
-            self.cancel_target(out).map_err(play_error)
-        }
-    }
-
     fn pause_settled(
         &mut self,
         index: usize,
@@ -409,9 +397,14 @@ where
                 PlayingStatus::Paused { .. }
             );
         if continued.is_some() {
-            self.target.as_mut().ok_or(PlayError::NotReady)?.continued = None;
+            let current = self.target.as_mut().ok_or(PlayError::NotReady)?;
+            current.continued = None;
             if let Settled::Rejected { reason, .. } = settled {
-                return self.continuation_rejected(reason, out);
+                if !timing_rejection(reason) {
+                    return self.cancel_target(out).map_err(play_error);
+                }
+                current.continued = seated.then_some(Continuation::RetrySeat(seq));
+                return Ok(());
             }
         }
         if !applied || !paused || !enters(target, continued) {

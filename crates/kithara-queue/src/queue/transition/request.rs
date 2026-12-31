@@ -488,7 +488,7 @@ where
         if !self.prepare_target(index, target, out)? {
             return Ok(None);
         }
-        if !target.playing {
+        if !target.playing || target.awaits_seat() {
             return self.pause_target(index, target, out);
         }
         let Some(bound) = self.target_entry_bound(target, out)? else {

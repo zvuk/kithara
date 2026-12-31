@@ -90,7 +90,7 @@ where
         at: When<SessionFrame>,
     ) -> Result<(), PlayError> {
         if let Some(target) = self.active_material()
-            && !target.seated()
+            && !target.awaits_seat()
             && self.incoming_index(target.to).is_some()
         {
             if matches!(at, When::At(_)) {

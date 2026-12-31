@@ -15,6 +15,7 @@ mod consts {
     pub(super) const DEFAULT_STEP_FLOOR: f64 = 0.125;
     /// Compare each difference to its own RMS to admit continuous high frequencies.
     pub(super) const DIFFERENCE_RATIO: f64 = 3.0;
+    pub(super) const FLANK_START: usize = MAX_CLICK_FRAMES + 1;
     pub(super) const MAX_CLICK_FRAMES: usize = 5;
     pub(super) const MICROS_PER_MS: u32 = 1_000;
     pub(super) const MICROS_PER_SECOND: u64 = 1_000_000;
@@ -136,12 +137,13 @@ impl ContinuityOracle {
     }
 
     fn edges(&self, pcm: &[f64], channel: usize, artifacts: &mut Vec<ContinuityArtifact>) {
+        let floor = self.config.step_floor;
         let mut before = Envelope::default();
         let mut after = Envelope::default();
         let mut last_click = None;
         for frame in 1..pcm.len() {
             let end = frame - 1;
-            let start = (frame + consts::MAX_CLICK_FRAMES + 1).min(pcm.len());
+            let start = (frame + consts::FLANK_START).min(pcm.len());
             before.slide(pcm, end.saturating_sub(self.dc_window)..end);
             after.slide(pcm, start..(start + self.dc_window).min(pcm.len()));
 
@@ -161,7 +163,7 @@ impl ContinuityOracle {
             let head = !before.has_trend_window()
                 && after.has_trend_window()
                 && future.can_extrapolate(rms_after);
-            if !head && first.max(second).max(forward.abs()) <= self.config.step_floor {
+            if !head && first.max(second).max(forward.abs()) <= floor {
                 continue;
             }
             let rms_before = before.rms();
@@ -169,10 +171,7 @@ impl ContinuityOracle {
             let slope = consts::DIFFERENCE_RATIO * before.slope_rms().max(after.slope_rms());
             let curvature =
                 consts::DIFFERENCE_RATIO * before.curvature_rms().max(after.curvature_rms());
-            let bound = self
-                .config
-                .step_floor
-                .max(level * self.config.envelope_ratio);
+            let bound = floor.max(level * self.config.envelope_ratio);
             let pulse = if head {
                 head_residual(&pcm[frame..], &future)
             } else if forward.abs() <= bound.max(noise) {
@@ -330,9 +329,9 @@ fn differences(pcm: &[f64], frame: usize, future: bool) -> impl Fn(usize) -> f64
     }
 }
 
-/// Predict from the clean flank. Exclude all samples in the possible pulse.
+/// The tone fit excludes the first flank slope. Start at its second sample.
 fn head_residual(pcm: &[f64], future: &Prediction) -> f64 {
-    let mut slopes = [0.0; consts::MAX_CLICK_FRAMES + 1];
+    let mut slopes = [0.0; consts::FLANK_START + 1];
     let mut predicted = pcm[slopes.len()];
     for i in (0..slopes.len()).rev() {
         let slope = future.slope(|lag| {
