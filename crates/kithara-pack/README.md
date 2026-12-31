@@ -60,8 +60,7 @@ test "$pack_payload" = '{}'
 
 ### Runtime loading
 
-Enable `runtime` and select HTTP and TLS features. Use `PackLoader::new(store,
-pools)` with the shared store and its pool region. On native targets, open
+Enable `runtime` and select HTTP and TLS features. Use `PackLoader::new(store, pools)` with the shared store and its pool region. On native targets, open
 packs inside the application runtime. Pass the application downloader to
 `remote` and a separate discriminator for each security namespace.
 The default key ignores query and fragment and includes the digest and length.
@@ -79,8 +78,7 @@ buffer. Browser memory entries expire with the store or earlier.
 
 ### Web decoder
 
-The `web` feature exports `WebDecoder(length, digestBytes, maxEntries,
-maxEntryBytes, maxPayloadBytes)`. Call `push(chunk, callback)` with up to
+The `web` feature exports `WebDecoder(length, digestBytes, maxEntries, maxEntryBytes, maxPayloadBytes)`. Call `push(chunk, callback)` with up to
 64 KiB per chunk. Callbacks receive `(path, size, undefined)` for entries and
 `(null, offset, Uint8Array)` for data. A callback exception closes the decoder.
 Call `finish()` before publication and `free()` on every path.
