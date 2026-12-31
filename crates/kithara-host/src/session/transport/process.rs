@@ -21,6 +21,7 @@ use crate::{
     rt::{AppliedSpans, Span, put_applied_spans, take_applied_spans},
     session::{
         activity::OutputActivity,
+        cycle::CycleRuntime,
         queue::{HostPart, HostProtocol},
     },
     settings::{HostSettings, HostSettingsChange},
@@ -35,7 +36,7 @@ pub(super) struct TransportFrame {
 /// The transport's half of the Host queue. Holds applied settings and the
 /// beat anchor on the render clock, split at the frames where changes
 /// applied. Also holds the inbox that the session owner sends changes
-/// through.
+/// through, and the cycles it projects on that anchor.
 pub(crate) struct TransportState {
     pub(super) abandoned: Option<HeapCons<ScopeId>>,
     pub(super) inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
@@ -46,6 +47,7 @@ pub(crate) struct TransportState {
     snapshot: Option<SessionTransportSnapshot>,
     session_grid: SessionGridGeneration,
     activity: Option<OutputActivity>,
+    pub(super) cycles: CycleRuntime,
 }
 
 /// What one due batch leaves behind once every command of it applied.
@@ -147,7 +149,13 @@ impl TransportState {
             revision: TransportRevision::first(),
             snapshot: None,
             activity: None,
+            cycles: CycleRuntime::new(None, 0),
         }
+    }
+
+    /// The cycles the transport projects on its anchor.
+    pub(crate) fn cycles(&self) -> &CycleRuntime {
+        &self.cycles
     }
 
     /// Puts the beat anchor on the first block of a stream: session beat 0 on
@@ -195,6 +203,7 @@ impl TransportState {
             inbox,
             revision,
             session_grid,
+            cycles,
             ..
         } = self;
         let AppliedSpans { closed, current } = spans;
@@ -221,6 +230,10 @@ impl TransportState {
                 });
             match staged {
                 Ok((staged, next, grid)) => {
+                    if let Err(error) = cycles.apply_due(&due, session_grid.epoch()) {
+                        due.refuse(error);
+                        continue;
+                    }
                     commit_due(&due, &staged, (closed, current), fx.as_deref_mut());
                     *revision = next;
                     if let Some(grid) = grid {
@@ -342,6 +355,15 @@ impl TransportState {
             .ok_or(TransportProcessError::InvalidBeatRange)?;
         let (frames, beats) = Self::block_span(anchor, info)?;
         self.boundary = Some(frames.end);
+        if !self.cycles.is_empty() {
+            let epoch = self.session_grid.epoch();
+            let inbox = self
+                .inbox
+                .as_mut()
+                .ok_or(TransportProcessError::MissingState)?;
+            self.cycles
+                .project(inbox.root(), spans, frames.start, frames.end, epoch);
+        }
         self.snapshot = Some(SessionTransportSnapshot::new(
             beats.end,
             spans.current.settings.tempo(),
@@ -366,7 +388,7 @@ impl TransportState {
         let completed_frame = SessionFrame::new(info.clock_samples.0.saturating_add(frames));
         self.activity = Some(OutputActivity::new(
             completed_frame,
-            output_silent && self.inbox_quiescent(completed_frame),
+            output_silent && self.inbox_quiescent(completed_frame) && self.cycles.quiescent(),
         ));
     }
 
@@ -375,6 +397,7 @@ impl TransportState {
     /// beat for the next stream to anchor.
     fn restart(&mut self, spans: &mut AppliedSpans) -> Result<(), TransportProcessError> {
         self.refuse_ended_axis()?;
+        let at = self.boundary.unwrap_or_default();
         if let Some(snapshot) = self.snapshot.take() {
             self.reanchor_beat = Some(snapshot.position());
         }
@@ -385,6 +408,7 @@ impl TransportState {
         spans.current.anchor = None;
         self.boundary = None;
         self.activity = None;
+        self.cycles.restart(at);
         generation
     }
 

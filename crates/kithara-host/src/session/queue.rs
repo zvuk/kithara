@@ -7,12 +7,13 @@ use kithara_command::{
 use kithara_config::ConfigOwner;
 use kithara_play::{FxSlotChange, PlayError};
 use kithara_render::{bridge::FxCellChange, rt::converge_fx_slots};
-use kithara_signal::{SessionEpoch, SessionFrame};
+use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use tracing::{error, warn};
 
 use super::{
     SessionError,
     context::SessionGraph,
+    cycle::command::{CyclePart, EditHeader},
     dispatch::invalidate_audio_route,
     state::{OutputPhase, SessionState},
     timeline::Accepted,
@@ -29,6 +30,7 @@ pub(crate) enum HostPart {
     Settings(HostSettingsChange),
     Fx(FxCellChange),
     TempoProposal { value: Tempo, epoch: SessionEpoch },
+    Cycle(CyclePart),
 }
 
 impl HostPart {
@@ -36,12 +38,25 @@ impl HostPart {
         match self {
             Self::Settings(change) => Some(change),
             Self::TempoProposal { value, .. } => Some(HostSettingsChange::Tempo(value)),
-            Self::Fx(_) => None,
+            Self::Cycle(_) | Self::Fx(_) => None,
+        }
+    }
+
+    /// The committed tempo step this part carries, when it carries one.
+    pub(crate) fn tempo_step(self) -> Option<Tempo> {
+        match self.settings_change() {
+            Some(HostSettingsChange::Tempo(tempo)) => Some(tempo),
+            _ => None,
         }
     }
 
     pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
-        if matches!(self, Self::TempoProposal { epoch, .. } if epoch != actual) {
+        let epoch = match self {
+            Self::TempoProposal { epoch, .. }
+            | Self::Cycle(CyclePart::Header(EditHeader { epoch, .. })) => Some(epoch),
+            _ => None,
+        };
+        if epoch.is_some_and(|epoch| epoch != actual) {
             return Err(TransportProcessError::SessionAxisRestarted);
         }
         Ok(())
@@ -182,10 +197,15 @@ impl<T, S> SessionState<T, S> {
             .transport_observation
             .as_mut()
             .map(|observation| observation.read().session_grid().epoch());
+        let lead = if matches!(change, HostSettingsChange::Tempo(_)) {
+            self.cycles.tempo_lead()
+        } else {
+            0
+        };
         let bound = self
             .iteration_clock
             .filter(|_| self.timeline.confirms(epoch))
-            .map(|clock| clock.now + clock.delivery);
+            .map(|clock| clock.now + clock.delivery + FrameCount::new(usize::from(lead)));
         let when = match (at, bound) {
             (When::Next, Some(bound)) => When::At(bound),
             (at, _) => at,
@@ -278,6 +298,9 @@ pub(crate) fn settle_receipt<T, S>(
 ) {
     super::tempo::adopt_published(state, receipt.seq());
     if state.tempo_admission.receipt(receipt) {
+        return;
+    }
+    if super::cycle::control::settle_cycle_receipt(state, receipt) {
         return;
     }
     if settle_fx_receipt(state, receipt) {

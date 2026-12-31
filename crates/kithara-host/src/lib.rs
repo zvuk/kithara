@@ -38,7 +38,15 @@ pub use sampler::{
     HostedSampler, SamplerBatch, SamplerError, SamplerOutputs, SamplerRegistration,
     SamplerSnapshot, SamplerState, SamplerTarget,
 };
-pub use session::TransportEvent;
+pub use session::{
+    TransportEvent,
+    cycle::{
+        BeatCycle, Binding, CycleBlock, CycleEdit, CycleEvent, CycleFault, CycleId, CycleLimits,
+        CycleReject, CycleRequest, CycleRevision, CycleSnapshot, CycleState, CycleSummary,
+        DestinationId, EventBatch, EventSink, EventSource, MusicalEvent, NoteId, OccurrenceId,
+        PreparedEvent, ReleaseScope, ResolvedLaunch, ScheduledEvent, TimedEvent, resolve_launch,
+    },
+};
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};
 mod consts;
 #[cfg(all(feature = "offline", feature = "mock", not(target_arch = "wasm32")))]

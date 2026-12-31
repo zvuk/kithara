@@ -429,6 +429,7 @@ where
                     .map_err(Into::into)
             }
             HostCommand::Restart => self.restart().map(|()| None),
+            HostCommand::Cycle(request) => self.session.apply_cycle(*request),
         }
     }
 

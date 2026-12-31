@@ -20,7 +20,10 @@ use crate::{
     HostSettingsChange,
     api::Tap,
     output_device::RealtimeStreamConfig,
-    session::{HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask},
+    session::{
+        HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask,
+        cycle::CycleRequest,
+    },
 };
 
 #[derive(fieldwork::Fieldwork)]
@@ -261,6 +264,25 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
     pub fn send(&self, command: O::Command) -> Result<Ticket<PlayError>, PlayError> {
         self.dispatcher.dispatch(command).map_err(Into::into)
+    }
+
+    /// Posts a cycle request and does not wait for the owner. The bus of the
+    /// request reports the admission or the typed refusal.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
+    pub fn post_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
+        self.send(O::Command::from(HostCommand::Cycle(Box::new(request))))
+            .map(drop)
+    }
+
+    /// Posts a cycle request and waits until the owner answers it. The bus of
+    /// the request reports the admission or the typed refusal.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
+    pub fn submit_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
+        self.ask(HostCommand::Cycle(Box::new(request))).map(drop)
     }
 
     pub(in crate::host) fn session_root(settings: HostSettings) -> Result<SessionRoot, PlayError> {

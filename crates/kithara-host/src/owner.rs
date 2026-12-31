@@ -148,6 +148,9 @@ pub enum HostCommand<D: ?Sized> {
     },
     Restart,
     SetOutputDevice(crate::OutputDeviceSelection),
+    /// Carries one cycle request to the session owner. The bus of the request
+    /// reports its outcome.
+    Cycle(Box<crate::session::cycle::CycleRequest>),
 }
 
 /// The final outcome of a host-settings batch.

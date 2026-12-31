@@ -25,7 +25,11 @@ use super::{
 };
 use crate::{
     rt::{applied_spans, install_applied_spans},
-    session::{context::SessionGraph, queue::HostProtocol},
+    session::{
+        context::SessionGraph,
+        cycle::{CycleObservation, CycleRuntime},
+        queue::HostProtocol,
+    },
     settings::HostSettings,
 };
 
@@ -33,6 +37,7 @@ type InstalledTransport = (
     ScopedSender<HostProtocol, DeckProtocol>,
     Output<TransportObservation>,
     HeapProd<ScopeId>,
+    Output<CycleObservation>,
 );
 
 pub(crate) fn install(
@@ -43,6 +48,7 @@ pub(crate) fn install(
 ) -> Result<InstalledTransport, &'static str> {
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);
+    let (cycle_input, cycle_output) = triple_buffer(&CycleObservation::empty());
     let (channel, inbox) = scoped_channel::<HostProtocol, DeckProtocol>(config);
     let (abandoned_tx, abandoned_rx) =
         HeapRb::<ScopeId>::new(usize::from(config.values().scopes.get())).split();
@@ -55,6 +61,7 @@ pub(crate) fn install(
     install_applied_spans(store, settings, root_capacity)?;
     let mut transport = TransportState::new(inbox, session_grid);
     transport.abandoned = Some(abandoned_rx);
+    transport.cycles = CycleRuntime::new(Some(cycle_input), root_capacity);
     store
         .insert(transport)
         .map_err(|_| "session transport state store slot already exists")?;
@@ -63,7 +70,7 @@ pub(crate) fn install(
         .map_err(|_| "session transport observation store slot already exists")?;
     ctx.add_node(SessionTransportNode { capacity }, None)
         .map_err(|_| "session transport node was rejected by the audio graph")?;
-    Ok((channel, observation_output, abandoned_tx))
+    Ok((channel, observation_output, abandoned_tx, cycle_output))
 }
 
 pub(crate) fn install_fx(

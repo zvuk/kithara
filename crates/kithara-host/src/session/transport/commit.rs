@@ -130,6 +130,8 @@ pub(crate) enum TransportProcessError {
     RevisionExhausted,
     #[error("{}", Self::SessionAxisRestarted.message())]
     SessionAxisRestarted,
+    #[error("{}", Self::CycleEdit.message())]
+    CycleEdit,
 }
 
 impl TransportProcessError {
@@ -152,6 +154,7 @@ impl TransportProcessError {
             Self::SessionAxisRestarted => {
                 "the session frame axis restarted before the change's frame"
             }
+            Self::CycleEdit => "the transport refused a cycle edit",
         }
     }
 }
