@@ -14,6 +14,11 @@
             Custom(id: "pair", kind: "two-axis", size: (w: Fixed(140.0), h: Fixed(100.0))),
             Custom(id: "rect", kind: "two-axis-rect", size: (w: Fixed(140.0), h: Fixed(100.0))),
         ]),
+        Text(id: "regions", style: Section, label: "REGION   /   UP AND DOWN SELECT   ·   LEFT AND RIGHT MOVE", size: (w: Fill, h: Shrink)),
+        Row(id: "region-demos", gap: 12.0, pad: 0.0, size: (w: Fill, h: Fixed(72.0)), children: [
+            Custom(id: "wave", kind: "region-wave", size: (w: Fixed(200.0), h: Fixed(72.0))),
+            Custom(id: "envelope", kind: "region-envelope", size: (w: Fixed(200.0), h: Fixed(72.0))),
+        ]),
         Spacer(id: "gap"),
     ]),
 )

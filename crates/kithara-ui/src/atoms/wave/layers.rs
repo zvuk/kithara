@@ -2,11 +2,9 @@ use std::{cmp::Reverse, ops::Range};
 
 use num_traits::cast::AsPrimitive;
 
-#[cfg(test)]
-use super::zoom_math::{bar_bucket_range, bar_grid, norm_to_x, window_bounds};
 use super::{
     bars::{self, Played},
-    zoom_math::{FoldedBar, band_count, consts, fold_bucket_range, lookback_buckets},
+    zoom_math::{FoldedBar, WindowGrid, band_count, consts, fold_bucket_range, lookback_buckets},
 };
 use crate::{
     draw::{DrawListBuilder, FillRule, Pt, Rect, Rgba, Verb},
@@ -25,7 +23,7 @@ impl WaveBandTones {
 }
 
 impl WaveTones {
-    pub(super) const fn bands(&self, mode: WaveBands) -> [WaveBandTones; 4] {
+    pub(crate) const fn bands(&self, mode: WaveBands) -> [WaveBandTones; 4] {
         match mode {
             WaveBands::Three => [self.low, self.mid, self.high, self.high],
             WaveBands::Four => [self.low, self.low_mid, self.high_mid, self.high],
@@ -57,16 +55,15 @@ pub(super) struct OverviewWave<'wave> {
     pub(super) tones: [WaveBandTones; 4],
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy)]
-pub(super) struct WindowBars<'wave> {
-    pub(super) buckets: &'wave [WaveBucket],
-    pub(super) played: Option<Played>,
-    pub(super) bands: WaveBands,
-    pub(super) metrics: WaveSkin,
-    pub(super) tones: [WaveBandTones; 4],
-    pub(super) position: f32,
-    pub(super) zoom: f32,
+pub(crate) struct WindowBars<'wave> {
+    pub(crate) buckets: &'wave [WaveBucket],
+    pub(crate) played: Option<Played>,
+    pub(crate) extent: [f64; 2],
+    pub(crate) viewport: [f64; 2],
+    pub(crate) bands: WaveBands,
+    pub(crate) metrics: WaveSkin,
+    pub(crate) tones: [WaveBandTones; 4],
 }
 
 struct BarLayerPlan<'plan> {
@@ -247,95 +244,113 @@ pub(super) fn draw_overview(list: &mut DrawListBuilder, bounds: Rect, wave: Over
         tones: wave.tones,
         vis_range: 0..columns,
     };
-    emit_bars(list, bounds, &plan, |col| {
+    emit_bars(list, bounds, &plan, Pass::All, true, |col| {
         let col_x: f32 = col.as_();
         bounds.x + wave.metrics.content_inset + col_x * step + wave.metrics.bar_width / 2.0
     });
 }
 
-#[cfg(test)]
-pub(super) fn draw_window(list: &mut DrawListBuilder, bounds: Rect, view: WindowBars<'_>) {
-    const PAD: i64 = 3;
+pub(crate) fn draw_window(list: &mut DrawListBuilder, bounds: Rect, view: WindowBars<'_>) {
+    const TILE: usize = 512;
+    const MARGIN: usize = consts::SMOOTH_RADIUS + 1;
+
+    let pad: i64 = MARGIN.as_();
 
     if view.buckets.is_empty() {
         return;
     }
-    let window = window_bounds(view.position, view.zoom);
-    let window_width = bounds.w.round();
     let step = bars::step(view.metrics);
-    let Some(grid) = bar_grid(window_width, step, view.zoom, &window) else {
+    let Some(grid) = WindowGrid::new(bounds.w, step, view.extent, view.viewport) else {
         return;
     };
     if grid.last <= grid.first {
         return;
     }
-    let fold_first = grid.first - PAD;
-    let fold_last = grid.last + PAD;
-    let Ok(pad_usize) = usize::try_from(PAD) else {
-        return;
-    };
-    let Ok(vis_len) = usize::try_from(grid.last - grid.first) else {
-        return;
-    };
     let lookback = lookback_buckets(view.metrics.attack_lookback_ms);
-    let folded: Vec<Option<FoldedBar>> = (fold_first..fold_last)
-        .map(|bar| {
-            let range = bar_bucket_range(bar, grid.norm_width, view.buckets.len());
-            fold_bucket_range(view.buckets, range, lookback, view.bands)
-        })
-        .collect();
-    let plan = BarLayerPlan {
-        bands: view.bands,
-        folded: &folded,
-        metrics: view.metrics,
-        played: view.played,
-        tones: view.tones,
-        vis_range: pad_usize..pad_usize + vis_len,
+    let mut folded = [None; TILE + MARGIN * 2];
+    let width: i64 = TILE.as_();
+    let passes: &[Pass] = if grid.last - grid.first <= width {
+        &[Pass::All]
+    } else {
+        &[Pass::Isolated, Pass::Connected, Pass::Peak, Pass::Hit]
     };
-    emit_bars(list, bounds, &plan, |idx| {
-        let idx_i64 = i64::try_from(idx).unwrap_or(0);
-        let bar_f: f32 = (fold_first + idx_i64).as_();
-        bounds.x
-            + norm_to_x(bar_f * grid.norm_width, &window, window_width)
-            + view.metrics.bar_width / 2.0
-    });
+    for &pass in passes {
+        let mut first = grid.first;
+        while first < grid.last {
+            let last = grid.last.min(first.saturating_add(width));
+            let origin = first - pad;
+            let len: usize = (last - first + pad * 2).as_();
+            let tile = &mut folded[..len];
+            for (slot, bar) in tile.iter_mut().zip(origin..) {
+                let range = grid.bucket_range(bar, view.buckets.len());
+                *slot = fold_bucket_range(view.buckets, range, lookback, view.bands);
+            }
+            let plan = BarLayerPlan {
+                bands: view.bands,
+                folded: tile,
+                metrics: view.metrics,
+                played: view.played,
+                tones: view.tones,
+                vis_range: MARGIN..len - MARGIN,
+            };
+            emit_bars(list, bounds, &plan, pass, first == grid.first, |idx| {
+                let idx_i64: i64 = idx.as_();
+                bounds.x + grid.bar_x(origin + idx_i64, step) + view.metrics.bar_width / 2.0
+            });
+            first = last;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Pass {
+    All,
+    Isolated,
+    Connected,
+    Peak,
+    Hit,
 }
 
 fn emit_bars(
     list: &mut DrawListBuilder,
     bounds: Rect,
     plan: &BarLayerPlan<'_>,
+    pass: Pass,
+    first: bool,
     center_x_of: impl Fn(usize) -> f32,
 ) {
     let available_height = (bounds.h / 2.0 - plan.metrics.content_inset).max(0.0);
     if available_height <= 0.0 || plan.folded.is_empty() {
         return;
     }
-    let count = band_count(plan.bands);
-    let smoothed: Vec<Option<SmoothedHeights>> = (0..plan.folded.len())
-        .map(|idx| smooth_at(plan.folded, idx, count))
-        .collect();
-    emit_isolated_shapes(list, bounds, plan, &smoothed, &center_x_of);
-    emit_connected_shapes(list, bounds, plan, &smoothed, &center_x_of);
-    emit_peak_lines(list, bounds, plan, &center_x_of);
-    emit_hit_lines(list, bounds, plan, &center_x_of);
+    if matches!(pass, Pass::All | Pass::Isolated) {
+        emit_isolated_shapes(list, bounds, plan, &center_x_of);
+    }
+    if matches!(pass, Pass::All | Pass::Connected) {
+        emit_connected_shapes(list, bounds, plan, first, &center_x_of);
+    }
+    if matches!(pass, Pass::All | Pass::Peak) {
+        emit_peak_lines(list, bounds, plan, &center_x_of);
+    }
+    if matches!(pass, Pass::All | Pass::Hit) {
+        emit_hit_lines(list, bounds, plan, &center_x_of);
+    }
 }
 
 fn emit_isolated_shapes(
     list: &mut DrawListBuilder,
     bounds: Rect,
     plan: &BarLayerPlan<'_>,
-    smoothed: &[Option<SmoothedHeights>],
     center_x_of: &impl Fn(usize) -> f32,
 ) {
     let half_bar = plan.metrics.bar_width / 2.0;
     for idx in plan.vis_range.clone() {
-        let Some(only) = smoothed[idx] else {
-            continue;
-        };
-        if has_neighbor(smoothed, idx) {
+        if has_neighbor(plan.folded, idx) {
             continue;
         }
+        let Some(only) = smooth_at(plan.folded, idx, band_count(plan.bands)) else {
+            continue;
+        };
         let center = center_x_of(idx);
         emit_column_quads(
             list,
@@ -346,9 +361,9 @@ fn emit_isolated_shapes(
     }
 }
 
-fn has_neighbor(smoothed: &[Option<SmoothedHeights>], idx: usize) -> bool {
-    let prev = idx > 0 && smoothed[idx - 1].is_some();
-    let next = idx + 1 < smoothed.len() && smoothed[idx + 1].is_some();
+fn has_neighbor(folded: &[Option<FoldedBar>], idx: usize) -> bool {
+    let prev = idx > 0 && folded[idx - 1].is_some();
+    let next = idx + 1 < folded.len() && folded[idx + 1].is_some();
     prev || next
 }
 
@@ -356,42 +371,37 @@ fn emit_connected_shapes(
     list: &mut DrawListBuilder,
     bounds: Rect,
     plan: &BarLayerPlan<'_>,
-    smoothed: &[Option<SmoothedHeights>],
+    first: bool,
     center_x_of: &impl Fn(usize) -> f32,
 ) {
     let half_bar = plan.metrics.bar_width / 2.0;
-    let start = plan.vis_range.start.saturating_sub(1);
-    let end = (plan.vis_range.end + 1).min(smoothed.len());
+    let folded = plan.folded;
+    let count = band_count(plan.bands);
+    let start = plan.vis_range.start.saturating_sub(usize::from(first));
+    let end = (plan.vis_range.end + 1).min(folded.len());
+    let mut next = smooth_at(folded, start, count);
     for idx in start..end.saturating_sub(1) {
-        let (Some(a), Some(b)) = (smoothed[idx], smoothed[idx + 1]) else {
+        let current = next;
+        next = smooth_at(folded, idx + 1, count);
+        let (Some(a), Some(b)) = (current, next) else {
             continue;
         };
-        let xa = column_start_x(smoothed, idx, center_x_of(idx), half_bar);
-        let xb = column_end_x(smoothed, idx + 1, center_x_of(idx + 1), half_bar);
+        let xa = column_start_x(folded, idx, center_x_of(idx), half_bar);
+        let xb = column_end_x(folded, idx + 1, center_x_of(idx + 1), half_bar);
         emit_column_quads(list, bounds, plan, (xa, xb, a, b));
     }
 }
 
-fn column_start_x(
-    smoothed: &[Option<SmoothedHeights>],
-    idx: usize,
-    center: f32,
-    half_bar: f32,
-) -> f32 {
-    if idx > 0 && smoothed[idx - 1].is_some() {
+fn column_start_x(folded: &[Option<FoldedBar>], idx: usize, center: f32, half_bar: f32) -> f32 {
+    if idx > 0 && folded[idx - 1].is_some() {
         center
     } else {
         center - half_bar
     }
 }
 
-fn column_end_x(
-    smoothed: &[Option<SmoothedHeights>],
-    idx: usize,
-    center: f32,
-    half_bar: f32,
-) -> f32 {
-    if idx + 1 < smoothed.len() && smoothed[idx + 1].is_some() {
+fn column_end_x(folded: &[Option<FoldedBar>], idx: usize, center: f32, half_bar: f32) -> f32 {
+    if idx + 1 < folded.len() && folded[idx + 1].is_some() {
         center
     } else {
         center + half_bar
