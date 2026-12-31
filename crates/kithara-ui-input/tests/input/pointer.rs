@@ -57,6 +57,27 @@ fn a_lead_at_the_last_finger_numbers_ignores_a_foreign_up(
 }
 
 #[kithara::test]
+fn a_lead_lasts_until_its_last_button_lifts() {
+    let mut lead = LeadPointer::default();
+    let finger = event(PointerId::finger(0), PointerPhase::Down);
+    let right = |phase| PointerInput::new(MOUSE, Some(PointerButton::Secondary), phase, None, 1);
+    let left = |phase| mouse(phase, None);
+
+    for input in [
+        right(PointerPhase::Down),
+        left(PointerPhase::Down),
+        left(PointerPhase::Down),
+        right(PointerPhase::Up),
+    ] {
+        assert!(lead.routes(input));
+    }
+    assert_eq!(lead.held(), [PointerButton::Primary]);
+    assert!(!lead.admits(finger));
+    assert!(lead.admits(left(PointerPhase::Up)));
+    assert!(lead.admits(finger));
+}
+
+#[kithara::test]
 fn secondary_release_keeps_the_primary_lead() {
     let mut lead = LeadPointer::default();
     let button = |b, phase| PointerInput::new(MOUSE, Some(b), phase, None, 1);

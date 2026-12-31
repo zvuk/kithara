@@ -110,7 +110,10 @@ impl Engine {
             .iter()
             .any(|component| {
                 component.path() == path
-                    && matches!(component.kind(), Kind::Activation | Kind::Knob)
+                    && matches!(
+                        component.kind(),
+                        Kind::Activation | Kind::Knob | Kind::Route
+                    )
             })
             .then_some(path)
     }
@@ -118,7 +121,7 @@ impl Engine {
     pub(crate) fn picker_snapshot(&self, path: &str) -> Option<PickerSnapshot> {
         self.components
             .iter()
-            .find(|component| component.path() == path && component.kind() == Kind::Picker)
+            .find(|component| component.path() == path)
             .and_then(RetainedComponent::picker_snapshot)
     }
 
@@ -127,9 +130,9 @@ impl Engine {
         self.components = descriptors
             .into_iter()
             .map(|descriptor| {
-                let retained_index = retained.iter().position(|component| {
-                    component.path() == descriptor.path() && component.kind() == descriptor.kind()
-                });
+                let retained_index = retained
+                    .iter()
+                    .position(|component| component.continues(&descriptor));
                 match retained_index {
                     Some(index) => retained.remove(index).reconcile(descriptor),
                     None => descriptor.into(),

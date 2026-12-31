@@ -25,6 +25,7 @@ pub(super) struct ExtraBindings {
     pub(super) disabled: Option<BindingRef>,
     pub(super) hint: Option<HintSource>,
     pub(super) master: Option<BindingRef>,
+    pub(super) mode: Option<BindingRef>,
     pub(super) query: Option<BindingRef>,
     pub(super) scope: Option<BindingRef>,
     pub(super) status: Option<BindingRef>,
@@ -39,6 +40,8 @@ pub(super) struct ExtraBindings {
 pub(super) struct ExtraWrites {
     pub(super) loop_end: Option<BindingRef>,
     pub(super) loop_start: Option<BindingRef>,
+    pub(super) mode: Option<BindingRef>,
+    pub(super) press: Option<BindingRef>,
     pub(super) query: Option<BindingRef>,
     pub(super) reset: Option<BindingRef>,
     pub(super) toggle: Option<BindingRef>,
@@ -54,6 +57,7 @@ pub(super) struct ExtraBindingRefs<'a> {
     pub(super) disabled: Option<&'a BindingRef>,
     pub(super) hint: Option<&'a BindingRef>,
     pub(super) master: Option<&'a BindingRef>,
+    pub(super) mode: Option<&'a BindingRef>,
     pub(super) query: Option<&'a BindingRef>,
     pub(super) scope: Option<&'a BindingRef>,
     pub(super) status: Option<&'a BindingRef>,
@@ -72,6 +76,7 @@ impl ExtraBindings {
             disabled: self.disabled.as_ref(),
             hint: hint_read(self.hint.as_ref()),
             master: self.master.as_ref(),
+            mode: self.mode.as_ref(),
             query: self.query.as_ref(),
             scope: self.scope.as_ref(),
             status: self.status.as_ref(),
@@ -82,6 +87,8 @@ impl ExtraBindings {
                 loop_start: writes.loop_start.as_ref(),
                 loop_end: writes.loop_end.as_ref(),
                 query: writes.query.as_ref(),
+                mode: writes.mode.as_ref(),
+                press: writes.press.as_ref(),
                 reset: writes.reset.as_ref(),
                 width: writes.width.as_ref(),
                 toggle: writes.toggle.as_ref(),
@@ -121,6 +128,47 @@ impl ExtraBindings {
         Ok(extra)
     }
 
+    fn substitute_dial(
+        &mut self,
+        context: &Context<'_>,
+        control: &ControlNode,
+        path: &str,
+    ) -> Result<(), UiDocError> {
+        let disabled = match control {
+            ControlNode::Knob {
+                reset, disabled, ..
+            } => {
+                self.writes.reset = substituted(reset.as_ref(), context, path)?;
+                disabled
+            }
+            ControlNode::BipolarKnob {
+                press, disabled, ..
+            } => {
+                self.writes.press = substituted(press.as_ref(), context, path)?;
+                disabled
+            }
+            ControlNode::DualRingKnob {
+                mode,
+                write_mode,
+                disabled,
+                ..
+            }
+            | ControlNode::RouteBar {
+                mode,
+                write_mode,
+                disabled,
+                ..
+            } => {
+                self.mode = substituted(mode.as_ref(), context, path)?;
+                self.writes.mode = substituted(write_mode.as_ref(), context, path)?;
+                disabled
+            }
+            _ => return Ok(()),
+        };
+        self.disabled = substituted(disabled.as_ref(), context, path)?;
+        Ok(())
+    }
+
     fn substitute_display(
         &mut self,
         context: &Context<'_>,
@@ -144,12 +192,6 @@ impl ExtraBindings {
             | ControlNode::Segmented { disabled, .. } => {
                 self.disabled = substituted(disabled.as_ref(), context, path)?;
             }
-            ControlNode::Knob {
-                reset, disabled, ..
-            } => {
-                self.writes.reset = substituted(reset.as_ref(), context, path)?;
-                self.disabled = substituted(disabled.as_ref(), context, path)?;
-            }
             ControlNode::Glyph { active, color, .. } => {
                 self.substitute_glyph(context, active.as_ref(), color.as_ref(), path)?;
             }
@@ -169,7 +211,7 @@ impl ExtraBindings {
             ControlNode::Shader { uniforms, .. } => {
                 self.uniforms = substitute_uniforms(uniforms, context, path)?;
             }
-            _ => {}
+            _ => return self.substitute_dial(context, control, path),
         }
         Ok(())
     }
@@ -319,6 +361,9 @@ fn substitute_hint(
     path: &str,
 ) -> Result<Option<HintSource>, UiDocError> {
     let (ControlNode::Knob { hint, .. }
+    | ControlNode::BipolarKnob { hint, .. }
+    | ControlNode::DualRingKnob { hint, .. }
+    | ControlNode::RouteBar { hint, .. }
     | ControlNode::Pressable { hint, .. }
     | ControlNode::Text { hint, .. }) = control
     else {

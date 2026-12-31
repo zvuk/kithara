@@ -105,6 +105,19 @@ pub(super) fn control_spec(
             label: req_label!(context, machine, label, path),
         }),
         ControlNode::DeckTag { .. } => deck_tag_spec(context, machine, control, extra, path),
+        _ => return scalar_spec(context, control, extra, path, machine),
+    };
+    spec.map(Some)
+}
+
+fn scalar_spec(
+    context: &Context<'_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
+    path: &str,
+    machine: &mut Expander<'_, '_>,
+) -> Result<Option<ControlSpec>, UiDocError> {
+    let spec = match control {
         ControlNode::Knob {
             label,
             style,
@@ -118,10 +131,65 @@ pub(super) fn control_spec(
             disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
             hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
         }),
+        ControlNode::BipolarKnob { .. } => bipolar_spec(context, machine, control, extra, path),
+        ControlNode::DualRingKnob {
+            selector,
+            title,
+            items,
+            off_index,
+            ..
+        } => Ok(ControlSpec::DualRingKnob {
+            selector: *selector,
+            title: optional_text(context, machine, title.as_deref(), path)?,
+            mode: mode_binding(context, machine, extra, path)?,
+            items: intern_texts(context, machine.interner, items, path, &context.origin)?,
+            off: *off_index,
+            disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
+            hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
+        }),
+        ControlNode::RouteBar {
+            items, off_index, ..
+        } => Ok(ControlSpec::RouteBar {
+            mode: mode_binding(context, machine, extra, path)?,
+            items: intern_texts(context, machine.interner, items, path, &context.origin)?,
+            off: *off_index,
+            disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
+            hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
+        }),
         ControlNode::Crossfader { .. } => crossfader_spec(context, machine, control, extra),
         _ => return caption_spec(context, control, path, machine),
     };
     spec.map(Some)
+}
+
+fn bipolar_spec(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
+    path: &str,
+) -> Result<ControlSpec, UiDocError> {
+    let ControlNode::BipolarKnob {
+        label, dot, codes, ..
+    } = control
+    else {
+        unreachable!("only bipolar knobs reach their compiler");
+    };
+    Ok(ControlSpec::BipolarKnob {
+        label: optional_text(context, machine, label.as_deref(), path)?,
+        dot: *dot,
+        codes: match codes {
+            Some([left, centre, right]) => Some([
+                req_label!(context, machine, left, path),
+                req_label!(context, machine, centre, path),
+                req_label!(context, machine, right, path),
+            ]),
+            None => None,
+        },
+        presses: extra.writes.press.is_some(),
+        disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
+        hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
+    })
 }
 
 fn shader_spec(
@@ -264,6 +332,21 @@ fn crossfader_spec(
         ticks: *ticks,
         left: intern_side(context, machine, extra.sides[0].as_ref())?,
         right: intern_side(context, machine, extra.sides[1].as_ref())?,
+    })
+}
+
+fn mode_binding(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    extra: &ExtraBindings,
+    path: &str,
+) -> Result<Binding, UiDocError> {
+    optional_binding(context, machine, extra.mode.as_ref())?.ok_or_else(|| {
+        UiDocError::MissingBinding {
+            origin: context.origin.clone(),
+            path: path.to_owned(),
+            field: "mode",
+        }
     })
 }
 
@@ -467,7 +550,10 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Cell { .. }
         | ControlNode::Readout { .. }
         | ControlNode::Chip { .. }
-        | ControlNode::Knob { .. } => None,
+        | ControlNode::Knob { .. }
+        | ControlNode::BipolarKnob { .. }
+        | ControlNode::DualRingKnob { .. }
+        | ControlNode::RouteBar { .. } => None,
     }
 }
 

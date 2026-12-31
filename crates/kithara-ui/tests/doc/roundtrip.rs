@@ -203,8 +203,31 @@ fn a_layout_roundtrips(#[case] text: &str) {
 #[case::buttons(ROUNDTRIP_MODULE)]
 #[case::optional_block(OPTIONAL_MODULE)]
 #[case::pressable_popover(POPOVER_MODULE)]
+#[case::routing(r#"(schema: "kithara.module", version: 1, id: "routes",
+    root: Row(children: [
+        DualRingKnob(id: "step", selector: Step, items: ["A", "B"],
+            mode: Model(id: "mode"), write_mode: Command(id: "set"),
+            read: Parameter(id: "amount"), write: Parameter(id: "amount")),
+        DualRingKnob(id: "menu", selector: Menu, title: "ROUTE", items: ["OFF", "SND"], off_index: Some(0),
+            mode: Model(id: "mode"), write_mode: Command(id: "set"),
+            read: Parameter(id: "amount"), write: Parameter(id: "amount")),
+        RouteBar(id: "bar", items: ["SND", "OFF"], off_index: Some(1),
+            mode: Model(id: "mode"), write_mode: Command(id: "set"),
+            read: Parameter(id: "amount"), write: Parameter(id: "amount")),
+    ]))"#)]
 fn a_module_roundtrips(#[case] text: &str) {
     module_roundtrip(text);
+}
+
+#[kithara::test]
+fn signed_dial_codes_and_bindings_roundtrip() {
+    for codes in ["", r#", codes: ("LP", "BYP", "HP")"#, ", codes: None"] {
+        module_roundtrip(&format!(
+            r#"(schema: "kithara.module", version: 1, id: "route",
+            root: BipolarKnob(id: "dial", read: Model(id: "mix"), write: Parameter(id: "mix"),
+                press: Command(id: "pick"){codes}))"#
+        ));
+    }
 }
 
 #[kithara::test]
