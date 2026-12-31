@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AdaptiveStep, BindingRef, ButtonStyle, ChipStyle, ColorSource, CrossfaderSide, Deck,
-    DeckSummaryStyle, FaderStyle, GlyphStyle, HintSource, HitRegion, IconName, Include, KnobOrigin,
-    KnobStyle, Magnet, Measure, MeasureAxis, Motion, PopoverAlign, PopoverAt, PopoverDismiss, Pose,
-    PressButton, RowSide, ScalarFormat, Segment, StateArt, TabSide, TableColumn, TextAlign,
-    TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle, node_parts,
+    DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle, HintSource, HitRegion, IconName,
+    Include, KnobOrigin, KnobStyle, Magnet, Measure, MeasureAxis, Motion, PopoverAlign, PopoverAt,
+    PopoverDismiss, Pose, PressButton, RowSide, ScalarFormat, Segment, StateArt, TabSide,
+    TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
+    WindowControlsStyle, node_parts,
 };
 use crate::{
     ids::NodeId,
@@ -906,6 +907,63 @@ pub enum ControlNode {
         #[serde(default)]
         disabled: Option<BindingRef>,
         /// Shown while the pointer rests on the knob.
+        #[serde(default)]
+        hint: Option<HintSource>,
+    },
+    /// A ring for an amount around a disc for a mode.
+    DualRingKnob {
+        id: NodeId,
+        #[serde(default)]
+        size: Option<SizeSpec>,
+        /// The amount from 0 to 1.
+        #[serde(default)]
+        read: Option<BindingRef>,
+        #[serde(default)]
+        write: Option<BindingRef>,
+        /// The index of the mode in `items`.
+        #[serde(default)]
+        mode: Option<BindingRef>,
+        #[serde(default)]
+        write_mode: Option<BindingRef>,
+        #[serde(default)]
+        selector: DualRingSelector,
+        /// Stands over the list of the menu.
+        #[serde(default)]
+        title: Option<String>,
+        items: Vec<String>,
+        /// The mode that keeps the amount as it stands.
+        #[serde(default)]
+        off_index: Option<usize>,
+        /// Binds the flag that makes the control inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the control.
+        #[serde(default)]
+        hint: Option<HintSource>,
+    },
+    /// A bar for an amount beside one button for each mode.
+    RouteBar {
+        id: NodeId,
+        #[serde(default)]
+        size: Option<SizeSpec>,
+        /// The amount from 0 to 1.
+        #[serde(default)]
+        read: Option<BindingRef>,
+        #[serde(default)]
+        write: Option<BindingRef>,
+        /// The index of the mode in `items`.
+        #[serde(default)]
+        mode: Option<BindingRef>,
+        #[serde(default)]
+        write_mode: Option<BindingRef>,
+        items: Vec<String>,
+        /// The mode that keeps the amount as it stands.
+        #[serde(default)]
+        off_index: Option<usize>,
+        /// Binds the flag that makes the control inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the control.
         #[serde(default)]
         hint: Option<HintSource>,
     },

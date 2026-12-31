@@ -22,9 +22,9 @@ pub use self::{
     node::ControlNode,
     node_parts::{AdaptiveStep, CrossfaderSide, Include, Magnet, PressButton},
     style::{
-        ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,
-        TableColumn, TableColumnStyle, TableFrame, TextAlign, TextStyle, Tone, VuStereoStyle,
-        VuVerticalStyle, WaveStyle, WindowControlsStyle,
+        ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle,
+        IconName, KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat,
+        TabSide, TableColumn, TableColumnStyle, TableFrame, TextAlign, TextStyle, Tone,
+        VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
 };

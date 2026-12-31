@@ -239,16 +239,6 @@ pub enum Deck {
 }
 
 impl Deck {
-    /// The letter that names the deck.
-    pub(crate) const fn letter(self) -> &'static str {
-        match self {
-            Self::A => "A",
-            Self::B => "B",
-            Self::C => "C",
-            Self::D => "D",
-        }
-    }
-
     /// The palette role that carries the deck's hue.
     pub(crate) const fn hue(self) -> crate::skin::ColorRole {
         match self {
@@ -256,6 +246,16 @@ impl Deck {
             Self::B => crate::skin::ColorRole::DeckB,
             Self::C => crate::skin::ColorRole::DeckC,
             Self::D => crate::skin::ColorRole::DeckD,
+        }
+    }
+
+    /// The letter that names the deck.
+    pub(crate) const fn letter(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
         }
     }
 }
@@ -280,6 +280,17 @@ pub enum KnobStyle {
     Default,
     Medium,
     Large,
+}
+
+/// What a press on the disc of a dual ring knob does.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum DualRingSelector {
+    /// Selects the next mode, and the first after the last.
+    #[default]
+    Step,
+    /// Opens the list of the modes.
+    Menu,
 }
 
 /// Where the value arc of a knob starts.
