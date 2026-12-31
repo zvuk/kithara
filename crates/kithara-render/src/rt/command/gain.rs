@@ -89,21 +89,18 @@ impl Deck {
         };
         let at = due.at();
         let current = due.seq();
-        let curve = if let Some(seq) = track.output_program() {
-            let commands = due
-                .committed_mut(seq)
-                .expect("invariant: active output owns its committed batch");
-            Some(gain_program(commands, slot).curve())
-        } else {
-            None
-        };
+        let active = track.output_program();
+        let commands: &mut [DeckPart] = active.map_or(&mut [], |seq| {
+            due.committed_mut(seq)
+                .expect("invariant: active output owns its committed batch")
+        });
+        let curve = active.map(|_| gain_program(commands, slot).curve());
         let previous = if matches!(part, DeckPart::GainProgram { .. }) {
             track.supersede_output(curve, at)
         } else {
             track.revoke_output(current, curve, at)
         };
         if let Some(seq) = previous
-            && let Some(commands) = due.committed_mut(seq)
             && self.output_finished(commands, seq)
         {
             due.complete(seq, ());

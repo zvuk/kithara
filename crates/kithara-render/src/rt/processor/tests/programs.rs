@@ -866,7 +866,7 @@ fn pending_takeover_preserves_an_existing_manual_ramp(
         let mut reference = ramp(1.0, 0.0);
         let mut mix = DeckMixSettings::builder().build();
         let DeckPart::Mix(change) = channel_mix(taken, level) else {
-            unreachable!("channel mix")
+            unreachable!("channel mix");
         };
         kithara_config::LiveConfig::apply_change(&mut mix, change);
         let (mut mixer, mut ends) = playing(mix);

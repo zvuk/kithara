@@ -24,8 +24,8 @@ const CHAIN: DeckPart = DeckPart::Chain { from: A, to: B };
 
 fn attach(slot: Slot, pcm: Box<PcmReceiver>) -> DeckPart {
     DeckPart::Attach {
-        item_id: TrackId::allocate(),
         slot,
+        item_id: TrackId::allocate(),
         pcm,
         segment: SegmentId::FIRST,
     }
@@ -71,7 +71,7 @@ fn transition(ends: &mut TestEnds, initial: Seq, frame: usize, settings: Crossfa
 
 fn assert_transition(replies: &[DeckReply], seq: Seq, frame: usize, settings: CrossfadeSettings) {
     let [(actual, outcome, parts)] = replies else {
-        panic!("one transition receipt")
+        panic!("one transition receipt");
     };
     assert_eq!(*actual, seq);
     assert_applied_at(outcome, frame);
@@ -261,8 +261,8 @@ async fn a_replace_plays_the_old_consumer_out_of_the_tail(
     let item_id = TrackId::allocate();
     let segment = SegmentId::FIRST;
     let source = DeckPart::Attach {
-        item_id,
         slot: A,
+        item_id,
         pcm: old,
         segment,
     };
@@ -275,8 +275,8 @@ async fn a_replace_plays_the_old_consumer_out_of_the_tail(
     };
     let pcm = pcm(constant_half, 60.0);
     let swap = DeckPart::Replace {
-        item_id,
         slot: A,
+        item_id,
         pcm,
         segment,
     };

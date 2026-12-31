@@ -37,7 +37,7 @@ pub(super) fn check_shared_batch(parts: &[DeckPart]) {
         DeckPart::Returned(Returned::Program(second)),
     ] = parts
     else {
-        panic!("one return for each program")
+        panic!("one return for each program");
     };
     assert_eq!(first.verdict(), ProgramVerdict::Superseded);
     assert_eq!(second.verdict(), ProgramVerdict::Completed);

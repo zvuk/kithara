@@ -219,25 +219,28 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
         }
         if at == center {
             let from = manual_glide
-                .take()
-                .map_or_else(|| reference.knob(), |glide| glide.current_value());
+                .as_ref()
+                .map_or_else(|| reference.knob(), SmoothedParam64::current_value);
             manual_glide = Some(control_glide(from, 0.0, actual_rate));
         }
-        let program = if let Some(glide) = &mut manual_glide {
+        let manual_value = manual_glide.as_mut().map(|glide| {
             if !glide.has_settled() {
                 glide.next_smoothed();
                 glide.settle();
             }
-            let value = glide.current_value();
-            if glide.has_settled() {
-                manual_glide = None;
-            }
-            Some(value)
-        } else {
+            glide.current_value()
+        });
+        if manual_glide
+            .as_ref()
+            .is_some_and(SmoothedParam64::has_settled)
+        {
+            manual_glide = None;
+        }
+        let program = manual_value.or_else(|| {
             (curve..manual)
                 .contains(&at)
                 .then(|| s_curve(at, curve, 512, -0.2, -0.8))
-        };
+        });
         expected.extend(tick(&mut reference, 0.5, program));
     }
     assert_ne!(

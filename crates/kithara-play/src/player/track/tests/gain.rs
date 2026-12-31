@@ -52,7 +52,7 @@ fn settle_outputs(
         let seq = receipt.seq();
         let (outcome, mut batch) = receipt.into();
         let Outcome::Applied { at: applied, .. } = &outcome else {
-            panic!("prepared deck command refused")
+            panic!("prepared deck command refused");
         };
         let verdicts: Vec<_> = batch
             .commands

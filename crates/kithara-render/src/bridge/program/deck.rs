@@ -125,12 +125,6 @@ impl DeckProgram {
         self.parameter
     }
 
-    /// Read this verdict only on an applied receipt.
-    #[must_use]
-    pub fn verdict(&self) -> ProgramVerdict {
-        self.curve.verdict
-    }
-
     pub(crate) fn set_verdict(&mut self, verdict: ProgramVerdict) {
         self.curve.verdict = verdict;
     }
@@ -143,6 +137,10 @@ impl DeckProgram {
             /// Last knot, whose value is held afterward.
             #[must_use]
             pub fn end(&self) -> SessionFrame;
+            /// Read this verdict only on an applied receipt.
+            #[must_use]
+            #[field]
+            pub fn verdict(&self) -> ProgramVerdict;
         }
     }
 }

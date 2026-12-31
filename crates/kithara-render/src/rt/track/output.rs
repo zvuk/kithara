@@ -163,17 +163,9 @@ impl PlayerTrack {
         );
     }
 
-    pub(in crate::rt) fn cancel_output(&mut self) -> Option<Seq> {
-        self.output.cancel()
-    }
-
     pub(in crate::rt) fn manual_output(&mut self, seq: Seq, target: f64, rate: NonZeroU32) {
         self.output.revoke(seq);
         self.output.state.manual = Some(ManualGlide::native(self.output.gain, target, rate));
-    }
-
-    pub(in crate::rt) fn output_program(&self) -> Option<Seq> {
-        self.output.active()
     }
 
     pub(in crate::rt) fn output_snapshot(&self) -> SlotOutputSnapshot {
@@ -216,6 +208,15 @@ impl PlayerTrack {
             self.segment(),
             epoch,
         ))
+    }
+
+    delegate::delegate! {
+        to self.output {
+            #[call(cancel)]
+            pub(in crate::rt) fn cancel_output(&mut self) -> Option<Seq>;
+            #[call(active)]
+            pub(in crate::rt) fn output_program(&self) -> Option<Seq>;
+        }
     }
 }
 
