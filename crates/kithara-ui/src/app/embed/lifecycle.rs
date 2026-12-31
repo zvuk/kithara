@@ -22,6 +22,12 @@ use crate::{
     },
 };
 
+enum Refresh {
+    Frame,
+    Resize,
+    View,
+}
+
 /// One mounted document, driven by whoever owns the window.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -174,7 +180,7 @@ where
         self.scale = scale;
         let viewport = logical_viewport(self.size, scale);
         self.app.resized(viewport.w, viewport.h);
-        if let Err(error) = self.refresh_at(true) {
+        if let Err(error) = self.refresh_at(Refresh::Resize) {
             (self.size, self.scale) = old;
             let viewport = logical_viewport(self.size, self.scale);
             self.app.resized(viewport.w, viewport.h);
@@ -188,7 +194,7 @@ where
                     ui,
                     reads,
                     view,
-                    self.app.skin(),
+                    &self.built_from.1,
                     &self.config,
                     self.clock,
                     viewport,
@@ -273,16 +279,16 @@ where
     }
 
     pub(super) fn refresh(&mut self) {
-        if let Err(error) = self.refresh_at(false) {
+        if let Err(error) = self.refresh_at(Refresh::Frame) {
             self.reject(error);
         }
     }
 
-    fn refresh_at(&mut self, resize: bool) -> Result<(), RunError> {
+    fn refresh_at(&mut self, cause: Refresh) -> Result<(), RunError> {
         let failed = self.rejected();
         if !failed {
             self.failed = None;
-            if self.replaced() {
+            if !matches!(cause, Refresh::View) && self.replaced() {
                 return self.remount();
             }
         }
@@ -304,7 +310,7 @@ where
             }
             ctx.presentation = Some(candidate.as_ref().unwrap_or(&self.presentation));
             let poses = crate::masonry::poses::placements(ctx)?;
-            if resize {
+            if matches!(cause, Refresh::Resize) {
                 self.root.resize(self.size, self.scale)?;
             }
             self.root.refresh_placed(ctx, &poses);
@@ -332,10 +338,8 @@ where
     }
 
     fn rejected(&self) -> bool {
-        self.failed
-            .as_ref()
-            .zip(self.app.transition())
-            .is_some_and(|((scope, revision), r)| r.scope == *scope && r.revision == *revision)
+        let failed = self.failed.as_ref().zip(self.app.transition());
+        failed.is_some_and(|((scope, revision), r)| r.scope == *scope && r.revision == *revision)
     }
 
     fn remount(&mut self) -> Result<(), RunError> {
@@ -440,14 +444,14 @@ where
     }
 
     fn turn(&mut self) -> Result<(), RunError> {
+        let shown = self.screens.shown();
         let ui = match self.screens.candidate(&self.view) {
-            Some(ui) if std::ptr::eq(ui, self.screens.shown()) => return self.refresh_at(false),
+            Some(ui) if std::ptr::eq(ui, shown) => return self.refresh_at(Refresh::View),
             Some(ui) => ui.clone(),
             None => self.compile(&self.built_from)?,
         };
         self.bind(&ui, &self.built_from.1.clone())?;
-        self.screens.show(&self.view, || Ok::<_, RunError>(ui))?;
-        Ok(())
+        self.screens.show(&self.view, || Ok(ui)).map(|_| ())
     }
 
     /// The state the shown screen keeps for itself.
