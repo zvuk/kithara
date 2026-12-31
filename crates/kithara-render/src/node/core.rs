@@ -32,6 +32,8 @@ pub struct PlayerNode<S, E: SessionInbox> {
     pools: PoolRegion<S>,
     #[diff(skip)]
     units: usize,
+    #[diff(skip)]
+    bypass: bool,
 }
 
 #[non_exhaustive]
@@ -90,8 +92,11 @@ impl<S, E: SessionInbox> PlayerNode<S, E> {
     }
 
     fn with_inputs(inputs: ProcessorInputs<E>, pools: PoolRegion<S>) -> Self {
+        let units = inputs.mixer.fx.len();
+        let bypass = inputs.mixer.source_layout().bypass;
         Self {
-            units: inputs.mixer.fx.len(),
+            units,
+            bypass,
             pools,
             active: true,
             inputs: Arc::new(Mutex::new(Some(inputs))),
@@ -243,7 +248,8 @@ where
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
         let outputs = self
             .units
-            .checked_add(1)
+            .checked_add(usize::from(self.bypass))
+            .and_then(|pairs| pairs.checked_add(1))
             .and_then(|pairs| pairs.checked_mul(MIN_STEREO))
             .and_then(|count| u32::try_from(count).ok())
             .and_then(ChannelCount::new)

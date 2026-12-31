@@ -17,6 +17,7 @@ impl DeckMsg {
             Self::Receipts => owner.begin_pass(),
             Self::Admission(id) => {
                 if let Err(error) = owner.with_deck(id, &mut |deck, out, pass| deck.tick(pass, out))
+                    && !matches!(error, PlayError::NotReady)
                 {
                     tracing::warn!(?id, %error, "host deck admission pass failed");
                 }
@@ -24,6 +25,7 @@ impl DeckMsg {
             Self::Drain(id) => {
                 if let Err(error) =
                     owner.with_deck(id, &mut |deck, out, pass| deck.drain(pass, out))
+                    && !matches!(error, PlayError::NotReady)
                 {
                     tracing::warn!(?id, %error, "host deck drain failed");
                 }

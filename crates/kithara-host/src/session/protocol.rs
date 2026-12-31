@@ -97,7 +97,7 @@ pub(crate) fn ask<C, D: HostDispatcher<C> + ?Sized>(
 
 /// Waits for the answer to a posted command.
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(kithara_platform::time::Duration::from_secs(4)))]
-pub(crate) fn settle(mut ticket: HostTicket) -> Result<Admitted, HostDispatchError> {
+pub(crate) fn settle<T>(mut ticket: Ticket<PlayError, T>) -> Result<T, HostDispatchError> {
     loop {
         hang_tick!(format!(
             "host command post {} has no owner answer",
