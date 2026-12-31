@@ -697,7 +697,7 @@ where
             .deck
             .pending_eq_layout
             .filter(|(layout, _)| layout.scope() == observed.scope())
-            .unwrap_or((observed, eq.bands()));
+            .unwrap_or_else(|| (observed, eq.bands()));
         if band >= bands {
             return Err(PlayError::EqBandOutOfRange { band, bands });
         }

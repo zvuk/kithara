@@ -265,7 +265,9 @@ impl Deck {
             due.apply(());
         }
     }
+}
 
+impl Deck {
     pub(in crate::rt) fn validate(&mut self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
         self.generation.validate(commands)?;
         self.validate_output_programs(commands)?;
