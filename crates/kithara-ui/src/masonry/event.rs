@@ -3,7 +3,7 @@ use masonry::{
     ui_events::keyboard::{Key, NamedKey},
 };
 
-use super::retained::{MasonryRoot, MasonryRootError, node::Node};
+use super::retained::{MasonryRoot, MasonryRootError, node::Node, popover::SurfaceKind};
 use crate::{
     engine::EngineEvent,
     hosts::event::{carry_event, control_event},
@@ -53,6 +53,25 @@ where
         Ok(handled)
     }
 
+    fn focus_choices(&mut self) {
+        if let Some(top) = self
+            .popovers
+            .iter()
+            .rev()
+            .find(|p| p.item.state.standing().is_some())
+            && matches!(
+                top.item.state.kind(),
+                SurfaceKind::Popover { choices: true, .. }
+            )
+            && let [owner] = top.item.controls.as_slice()
+            && let Some(engine) = self.engines.iter().find(|e| e.item.owner() == *owner)
+            && engine.item.focus_choices(&self.root)
+            && self.root.focused_widget() != Some(*owner)
+        {
+            self.root.focus_on(Some(*owner));
+        }
+    }
+
     /// Dispatches one keyboard or input-method event.
     ///
     /// # Errors
@@ -62,6 +81,9 @@ where
         self.track_keyboard(&event)?;
         if self.suspended() {
             return Ok(Handled::No);
+        }
+        if matches!(&event, TextEvent::Keyboard(key) if key.state.is_down()) {
+            self.focus_choices();
         }
         let dismiss = matches!(
             &event,

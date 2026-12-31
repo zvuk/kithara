@@ -5,6 +5,7 @@ use std::{
 
 use kithara_platform::time::Instant;
 use masonry::{
+    app::RenderRoot,
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
     ui_events::pointer::{PointerInfo, PointerType},
@@ -14,6 +15,7 @@ use num_traits::cast::AsPrimitive;
 use super::{
     built::{NodeBox, Within},
     custom::HostAction,
+    node::Node,
 };
 use crate::{
     atoms::{bar::context::Context, table::face::Drawn},
@@ -307,6 +309,16 @@ impl HostedEngine {
             .find(|target| target.plan.path() == path)
             .map(|target| target.stood.node)
             .filter(|id| *id != self.owner)
+    }
+
+    pub(crate) fn focus_choices(&self, root: &RenderRoot) -> bool {
+        self.standing().any(|target| {
+            root.get_widget(target.stood.node)
+                .and_then(|widget| widget.downcast::<Node>())
+                .and_then(|node| node.inner().button.as_ref()?.pressed)
+                == Some(true)
+                && self.engine.borrow_mut().focus_choices(target.plan.path())
+        })
     }
 
     pub(crate) fn has_open_picker(&self) -> bool {

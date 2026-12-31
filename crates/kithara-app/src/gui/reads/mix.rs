@@ -138,11 +138,9 @@ impl_child_node!(StripsNode<'a>, |this, segment, scope| {
     Some(Box::new(Value(value)))
 });
 
-/// The master chain MASTER draws: its assignable slots and the limiter that
-/// ends it.
-pub(super) struct MasterNode<'a> {
+pub(super) struct MasterNode<'snapshot> {
     limiter: LimiterNode,
-    slots: SlotsNode<'a>,
+    slots: SlotsNode<'snapshot>,
 }
 
 impl<'a> MasterNode<'a> {
@@ -171,21 +169,20 @@ impl CeilingDial {
     /// The travel of a reset, at -0.3 dB.
     pub(in crate::gui) const RESET: f64 = 0.975;
     const TRAVEL_DB: f64 = 12.0;
+    const DB_PER_DECADE: f64 = 20.0;
+    const DB_LOG_BASE: f64 = 10.0;
 
-    /// Decibels from `ceiling` up to full scale.
     fn below(ceiling: Ceiling) -> f64 {
-        20.0 * f64::from(f32::from(ceiling)).recip().log10()
+        Self::DB_PER_DECADE * f64::from(f32::from(ceiling)).recip().log10()
     }
 
-    /// The ceiling a pointer at `travel` asks for.
     pub(in crate::gui) fn ceiling(travel: f64) -> Option<Ceiling> {
         let below = (1.0 - travel.clamp(0.0, 1.0)) * Self::TRAVEL_DB;
-        Ceiling::try_from(AsPrimitive::<f32>::as_(10_f64.powf(-below / 20.0))).ok()
+        let gain = Self::DB_LOG_BASE.powf(-below / Self::DB_PER_DECADE);
+        Ceiling::try_from(AsPrimitive::<f32>::as_(gain)).ok()
     }
 }
 
-/// The limiter at the end of the master chain, with its live words formatted
-/// once.
 struct LimiterNode {
     enabled: bool,
     reducing: bool,
@@ -196,11 +193,12 @@ struct LimiterNode {
 
 impl LimiterNode {
     fn new(snapshot: &EngineSnapshot) -> Self {
+        const TENTHS: f64 = 10.0;
         let settings = &snapshot.host_settings;
         let enabled = settings.limiter_enabled();
         let reducing = enabled && snapshot.limiter_reduction > 0.0;
         let below = CeilingDial::below(settings.limiter_ceiling());
-        let ceiling = lowered((below * 10.0).round() / 10.0);
+        let ceiling = lowered((below * TENTHS).round() / TENTHS);
         let reset = lowered((1.0 - CeilingDial::RESET) * CeilingDial::TRAVEL_DB);
 
         Self {
@@ -217,7 +215,6 @@ impl LimiterNode {
     }
 }
 
-/// `below` full scale, in decibels.
 fn lowered(below: f64) -> String {
     let sign = if below > 0.0 { "\u{2212}" } else { "" };
     format!("{sign}{below:.1} dB")
@@ -242,7 +239,6 @@ impl<'a> Node<'a> for &'a LimiterNode {
     }
 }
 
-/// How MASTER words a processor.
 struct Face {
     name: &'static str,
     work: &'static str,
@@ -262,7 +258,6 @@ impl Face {
         Some(Self { name, work, start })
     }
 
-    /// The word documents name `choice` by, in any case.
     fn named(choice: Option<MasterFx>) -> Option<&'static str> {
         choice.map_or(Some("EMPTY"), |fx| Self::new(fx).map(|face| face.name))
     }
@@ -270,9 +265,9 @@ impl Face {
 
 /// One assignable master slot. Documents number the slots from 1.
 #[derive(Clone, Copy)]
-pub(in crate::gui) struct MasterSlot<'a> {
+pub(in crate::gui) struct MasterSlot<'rack> {
     index: usize,
-    shown: &'a FxSlotSnapshot,
+    shown: &'rack FxSlotSnapshot,
 }
 
 impl<'a> MasterSlot<'a> {
@@ -283,14 +278,12 @@ impl<'a> MasterSlot<'a> {
         Some(Self { index, shown })
     }
 
-    /// The choice `scope` names: an offered processor, or `None` for EMPTY.
     fn choice(self, scope: Scope<'_>) -> Option<Option<MasterFx>> {
         let named = scope.get("choice")?;
         let mut choices = self.shown.choices().map(Some).chain([None]);
         choices.find(|choice| Face::named(*choice).is_some_and(|it| it.eq_ignore_ascii_case(named)))
     }
 
-    /// The native control `scope` names, while its processor stands here.
     fn control(self, scope: Scope<'_>) -> Option<(MasterFx, usize, &'a FxSlotParamSnapshot)> {
         let index = scope.get("param")?.parse().ok()?;
         let choice = self.shown.choice().filter(|_| self.stands(scope))?;
@@ -300,7 +293,6 @@ impl<'a> MasterSlot<'a> {
         Some((choice, index, control))
     }
 
-    /// The edit a write to one of the slot's endpoints asks for.
     pub(in crate::gui) fn edit(
         self,
         endpoint: &str,
@@ -337,13 +329,11 @@ impl<'a> MasterSlot<'a> {
         switch.is_some_and(|switch| switch.value() > 0.0)
     }
 
-    /// Whether the choice `scope` names stands here.
     fn stands(self, scope: Scope<'_>) -> bool {
         self.choice(scope) == Some(self.shown.choice())
     }
 }
 
-/// Where the pointer of a knob stands for the value of `param`.
 fn travel(param: &FxSlotParamSnapshot) -> f64 {
     let (from, to) = param.descriptor().range().clone().into_inner();
     match param.descriptor().mapping() {
@@ -352,7 +342,6 @@ fn travel(param: &FxSlotParamSnapshot) -> f64 {
     }
 }
 
-/// The native value a pointer at `travel` asks for, exact at both ends.
 fn native(descriptor: &FxParamDescriptor, travel: f64) -> f64 {
     let (from, to) = descriptor.range().clone().into_inner();
     let travel = travel.clamp(0.0, 1.0);
@@ -363,9 +352,8 @@ fn native(descriptor: &FxParamDescriptor, travel: f64) -> f64 {
     value.clamp(from, to)
 }
 
-/// Every master slot, with its live title formatted once.
-struct SlotsNode<'a> {
-    rack: &'a FxRackSnapshot,
+struct SlotsNode<'rack> {
+    rack: &'rack FxRackSnapshot,
     titles: Vec<String>,
 }
 
@@ -385,7 +373,6 @@ impl<'a> SlotsNode<'a> {
 
 impl<'a, 'b: 'a> Node<'a> for &'a SlotsNode<'b> {
     fn child(&self, segment: &str, scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
-        /// The pointer of the inert knob in an empty slot.
         const REST: f64 = 0.5;
 
         let slot = MasterSlot::new(self.rack, scope);

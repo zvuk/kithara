@@ -4,7 +4,9 @@ use super::{
     component::RetainedComponent,
     model::{Emission, EngineEvent, Target},
 };
-use crate::interact::{CursorShape, Hit, Input, Modifiers, Outcome, PointerInput, PointerPhase};
+use crate::interact::{
+    CursorShape, Hit, Input, Key, Modifiers, Outcome, PointerInput, PointerPhase,
+};
 
 fn native_hit(target: &Target<'_>) -> bool {
     target.native && target.hit.over()
@@ -17,6 +19,7 @@ fn pointer_down(input: Input<'_>) -> bool {
 #[derive(Default)]
 pub(crate) struct Router {
     focus: Option<String>,
+    choices: bool,
     /// The focused component handled a key since the last press.
     keyed: bool,
     /// Each press and each active gesture receives the current modifiers.
@@ -38,6 +41,7 @@ impl Router {
     pub(crate) fn clear_focus(&mut self, components: &mut [RetainedComponent]) {
         self.blur(components);
         self.focus = None;
+        self.choices = false;
     }
 
     pub(super) fn cursor(components: &[RetainedComponent], targets: &[Target<'_>]) -> CursorShape {
@@ -67,6 +71,13 @@ impl Router {
 
     pub(super) fn focus(&mut self, path: &str) {
         self.focus = Some(path.to_owned());
+    }
+
+    pub(crate) fn focus_choices(&mut self, selected: &str) {
+        if !self.choices {
+            self.focus(selected);
+            self.choices = true;
+        }
     }
 
     fn focus_on_press(
@@ -191,6 +202,22 @@ impl Router {
         input: Input<'_>,
     ) -> Option<Emission> {
         let path = self.focus.as_deref()?;
+        if self.choices
+            && let Input::KeyPressed { key, modifiers, .. } = input
+            && modifiers == Modifiers::default()
+            && matches!(key, Key::ArrowUp | Key::ArrowDown)
+        {
+            let index = components.iter().position(|row| row.path() == path)?;
+            let next = match key {
+                Key::ArrowUp => index.saturating_sub(1),
+                _ => (index + 1).min(components.len() - 1),
+            };
+            self.blur(components);
+            let path = components[next].path();
+            self.focus(path);
+            self.keyed = true;
+            return emission(path.to_owned(), None, Outcome::captured());
+        }
         let component = components
             .iter_mut()
             .find(|component| component.path() == path && component.focusable())?;
@@ -211,6 +238,7 @@ impl Router {
         });
         if missing {
             self.focus = None;
+            self.choices = false;
         }
     }
 }

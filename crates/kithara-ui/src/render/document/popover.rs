@@ -1,5 +1,5 @@
 use crate::{
-    expand::Binding,
+    expand::{Binding, BindingKind, ExpandedNode},
     ids::InternId,
     module::{PopoverAlign, PopoverAt},
     size::SizeSpec,
@@ -9,6 +9,7 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Popover<'a> {
+    pub(super) content: &'a ExpandedNode,
     pub(super) flag: &'a Binding,
     pub(super) path: InternId,
     pub(super) size: Option<SizeSpec>,
@@ -18,6 +19,24 @@ pub struct Popover<'a> {
 }
 
 impl<'a> Popover<'a> {
+    pub(crate) fn choices(&self) -> Option<impl Iterator<Item = (InternId, &'a Binding)>> {
+        let ExpandedNode::Column { children, .. } = self.content else {
+            return None;
+        };
+        let rows = children.iter().filter_map(|row| match row {
+            ExpandedNode::Pressable {
+                path,
+                press,
+                button: Some(button),
+                art: None,
+                ..
+            } if press.kind == BindingKind::Command => Some((*path, button.active.as_ref()?)),
+            _ => None,
+        });
+        rows.clone().nth(1)?;
+        Some(rows)
+    }
+
     /// Edge alignment against the opening geometry.
     #[must_use]
     pub const fn align(&self) -> PopoverAlign {

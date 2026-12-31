@@ -267,7 +267,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         } else {
             Space::new().into()
         };
-        let element = Anchored::new(
+        let mut element = Anchored::new(
             anchor,
             content,
             popover.is_open(),
@@ -280,9 +280,15 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 ControlAction::Activate,
             ),
             self.skin,
-        )
-        .into();
-        apply_size(Rendered::leading(element), popover.size())
+        );
+        if popover.is_open()
+            && let Some(mut rows) = popover.choices()
+        {
+            element.selected = rows.find_map(|(path, flag)| {
+                self.ctx.flag(Some(flag)).then(|| self.ctx.ui.route(path))
+            });
+        }
+        apply_size(Rendered::leading(element.into()), popover.size())
     }
 
     fn pressable(

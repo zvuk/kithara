@@ -660,7 +660,7 @@ where
 fn mount_popover<H>(
     node: PopoverNode<'_>,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
 ) -> H::Output
@@ -669,18 +669,21 @@ where
 {
     let anchor = expanded(node.anchor, &address.child(0), branch, ctx, host);
     let content = address.child(1);
-    host.popover(
-        Popover {
-            path: node.path,
-            at: node.at,
-            align: node.align,
-            open: ctx.flag(Some(node.open)),
-            flag: node.open,
-            size: node.size,
-        },
-        anchor,
-        &mut |host| expand_overlay(host, node.content, &content, (branch, ctx)),
-    )
+    let popover = Popover {
+        content: node.content,
+        path: node.path,
+        at: node.at,
+        align: node.align,
+        open: ctx.flag(Some(node.open)),
+        flag: node.open,
+        size: node.size,
+    };
+    if popover.choices().is_some() {
+        branch.input_owner = InputOwner::Engine;
+    }
+    host.popover(popover, anchor, &mut |host| {
+        expand_overlay(host, node.content, &content, (branch, ctx))
+    })
 }
 
 fn expanded_group_children<H>(

@@ -413,9 +413,9 @@ pub(super) mod retained {
         snapshots: Arc<ArcSwap<EngineSnapshot>>,
         (preferences, writable): (&str, bool),
         check: impl FnOnce(&mut Ui<'_, Studio>),
-    ) {
+    ) -> usize {
         let (runtime, config) = super::runtime_and_config();
-        let (commands, _receiver) = mpsc::unbounded_channel();
+        let (commands, receiver) = mpsc::unbounded_channel();
         let directory = TempDir::new().expect("a private preferences directory");
         let path = directory.path().join("preferences.yaml");
         fs::write(&path, preferences).expect("the preferences file");
@@ -448,6 +448,7 @@ pub(super) mod retained {
         )
         .unwrap_or_else(|error| panic!("the studio must mount: {error}"));
         check(&mut ui);
+        receiver.len()
     }
 
     pub(in crate::gui) fn tree_row(ui: &mut Ui<'_, Studio>, row: u8) -> Pt {
