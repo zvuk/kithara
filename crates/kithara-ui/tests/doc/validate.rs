@@ -31,6 +31,16 @@ fn registry() -> MapEndpoints {
             EndpointDesc::new(ValueKind::Scalar),
         ),
         (
+            EndpointCategory::Command,
+            "deck.tempo.rate",
+            EndpointDesc::new(ValueKind::Index),
+        ),
+        (
+            EndpointCategory::Model,
+            "deck.level",
+            EndpointDesc::new(ValueKind::Scalar).with_scope("deck"),
+        ),
+        (
             EndpointCategory::Model,
             "library.breadcrumb",
             EndpointDesc::new(ValueKind::Text),
@@ -772,6 +782,159 @@ fn a_signed_dial_refuses_a_field_it_does_not_know(#[case] field: &str) {
     let error = refused(module_root(&format!(
         r#"BipolarKnob(id: "route", {SIGNED}, {field})"#
     )));
+
+    assert!(matches!(&error, UiDocError::Syntax { .. }), "{error:?}");
+}
+
+fn routed(kind: &str, without: &str, fields: &str) -> Result<CompiledUi, UiDocError> {
+    const ROUTED: [(&str, &str); 5] = [
+        ("read", r#"read: Parameter(id: "deck.tempo.rate")"#),
+        ("write", r#"write: Parameter(id: "deck.tempo.rate")"#),
+        ("mode", r#"mode: Model(id: "ui.measure")"#),
+        (
+            "write_mode",
+            r#"write_mode: Command(id: "library.select_scope")"#,
+        ),
+        ("items", r#"items: ["OFF", "SND", "INS"]"#),
+    ];
+
+    let kept = ROUTED
+        .iter()
+        .filter(|(name, _)| *name != without)
+        .map(|(_, field)| *field)
+        .collect::<Vec<_>>()
+        .join(", ");
+    module_root(&format!(r#"{kind}(id: "route", {kept}, {fields})"#))
+}
+
+#[kithara::test]
+fn a_control_of_a_mode_and_an_amount_compiles() {
+    for (kind, fields) in [
+        ("DualRingKnob", "selector: Step"),
+        (
+            "DualRingKnob",
+            r#"off_index: Some(0), selector: Menu, title: "ROUTE""#,
+        ),
+        (
+            "RouteBar",
+            r#"off_index: Some(2), size: (w: Fill, h: Fixed(16.0))"#,
+        ),
+    ] {
+        accepted(routed(kind, "", fields));
+    }
+}
+
+#[kithara::test]
+#[case::read("read")]
+#[case::write("write")]
+#[case::mode("mode")]
+#[case::write_mode("write_mode")]
+fn a_control_of_a_mode_names_the_binding_it_misses(#[case] missing: &str) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(routed(kind, missing, ""));
+
+        assert!(
+            matches!(&error, UiDocError::MissingBinding { path, field, .. }
+                if path == "demo/route" && *field == missing),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::no_mode("items", "items: []", "items")]
+#[case::off_past_the_end("", "off_index: Some(3)", "off_index")]
+#[case::shared_read("mode", r#"mode: Parameter(id: "deck.tempo.rate")"#, "mode")]
+#[case::shared_write(
+    "write_mode",
+    r#"write_mode: Command(id: "deck.tempo.rate")"#,
+    "write_mode"
+)]
+fn a_control_of_a_mode_refuses_modes_it_cannot_select(
+    #[case] without: &str,
+    #[case] fields: &str,
+    #[case] named: &str,
+) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(routed(kind, without, fields));
+
+        assert!(
+            matches!(&error, UiDocError::InvalidModes { path, field, .. }
+                if path == "demo/route" && *field == named),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::mode_reads_amount_write(
+    r#"read: Parameter(id: "player.output.volume"), write: Parameter(id: "deck.tempo.rate"),
+        mode: Parameter(id: "deck.tempo.rate"), write_mode: Command(id: "library.select_scope")"#,
+    "mode"
+)]
+#[case::mode_writes_amount_read(
+    r#"read: Parameter(id: "deck.tempo.rate"), write: Parameter(id: "player.output.volume"),
+        mode: Model(id: "ui.measure"), write_mode: Command(id: "deck.tempo.rate")"#,
+    "write_mode"
+)]
+fn a_mode_cannot_share_either_amount_endpoint(#[case] fields: &str, #[case] named: &str) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(module_root(&format!(
+            r#"{kind}(id: "route", items: ["OFF", "SND"], {fields})"#
+        )));
+        assert!(
+            matches!(&error, UiDocError::InvalidModes { field, .. } if *field == named),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+fn routing_reads_distinguish_scopes_of_the_same_endpoint() {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let control = |deck: &str| {
+            module_root(&format!(
+                r#"{kind}(id: "route", items: ["OFF", "SND"],
+                    read: Model(id: "deck.level", with: {{"deck": "a"}}),
+                    mode: Model(id: "deck.level", with: {{"deck": "{deck}"}}),
+                    write: Parameter(id: "deck.tempo.rate"),
+                    write_mode: Command(id: "library.select_scope"))"#
+            ))
+        };
+        accepted(control("b"));
+        let error = refused(control("a"));
+        assert!(matches!(
+            error,
+            UiDocError::InvalidModes { field: "mode", .. }
+        ));
+    }
+}
+
+#[kithara::test]
+#[case::text_amount("read", r#"read: Model(id: "library.breadcrumb")"#)]
+#[case::text_mode("mode", r#"mode: Model(id: "library.breadcrumb")"#)]
+#[case::scalar_mode_write("write_mode", r#"write_mode: Parameter(id: "deck.tempo.rate")"#)]
+#[case::trigger_write("write", r#"write: Command(id: "ui.press")"#)]
+fn a_control_of_a_mode_refuses_an_endpoint_of_another_kind(
+    #[case] without: &str,
+    #[case] fields: &str,
+) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(routed(kind, without, fields));
+
+        assert!(
+            matches!(&error, UiDocError::BindingType { path, .. } if path == "demo/route"),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::another_selector("DualRingKnob", "selector: Wheel")]
+#[case::selector_of_a_bar("RouteBar", "selector: Step")]
+#[case::unknown("RouteBar", "codes: None")]
+fn a_control_of_a_mode_refuses_a_field_it_does_not_know(#[case] kind: &str, #[case] field: &str) {
+    let error = refused(routed(kind, "", field));
 
     assert!(matches!(&error, UiDocError::Syntax { .. }), "{error:?}");
 }

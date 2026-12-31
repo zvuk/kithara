@@ -388,7 +388,7 @@ fn pages(last: u64) -> ScrollSnap {
         .build()
 }
 
-fn routing_page(slot: Option<&str>) -> Page {
+pub(super) fn routing_page(slot: Option<&str>) -> Page {
     let mut snap = pages(9);
     if let Some(path) = slot {
         snap.slots.insert(path.to_owned(), 7);

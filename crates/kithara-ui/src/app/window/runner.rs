@@ -254,9 +254,8 @@ where
                 live.request_redraw();
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some((phase, button)) = mouse_event(state, button) {
-                    live.point(phase, Some(button));
-                }
+                let (phase, button) = mouse_event(state, button);
+                live.point(phase, Some(button));
             }
             WindowEvent::MouseWheel { delta, .. } => live.wheel(delta),
             WindowEvent::Touch(touch) => live.touch(&touch),
@@ -273,10 +272,10 @@ where
     }
 }
 
-pub(super) const fn mouse_event(
+pub(super) fn mouse_event(
     state: ElementState,
     button: MouseButton,
-) -> Option<(PointerPhase, PointerButton)> {
+) -> (PointerPhase, PointerButton) {
     let phase = match state {
         ElementState::Pressed => PointerPhase::Down,
         ElementState::Released => PointerPhase::Up,
@@ -287,9 +286,9 @@ pub(super) const fn mouse_event(
         MouseButton::Middle => PointerButton::Auxiliary,
         MouseButton::Back => PointerButton::Back,
         MouseButton::Forward => PointerButton::Forward,
-        MouseButton::Other(_) => return None,
+        MouseButton::Other(id) => PointerButton::Other(u32::from(id)),
     };
-    Some((phase, button))
+    (phase, button)
 }
 
 /// Turns a physical window pointer into the logical point the UI speaks in.

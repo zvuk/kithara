@@ -356,6 +356,13 @@ pub enum UiDocError {
         path: String,
         field: &'static str,
     },
+    #[error("{origin}: control at {path}: {field} {detail}")]
+    InvalidModes {
+        origin: SourceUri,
+        path: String,
+        field: &'static str,
+        detail: String,
+    },
     #[error("{origin}: container at {path} declares write but has no id to address it by")]
     UnaddressedSurface { origin: SourceUri, path: String },
     #[error("{origin}: container at {path} declares entry, which needs a write and no reset")]

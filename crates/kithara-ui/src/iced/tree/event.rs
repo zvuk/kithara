@@ -1,15 +1,54 @@
-use iced::{Element, widget::canvas::Action};
+use iced::{
+    Element, Event,
+    mouse::{Button, Cursor, Event as MouseEvent},
+    widget::canvas::Action,
+};
 
 use crate::{
     engine::EngineEvent,
     hosts::event::{carry_event, control_event},
-    interact::{Outcome, recognizers::DragEvent},
+    interact::{
+        Input, MOUSE, Outcome, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
+        recognizers::DragEvent,
+    },
     render::{Carry, ControlAction, Published, WindowCommand},
 };
 
 /// Shared view contract: a built control renders itself into the event tree.
 pub(crate) trait Widget<'a> {
     fn view(self) -> Element<'a, Published>;
+}
+
+pub(super) fn host_input(event: &Event, cursor: Cursor, menu_open: bool) -> Option<Input<'_>> {
+    if menu_open {
+        document_input(event, cursor)
+    } else {
+        iced_interact::input_at(event, cursor)
+    }
+}
+
+pub(super) fn document_input(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
+    let (button, phase) = match event {
+        Event::Mouse(MouseEvent::ButtonPressed(button)) => (button, PointerPhase::Down),
+        Event::Mouse(MouseEvent::ButtonReleased(button)) => (button, PointerPhase::Up),
+        _ => return iced_interact::input_at(event, cursor),
+    };
+    let button = match *button {
+        Button::Left | Button::Right => {
+            return iced_interact::input_at(event, cursor);
+        }
+        Button::Middle => PointerButton::Auxiliary,
+        Button::Back => PointerButton::Back,
+        Button::Forward => PointerButton::Forward,
+        Button::Other(id) => PointerButton::Other(u32::from(id)),
+    };
+    Some(Input::Pointer(PointerInput::new(
+        MOUSE,
+        Some(button),
+        phase,
+        cursor.position().map(Into::into),
+        1,
+    )))
 }
 
 /// Carry a recognizer's verdict out to the toolkit. The recognizer decides

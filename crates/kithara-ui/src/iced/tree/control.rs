@@ -16,6 +16,7 @@ use crate::{
     hosts::{
         controls::Draws,
         hosted::{HostedControlPlan, HostedState, Resolving, TablePlan, TreePlan},
+        picker::Menu,
     },
     iced::paint::PainterLength,
     ids::InternId,
@@ -175,15 +176,9 @@ impl HostedControl {
         Self { plan, table }
     }
 
-    pub(super) fn picker(&self) -> Option<(&str, usize, f32)> {
-        match &self.plan {
-            HostedControlPlan::Picker {
-                path,
-                items,
-                item_height,
-                ..
-            } => Some((path, items.len(), *item_height)),
-            _ => None,
+    delegate::delegate! {
+        to self.plan {
+            pub(super) fn menu(&self) -> Option<Menu<'_>>;
         }
     }
 
@@ -236,6 +231,9 @@ pub(super) fn append_control_targets<'a>(
             return;
         };
         table.append_targets(layout, cursor, engine, plan, targets);
+    } else if let HostedControlPlan::Knob(plan) = &control.plan {
+        let point = cursor.position().map(Into::into);
+        plan.append_targets(layout.bounds().into(), point, targets);
     } else {
         let bounds = control.input_bounds(layout.bounds().into());
         let hit = Hit::new(cursor.position().map(Into::into), bounds);

@@ -82,6 +82,12 @@ impl Pointers {
         }
     }
 
+    pub(super) fn picker_press(&self, input: PointerInput) -> bool {
+        input.phase == PointerPhase::Down
+            && matches!(input.button, Some(PointerButton::Other(_)))
+            && self.lead.can_route(input.id)
+    }
+
     pub(super) fn locate(&mut self, input: PointerInput, scale: f64) -> PhysicalPosition<f64> {
         let last = if input.id == MOUSE {
             &mut self.mouse
