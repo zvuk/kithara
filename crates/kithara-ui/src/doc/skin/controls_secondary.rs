@@ -451,10 +451,14 @@ impl BipolarKnobSkin {
             ("bipolar_knob.coded_side", self.coded_side),
             ("bipolar_knob.dot_gap", self.dot_gap),
             ("bipolar_knob.dot_size", self.dot_size),
+        ] {
+            check_non_negative(field, value, origin)?;
+        }
+        for (field, value) in [
             ("bipolar_knob.tick_length", self.tick_length),
             ("bipolar_knob.tick_width", self.tick_width),
         ] {
-            check_non_negative(field, value, origin)?;
+            check_positive(field, value, origin)?;
         }
         for (field, value, least) in [
             ("bipolar_knob.detent", self.detent, 0.0),

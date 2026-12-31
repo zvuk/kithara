@@ -202,6 +202,8 @@ fn bar_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] fiel
 #[case::endless_step("step: inf", "bipolar_knob.step")]
 #[case::no_travel("drag_range: 0.0", "bipolar_knob.drag_range")]
 #[case::negative_tick("tick_length: -1.0", "bipolar_knob.tick_length")]
+#[case::no_tick_length("tick_length: 0.0", "bipolar_knob.tick_length")]
+#[case::no_tick_width("tick_width: 0.0", "bipolar_knob.tick_width")]
 #[case::pointer_past_the_rim("coded_indicator_start: 1.0", "bipolar_knob.coded_indicator_start")]
 #[case::negative_side("size: (w: Fixed(-42.0), h: Fixed(42.0))", "bipolar_knob.size")]
 #[case::negative_least(
@@ -225,7 +227,10 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 #[case::unknown_fine_drag("fine_drag: NaN", "knob.fine_drag")]
 #[case::body_past_the_arc("body_ratio: 2.0", "knob.body_ratio")]
 #[case::arc_past_a_turn("sweep_angle: 7.0", "knob.sweep_angle")]
+#[case::arc_of_a_full_turn("sweep_angle: 6.2831855", "knob.sweep_angle")]
+#[case::arc_over_the_bottom("start_angle: 0.0", "knob.start_angle")]
 #[case::negative_ring("track_width: -2.0", "knob.track_width")]
+#[case::invisible_ring("track_width: 0.0", "knob.track_width")]
 #[case::opaque_past_one("disabled_alpha: 1.5", "knob.disabled_alpha")]
 fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: &str) {
     refuse("knob", line, field);

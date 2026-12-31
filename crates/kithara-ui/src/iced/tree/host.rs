@@ -32,7 +32,7 @@ use crate::{
         text_input::{blur_field, sync_text_input},
         tree::{engine as engine_event, measure},
     },
-    interact::{Hit, Input, PointerPhase, iced as iced_interact},
+    interact::{Hit, Input, PointerId, PointerPhase, iced as iced_interact},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
     skin::ColorRole,
@@ -138,6 +138,8 @@ struct State {
     last_hovered_control: Option<String>,
     last_mouse_interaction: Option<mouse::Interaction>,
     zone: Zone,
+    /// The pointer whose input last reached a component that captures it.
+    holder: Option<PointerId>,
 }
 
 #[derive(Default)]
@@ -168,6 +170,7 @@ impl State {
                 path: layout.drop_zone().map(str::to_owned),
                 hovered: false,
             },
+            holder: None,
         }
     }
 }
@@ -509,13 +512,14 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .operate(&mut tree.children[0], layout, renderer, &mut child);
         let misses = std::mem::take(&mut child.misses);
         let found = child.target.take();
-        child.target = self.layout.press_target(
-            layout,
-            probe.cursor(),
-            &tree.state.downcast_ref::<State>().engine,
-            found,
-            &misses,
-        );
+        let state = tree.state.downcast_ref::<State>();
+        child.target = if state.engine.captures_pointer() && state.holder == Some(probe.pointer.id)
+        {
+            Some(Picked::surface(PressKind::Held))
+        } else {
+            self.layout
+                .press_target(layout, probe.cursor(), &state.engine, found, &misses)
+        };
         child.misses = misses;
         child.finish(operation, bounds);
     }
@@ -608,6 +612,11 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         }
         let state = tree.state.downcast_mut::<State>();
         let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
+        if state.engine.captures_pointer()
+            && let Some(Input::Pointer(pointer)) = input
+        {
+            state.holder = Some(pointer.id);
+        }
         if state.engine.focused_path().is_some()
             && focus_before.as_deref() != state.engine.focused_path()
         {

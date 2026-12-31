@@ -544,12 +544,12 @@ fn a_slotted_pressable_leaves_the_next_finger_free_to_turn_a_dial() {
 }
 
 const OVERLAP: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
-    child: nid: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [
+    child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [
         Chip(id: "rear", label: "REAR", size: (w: Fixed(200.0), h: Fixed(200.0)),
             read: Model(id: "fixture.open"), write: Command(id: "fixture.row0")),
         BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
             write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.pick")),
-    ])"#;
+    ]))"#;
 
 #[kithara::test]
 fn a_covered_slot_cannot_admit_a_finger_to_the_front_dial() {
@@ -727,6 +727,63 @@ fn a_mouse_pan_and_a_finger_turn_in_separate_columns() {
 
             assert_routing_columns(&retained, module, mouse_first);
             assert_routing_columns(&host.app().published, module, mouse_first);
+        }
+    }
+}
+
+#[kithara::test]
+fn a_pointer_that_drags_a_dial_cannot_start_a_scroll_over_free_content() {
+    for module in MODULES {
+        let resolver = page(module, LIST, false);
+        let aligned = || routing_page(None);
+        let (dial, free, turned, retained) = with_retained(&resolver, aligned(), |ui| {
+            let dial = centre(laid(ui, DIAL));
+            let tail = laid(ui, "demo/tail");
+            let free = pt(dial.x, tail.y + 4.0);
+            let turned = pt(dial.x, dial.y + 35.0);
+            let primary = Some(PointerButton::Primary);
+            for (button, phase, at) in [
+                (primary, PointerPhase::Down, dial),
+                (None, PointerPhase::Move, free),
+                (primary, PointerPhase::Down, free),
+                (None, PointerPhase::Move, turned),
+                (primary, PointerPhase::Up, turned),
+            ] {
+                ui.input(Input::Pointer(PointerInput::new(
+                    MOUSE,
+                    button,
+                    phase,
+                    Some(at),
+                    1,
+                )));
+            }
+            (dial, free, turned, ui.app().published.clone())
+        });
+
+        let document = compiled(&resolver);
+        let mut host = Immediate::mount(aligned(), &document, builtin::skin(), WINDOW);
+        host.press_at(dial);
+        host.hover_at(free);
+        host.press_at(free);
+        host.hover_at(turned);
+        host.release_at(turned);
+
+        for (name, events) in [
+            ("retained", retained.as_slice()),
+            ("immediate", host.app().published.as_slice()),
+        ] {
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::Scroll { .. })),
+                "{module} {name} moved the window: {events:?}"
+            );
+            assert!(
+                events.iter().any(
+                    |event| matches!(event, UiEvent::Write { key, .. } if key == "fixture.dial")
+                ),
+                "{module} {name} lost the dial drag: {events:?}"
+            );
         }
     }
 }

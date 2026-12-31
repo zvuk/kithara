@@ -51,6 +51,8 @@ pub(crate) enum PressKind {
     Custom,
     /// An open surface that keeps the press from the document under it.
     Blocked,
+    /// The pointer already drives a capture, so the document keeps the press.
+    Held,
 }
 
 pub(crate) struct Picked {
@@ -74,6 +76,11 @@ impl Picked {
             route: None,
             kind,
         }
+    }
+
+    /// Whether this target keeps the press from an independent contact.
+    pub(crate) fn vetoes(&self) -> bool {
+        matches!(self.kind, PressKind::Blocked | PressKind::Held)
     }
 }
 
@@ -151,10 +158,9 @@ impl Pick {
         }
     }
 
-    pub(crate) fn blocked(&self) -> bool {
-        self.target
-            .as_ref()
-            .is_some_and(|target| target.kind == PressKind::Blocked)
+    /// Whether a target that vetoes an independent contact was reported.
+    pub(crate) fn vetoed(&self) -> bool {
+        self.target.as_ref().is_some_and(Picked::vetoes)
     }
 }
 
@@ -163,7 +169,7 @@ impl Operation for Pick {
         if let Some(request) = state.downcast_mut::<Request>() {
             request.0 = Some(self.probe);
         } else if let Some(report) = state.downcast_mut::<Report>() {
-            if !self.blocked()
+            if !self.vetoed()
                 && let Some(target) = report.0.take()
             {
                 self.target = Some(target);

@@ -127,7 +127,6 @@ impl KnobSkin {
             ("knob.outer_inset", self.outer_inset),
             ("knob.small_indicator_inset", self.small_indicator_inset),
             ("knob.start_angle", self.start_angle),
-            ("knob.track_width", self.track_width),
         ] {
             check_non_negative(field, value, origin)?;
         }
@@ -135,17 +134,28 @@ impl KnobSkin {
             ("knob.drag_range", self.drag_range),
             ("knob.fine_drag", self.fine_drag),
             ("knob.sweep_angle", self.sweep_angle),
+            ("knob.track_width", self.track_width),
             ("knob.wheel_step", self.wheel_step),
         ] {
             check_positive(field, value, origin)?;
         }
-        if self.sweep_angle > std::f32::consts::TAU {
-            return Err(bad_metric(
-                "knob.sweep_angle",
-                self.sweep_angle,
-                "must not pass a full turn",
-                origin,
-            ));
+        let bottom =
+            (std::f32::consts::FRAC_PI_2 - self.start_angle).rem_euclid(std::f32::consts::TAU);
+        if self.sweep_angle >= std::f32::consts::TAU || bottom < self.sweep_angle {
+            let (field, value, reason) = if self.sweep_angle >= std::f32::consts::TAU {
+                (
+                    "knob.sweep_angle",
+                    self.sweep_angle,
+                    "must not reach a full turn",
+                )
+            } else {
+                (
+                    "knob.start_angle",
+                    self.start_angle,
+                    "the arc must leave the bottom gap",
+                )
+            };
+            return Err(bad_metric(field, value, reason, origin));
         }
         for (field, value) in [
             ("knob.body_ratio", self.body_ratio),

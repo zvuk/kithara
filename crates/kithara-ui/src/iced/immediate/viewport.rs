@@ -270,7 +270,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 .as_widget_mut()
                 .operate(&mut tree.children[0], child, renderer, &mut pick);
             if let Some((path, _)) = &self.snap
-                && !pick.blocked()
+                && !pick.vetoed()
                 && tree
                     .state
                     .downcast_ref::<Held>()
@@ -738,7 +738,7 @@ impl Admission<'_, '_> {
                 self.claimed = true;
                 return;
             }
-            PressKind::Control | PressKind::Blocked => return,
+            PressKind::Control | PressKind::Blocked | PressKind::Held => return,
         };
         held.snap(Input::Pointer(self.pointer), bounds, slot, self.shell);
         self.started = held.window.has_contact(self.pointer.id) && held.window.dragging();

@@ -18,7 +18,7 @@ use iced::{
 };
 
 use super::{
-    geometry::{Pick, PressKind, Probe},
+    geometry::{Pick, Probe},
     host::{Zone, blur_skipped},
 };
 use crate::{
@@ -516,7 +516,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                 child.operate(&mut children[0], layout, renderer, &mut pick);
                 if let Some(target) = pick.target
                     && target.viewport.is_some()
-                    && target.kind != PressKind::Blocked
+                    && !target.vetoes()
                 {
                     admission.target = Some(target);
                     child.operate(&mut children[0], layout, renderer, &mut admission);
