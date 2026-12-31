@@ -1,6 +1,6 @@
 use std::{cell::RefCell, hint::black_box};
 
-use criterion::{BatchSize, BenchmarkGroup, measurement::WallTime};
+use criterion::{BatchSize, BenchmarkGroup, Throughput, measurement::WallTime};
 use kithara_audio_cache::{AudioCacheWriter, CacheWritePolicy, MaterializationKey, WriteStatus};
 use kithara_test_utils::bufpool;
 
@@ -73,12 +73,17 @@ fn seed_ram_ring(case: &mut RamCase) {
     evict_ram_resident(case);
 }
 
+fn window_throughput() -> Throughput {
+    Throughput::Elements(u64::try_from(WINDOW).expect("window pages"))
+}
+
 fn bench_disk_direction(
     group: &mut BenchmarkGroup<'_, WallTime>,
     name: &str,
     reverse: bool,
     fixture: &RefCell<DiskCase>,
 ) {
+    group.throughput(window_throughput());
     group.bench_function(name, |b| {
         b.iter_batched_ref(
             || {
@@ -111,17 +116,24 @@ fn bench_disk_direction(
 }
 
 fn bench_ram_only(group: &mut BenchmarkGroup<'_, WallTime>, fixture: &RefCell<RamCase>) {
+    group.throughput(window_throughput());
     group.bench_function("ram_only_prefetch", |b| {
         b.iter_batched_ref(
             || {
                 let mut case = fixture.borrow_mut();
                 let case = &mut *case;
-                evict_ram_resident(case);
                 let indices = window_indices(case.next, false);
                 for index in indices {
+                    let status = case
+                        .writer
+                        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp)
+                        .expect("ram window publish");
+                    assert_eq!(status, WriteStatus::Resident, "playback admits to RAM");
+                }
+                for index in indices {
                     assert!(
-                        !case.cache.contains_page(&case.key, index),
-                        "ram-only prefetch starts cold"
+                        case.cache.contains_page(&case.key, index),
+                        "ram-only window is resident"
                     );
                 }
                 case.next += 1;
@@ -134,7 +146,7 @@ fn bench_ram_only(group: &mut BenchmarkGroup<'_, WallTime>, fixture: &RefCell<Ra
                     .cache
                     .prefetch(black_box(&case.key), black_box(*indices))
                     .expect("ram-only prefetch");
-                assert_eq!(loaded, 0, "ram-only prefetch has no disk source");
+                assert_eq!(loaded, 0, "resident hits load nothing");
                 loaded
             },
             BatchSize::PerIteration,

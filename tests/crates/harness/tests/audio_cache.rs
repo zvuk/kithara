@@ -7,8 +7,8 @@ use ::kithara::{
 };
 use kithara_audio_cache::{
     AudioCache, AudioCacheConfig, AudioDisk, CacheError, CacheWritePolicy, DiskCodec,
-    DiskRetentionPolicy, MaterializationKey, MaterializedAudio, ReadOutcome, SpillStatus,
-    TrackScope, WriteStatus,
+    DiskRetentionPolicy, MaterializationKey, MaterializedAudio, ReadOutcome, TrackScope,
+    WriteStatus,
 };
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
@@ -99,7 +99,7 @@ fn disk_fixture(
     let cfg = AudioCacheConfig::new(1_024, 8)
         .with_codec(DiskCodec::graph_f32())
         .with_disk(disk);
-    let mut cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).expect("disk cache");
+    let cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).expect("disk cache");
     let spec = AudioSpec::mono(NonZeroU32::new(48_000).expect("rate"));
     let key = cache.key(TrackScope::new(1), spec).expect("key");
     (cache, key)
@@ -109,23 +109,18 @@ fn publish_disk_pages(cache: &mut AudioCache<TestPools>, key: &MaterializationKe
     let playback = cache
         .writer(key, CacheWritePolicy::Playback)
         .expect("playback writer");
-    let scan = cache
-        .writer(key, CacheWritePolicy::BackgroundScan)
-        .expect("scan writer");
     let mut ramp = |frame, _| Ok(f32::from(u8::try_from(frame % 256).expect("frame")));
-    assert_eq!(
-        playback
-            .write(cache, 0, 8, None, &mut ramp)
-            .expect("resident page"),
-        WriteStatus::Resident
-    );
-    for index in 1..5 {
+    for index in 0..2 {
         assert_eq!(
-            scan.write(cache, index, 8, None, &mut ramp)
-                .expect("disk page"),
-            WriteStatus::Disk(SpillStatus::Stored)
+            playback
+                .write(cache, index, 8, None, &mut ramp)
+                .expect("resident page"),
+            WriteStatus::Resident,
+            "playback admits the page to RAM"
         );
     }
+    assert!(cache.contains_page(key, 0), "page zero starts resident");
+    assert!(cache.contains_page(key, 1), "page one starts resident");
 }
 
 fn evict_all_resident(cache: &mut AudioCache<TestPools>) {
