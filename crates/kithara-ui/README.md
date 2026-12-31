@@ -17,20 +17,18 @@
 RON layouts compile to `CompiledUi`.
 
 - An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
-  `layer_opacity`. Keys must be unique in the visible stage. Paint tracks in
-  list order. Clips use parent coordinates. Opacity applies once per group.
-- Group visible keys together per stage. Set the scope to
-  the full stage path. Increase the revision for each request. Tracks block
-  input by default. Use `InputPolicy::Destination` for inverse hit
-  testing. Read rejections with `Ui::take_transition_error`.
-- Use `render::tree::try_present` or `App::transition`. No rule or zero
-  duration shows the destination at once. Advance the clock. Acknowledge
-  frames with `Presentation::try_complete_frame` or `Ui::complete_frame`.
-  Arm the earliest deadline. Idle hosts wait for an event.
-- A skin can register its own TrueType/OpenType faces with
-  `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
-  the skin. A variable font can supply all weights in one file. Each skin
-  uses its own fonts for measurement and paint.
+  `layer_opacity`. Visible keys must be unique per stage. Tracks paint in
+  list order. Clips use parent coordinates. Groups apply opacity once.
+- Keep visible keys adjacent. Use the full stage path as scope. Increase
+  the revision per request. Tracks block input by default. For inverse hit
+  testing, use `InputPolicy::Destination`. Check `Ui::take_transition_error`.
+- Use `render::tree::try_present` or `App::transition`. With no rule or zero
+  duration, the target appears at once. Advance time. End each frame with
+  `Presentation::try_complete_frame` or `Ui::complete_frame`.
+  Arm the earliest deadline. Wait for events when idle.
+- Register TrueType/OpenType fonts with `fonts: {Sans: ["sans.ttf"]}`.
+  Paths are relative to the skin. One variable font can supply all weights.
+  Each skin measures and paints with its own fonts.
 - A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
   Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
@@ -100,7 +98,7 @@ fn main() -> Result<(), kithara_ui::error::UiDocError> {
 
 ## Integration
 
-A skin resolves caller-owned Lottie JSON.
+Map caller-owned Lottie JSON.
 
 ```ron
 (schema: "kithara.skin", version: 1, id: "caller",
@@ -111,12 +109,11 @@ Overlays keep asset origins. Pass `skin.document()` to `compile` to reuse
 decoded sheets and animations. `Skin::artwork` returns an `Option`.
 With `render`, unknown Lottie names give `UiDocError::UnknownArtwork`.
 
-Use `Skin::resolve_for_layout` to validate the first layout and skin together.
-It reports the control path, state and backend for invalid control images.
-Standalone `Skin::resolve` checks all declarations without layout context.
+`Skin::resolve_for_layout` reports the control path, state and backend for
+invalid control images. `Skin::resolve` checks all declarations without a layout.
 
 Set `UiConfig.art_backend` before compilation. Use WGPU for keyed layers.
-For keyed layers without a presentation, `try_render` returns
+Without a presentation, `try_render` rejects them with
 `AdmissionError::Image(Unsupported::Group)`. If the plan or device rejects
 a group, the error is `AdmissionError::Plan(TransitionError::Unsupported)`.
 
