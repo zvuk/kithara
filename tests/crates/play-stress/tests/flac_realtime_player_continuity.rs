@@ -410,6 +410,40 @@ fn flac_start(
     })
 }
 
+fn source_config(
+    created: &CreatedHls,
+    backend: DecoderBackend,
+    initial: usize,
+) -> ResourceConfig<TestPools> {
+    ResourceConfig::for_src(ResourceSrc::parse(created.master_url().as_str()).expect("master URL"))
+        .downloader(create_test_downloader())
+        .store(memory_asset_store())
+        .preload_chunks(NonZeroUsize::new(8).expect("preload"))
+        .audio_buffer_chunks(NonZeroUsize::new(16).expect("ring capacity"))
+        .decoder(AudioDecoderConfig::builder().backend(backend).build())
+        .initial_abr_mode(AbrMode::manual(initial))
+        .build()
+}
+
+async fn offline_player(out_rate: u32) -> OfflinePlayer {
+    OfflinePlayer::with_sample_rate(
+        OfflinePlayerOptions::builder()
+            .crossfade_duration(0.0)
+            .output_block_frames(
+                NonZeroU32::new(u32::try_from(BLOCK).expect("block size")).expect("nonzero block"),
+            )
+            .build(),
+        out_rate,
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum CaptureGoal {
+    FlacRecovery,
+    AacReference { end: u64 },
+}
+
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 async fn capture(
@@ -419,6 +453,7 @@ async fn capture(
     rate: u32,
     start_variant: usize,
     trace: &usdt_trace::Scope,
+    goal: CaptureGoal,
 ) -> (LaneFrame, Vec<f32>, Vec<f32>) {
     let mut pcm = Vec::new();
     let mut tail: Vec<f32> = Vec::new();
@@ -438,7 +473,8 @@ async fn capture(
         if let Some(mark) = before.mark
             && frontier < 2.0 * BLOCK.to_f64().expect("block size")
         {
-            let at_gate = recovered_at.is_none()
+            let at_gate = matches!(goal, CaptureGoal::FlacRecovery)
+                && recovered_at.is_none()
                 && gate.requested() > 0
                 && before.position * f64::from(SAMPLE_RATE)
                     >= f64::from(HELD_FRAME - 2 * FLAC_PACKET);
@@ -454,7 +490,7 @@ async fn capture(
             );
         }
         let output = player.render(BLOCK).await;
-        if initial.is_none() {
+        if initial.is_none() && matches!(goal, CaptureGoal::FlacRecovery) {
             tail.extend_from_slice(&output);
             let keep = (MAX_JOIN_FRAMES + PRE_JOIN_FRAMES + BLOCK) * usize::from(CHANNELS);
             if tail.len() > keep {
@@ -469,6 +505,38 @@ async fn capture(
             continue;
         };
         let mark = after.mark.expect("playback mark");
+        if let CaptureGoal::AacReference { end } = goal {
+            let source = after.source.expect("AAC source");
+            assert_eq!(source.variant_index, Some(start_variant));
+            let previous = before.mark.map_or(0, |previous| previous.lane.frame);
+            if let Some(previous_mark) = before.mark {
+                assert_eq!(mark.lane.segment, previous_mark.lane.segment);
+                assert_eq!(mark.lane.frame.checked_sub(previous), BLOCK.to_u64());
+            }
+            let frames = mark
+                .lane
+                .frame
+                .checked_sub(previous)
+                .expect("AAC reference progress");
+            let frames = usize::try_from(frames).expect("AAC block frames");
+            assert!((1..=BLOCK).contains(&frames));
+            pcm.extend_from_slice(&output[(BLOCK - frames) * usize::from(CHANNELS)..]);
+            assert_eq!(
+                (pcm.len() / usize::from(CHANNELS)).to_u64(),
+                Some(mark.lane.frame)
+            );
+            assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+            if mark.lane.frame >= end {
+                let origin = LaneFrame {
+                    frame: 0,
+                    ..mark.lane
+                };
+                return (origin, pcm, Vec::new());
+            }
+            hang_reset!();
+            before = after;
+            continue;
+        }
         if initial.is_some() {
             pcm.extend_from_slice(&output);
         } else {
@@ -520,8 +588,43 @@ async fn capture(
     }
 }
 
+async fn outgoing_reference(
+    created: &CreatedHls,
+    gate: &SegmentGateHandle,
+    backend: DecoderBackend,
+    rate: u32,
+    initial: usize,
+    plan: &JoinPlan,
+) -> Vec<f32> {
+    let end = plan
+        .start_lane
+        .checked_add(plan.frames)
+        .expect("AAC reference end");
+    let player = offline_player(rate).await;
+    let trace = usdt_trace::scope();
+    let id = player
+        .load_config(source_config(created, backend, initial))
+        .await;
+    let (_, pcm, _) = capture(
+        &player,
+        id,
+        gate,
+        rate,
+        initial,
+        &trace,
+        CaptureGoal::AacReference { end },
+    )
+    .await;
+    assert_eq!(player.metrics().underruns(), 0);
+    assert_eq!(player.metrics().event_overflows(), 0);
+    assert_eq!(player.metrics().decode_errors(), 0);
+    player.close().await;
+    pcm
+}
+
 struct JoinView<'a> {
     combined: &'a [f64],
+    outgoing: &'a [f64],
     base: usize,
     plan: &'a JoinPlan,
     first: LaneFrame,
@@ -546,11 +649,12 @@ struct JoinPhase<'a> {
 fn fitted_join_reference(phase: &JoinPhase<'_>, offset: usize) -> f64 {
     let delta = phase.view.delta;
     let frames = phase.view.plan.frames.to_f64().expect("join frames");
-    let window = phase.window.to_f64().expect("fit window");
+    let start = usize::try_from(phase.view.plan.start_lane).expect("AAC reference start");
     let reference: [f64; READ_FRAMES_AFTER_SEEK] = std::array::from_fn(|index| {
-        let position = (offset + index).to_f64().expect("join position");
+        let frame = offset + index;
+        let position = frame.to_f64().expect("join position");
         let weight = position / frames;
-        let outgoing = phase.out_amp * delta.mul_add(position + window, phase.out_phase).sin();
+        let outgoing = phase.view.outgoing[start + frame];
         let incoming = phase.in_amp * delta.mul_add(position - frames, phase.in_phase).sin();
         (1.0 - weight).mul_add(outgoing, weight * incoming)
     });
@@ -711,6 +815,22 @@ fn assert_join(view: &JoinView<'_>) {
     );
     let (out_phase, out_amp) = measure_phase_rad_window(&combined[out_from..join_from], delta);
     let (in_phase, in_amp) = measure_phase_rad_window(&combined[join_to..in_to], delta);
+    let reference_start = usize::try_from(plan.start_lane).expect("AAC reference start");
+    let reference_end = reference_start
+        .checked_add(usize::try_from(plan.frames).expect("join frames"))
+        .expect("AAC reference end");
+    assert!(reference_end <= view.outgoing.len());
+    let reference_from = reference_start
+        .checked_sub(READ_FRAMES_AFTER_SEEK)
+        .expect("AAC reference history");
+    let (reference_phase, reference_amp) =
+        measure_phase_rad_window(&view.outgoing[reference_from..reference_start], delta);
+    assert!(reference_amp >= MIN_SIGNAL_AMP);
+    let reference_jump = phase_jump_samples((0.0, reference_phase), (0.0, out_phase), view.sine);
+    assert!(
+        (-view.behind..=view.ahead).contains(&reference_jump),
+        "AAC reference phase error of {reference_jump} samples on channel {channel}"
+    );
     assert_join_phase(&JoinPhase {
         join,
         view,
@@ -729,6 +849,7 @@ fn assert_phase(
     rate: u32,
     plan: Option<&JoinPlan>,
     pre_join: &[f32],
+    outgoing: &[f32],
 ) {
     let sine = SinePhaseSpec {
         sample_rate: rate,
@@ -786,8 +907,16 @@ fn assert_phase(
                 .copied()
                 .chain(mono.iter().copied())
                 .collect();
+            let reference: Vec<f64> = outgoing
+                .iter()
+                .skip(channel)
+                .step_by(usize::from(CHANNELS))
+                .copied()
+                .map(f64::from)
+                .collect();
             assert_join(&JoinView {
                 combined: &combined,
+                outgoing: &reference,
                 base: pre_mono.len(),
                 plan,
                 first,
@@ -863,29 +992,20 @@ async fn flac_realtime_player_continuity(
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
     let (_helper, created, gate) = flac_source;
-    let config: ResourceConfig<TestPools> = ResourceConfig::for_src(
-        ResourceSrc::parse(created.master_url().as_str()).expect("master URL"),
-    )
-    .downloader(create_test_downloader())
-    .store(memory_asset_store())
-    .preload_chunks(NonZeroUsize::new(8).expect("preload"))
-    .audio_buffer_chunks(NonZeroUsize::new(16).expect("ring capacity"))
-    .decoder(AudioDecoderConfig::builder().backend(backend).build())
-    .initial_abr_mode(AbrMode::manual(initial))
-    .build();
-    let player = OfflinePlayer::with_sample_rate(
-        OfflinePlayerOptions::builder()
-            .crossfade_duration(0.0)
-            .output_block_frames(
-                NonZeroU32::new(u32::try_from(BLOCK).expect("block size")).expect("nonzero block"),
-            )
-            .build(),
-        out_rate,
-    )
-    .await;
+    let config = source_config(&created, backend, initial);
+    let player = offline_player(out_rate).await;
     let trace = usdt_trace::scope();
     let id = player.load_config(config).await;
-    let (first, pcm, pre_join) = capture(&player, id, &gate, out_rate, initial, &trace).await;
+    let (first, pcm, pre_join) = capture(
+        &player,
+        id,
+        &gate,
+        out_rate,
+        initial,
+        &trace,
+        CaptureGoal::FlacRecovery,
+    )
+    .await;
     let abr = player.player().current_abr_handle().expect("HLS ABR");
     assert_eq!(abr.current_variant_index(), Some(FLAC));
     assert_eq!(player.metrics().underruns(), 1);
@@ -893,5 +1013,10 @@ async fn flac_realtime_player_continuity(
     assert_eq!(player.metrics().decode_errors(), 0);
     player.close().await;
     let plan = join_plan(first, out_rate);
-    assert_phase(first, &pcm, out_rate, plan.as_ref(), &pre_join);
+    drop(trace);
+    let outgoing = match plan.as_ref() {
+        Some(plan) => outgoing_reference(&created, &gate, backend, out_rate, initial, plan).await,
+        None => Vec::new(),
+    };
+    assert_phase(first, &pcm, out_rate, plan.as_ref(), &pre_join, &outgoing);
 }
