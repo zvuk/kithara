@@ -174,6 +174,21 @@ struct Captured {
     scroll: bool,
 }
 
+impl Captured {
+    fn blur_child_on_press(
+        &self,
+        tree: &mut Tree,
+        input: Option<Input<'_>>,
+        took_focus: bool,
+        shell: &mut Shell<'_, Published>,
+    ) {
+        if (self.event || took_focus) && pointer_down(input) {
+            blur_tree(tree);
+            shell.request_redraw();
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ProjectionChanges {
     item: bool,
@@ -687,10 +702,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 &mut unfocus,
             );
         }
-        if (captured.event || took_focus) && pointer_down(input) {
-            blur_tree(&mut tree.children[0]);
-            shell.request_redraw();
-        }
+        captured.blur_child_on_press(&mut tree.children[0], input, took_focus, shell);
         if captured.event
             && let Some(mut pressed) = Pressed::of(input, cursor)
         {
