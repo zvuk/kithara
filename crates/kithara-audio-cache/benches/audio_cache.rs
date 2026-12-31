@@ -128,26 +128,22 @@ fn spec() -> AudioSpec {
     AudioSpec::mono(NonZeroU32::new(consts::RATE_HZ).expect("nonzero 48 kHz"))
 }
 
-fn ramp(frame: usize, _: usize) -> Result<f32, CacheError> {
+fn sample_at(frame: usize) -> f32 {
     let sample = u16::try_from(frame % 65_536).expect("ramp fits u16");
-    Ok(f32::from(sample))
+    f32::from(sample)
 }
 
-fn ramp_bias(bias: usize) -> impl FnMut(usize, usize) -> Result<f32, CacheError> {
-    move |frame, _| ramp(frame + bias, 0)
+fn ramp(bias: usize) -> impl FnMut(usize, usize) -> Result<f32, CacheError> {
+    move |frame, _| Ok(sample_at(frame + bias))
 }
 
-fn i16_ramp(frame: usize, _: usize) -> Result<Sample<i16>, CacheError> {
+fn i16_ramp(frame: usize) -> Sample<i16> {
     let code = i16::try_from(frame % 16_384).expect("ramp fits i16");
-    Ok(Sample::<i16>::new(code).expect("full-scale i16"))
+    Sample::<i16>::new(code).expect("full-scale i16")
 }
 
 fn refuse_f32(_: usize, _: usize) -> Result<f32, CacheError> {
     panic!("undo hit must reuse resident PCM");
-}
-
-fn sample_at(frame: usize) -> f32 {
-    ramp(frame, 0).expect("finite ramp")
 }
 
 fn expected_ramp(frames: usize) -> Vec<f32> {
@@ -172,7 +168,7 @@ fn graph_key(cache: &GraphCache, source_id: u64) -> MaterializationKey {
 
 fn fill_ramp(cache: &mut GraphCache, key: &MaterializationKey, frames: usize) -> MaterializedAudio {
     cache
-        .materialize(key, frames, &mut ramp)
+        .materialize(key, frames, &mut ramp(0))
         .expect("resident ramp")
 }
 
@@ -325,7 +321,7 @@ fn churn_pools() -> bufpool::Pools {
 fn publish_page(case: &mut EvictCase) {
     let index = case.next;
     case.writer
-        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp)
+        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp(0))
         .expect("churn write");
     case.window
         .push(case.cache.pin(&case.key, index..index + 1).expect("window"));
@@ -342,11 +338,11 @@ fn prepare_evict() -> EvictCase {
         .writer(&key, CacheWritePolicy::Playback)
         .expect("churn writer");
     writer
-        .write(&mut cache, 0, consts::PAGE, None, &mut ramp)
+        .write(&mut cache, 0, consts::PAGE, None, &mut ramp(0))
         .expect("hot page");
     let hot = cache.pin(&key, 0..1).expect("hot pin");
     writer
-        .write(&mut cache, 1, consts::PAGE, None, &mut ramp)
+        .write(&mut cache, 1, consts::PAGE, None, &mut ramp(0))
         .expect("probe page");
     let mut case = EvictCase {
         hot,
@@ -396,7 +392,7 @@ fn prepare_keys() -> KeyCase {
     assert_ne!(keys[0], keys[2]);
     assert_ne!(keys[1], keys[2]);
     let stale = cache
-        .materialize(&keys[0], consts::PAGE, &mut ramp_bias(0))
+        .materialize(&keys[0], consts::PAGE, &mut ramp(0))
         .expect("base content");
     assert_eq!(channel0(&stale, 0)[0], sample_at(0));
     KeyCase { stale, cache, keys }
@@ -408,14 +404,14 @@ fn admit_changed_keys(case: &mut KeyCase) -> [MaterializedAudio; 2] {
             .materialize(
                 std::hint::black_box(&case.keys[1]),
                 consts::PAGE,
-                &mut ramp_bias(1_000),
+                &mut ramp(1_000),
             )
             .expect("revision content"),
         case.cache
             .materialize(
                 std::hint::black_box(&case.keys[2]),
                 consts::PAGE,
-                &mut ramp_bias(2_000),
+                &mut ramp(2_000),
             )
             .expect("params content"),
     ]
@@ -468,7 +464,7 @@ fn prepare_typed() -> TypedCase {
     let mut cache = typed_cache();
     let key = typed_key(&cache);
     let native = cache
-        .materialize(&key, consts::PAGE, &mut i16_ramp)
+        .materialize(&key, consts::PAGE, &mut |frame, _| Ok(i16_ramp(frame)))
         .expect("typed native");
     let reused = cache
         .prepare::<I16Key>(&key, 0..1, ConversionPolicy::Exact)
@@ -495,7 +491,7 @@ fn prepare_convert() -> ConvertCase {
     let key = typed_key(&cache);
     drop(
         cache
-            .materialize(&key, consts::PAGE, &mut i16_ramp)
+            .materialize(&key, consts::PAGE, &mut |frame, _| Ok(i16_ramp(frame)))
             .expect("unconverted typed page"),
     );
     ConvertCase { cache, key }
@@ -554,7 +550,7 @@ fn spill_page(case: &mut DiskCase) {
     let index = case.next;
     let status = case
         .writer
-        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp)
+        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp(0))
         .expect("disk spill");
     assert_eq!(status, WriteStatus::Disk(SpillStatus::Stored));
     case.next += 1;

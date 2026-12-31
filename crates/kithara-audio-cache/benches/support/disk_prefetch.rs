@@ -49,7 +49,7 @@ fn publish_ram_page(case: &mut RamCase) {
     let index = case.next;
     let status = case
         .writer
-        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp)
+        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp(0))
         .expect("ram publish");
     assert_eq!(status, WriteStatus::Resident, "playback admits to RAM");
     case.next += 1;
@@ -126,7 +126,7 @@ fn bench_ram_only(group: &mut BenchmarkGroup<'_, WallTime>, fixture: &RefCell<Ra
                 for index in indices {
                     let status = case
                         .writer
-                        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp)
+                        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp(0))
                         .expect("ram window publish");
                     assert_eq!(status, WriteStatus::Resident, "playback admits to RAM");
                 }
