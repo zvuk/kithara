@@ -1,5 +1,5 @@
 use std::{
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroUsize},
     ops::Range,
     sync::{
         Arc,
@@ -16,47 +16,75 @@ use kithara_effects::{
 use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
 use kithara_platform::CancelScope;
 use kithara_play::{
-    DeckMixSettingsChange, DeckMixerConfig, DeckSource, PlayError, PlayWorker, PlayWorkerConfig,
-    ResourcePrep, SourceLayout, StreamShape,
+    DeckFxChange, DeckMixSettingsChange, DeckMixerConfig, DeckSource, FxSlotAddress, FxSlotChange,
+    PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob, SourceLayout, StreamShape,
 };
 use kithara_queue::{Queue, QueueConfig};
-use kithara_signal::{AudioSpec, FaderValue, SessionFrame};
+use kithara_sampler::{Clip, Sampler, SamplerConfig};
+use kithara_signal::{AudioSpec, FaderValue, FrameCount, PlanarBuffer, SessionFrame};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
 };
 use kithara_warp::RenderContext;
 
-use crate::{Host, HostConfig, HostOwned, InstrumentDeck, PrepareInstrument, rt::FxRack};
+use crate::{
+    Host, HostConfig, HostOwned, HostSettingsControl, InstrumentDeck, PrepareInstrument, rt::FxRack,
+};
 
-/// The offline session rate; `HostConfig::offline` keeps it unless overridden.
 const RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
     Some(value) => value,
     None => unreachable!(),
 };
 const BLOCK: u64 = 512;
 const TAIL: usize = 4 * BLOCK as usize * 2;
+const ENABLED: usize = 1;
 
-struct Dc {
-    level: [f32; 2],
+#[derive(Clone, Copy)]
+enum Tone {
+    Dc,
+    Impulse,
+    Square,
 }
 
-impl DeckSource for Dc {
+struct Signal {
+    level: [f32; 2],
+    tone: Tone,
+}
+
+impl Signal {
+    fn sample(&self, frame: u64, channel: usize) -> f32 {
+        match self.tone {
+            Tone::Dc => self.level[channel],
+            Tone::Impulse if frame == 0 => self.level[channel],
+            Tone::Impulse => 0.0,
+            Tone::Square if frame % 2 == 0 => self.level[channel],
+            Tone::Square => -self.level[channel],
+        }
+    }
+}
+
+impl DeckSource for Signal {
     fn render_stereo(
         &mut self,
         bus: [&mut [f32]; 2],
         range: Range<usize>,
-        _context: Option<&RenderContext<'_>>,
+        context: Option<&RenderContext<'_>>,
         bypass: Option<[&mut [f32]; 2]>,
     ) -> bool {
+        let origin = context.map_or(0, |context| {
+            u64::try_from(i64::from(context.output_frames().start)).unwrap_or(0)
+        });
         for index in range.clone() {
-            bus[0][index] = self.level[0];
-            bus[1][index] = self.level[1];
+            let frame = origin.saturating_add(u64::try_from(index).unwrap_or(0));
+            bus[0][index] = self.sample(frame, 0);
+            bus[1][index] = self.sample(frame, 1);
         }
         if let Some([left, right]) = bypass {
             for index in range {
-                left[index] = self.level[0];
-                right[index] = self.level[1];
+                let frame = origin.saturating_add(u64::try_from(index).unwrap_or(0));
+                left[index] = self.sample(frame, 0);
+                right[index] = self.sample(frame, 1);
             }
         }
         self.level != [0.0; 2]
@@ -67,21 +95,28 @@ impl DeckSource for Dc {
 
 struct Strip {
     level: [f32; 2],
+    tone: Tone,
     layout: SourceLayout,
     prepared: Arc<AtomicUsize>,
 }
 
 impl PrepareInstrument<TestPools, ()> for Strip {
-    type Source = Dc;
+    type Source = Signal;
 
     fn prepare(
         self,
         _sequencer: (),
         _shape: StreamShape,
         _pools: &PoolRegion<TestPools>,
-    ) -> Result<(Dc, SourceLayout), PlayError> {
+    ) -> Result<(Signal, SourceLayout), PlayError> {
         self.prepared.fetch_add(1, Ordering::SeqCst);
-        Ok((Dc { level: self.level }, self.layout))
+        Ok((
+            Signal {
+                level: self.level,
+                tone: self.tone,
+            },
+            self.layout,
+        ))
     }
 }
 
@@ -93,6 +128,7 @@ struct Peers {
 
 fn strip(
     level: [f32; 2],
+    tone: Tone,
     layout: SourceLayout,
     prepared: Arc<AtomicUsize>,
 ) -> Result<InstrumentDeck<(), Strip>, PlayError> {
@@ -101,6 +137,7 @@ fn strip(
         (),
         Strip {
             level,
+            tone,
             layout,
             prepared,
         },
@@ -115,15 +152,18 @@ fn dry_config() -> HostConfig<TestPools> {
 fn peers(
     config: HostConfig<TestPools>,
     prepared: Arc<AtomicUsize>,
-    strips: [([f32; 2], SourceLayout); 2],
+    strips: [([f32; 2], Tone, SourceLayout); 2],
 ) -> Result<Peers, PlayError> {
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
     let mut host = Host::new(config)?;
     let prep = ResourcePrep::builder().worker(worker).build();
     let sampler = host.insert(Queue::new(QueueConfig::builder().prep(prep).build()))?;
-    let [(left, left_layout), (right, right_layout)] = strips;
-    let left = host.insert(strip(left, left_layout, Arc::clone(&prepared))?)?;
-    let right = host.insert(strip(right, right_layout, prepared))?;
+    let [
+        (left, left_tone, left_layout),
+        (right, right_tone, right_layout),
+    ] = strips;
+    let left = host.insert(strip(left, left_tone, left_layout, Arc::clone(&prepared))?)?;
+    let right = host.insert(strip(right, right_tone, right_layout, prepared)?)?;
     Ok(Peers {
         host,
         sampler,
@@ -182,6 +222,18 @@ fn close(actual: f32, expected: f32) {
     );
 }
 
+fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0, |peak, sample| peak.max(*sample))
+}
+
+fn enable_master_slot(host: &Host<TestPools>) {
+    host.fx(
+        When::Next,
+        vec![FxSlotChange::new(FxSlotAddress::Master(0), ENABLED, 1.0)],
+    )
+    .expect("the master slot enables");
+}
+
 struct ZeroWet;
 
 impl DeckEffect for ZeroWet {
@@ -217,8 +269,56 @@ impl FxSlot<TestPools> for ZeroWet {
     }
 }
 
+struct Echo {
+    held: [f32; 2],
+}
+
+impl DeckEffect for Echo {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
+    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+        for channel in 0..2 {
+            let last = input[channel].last().copied().unwrap_or(0.0);
+            wet[channel].fill(self.held[channel]);
+            self.held[channel] = 0.5 * last;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.held = [0.0; 2];
+    }
+
+    fn set(&mut self, _: FxParamChange) {}
+
+    fn tail_exhausted(&self) -> bool {
+        self.held == [0.0; 2]
+    }
+
+    fn update_sample_rate(&mut self, _: NonZeroU32) {}
+}
+
+struct EchoSlot;
+
+impl FxSlot<TestPools> for EchoSlot {
+    fn prepare(
+        &self,
+        _: NonZeroU32,
+        _: NonZeroU32,
+        _: &PoolRegion<TestPools>,
+    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+        Ok(Box::new(Echo { held: [0.0; 2] }))
+    }
+}
+
+fn echo_config() -> HostConfig<TestPools> {
+    let rack: FxRack<TestPools> = vec![Arc::new(EchoSlot)];
+    HostConfig::offline(pools()).fx_rack(rack).build()
+}
+
 fn master_zeroing_config(ceiling: Ceiling) -> HostConfig<TestPools> {
-    let rack: FxRack<TestPools> = vec![kithara_platform::sync::Arc::new(
+    let rack: FxRack<TestPools> = vec![Arc::new(
         MasterSlot::new(MasterFx::Sub).offer(MasterFx::Sub, ZeroWet),
     )];
     HostConfig::offline(pools())
@@ -227,16 +327,17 @@ fn master_zeroing_config(ceiling: Ceiling) -> HostConfig<TestPools> {
         .build()
 }
 
+fn dc(level: [f32; 2]) -> ([f32; 2], Tone, SourceLayout) {
+    (level, Tone::Dc, SourceLayout::default())
+}
+
 #[kithara::test(native)]
 fn three_peer_decks_share_one_master_and_independent_strips() {
     let prepared = Arc::new(AtomicUsize::new(0));
     let mut rig = peers(
         dry_config(),
         Arc::clone(&prepared),
-        [
-            ([0.24, 0.12], SourceLayout::default()),
-            ([0.12, 0.24], SourceLayout::default()),
-        ],
+        [dc([0.24, 0.12]), dc([0.12, 0.24])],
     )
     .expect("the sampler and two instrument strips register");
     rig.host
@@ -265,37 +366,45 @@ fn three_peer_decks_share_one_master_and_independent_strips() {
 fn closing_one_fader_preserves_shared_tails_and_other_dry_signals() {
     let prepared = Arc::new(AtomicUsize::new(0));
     let mut rig = peers(
-        dry_config(),
+        echo_config(),
         Arc::clone(&prepared),
-        [
-            ([0.24, 0.12], SourceLayout::default()),
-            ([0.12, 0.24], SourceLayout::default()),
-        ],
+        [dc([0.24, 0.12]), dc([0.12, 0.24])],
     )
     .expect("the sampler and two instrument strips register");
     rig.host
         .set_limiter_enabled(false)
         .expect("the limiter leaves the dry sums alone");
-    let _muted = rig.strips[1]
+    let _open = rig.strips[1]
+        .post_fx(
+            When::Next,
+            vec![DeckFxChange::Route {
+                unit: 0,
+                value: RouteKnob::checked(-1.0).expect("a send that leaves the main pair alone"),
+            }],
+        )
+        .expect("the second strip opens its send");
+    let _ringing = render_pcm(&mut rig.host, 0..8 * BLOCK);
+    let before = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
+    assert!(
+        flat(&channel(tail(&before), 0)) > 0.36 + 1e-6,
+        "the shared return adds its tail above the dry sum"
+    );
+
+    let _closed = rig.strips[1]
         .post_mix(
             When::Next,
             DeckMixSettingsChange::Volume(FaderValue::from(0.0)),
         )
         .expect("the second fader takes its change");
-    let _settle = render_pcm(&mut rig.host, 0..8 * BLOCK);
-    let before = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
-    close(flat(&channel(tail(&before), 0)), 0.24);
-    close(flat(&channel(tail(&before), 1)), 0.12);
-
-    rig.host
-        .remove(&rig.strips[1])
-        .expect("the second fader closes");
     let after = render_pcm(&mut rig.host, 16 * BLOCK..24 * BLOCK);
-    assert_eq!(tail(&before), tail(&after));
+    let first_block = channel(&after[..2 * BLOCK as usize], 0);
     assert!(
-        !rig.host.is_empty(),
-        "the surviving strip keeps the master busy"
+        first_block.iter().any(|sample| *sample > 0.24 + 1e-6),
+        "the admitted tail keeps ringing after its fader closes"
     );
+    close(flat(&channel(tail(&after), 0)), 0.24);
+    close(flat(&channel(tail(&after), 1)), 0.12);
+    assert!(!rig.host.is_empty());
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
 }
 
@@ -310,15 +419,18 @@ fn equal_latency_impulses_reach_the_limiter_once() {
             )
             .build(),
         Arc::new(AtomicUsize::new(0)),
-        [([0.25, 0.25], SourceLayout::default()); 2],
+        [
+            ([0.25, 0.25], Tone::Impulse, SourceLayout::default()),
+            ([0.25, 0.25], Tone::Impulse, SourceLayout::default()),
+        ],
     )
     .expect("two equal strips register");
     let limited = render_pcm(&mut rig.host, 0..16 * BLOCK);
-    close(flat(&channel(tail(&limited), 0)), 0.4);
-    close(flat(&channel(tail(&limited), 1)), 0.4);
+    close(peak(&channel(&limited, 0)), 0.4);
+    close(peak(&channel(&limited, 1)), 0.4);
     let reduction = rig.host.take_limiter_reduction();
     assert!(
-        reduction.is_positive(),
+        reduction > 0.0,
         "the master limiter reduced once: {reduction}"
     );
 }
@@ -331,15 +443,17 @@ fn bypass_skips_master_fx_but_remains_limited() {
         [
             (
                 [0.25, 0.25],
+                Tone::Dc,
                 SourceLayout {
                     bypass: true,
                     ..SourceLayout::default()
                 },
             ),
-            ([0.0, 0.0], SourceLayout::default()),
+            dc([0.0, 0.0]),
         ],
     )
     .expect("the bypass strip registers");
+    enable_master_slot(&bypassed.host);
     let limited = render_pcm(&mut bypassed.host, 0..16 * BLOCK);
     close(flat(&channel(tail(&limited), 0)), 0.2);
     close(flat(&channel(tail(&limited), 1)), 0.2);
@@ -347,12 +461,10 @@ fn bypass_skips_master_fx_but_remains_limited() {
     let mut stripped = peers(
         master_zeroing_config(Ceiling::try_from(0.2).expect("a ceiling below the dry level")),
         Arc::new(AtomicUsize::new(0)),
-        [
-            ([0.25, 0.25], SourceLayout::default()),
-            ([0.0, 0.0], SourceLayout::default()),
-        ],
+        [dc([0.25, 0.25]), dc([0.0, 0.0])],
     )
     .expect("the stripped strip registers");
+    enable_master_slot(&stripped.host);
     let silenced = render_pcm(&mut stripped.host, 0..16 * BLOCK);
     close(flat(&channel(tail(&silenced), 0)), 0.0);
     close(flat(&channel(tail(&silenced), 1)), 0.0);
@@ -364,7 +476,10 @@ fn player_seek_and_stop_do_not_restart_instrument_phase() {
     let mut rig = peers(
         dry_config(),
         Arc::clone(&prepared),
-        [([0.25, 0.25], SourceLayout::default()); 2],
+        [
+            ([0.25, 0.25], Tone::Square, SourceLayout::default()),
+            ([0.25, 0.25], Tone::Square, SourceLayout::default()),
+        ],
     )
     .expect("the sampler and two instruments register");
     rig.host
@@ -378,6 +493,11 @@ fn player_seek_and_stop_do_not_restart_instrument_phase() {
     let _ = sampler.seek(1.0);
     sampler.pause();
     let after = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
+    assert_ne!(
+        tail(&steady)[0],
+        tail(&steady)[2],
+        "the instruments carry a phase"
+    );
     assert_eq!(tail(&steady), tail(&after));
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
 }
@@ -388,26 +508,37 @@ fn direct_sampler_and_instrument_registration_remain_independent() {
     let mut rig = peers(
         dry_config(),
         Arc::clone(&prepared),
-        [([0.25, 0.25], SourceLayout::default()); 2],
+        [dc([0.25, 0.25]), dc([0.25, 0.25])],
     )
     .expect("the sampler and two instruments register");
     rig.host
         .set_limiter_enabled(false)
         .expect("the limiter leaves the dry sums alone");
-    assert_ne!(rig.sampler.id(), rig.strips[0].id());
-    assert_ne!(rig.sampler.id(), rig.strips[1].id());
-    let sampler = rig.sampler.control().clone();
-    let _track = sampler
-        .append("file:///unopened.wav")
-        .expect("the sampler admits its own track");
+    let mut buffer =
+        PlanarBuffer::new(&pools(), AudioSpec::mono(RATE), FrameCount::new(64)).expect("bank");
+    buffer
+        .channel_mut(0)
+        .expect("mono")
+        .copy_from_slice(&[0.125; 64]);
+    let clip = Clip::try_new(Arc::new(buffer)).expect("resident clip");
+    let sampler = Sampler::new(
+        SamplerConfig::builder()
+            .initial_slots(vec![Some(clip.into())])
+            .horizon(NonZeroUsize::new(448).expect("nonzero horizon"))
+            .build(),
+    )
+    .expect("sampler");
+    let direct = rig
+        .host
+        .insert_sampler(sampler)
+        .expect("the direct sampler registers beside the instruments");
     let before = render_pcm(&mut rig.host, 0..8 * BLOCK);
-    rig.host.remove(&rig.sampler).expect("the sampler leaves");
-    assert!(!rig.host.is_empty(), "the instruments stay mounted alone");
+    close(flat(&channel(tail(&before), 0)), 0.5);
+    rig.host
+        .remove_sampler(&direct)
+        .expect("the direct sampler leaves");
     let after = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
     assert_eq!(tail(&before), tail(&after));
-    assert!(
-        sampler.append("file:///unopened.wav").is_err(),
-        "the closed sampler refuses further tracks"
-    );
+    assert!(!rig.host.is_empty(), "the instruments stay mounted alone");
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
 }

@@ -1,20 +1,21 @@
 use std::ops::Deref;
 
-use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_bufpool::PoolRegion;
 use kithara_command::{Batch, Outcome, Port, Receipt, Rejection, SendError, Ticket, When};
 use kithara_play::{
     DeckControl, DeckMixerConfig, HostedDeck, PlayError, PreparedSource, SourceActivation,
-    SourceBinding, SourceCompletion, SourceRequest, StreamShape, TrackReceipt,
+    SourceCompletion, SourceRequest, StreamShape, TrackReceipt,
 };
 use kithara_render::{
-    bridge::{DeckPart, DeckProtocol, DeckRefusal, SourceGeneration},
+    bridge::{DeckPart, DeckProtocol, DeckRefusal, Returned, SourceGeneration},
     rt::{SourceLayout, SourceSwap},
 };
-use kithara_signal::SessionFrame;
+use kithara_signal::{FrameCount, SessionFrame};
 
 use super::{core::HostCore, retirement::DeckVisit};
 use crate::{
     DeckId, Host, HostCommand, HostOwner, HostRegistration,
+    consts::RETIRING_PASSES,
     session::{
         decks::{Deck, DeckMsg, DeckWake, PendingSource},
         graph,
@@ -131,7 +132,6 @@ impl<S: 'static, O: HostOwner<S>> Host<S, O> {
 
 impl<S, D> HostCore<S, D>
 where
-    S: HasPool<f32> + Send + Sync + 'static,
     D: ?Sized + HostedDeck<S>,
 {
     /// Idles the output a failed registration left without decks.
@@ -236,7 +236,14 @@ where
         let prepared = match self
             .prepare_deck_registration(deck.resource_prep(), deck.worker())
             .and_then(|_| {
-                SourceSwap::prepare(source, config, shape, &pools).map_err(PlayError::from)
+                SourceSwap::prepare(
+                    source,
+                    config,
+                    shape,
+                    &pools,
+                    self.decks.0[index].1.tail_frames,
+                )
+                .map_err(PlayError::from)
             }) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -301,7 +308,14 @@ where
         };
         let seq = receipt.seq();
         let (outcome, mut batch) = receipt.into();
-        let clock = self.clock();
+        batch.commands = std::mem::take(&mut batch.commands)
+            .into_iter()
+            .flat_map(|part| match part {
+                DeckPart::Returned(Returned::Source(displaced)) => displaced.into_returns(),
+                other => vec![other],
+            })
+            .collect();
+        let clock = self.session.iteration_clock;
         let output = self.session.root_view.output.get();
         let record = &mut self.decks.0[index].1;
         if let Some(mut port) = self
@@ -352,7 +366,8 @@ where
             binding.retire();
         }
         record.deck.release();
-        record.deck = candidate;
+        let incumbent = std::mem::replace(&mut record.deck, candidate);
+        record.retiring = Some((incumbent, RETIRING_PASSES));
         record.generation = next;
         record.layout = layout;
         record.retired_before = Some(seq);
@@ -361,13 +376,66 @@ where
             .deck
             .hold(DeckWake::waker(&self.inbox, DeckMsg::Drain(id)));
         let _ = request.completion.send(Ok(activation));
-        let _ = self.with_deck(id, &mut |deck, out, pass| deck.drain(pass, out));
+    }
+
+    /// Answers a later receipt through the displaced owner it belongs to, so
+    /// its detach answers release the lanes it admitted.
+    pub(super) fn settle_retiring(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
+        let Some((mut incumbent, passes)) = self.decks.0[index].1.retiring.take() else {
+            return;
+        };
+        let seq = receipt.seq();
+        let (outcome, mut batch) = receipt.into();
+        let output = self.session.root_view.output.get();
+        let record = &mut self.decks.0[index].1;
+        let mut port = self
+            .session
+            .channel
+            .as_mut()
+            .and_then(|channel| channel.scope(record.scope));
+        let Some(port) = port.as_mut() else {
+            self.decks.0[index].1.retiring = Some((incumbent, passes));
+            return;
+        };
+        let mut deck = DeckVisit::open(
+            record,
+            port,
+            &mut self.dispatcher,
+            self.session.iteration_clock,
+            &output,
+            &self.session.timeline,
+        );
+        incumbent.settle(
+            TrackReceipt::Deck {
+                seq,
+                outcome: &outcome,
+                batch: &mut batch,
+            },
+            deck.pass,
+            &mut deck.out,
+        );
+        self.decks.0[index].1.retiring = Some((incumbent, passes));
+    }
+
+    /// Counts down the receipt passes of every displaced owner. One that ran
+    /// out hands its outstanding dispatches to retirement and drops.
+    pub(super) fn tick_retiring(&mut self) {
+        for (_, record) in &mut self.decks.0 {
+            let Some((incumbent, passes)) = record.retiring.take() else {
+                continue;
+            };
+            if passes > 1 {
+                record.retiring = Some((incumbent, passes - 1));
+            } else {
+                self.retired_dispatches.append(&mut record.dispatches);
+            }
+        }
     }
 
     /// Closes the incumbent of a settled replacement so its admitted lanes
     /// release off the audio thread, as a deck closure does.
     fn retire_lanes(&mut self, index: usize) {
-        let clock = self.clock();
+        let clock = self.session.iteration_clock;
         let output = self.session.root_view.output.get();
         let record = &mut self.decks.0[index].1;
         let Some(mut port) = self
@@ -387,7 +455,7 @@ where
             &self.session.timeline,
         );
         if let Err(error) = deck.deck.close(&mut deck.out) {
-            tracing::warn!(%error, "a replaced source could not close its lanes");
+            tracing::error!(%error, "a replaced source could not close its lanes");
         }
     }
 
@@ -438,4 +506,5 @@ pub(super) struct RegisteredSource<S> {
     pub(super) pools: PoolRegion<S>,
     pub(super) shape: StreamShape,
     pub(super) config: DeckMixerConfig,
+    pub(super) tail_frames: FrameCount,
 }

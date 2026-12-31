@@ -508,6 +508,14 @@ impl<'a> Outbox<'a> {
             if !group.basis.iter().any(|entry| entry.0 == slot) {
                 group.basis.push(basis);
             }
+            if self.generation != SourceGeneration::INITIAL
+                && !group
+                    .parts
+                    .iter()
+                    .any(|part| matches!(part, DeckPart::SourceGuard(_)))
+            {
+                group.parts.push(DeckPart::SourceGuard(self.generation));
+            }
             return Ok(());
         }
         let guard = (self.generation != SourceGeneration::INITIAL)

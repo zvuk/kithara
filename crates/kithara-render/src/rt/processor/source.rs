@@ -1,4 +1,4 @@
-use std::{mem, ops::Range};
+use std::{mem, num::NonZeroU32, ops::Range};
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_command::{Due, LevelInbox, Target};
@@ -8,7 +8,7 @@ use kithara_warp::RenderContext;
 
 use super::{Deck, StreamShape};
 use crate::{
-    bridge::{DeckProtocol, DeckRefusal, SlotState},
+    bridge::{DeckPart, DeckProtocol, DeckRefusal, Returned, SlotState},
     rt::{
         DeckMixerConfig, TrackSlots,
         command::{Armed, answer_stop, output_curve},
@@ -61,10 +61,13 @@ pub struct SourceSwap {
     armed: Vec<Option<Armed>>,
     held: Vec<Option<SegmentId>>,
     recycle: Vec<usize>,
+    /// The stream rate the source was prepared for.
+    rate: NonZeroU32,
 }
 
 impl SourceSwap {
-    /// Prepares empty slot state for `config` around `source`.
+    /// Prepares empty slot state for `config` around `source`. The slot tails
+    /// cover `tail_frames`, the ramp the incumbent deck retained.
     ///
     /// # Errors
     /// Returns an EQ error when a slot tail cannot allocate.
@@ -73,11 +76,12 @@ impl SourceSwap {
         config: DeckMixerConfig,
         shape: StreamShape,
         pools: &PoolRegion<S>,
+        tail_frames: FrameCount,
     ) -> Result<Box<Self>, EqError>
     where
         S: HasPool<f32>,
     {
-        let storage = slot_storage(config, shape, pools)?;
+        let storage = slot_storage(config, shape, pools, tail_frames)?;
         Ok(Box::new(Self {
             source,
             tracks: storage.tracks,
@@ -85,7 +89,22 @@ impl SourceSwap {
             armed: storage.armed,
             held: storage.held,
             recycle: storage.recycle,
+            rate: shape.sample_rate,
         }))
+    }
+
+    /// The displaced tracks as the PCM receipts their owner settles, so each
+    /// attached lane releases through its player.
+    #[must_use]
+    pub fn into_returns(mut self: Box<Self>) -> Vec<DeckPart> {
+        self.tracks
+            .slots()
+            .filter_map(|slot| self.tracks.take(slot).map(|track| (slot, track)))
+            .map(|(slot, track)| {
+                let (pcm, packet) = track.into_pcm();
+                DeckPart::Returned(Returned::Pcm { slot, pcm, packet })
+            })
+            .collect()
     }
 }
 
@@ -98,22 +117,29 @@ pub(super) struct SlotStorage {
     pub(super) recycle: Vec<usize>,
 }
 
-/// Allocates every slot array once, off the audio thread.
+/// The ramp a deck's slot tails MUST cover: its declick or its eviction fade.
+pub(super) fn tail_requirement(config: DeckMixerConfig, shape: StreamShape) -> FrameCount {
+    FrameCount::new(
+        config
+            .declick_frames(shape.sample_rate)
+            .get()
+            .max(config.evict_fade().get()),
+    )
+}
+
+/// Allocates every slot array once, off the audio thread. The tails cover
+/// `tail_frames` when it exceeds the configured ramp.
 pub(super) fn slot_storage<S>(
     config: DeckMixerConfig,
     shape: StreamShape,
     pools: &PoolRegion<S>,
+    tail_frames: FrameCount,
 ) -> Result<SlotStorage, EqError>
 where
     S: HasPool<f32>,
 {
     let slots = config.slots().get();
-    let tail_frames = FrameCount::new(
-        config
-            .declick_frames(shape.sample_rate)
-            .get()
-            .max(config.evict_fade().get()),
-    );
+    let tail_frames = tail_frames.max(tail_requirement(config, shape));
     let tails = (0..slots)
         .map(|_| SlotTail::new(pools, tail_frames))
         .collect::<Result<Vec<_>, _>>()?;
@@ -122,7 +148,7 @@ where
         tails,
         armed: vec![None; slots],
         held: vec![None; slots],
-        recycle: vec![0; slots],
+        recycle: std::iter::repeat_n(0, slots).collect(),
     })
 }
 
@@ -165,7 +191,7 @@ impl TrackSlotsSource<'_, '_> {
             if track.state() != SlotState::Playing {
                 continue;
             }
-            let mut sink = RtSink::new(&mut deck.events, &mut deck.metrics, slot, self.start);
+            let mut sink = RtSink::new(&mut deck.events, &deck.metrics, slot, self.start);
             let curve = output_curve(self.level, track.output_program(), slot);
             let outcome = track.render(
                 Some(&**context),
@@ -238,7 +264,9 @@ impl Deck {
         next: crate::bridge::SourceGeneration,
     ) -> Result<(), DeckRefusal> {
         let required = self.declick_frames.max(self.evict_frames);
-        if prepared.tails.iter().any(|tail| tail.capacity() < required) {
+        if prepared.rate != self.sample_rate
+            || prepared.tails.iter().any(|tail| tail.capacity() < required)
+        {
             return Err(DeckRefusal::InvalidSource);
         }
         let at = due.at();

@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_bufpool::HasPool;
 use kithara_command::{Batch, ChannelConfig, Outcome, Port, Sender, Seq, When, channel};
 use kithara_config::ConfigOwner;
 use kithara_effects::DeckEffect;
@@ -9,11 +9,8 @@ use kithara_play::{
     DeckControl, DeckPass, HostedDeck, Outbox, PlayError, ResourceLoad, RouteChangeReason,
     RouteDescription, SessionEvent, SourceBinding, TrackReceipt,
 };
-use kithara_render::{
-    Dispatched, DispatcherProtocol, PlayWorker,
-    rt::{DeckMixerConfig, SourceLayout, StreamShape},
-};
-use kithara_signal::SessionFrame;
+use kithara_render::{Dispatched, DispatcherProtocol, PlayWorker, rt::SourceLayout};
+use kithara_signal::{FrameCount, SessionFrame};
 use kithara_worker::TaskHandle;
 
 use super::{
@@ -238,7 +235,7 @@ where
         prepared
     }
 
-    fn prepare_source_inner(
+    pub(super) fn prepare_source_inner(
         &mut self,
         deck: &mut Box<D>,
     ) -> Result<RegisteredSource<S>, PlayError> {
@@ -261,6 +258,12 @@ where
             },
             None,
         )?;
+        let tail_frames = FrameCount::new(
+            config
+                .declick_frames(shape.sample_rate)
+                .get()
+                .max(config.evict_fade().get()),
+        );
         Ok(RegisteredSource {
             layout,
             slots: config.slots().get(),
@@ -268,6 +271,7 @@ where
             pools,
             shape,
             config,
+            tail_frames,
         })
     }
 
@@ -297,6 +301,7 @@ where
             slots,
             prepared,
             pools,
+            tail_frames,
             ..
         } = self.prepare_deck_source(&mut deck)?;
         self.start_dispatcher(deck.worker())?;
@@ -308,6 +313,7 @@ where
             DeckWake::waker(&self.inbox, DeckMsg::Admission(id)),
             layout,
             slots,
+            tail_frames,
         );
         let inputs = match prepared {
             Some(prepared) => inputs.with_source(prepared),
@@ -556,6 +562,17 @@ where
             };
             let record = &mut self.decks.0[index].1;
             record.dispatches.retain(|seq| *seq != receipt.seq());
+            if record.pending_source.is_some() || record.retiring.is_some() {
+                self.retired_dispatches.push(receipt.seq());
+                if let Outcome::Applied {
+                    data: Dispatched::Loaded(loaded),
+                    ..
+                } = receipt.outcome()
+                {
+                    self.retired_lanes.push(loaded.lane);
+                }
+                continue;
+            }
             if let Some(mut port) = self
                 .session
                 .channel
@@ -620,6 +637,9 @@ where
             return;
         };
         for (id, record) in &mut self.decks.0 {
+            if record.pending_source.is_some() || record.retiring.is_some() {
+                continue;
+            }
             let Some(mut port) = channel.scope(record.scope) else {
                 continue;
             };

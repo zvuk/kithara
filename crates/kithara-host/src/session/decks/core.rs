@@ -8,6 +8,7 @@ use kithara_render::{
     bridge::{DeckEvents, DeckMixSettings, DeckProtocol, DeckSnapshot, SourceGeneration},
     rt::{MixerInputs, SourceLayout},
 };
+use kithara_signal::FrameCount;
 use triple_buffer::Output;
 
 use crate::{DeckId, session::SessionError};
@@ -35,6 +36,11 @@ pub(crate) struct Deck<S, D: ?Sized> {
     /// The sequence of the last applied replacement; earlier receipts belong
     /// to a retired source.
     pub(crate) retired_before: Option<Seq>,
+    /// The ramp its slot tails MUST cover.
+    pub(crate) tail_frames: FrameCount,
+    /// A displaced owner and the receipt passes it still awaits, so its
+    /// lanes release before it drops.
+    pub(crate) retiring: Option<(Box<D>, u8)>,
     marker: std::marker::PhantomData<fn() -> S>,
 }
 
@@ -55,6 +61,7 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
         admission_waker: Waker,
         layout: SourceLayout,
         slot_capacity: usize,
+        tail_frames: FrameCount,
     ) -> (Self, MixerInputs) {
         let config = deck.mixer_config();
         let Ok(mix) = Live::new(config.mix());
@@ -79,6 +86,8 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
                 slot_capacity,
                 pending_source: None,
                 retired_before: None,
+                tail_frames,
+                retiring: None,
                 marker: std::marker::PhantomData,
             },
             inputs,
@@ -89,6 +98,13 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
 /// Decks held only on the owner's session thread.
 #[derive_where::derive_where(Default)]
 pub(crate) struct Decks<S, D: ?Sized>(pub(crate) Vec<(DeckId, Deck<S, D>)>);
+
+impl<S, D: ?Sized> Deck<S, D> {
+    /// Whether a displaced owner of this record awaits the receipt `seq`.
+    pub(crate) fn answers_retiring(&self, seq: Seq) -> bool {
+        self.retiring.is_some() && self.retired_before.is_some_and(|retired| seq > retired)
+    }
+}
 
 impl<S, D: ?Sized> Decks<S, D> {
     pub(crate) fn index(&self, id: DeckId) -> Result<usize, PlayError> {

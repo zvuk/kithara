@@ -1,4 +1,3 @@
-use kithara_bufpool::HasPool;
 use kithara_command::{Outcome, Port, Rejection, ScopedReceipt, ScopedSender, Sender};
 use kithara_config::ConfigOwner;
 use kithara_play::{
@@ -27,6 +26,9 @@ where
             && let Some(channel) = &mut self.session.channel
         {
             for (_, record) in &mut self.decks.0 {
+                if record.pending_source.is_some() || record.retiring.is_some() {
+                    continue;
+                }
                 let Some(mut port) = channel.scope(record.scope) else {
                     continue;
                 };
@@ -74,10 +76,7 @@ where
         }
     }
 
-    pub(super) fn route_receipts(&mut self, clock: Option<PassClock>)
-    where
-        S: HasPool<f32> + Send + Sync + 'static,
-    {
+    pub(super) fn route_receipts(&mut self, clock: Option<PassClock>) {
         let output = self.session.root_view.output.get();
         let mut moved = Vec::new();
         loop {
@@ -120,6 +119,10 @@ where
                     {
                         let record = &mut self.decks.0[index].1;
                         record.mix.settle(&receipt);
+                        continue;
+                    }
+                    if self.decks.0[index].1.answers_retiring(receipt.seq()) {
+                        self.settle_retiring(index, receipt);
                         continue;
                     }
                     let record = &mut self.decks.0[index].1;
@@ -208,6 +211,7 @@ where
                 }
             }
         }
+        self.tick_retiring();
         crate::session::queue::place_moved(&mut self.session, moved);
     }
 }

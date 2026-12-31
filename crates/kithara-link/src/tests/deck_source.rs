@@ -34,7 +34,7 @@ struct FixtureSource;
 impl DeckSource for FixtureSource {
     fn render_stereo(
         &mut self,
-        mut bus: [&mut [f32]; 2],
+        bus: [&mut [f32]; 2],
         range: Range<usize>,
         _context: Option<&RenderContext<'_>>,
         _bypass: Option<[&mut [f32]; 2]>,

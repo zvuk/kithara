@@ -25,7 +25,7 @@ use super::{
     },
     output_meter::OutputMeter,
     shape::StreamShape,
-    source::{TrackSlotsSource, slot_storage},
+    source::{TrackSlotsSource, slot_storage, tail_requirement},
 };
 use crate::{
     bridge::{
@@ -181,7 +181,7 @@ impl<E: SessionInbox> DeckMixer<E> {
     {
         let config = inputs.config;
         let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
-        let storage = slot_storage(config, shape, pools)?;
+        let storage = slot_storage(config, shape, pools, tail_requirement(config, shape))?;
         Ok(PreparedDeck {
             shape,
             tempos: Vec::with_capacity(capacity.saturating_add(1)),

@@ -148,6 +148,7 @@ fn swap_part(expected: SourceGeneration, value: f32, config: DeckMixerConfig) ->
             config,
             shape(),
             &pools(),
+            FrameCount::new(0),
         )
         .expect("swap pools"),
     }
@@ -333,9 +334,11 @@ fn dry_silence_finishes_tails_and_route_ramps() {
 fn missing_context_advances_strip_without_consuming_player_pcm() {
     let (mut mixer, mut ends) = mixer();
     start_dc(&mut mixer, &mut ends, &[A]);
-    let before = mixer.track(A).expect("track").position();
-    let program = trim_program(&mut ends, BLOCK, BLOCK + 16, 0.25);
+    let program = trim_program(&mut ends, BLOCK, 4 * BLOCK, 0.25);
     send(&mut ends, When::Next, vec![program]);
+    render(&mut mixer, BLOCK);
+    drop(receipts(&mut ends));
+    let before = mixer.track(A).expect("track").position();
     let mut left = vec![0.0; BLOCK];
     let mut right = vec![0.0; BLOCK];
     let mut outputs = [&mut left[..], &mut right[..]];
@@ -347,10 +350,10 @@ fn missing_context_advances_strip_without_consuming_player_pcm() {
     let level = mixer.inbox.scope(mixer.mixer.scope).expect("live scope");
     mixer
         .mixer
-        .render_block(Some(level), None, frame_at(BLOCK), &mut buffers, BLOCK);
+        .render_block(Some(level), None, frame_at(2 * BLOCK), &mut buffers, BLOCK);
     assert_eq!(mixer.track(A).expect("track").position(), before);
     let snapshot = ends.deck.snapshot.read();
-    assert_eq!(snapshot.blocks, 2);
+    assert_eq!(snapshot.blocks, 3);
     assert!(
         snapshot
             .parameter(DeckParameter::Trim)
@@ -540,6 +543,7 @@ fn rejected_swap_returns_candidate_and_preserves_incumbent() {
                 config,
                 shape(),
                 &pools(),
+                FrameCount::new(0),
             )
             .expect("swap pools"),
         }],

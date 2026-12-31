@@ -1,5 +1,5 @@
 use std::{
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroUsize},
     ops::Range,
     sync::{
         Arc,
@@ -10,13 +10,15 @@ use std::{
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::When;
+use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
+use kithara_platform::CancelScope;
 use kithara_play::{
     DeckControl, DeckMixSettingsChange, DeckMixerConfig, DeckPass, DeckSource, HostedDeck, Outbox,
     PlayError, PlayWorker, PlayWorkerConfig, Position, ResourcePrep, SourceGeneration,
     SourceLayout, StreamShape, TrackReceipt,
 };
 use kithara_queue::{Queue, QueueConfig, QueueControl, QueueError};
-use kithara_signal::{FaderValue, FrameCount, SessionFrame};
+use kithara_signal::{AudioSpec, FaderValue, FrameCount, SessionFrame};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
@@ -81,6 +83,29 @@ fn player(prep: ResourcePrep<TestPools>) -> Queue<TestPools> {
     Queue::new(QueueConfig::builder().prep(prep).build())
 }
 
+struct Discard;
+
+impl RenderSink for Discard {
+    fn write(&mut self, _samples: &[f32]) -> Result<(), RenderSinkError> {
+        Ok(())
+    }
+}
+
+fn advance(host: &mut Host<TestPools>, position: &mut u64) {
+    let rate = host.output_sample_rate().output();
+    let request = OfflineRenderRequest::builder()
+        .spec(AudioSpec::stereo(
+            NonZeroU32::new(rate).expect("the session reports an output rate"),
+        ))
+        .frames(*position..*position + 512)
+        .build();
+    let cancel = CancelScope::new(None);
+    let report = host
+        .render(&request, &cancel.token(), &mut Discard)
+        .expect("the offline session advances");
+    *position += report.frames;
+}
+
 struct Unprepared;
 
 impl DeckControl for Unprepared {
@@ -125,7 +150,7 @@ async fn instrument_first_preserves_the_player_dispatcher_inbox() {
     let host = OffThread::spawn("instrument-first", move || {
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let mut host = Host::new(HostConfig::offline(worker.pools().clone()).build())?;
-        let first = host.insert(instrument(SourceLayout::default(), staged))?;
+        let first = host.insert(instrument(SourceLayout::default(), staged)?)?;
         let prep = ResourcePrep::builder().worker(worker).build();
         let second = host.insert(player(prep))?;
         Ok::<_, PlayError>((host, first.id(), second.id()))
@@ -149,10 +174,10 @@ async fn workerless_audio_requires_a_prepared_stereo_source() {
     })
     .await
     .expect("the offline host starts");
-    let refused = refused.call(|refused| refused.clone()).await;
+    let verdict = refused.call(|refused| refused.clone()).await;
     assert!(
-        matches!(refused, Some(PlayError::InvalidSource)),
-        "{refused:?}"
+        matches!(verdict, Some(PlayError::InvalidSource)),
+        "{verdict:?}"
     );
     refused.close().await;
 }
@@ -236,10 +261,10 @@ async fn stale_expected_generation_does_not_prepare_or_send() {
     })
     .await
     .expect("the offline host starts");
-    let refused = refused.call(|refused| refused.clone()).await;
+    let verdict = refused.call(|refused| refused.clone()).await;
     assert!(
-        matches!(refused, Some(PlayError::StaleGeneration)),
-        "{refused:?}"
+        matches!(verdict, Some(PlayError::StaleGeneration)),
+        "{verdict:?}"
     );
     assert_eq!(prepared.load(Ordering::SeqCst), 0);
     refused.close().await;
@@ -265,10 +290,10 @@ async fn unavailable_latency_and_layout_changes_fail_before_transfer() {
     })
     .await
     .expect("the offline host starts");
-    let refused = refused.call(|refused| refused.clone()).await;
+    let verdict = refused.call(|refused| refused.clone()).await;
     assert!(
-        matches!(refused, Some(PlayError::RouteUnavailable { .. })),
-        "{refused:?}"
+        matches!(verdict, Some(PlayError::RouteUnavailable { .. })),
+        "{verdict:?}"
     );
     refused.close().await;
 }
@@ -285,7 +310,7 @@ async fn unsupported_seek_leaves_instrument_mix_and_transport_unchanged() {
     })
     .await
     .expect("an instrument registers");
-    host.call(|(host, deck)| {
+    host.call(|(_, deck)| {
         assert!(matches!(
             deck.seek(Position::ZERO),
             Err(PlayError::Unsupported)
@@ -349,7 +374,7 @@ async fn full_lane_and_rejected_swap_preserve_old_control() {
             matches!(refused, Some(PlayError::Full("deck"))),
             "{refused:?}"
         );
-        assert!(still_posts, "the old control keeps accepting posts");
+        assert!(*still_posts, "the old control keeps accepting posts");
     })
     .await;
     assert_eq!(prepared.load(Ordering::SeqCst), 1);
@@ -360,32 +385,55 @@ async fn full_lane_and_rejected_swap_preserve_old_control() {
 #[kithara::hang_watchdog]
 async fn retired_dispatcher_completion_cannot_load_the_new_source() {
     let rig = OffThread::spawn("retired-dispatcher", || {
-        let mut host = Host::new(HostConfig::offline(pools()).build())?;
-        let deck = host.insert(instrument(
-            SourceLayout::default(),
-            Arc::new(AtomicUsize::new(0)),
-        )?)?;
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        let mut host = Host::new(HostConfig::offline(worker.pools().clone()).build())?;
+        let deck = host.insert(player(ResourcePrep::builder().worker(worker).build()))?;
         let old = deck.control().clone();
-        let (swap, _) = host.post_replace_source(
+        deck.control()
+            .append("file:///unopened.wav")
+            .expect("the dispatcher load starts");
+        let (swap, ticket) = host.post_replace_source(
             deck.id(),
             SourceGeneration::INITIAL,
             When::Next,
             instrument(SourceLayout::default(), Arc::new(AtomicUsize::new(0)))?,
         )?;
-        Ok::<_, PlayError>((Some(host), deck, old, swap))
+        crate::session::protocol::settle(ticket).expect("the swap is admitted");
+        Ok::<_, PlayError>((host, old, swap))
     })
     .await
-    .expect("a pending swap stages");
-    rig.call(|(host, deck, old, _)| {
-        if let Some(host) = host.as_mut() {
-            host.remove(deck).expect("the deck retires");
-        }
-        assert!(old.post_mix(When::Next, mix()).is_err());
+    .expect("a worker-backed queue stages a pending swap");
+    rig.call(|(host, old, swap)| {
+        assert!(
+            matches!(swap.try_activation(), Ok(None)),
+            "the swap stays pending without a render"
+        );
+        let alive = old.append("file:///unopened.wav");
+        assert!(
+            alive.is_ok(),
+            "the incumbent keeps its lanes until the swap settles"
+        );
+        let mut position = 0_u64;
+        advance(host, &mut position);
+        advance(host, &mut position);
     })
     .await;
-    rig.call(|(_, _, _, swap)| {
-        let refused = swap.try_activation();
-        assert!(matches!(refused, Err(PlayError::Closed)), "{refused:?}");
+    rig.call(|(_, old, swap)| {
+        let next = SourceGeneration::INITIAL
+            .checked_next()
+            .expect("the next generation");
+        let applied = swap
+            .try_activation()
+            .expect("the swap activation answers after settlement");
+        assert!(
+            matches!(applied, Some(activation) if activation.generation == next),
+            "the replacement applies at the next generation"
+        );
+        let stale = old.append("file:///unopened.wav");
+        assert!(
+            matches!(stale, Err(QueueError::Play(PlayError::StaleGeneration))),
+            "the retired incumbent cannot load a track after the swap settles"
+        );
     })
     .await;
     rig.close().await;
