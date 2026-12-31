@@ -38,9 +38,14 @@ use num_traits::ToPrimitive;
 use crate::bufpool_ext::TestPools;
 
 const FLAC: usize = 2;
-const HELD_SEGMENT: usize = 2;
-const HELD_FRAME: u32 = 184_320;
+const SEGMENT_FRAMES: u32 = 92_160;
+const AAC_PREFIX_SEGMENTS: u32 = 2;
+const AAC_GATE_SEGMENT: usize = AAC_PREFIX_SEGMENTS as usize;
+const HELD_SEGMENT: usize = AAC_GATE_SEGMENT + 1;
+const AAC_PREFIX_FRAMES: u32 = AAC_PREFIX_SEGMENTS * SEGMENT_FRAMES;
+const HELD_FRAME: u32 = AAC_PREFIX_FRAMES + SEGMENT_FRAMES;
 const HELD_GUARD_MARGIN_FRAMES: u32 = 18_090;
+const SWITCH_GUARD_FRAMES: u32 = AAC_PREFIX_FRAMES + HELD_GUARD_MARGIN_FRAMES;
 const HELD_GUARD_FRAMES: u32 = HELD_FRAME + HELD_GUARD_MARGIN_FRAMES;
 const FLAC_PACKET: u32 = 4608;
 const BLOCK: usize = 512;
@@ -562,6 +567,10 @@ async fn capture(
         if initial.is_some() {
             pcm.extend_from_slice(&output);
         } else {
+            assert!(
+                after.position * f64::from(SAMPLE_RATE) < f64::from(SWITCH_GUARD_FRAMES),
+                "missing switch to FLAC"
+            );
             if let Some(previous) = before.mark {
                 assert_eq!(mark.lane.segment, previous.lane.segment);
                 assert_eq!(
@@ -1018,8 +1027,9 @@ async fn flac_realtime_player_continuity(
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
     let (helper, created, gate) = flac_source;
-    let outgoing = (initial != FLAC)
-        .then(|| OutgoingGate(helper.register_segment_gate(created.token(), initial, 1)));
+    let outgoing = (initial != FLAC).then(|| {
+        OutgoingGate(helper.register_segment_gate(created.token(), initial, AAC_GATE_SEGMENT))
+    });
     let config = source_config(&created, backend, initial);
     let player = offline_player(out_rate).await;
     let trace = usdt_trace::scope();
