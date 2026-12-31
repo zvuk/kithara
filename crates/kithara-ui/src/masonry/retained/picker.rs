@@ -91,20 +91,6 @@ impl EngineTarget {
     }
 }
 
-pub(crate) struct OpenPicker {
-    pub(crate) highlighted: Option<usize>,
-    pub(crate) anchor: Rect,
-    pub(crate) map: Affine,
-    pub(crate) items: Vec<String>,
-}
-
-pub(crate) struct Routed {
-    pub(crate) outcome: Outcome<HostAction>,
-    pub(crate) drag: Option<Published>,
-    pub(crate) repaint: Vec<WidgetId>,
-    pub(crate) focused: bool,
-}
-
 /// The face one control an engine drives shows right now.
 ///
 /// The host reads faces from the engine instead of caching them. That
@@ -310,7 +296,16 @@ impl HostedEngine {
             .map(|target| target.stood.node)
             .filter(|id| *id != self.owner)
     }
+}
 
+pub(crate) struct OpenPicker {
+    pub(crate) highlighted: Option<usize>,
+    pub(crate) anchor: Rect,
+    pub(crate) map: Affine,
+    pub(crate) items: Vec<String>,
+}
+
+impl HostedEngine {
     pub(crate) fn focus_choices(&self, root: &RenderRoot, count: usize) -> bool {
         self.standing().any(|target| {
             root.get_widget(target.stood.node)
@@ -380,7 +375,16 @@ impl HostedEngine {
         let area = stood.area.get();
         (stood.shown() == area).then_some((area, self.focus_color))
     }
+}
 
+pub(crate) struct Routed {
+    pub(crate) outcome: Outcome<HostAction>,
+    pub(crate) drag: Option<Published>,
+    pub(crate) repaint: Vec<WidgetId>,
+    pub(crate) focused: bool,
+}
+
+impl HostedEngine {
     pub(super) fn press_target(&self, child: WidgetId) -> WidgetId {
         if self.activation().is_some() {
             self.owner
