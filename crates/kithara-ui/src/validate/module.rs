@@ -479,8 +479,8 @@ fn validate_layer(
         });
     }
     if layer_clip.is_some_and(|r| {
-        r.w < 0.
-            || r.h < 0.
+        r.w < 0.0
+            || r.h < 0.0
             || ![r.x, r.y, r.x + r.w, r.y + r.h]
                 .into_iter()
                 .all(f32::is_finite)

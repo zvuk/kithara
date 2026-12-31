@@ -284,10 +284,11 @@ where
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn redraw(&mut self) -> Result<(Scene, Option<TreeUpdate>), MasonryRootError> {
         for entry in &self.watched {
-            if let Watched::Composite { id } = entry.item {
-                self.root
-                    .edit_widget(id, |mut widget| widget.ctx.request_render());
-            }
+            let Watched::Composite { id } = entry.item else {
+                continue;
+            };
+            self.root
+                .edit_widget(id, |mut widget| widget.ctx.request_render());
         }
         let rendered = self.root.redraw();
         self.sync()?;

@@ -489,6 +489,11 @@ where
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let cursor = if self.recording.as_ref().is_some_and(Recording::excluded) {
+            Cursor::Unavailable
+        } else {
+            cursor
+        };
         self.paint_visual_into(
             tree.state.downcast_ref::<ControlState<Painter>>(),
             renderer,
@@ -803,7 +808,13 @@ where
     ) -> Interaction {
         let state = tree.state.downcast_ref::<GestureState<Painter>>();
         let hit = iced_interact::hit(layout.bounds(), cursor);
-        if Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled) {
+        if self
+            .paint
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.blocked() || r.excluded())
+            || Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled)
+        {
             return Interaction::None;
         }
         match &self.recognize {
@@ -851,13 +862,19 @@ where
         {
             state.paint.scale.set(scale);
         }
-        if self
-            .paint
-            .recording
-            .as_ref()
-            .is_some_and(Recording::blocked)
-            && !matches!(event, Event::Window(_))
+        if self.paint.recording.as_ref().is_some_and(|r| {
+            r.blocked() || (r.excluded() && matches!(event, Event::Mouse(_) | Event::Touch(_)))
+        }) && !matches!(event, Event::Window(_))
         {
+            if matches!(event, Event::Mouse(iced::mouse::Event::CursorMoved { .. }))
+                && let Some(input) = iced_interact::input(event)
+                && state.follow(
+                    input,
+                    &iced_interact::hit(layout.bounds(), Cursor::Unavailable),
+                )
+            {
+                shell.request_redraw();
+            }
             return;
         }
         let Some(action) = self.on_input(state, event, layout.bounds(), cursor) else {

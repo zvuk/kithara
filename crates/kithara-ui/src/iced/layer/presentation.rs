@@ -16,9 +16,9 @@ use crate::{
     render::{Published, Skin, presentation::Presentation},
 };
 
-struct Layer<'a> {
+struct Layer<'skin> {
     presentation: Presentation,
-    skin: &'a Skin,
+    skin: &'skin Skin,
 }
 
 pub(crate) fn layer<'a>(presentation: &Presentation, skin: &'a Skin) -> Element<'a, Published> {
@@ -46,8 +46,8 @@ impl Widget<Published, Theme, Renderer> for Layer<'_> {
         });
         self.presentation.paint(
             Rect {
-                x: 0.,
-                y: 0.,
+                x: 0.0,
+                y: 0.0,
                 w: bounds.width,
                 h: bounds.height,
             },

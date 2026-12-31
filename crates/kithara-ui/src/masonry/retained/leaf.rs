@@ -352,12 +352,12 @@ impl Leaf {
         bounds: Rect,
         scale: f32,
         scene: &mut Scene,
-        recording: Option<(&crate::render::presentation::Recording, Rect)>,
+        recording: Option<(&crate::render::presentation::Recording, Rect, Transform)>,
     ) {
         if let Self::Control(control) = self {
             let list = control.draw_list_at(bounds, scale);
-            if let Some((rec, position)) = recording {
-                rec.keep(position, &list);
+            if let Some((rec, position, axes)) = recording {
+                rec.keep_transformed(position, &list, axes);
             } else {
                 replay(&list, &mut VelloBackend::new(scene));
             }
@@ -397,8 +397,8 @@ impl Leaf {
             }
         }
         let list = list.finish();
-        if let Some((rec, position)) = recording {
-            rec.keep(position, &list);
+        if let Some((rec, position, axes)) = recording {
+            rec.keep_transformed(position, &list, axes);
             return;
         }
         if let Self::Custom {

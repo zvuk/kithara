@@ -221,16 +221,13 @@ where
     }
 
     fn reject(&mut self, error: RunError) {
-        let Some(rule) = self.app.transition() else {
-            tracing::error!(%error,"document update");
-            return;
-        };
-        self.failed = Some((rule.scope.clone(), rule.revision));
+        let rule = self.app.transition();
+        self.failed = rule.map(|rule| (rule.scope.clone(), rule.revision));
         self.rejection = Some(match error {
             RunError::Transition(rejected) => *rejected,
-            RunError::Document(e) => Rejected::new(Some(rule), Box::new(e)),
-            RunError::Geometry(e) => Rejected::new(Some(rule), e),
-            RunError::Host(reason) => Rejected::new(Some(rule), AdmissionError::Mount { reason }),
+            RunError::Document(e) => Rejected::new(rule, Box::new(e)),
+            RunError::Geometry(e) => Rejected::new(rule, e),
+            RunError::Host(reason) => Rejected::new(rule, AdmissionError::Mount { reason }),
         });
     }
 
@@ -289,9 +286,13 @@ where
         if !self.view.set(state, set) {
             return Ok(());
         }
-        let result = self
-            .turn()
-            .and_then(|changed| if changed { Ok(()) } else { self.try_refresh() });
+        let result = self.turn().and_then(|changed| {
+            if !changed {
+                self.try_refresh()?;
+                self.app.turned(&self.view);
+            }
+            Ok(())
+        });
         if result.is_err() {
             self.view = old;
         }
@@ -380,9 +381,11 @@ where
     fn try_refresh(&mut self) -> Result<(), RunError> {
         let viewport = logical_viewport(self.size, self.scale);
         if self.rejected() {
+            self.presentation.sync_input();
             return Ok(());
         }
-        self.app.reads(|reads| {
+        self.failed = None;
+        let remount = self.app.reads(|reads| {
             let mut ctx = frame_ctx(
                 self.screens.shown(),
                 reads,
@@ -395,20 +398,33 @@ where
             if self.app.document() == self.built_from.0
                 && self.app.skin().same_revision(&self.built_from.1)
             {
-                if self.app.transition().is_none() && self.presentation.matches("") {
+                if self.app.transition().is_none() && !ctx.ui.keyed && self.presentation.matches("")
+                {
                     self.root.try_refresh(ctx)?;
-                    return Ok(());
+                    return Ok(false);
                 }
                 let candidate = self.presentation.candidate();
                 candidate
-                    .admit(&ctx.ui.root, ctx, self.app.transition())
+                    .admit(
+                        &ctx.ui.root,
+                        ctx,
+                        crate::render::ArtBackend::Vello,
+                        self.app.transition(),
+                    )
                     .map_err(Box::new)?;
+                if self.presentation.needs_mount(&candidate) {
+                    return Ok(true);
+                }
                 ctx.presentation = Some(&candidate);
                 self.root.try_refresh(ctx)?;
                 self.presentation.commit(&candidate);
             }
-            Ok::<_, RunError>(())
-        })
+            Ok::<_, RunError>(false)
+        })?;
+        if remount {
+            self.remount()?;
+        }
+        Ok(())
     }
 
     fn turn(&mut self) -> Result<bool, RunError> {

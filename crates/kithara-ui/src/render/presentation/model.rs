@@ -16,7 +16,7 @@ pub struct LayerKey(String);
 impl LayerKey {
     /// # Errors
     /// Returns an error for an empty name.
-    pub fn new<S: Into<String>>(value: S) -> Result<Self, TransitionError> {
+    pub fn try_new<S: Into<String>>(value: S) -> Result<Self, TransitionError> {
         let name = value.into();
         if name.trim().is_empty() {
             return Err(TransitionError::EmptyKey);
@@ -91,6 +91,8 @@ pub enum InputPolicy {
 pub enum TransitionError {
     #[error("empty layer key")]
     EmptyKey,
+    #[error("adaptive stage needs viewport dimensions")]
+    MissingViewport,
     #[error("invalid stage scope")]
     InvalidScope,
     #[error("stale or conflicting revision")]
@@ -125,6 +127,8 @@ pub struct Rejected {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AdmissionError {
+    #[error(transparent)]
+    Image(#[from] crate::draw::Unsupported),
     #[error(transparent)]
     Plan(#[from] TransitionError),
     #[error(transparent)]

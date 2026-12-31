@@ -69,7 +69,12 @@ where
     let node = app.reads(|reads| {
         let mut ctx = frame_ctx(ui, reads, view, skin, config, clock, viewport);
         presentation
-            .admit(&ui.root, ctx, app.transition())
+            .admit(
+                &ui.root,
+                ctx,
+                crate::render::ArtBackend::Vello,
+                app.transition(),
+            )
             .map_err(Box::new)?;
         presentation.sync_input();
         ctx.presentation = Some(presentation);

@@ -30,6 +30,7 @@ fn color(bits: vec2u) -> vec4f {
                        ramp.c.xy, ramp.c.zw, ramp.d.xy, ramp.d.zw);
     var previous = color(colors[0]);
     var left = unpack2x16float(ramp.stops.x).y;
+    if ramp.t < left { return previous; }
     for (var i = 1u; i < 8u; i++) {
         let right = unpack2x16float(ramp.stops[i / 2u])[1u - i % 2u];
         if right > 1. { break; }

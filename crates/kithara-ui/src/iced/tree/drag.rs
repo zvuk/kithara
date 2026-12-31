@@ -305,6 +305,16 @@ impl Operation for Hover<'_> {
 }
 
 impl DragRoot<'_> {
+    fn hover(&self, bounds: Rectangle, cursor: Cursor) -> Cursor {
+        let (Some(p), Some(at)) = (&self.presentation, cursor.position()) else {
+            return cursor;
+        };
+        p.route(bounds.into(), at.into(), None)
+            .map_or(Cursor::Unavailable, |(point, _)| {
+                Cursor::Available(point.into())
+            })
+    }
+
     fn mapped(
         presentation: &Presentation,
         event: &Event,
@@ -314,7 +324,7 @@ impl DragRoot<'_> {
         root: &mut Root,
         tree: &mut Tree,
     ) -> Option<(Event, Cursor)> {
-        if presentation.needs_frame() {
+        if presentation.animated_frame() {
             shell.request_redraw();
         } else if let Some(wait) = presentation.wait()
             && let Some(at) = Instant::now().checked_add(wait)
@@ -336,6 +346,11 @@ impl DragRoot<'_> {
             _ => None,
         };
         let Some(at) = at else {
+            if let Some(pointer) = pointer {
+                presentation.positionless(pointer);
+            } else {
+                presentation.reset_selection();
+            }
             return Some((mapped, cursor));
         };
         let Some((local, preempt)) = presentation.route(bounds.into(), at.into(), pointer) else {
@@ -381,13 +396,17 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         cursor: Cursor,
         viewport: &Rectangle,
     ) {
+        let hovered = self.hover(layout.bounds(), cursor);
+        if let Some(presentation) = &self.presentation {
+            presentation.clear_immediate();
+        }
         self.child.as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
             style,
             layout,
-            cursor,
+            hovered,
             viewport,
         );
         let root = tree.state.downcast_ref::<Root>();
@@ -469,7 +488,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         self.child.as_widget().mouse_interaction(
             &tree.children[0],
             layout,
-            cursor,
+            self.hover(layout.bounds(), cursor),
             viewport,
             renderer,
         )

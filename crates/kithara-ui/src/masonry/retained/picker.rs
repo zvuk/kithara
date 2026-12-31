@@ -521,6 +521,9 @@ impl HostedEngine {
         let mut targets = Vec::new();
         let mut menu = None;
         for target in self.standing() {
+            if point.is_some() && target.recording.as_ref().is_some_and(Recording::excluded) {
+                continue;
+            }
             if target.open_snapshot(engine).is_some() {
                 menu = Some(target);
                 continue;

@@ -601,6 +601,7 @@ impl ControlSpec {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Unprompted {
+    pub(crate) keyed: bool,
     pub(crate) continuous: bool,
     /// Something here is placed by an endpoint rather than by the document
     /// alone, so re-reading the endpoints can move a tree already mounted.
@@ -614,6 +615,7 @@ pub(crate) struct Unprompted {
 
 impl Unprompted {
     const DRIVEN: Self = Self {
+        keyed: false,
         driven: true,
         continuous: false,
     };
@@ -624,6 +626,7 @@ impl Unprompted {
 
     pub(crate) fn or(self, other: Self) -> Self {
         Self {
+            keyed: self.keyed || other.keyed,
             driven: self.driven || other.driven,
             continuous: self.continuous || other.continuous,
         }
@@ -633,6 +636,7 @@ impl Unprompted {
 pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
     match node {
         ExpandedNode::Object {
+            layer,
             to,
             phase,
             motion,
@@ -644,7 +648,11 @@ pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
             } else {
                 Unprompted::default()
             };
-            own.or(motion_of(child))
+            Unprompted {
+                keyed: layer.is_some(),
+                ..own
+            }
+            .or(motion_of(child))
         }
         ExpandedNode::Row { children, .. }
         | ExpandedNode::Column { children, .. }
@@ -664,6 +672,7 @@ pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
             .map(|(_, branch)| motion_of(branch))
             .fold(motion_of(base), Unprompted::or),
         ExpandedNode::Control { spec, .. } => Unprompted {
+            keyed: false,
             driven: false,
             continuous: spec.paints_every_frame(),
         },
@@ -736,12 +745,13 @@ impl<'a> ControlSite<'a> {
         }
     }
 
+    #[cfg(feature = "render")]
     pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
-        #[cfg(feature = "render")]
-        if self.art.is_some() {
-            return occurrence;
-        }
-        let _ = occurrence;
+        self.art.and(occurrence)
+    }
+
+    #[cfg(not(feature = "render"))]
+    pub(crate) const fn art_index(self, _: Option<usize>) -> Option<usize> {
         None
     }
 }

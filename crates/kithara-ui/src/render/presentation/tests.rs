@@ -10,6 +10,7 @@ use super::{
 use crate::{
     draw::{DrawListBuilder, Pt, Rect, Transform},
     interact::{PointerId, PointerInput, PointerPhase},
+    render::ArtBackend,
 };
 
 fn state(x: f32) -> LayerState {
@@ -20,7 +21,7 @@ fn state(x: f32) -> LayerState {
 
 fn endpoint(x: f32) -> Endpoint {
     Endpoint::new(
-        LayerKey::new("card").expect("valid card key"),
+        LayerKey::try_new("card").expect("valid card key"),
         state(x),
         false,
     )
@@ -123,7 +124,7 @@ fn delay_arms_one_deadline_and_reveal_keeps_the_anchor() {
     });
     target.state.opacity = 0.5;
     let mut anchor = endpoint(90.);
-    anchor.key = LayerKey::new("anchor").unwrap();
+    anchor.key = LayerKey::try_new("anchor").unwrap();
     let mut request = rule(1);
     request.tracks[0].timing.delay = at(50);
     let mut fixed = request.tracks[0].clone();
@@ -179,13 +180,19 @@ fn omitted_exits_count_toward_capacity_and_retire_on_acknowledgement() {
     let source: Vec<_> = (0..64)
         .map(|i| {
             let mut layer = endpoint(0.);
-            layer.key = LayerKey::new(i.to_string()).expect("numeric key");
+            layer.key = LayerKey::try_new(i.to_string()).expect("numeric key");
             layer
         })
         .collect();
     p.submit("main", source.clone(), None, Duration::ZERO)
         .unwrap();
     p.complete_frame();
+    let mut oversized = source.clone();
+    oversized.push(endpoint(20.));
+    assert_eq!(
+        p.submit("main", oversized, None, Duration::ZERO),
+        Err(TransitionError::Capacity { count: 65 })
+    );
     let mut request = rule(1);
     request.tracks[0].role = Role::Enter { from: state(0.) };
     assert_eq!(
@@ -250,7 +257,7 @@ fn contact(id: u64, phase: PointerPhase, x: f32) -> PointerInput {
 fn captured_motion_follows_the_key_outside_the_clip_and_navigation_preempts_only_inside() {
     let mut p = Presentation::new();
     let mut next = endpoint(70.);
-    next.key = LayerKey::new("next").unwrap();
+    next.key = LayerKey::try_new("next").unwrap();
     let source = endpoint(0.);
     p.submit(
         "main",
@@ -265,6 +272,7 @@ fn captured_motion_follows_the_key_outside_the_clip_and_navigation_preempts_only
             (next.key.clone(), vec!["next".to_owned()]),
         ]),
         &[],
+        ArtBackend::Vello,
     );
     for name in ["card", "next"] {
         p.recording(name).unwrap().keep(
@@ -288,6 +296,7 @@ fn captured_motion_follows_the_key_outside_the_clip_and_navigation_preempts_only
         Duration::ZERO,
     )
     .unwrap();
+    p.complete_frame();
     let route = |id, phase, x| p.route(viewport(), Pt { x, y: 5. }, Some(contact(id, phase, x)));
     assert_eq!(
         route(1, PointerPhase::Down, 52.),
@@ -297,9 +306,22 @@ fn captured_motion_follows_the_key_outside_the_clip_and_navigation_preempts_only
         route(2, PointerPhase::Down, 73.),
         Some((Pt { x: 3., y: 5. }, false))
     );
+    let card = p.recording("card").unwrap();
+    let next = p.recording("next").unwrap();
+    assert!(card.excluded() && !next.excluded());
     route(2, PointerPhase::Up, 73.).unwrap();
     route(3, PointerPhase::Down, 5.).unwrap();
+    assert!(next.excluded() && !card.excluded());
+    let mut other = contact(3, PointerPhase::Up, 73.);
+    other.button = Some(crate::interact::PointerButton::Secondary);
+    p.route(viewport(), other.at.unwrap(), Some(other)).unwrap();
     p.advance(Duration::from_millis(200));
+    assert_eq!(
+        route(3, PointerPhase::Move, 60.),
+        Some((Pt { x: 60., y: 5. }, false))
+    );
+    assert!(next.excluded() && !card.excluded());
+    p.handle().complete_frame();
     assert_eq!(
         route(3, PointerPhase::Move, 60.),
         Some((Pt { x: 40., y: 5. }, false))
@@ -313,6 +335,9 @@ fn captured_motion_follows_the_key_outside_the_clip_and_navigation_preempts_only
         route(1, PointerPhase::Up, 25.),
         Some((Pt { x: 25., y: 5. }, false))
     );
+    p.positionless(PointerInput::cancel_every());
+    route(2, PointerPhase::Move, 25.).unwrap();
+    assert!(!card.excluded());
 }
 
 #[kithara::test]
@@ -345,11 +370,15 @@ fn repeated_reversals_keep_one_sample_and_reject_a_stale_request() {
 
 #[kithara::test]
 fn an_exit_keeps_local_commands_when_the_parent_moves_and_the_destination_repaints() {
-    let p = Presentation::new();
+    let mut p = Presentation::new();
     let card = endpoint(0.);
     p.submit("main", vec![card.clone()], None, Duration::ZERO)
         .unwrap();
-    p.reconcile(HashMap::from([(card.key, vec!["art".to_owned()])]), &[]);
+    p.reconcile(
+        HashMap::from([(card.key, vec!["art".to_owned()])]),
+        &[],
+        ArtBackend::Vello,
+    );
     let rec = p.recording("art").unwrap();
     rec.keep(
         Rect {
@@ -362,12 +391,135 @@ fn an_exit_keeps_local_commands_when_the_parent_moves_and_the_destination_repain
     p.paint(viewport(), parent(30.), |_, g| {
         assert_eq!(g.picture(parent(30.))[0].bounds.x, 5.);
     });
+    p.slot(2, 3);
+    p.complete_frame();
+    p.clear_immediate();
+    p.paint(viewport(), parent(30.), |_, g| {
+        assert!(g.picture(parent(30.)).is_empty())
+    });
     let mut request = rule(1);
     request.tracks[0].role = Role::Exit { to: state(80.) };
     p.submit("main", vec![], Some(&request), Duration::ZERO)
         .unwrap();
+    assert_eq!(p.slot(0, 2), 1);
     rec.keep(viewport(), &DrawListBuilder::default().finish());
     p.paint(viewport(), parent(60.), |_, g| {
         assert_eq!(g.picture(parent(60.))[0].bounds.x, 5.);
     });
+}
+
+#[kithara::test]
+fn unpresented_replacement_cannot_become_the_reversal_source() {
+    let mut p = Presentation::new();
+    let submit = |x, r: Option<&Transition>| p.submit("main", vec![endpoint(x)], r, Duration::ZERO);
+    submit(0., None).unwrap();
+    p.handle().complete_frame();
+    submit(80., None).unwrap();
+    submit(20., Some(&rule(1))).unwrap();
+    assert_eq!(p.samples(viewport())[0].state, state(0.));
+    p.advance(Duration::from_millis(200));
+    p.complete_frame();
+    assert_eq!(p.samples(viewport())[0].state, state(10.));
+}
+
+#[kithara::test]
+fn idle_time_before_input_does_not_advance_the_new_track() {
+    let mut p = Presentation::new();
+    let start = Duration::from_secs(2);
+    p.submit("main", vec![endpoint(0.)], None, Duration::ZERO)
+        .unwrap();
+    p.complete_frame();
+    p.advance(start);
+    p.submit("main", vec![endpoint(80.)], Some(&rule(1)), Duration::ZERO)
+        .unwrap();
+    p.advance(start);
+    assert_eq!(p.samples(viewport())[0].state, state(0.));
+    assert!(p.complete_frame());
+}
+
+#[kithara::test]
+fn opposite_finite_positions_have_a_finite_midpoint() {
+    let left = state(-f32::MAX).pose;
+    assert_eq!(left.between(&state(f32::MAX).pose, 0.5).position.0, 0.);
+}
+
+#[kithara::test]
+fn nested_recording_keeps_only_the_scale_below_the_stage() {
+    let mut group = super::Group::default();
+    let rec = super::Recording::default();
+    let scale = |x| Transform::scale(Pt { x, y: x });
+    let bounds = Rect {
+        x: 10.,
+        w: 20.,
+        ..viewport()
+    };
+    rec.keep_transformed(bounds, &DrawListBuilder::default().finish(), scale(4.));
+    group.parts.push(("card".to_owned(), rec.clone()));
+    let picture = group.picture(scale(2.));
+    assert_eq!(picture[0].map().apply(Pt { x: 20., y: 0. }).x, 45.);
+    assert!(picture[0].contains(Pt { x: 44., y: 5. }));
+    assert!(!picture[0].contains(Pt { x: 46., y: 5. }));
+    rec.keep_transformed(bounds, &DrawListBuilder::default().finish(), scale(2.));
+    assert_eq!(group.picture(scale(2.))[0].axes, Transform::IDENTITY);
+}
+
+#[kithara::test]
+fn refused_frame_keeps_the_display_and_allows_the_same_revision_to_retry() {
+    let mut p = Presentation::new();
+    let card = endpoint(0.);
+    p.submit("main", vec![card.clone()], None, Duration::ZERO)
+        .unwrap();
+    let draw = |p: &Presentation, x| {
+        p.reconcile(
+            HashMap::from([(card.key.clone(), vec!["card".to_owned()])]),
+            &[],
+            ArtBackend::Iced,
+        );
+        p.recording("card").unwrap().keep(
+            Rect { x, ..viewport() },
+            &DrawListBuilder::default().finish(),
+        );
+    };
+    draw(&p, 5.);
+    p.try_complete_frame().unwrap();
+    let mut request = rule(1);
+    request.tracks[0].input = InputPolicy::Blocked;
+    let submit =
+        |p: &Presentation| p.submit("main", vec![endpoint(80.)], Some(&request), Duration::ZERO);
+    submit(&p).unwrap();
+    draw(&p, 20.);
+    p.paint(viewport(), Transform::IDENTITY, |_, g| {
+        assert_eq!(g.picture(Transform::IDENTITY)[0].bounds.x, 20.);
+        g.refused.set(()).unwrap()
+    });
+    let refused = p.try_complete_frame().unwrap_err();
+    assert_eq!(refused.revision, 1);
+    assert!(matches!(
+        refused.cause,
+        super::AdmissionError::Plan(TransitionError::Unsupported {
+            operation: "offscreen dimensions",
+            ..
+        })
+    ));
+    assert_eq!(p.samples(viewport())[0].state, state(0.));
+    p.paint(viewport(), Transform::IDENTITY, |_, g| {
+        assert_eq!(g.picture(Transform::IDENTITY)[0].bounds.x, 5.)
+    });
+    submit(&p).unwrap();
+    draw(&p, 20.);
+    assert!(p.try_complete_frame().unwrap());
+    let recording = p.recording("card").unwrap();
+    assert!(recording.blocked());
+    assert!(
+        p.submit(
+            "main",
+            vec![endpoint(5.), endpoint(8.)],
+            Some(&rule(2)),
+            Duration::ZERO
+        )
+        .is_err()
+    );
+    p.advance(Duration::from_secs(1));
+    assert!(!p.try_complete_frame().unwrap());
+    assert!(!recording.blocked());
 }

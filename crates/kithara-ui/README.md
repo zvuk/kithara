@@ -23,10 +23,10 @@ RON layouts compile to `CompiledUi`.
   the full stage path. Increase the revision for each request. Tracks block
   input by default. Use `InputPolicy::Destination` for inverse hit
   testing. Read rejections with `Ui::take_transition_error`.
-- Use `render::tree::try_present` or `App::transition`. With no rule or zero
-  duration the destination appears immediately. Advance the UI clock and
-  acknowledge each displayed frame with `complete_frame`. Arm the earliest
-  transition or application deadline. Idle hosts wait for an event.
+- Use `render::tree::try_present` or `App::transition`. No rule or zero
+  duration shows the destination at once. Advance the clock. Acknowledge
+  frames with `Presentation::try_complete_frame` or `Ui::complete_frame`.
+  Arm the earliest deadline. Idle hosts wait for an event.
 - A skin can register its own TrueType/OpenType faces with
   `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
   the declaring skin; a variable font can supply all weights in one file. The

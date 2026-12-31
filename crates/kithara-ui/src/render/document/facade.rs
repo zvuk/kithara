@@ -572,11 +572,11 @@ where
             let scene = Scene::of(children, ctx);
             let mut mounted: Vec<StageMount<H::Output>> = Vec::with_capacity(children.len());
             let mut slot = 0;
-            for (index, child) in children
+            let visible = children
                 .iter()
                 .enumerate()
-                .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot))
-            {
+                .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot));
+            for (index, child) in visible {
                 mounted.push(StageMount {
                     block: block_of(child),
                     floats: floats(child),
@@ -591,7 +591,7 @@ where
                 && let Some(output) = host.composite(presentation)
             {
                 mounted.insert(
-                    slot,
+                    presentation.slot(slot, mounted.len()),
                     StageMount {
                         output,
                         block: None,
@@ -763,10 +763,10 @@ fn band_of(node: &ExpandedNode) -> Band {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Track<'a> {
-    pub(crate) motion: Option<&'a Motion<Binding>>,
-    pub(crate) phase: Option<&'a Binding>,
-    pub(crate) to: Option<&'a Pose>,
+pub(crate) struct Track<'doc> {
+    pub(crate) motion: Option<&'doc Motion<Binding>>,
+    pub(crate) phase: Option<&'doc Binding>,
+    pub(crate) to: Option<&'doc Pose>,
     pub(crate) from: Pose,
 }
 

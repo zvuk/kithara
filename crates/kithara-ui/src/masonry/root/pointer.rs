@@ -70,7 +70,7 @@ where
         Ok(())
     }
 
-    pub(in crate::masonry) fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
+    pub(crate) fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
         let at = at?;
         let point = Point::new(at.x.into(), at.y.into());
         self.popovers.iter().rposition(|popover| {

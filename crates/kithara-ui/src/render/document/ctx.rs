@@ -254,17 +254,51 @@ impl<'a, 'r> Ctx<'a, 'r> {
     /// This is a read of this frame, never a second visibility state.
     #[must_use]
     pub fn modules_at(self, viewport: Rect) -> Vec<(&'a str, Rect)> {
-        let mut modules = Vec::new();
+        let mut modules: Vec<(&str, Rect)> = Vec::new();
         if viewport.w > 0.0 && viewport.h > 0.0 && viewport.w.is_finite() && viewport.h.is_finite()
         {
-            walk(
+            let _ = walk(
                 &self.ui.root,
                 viewport,
                 self.with_viewport(None),
-                &mut modules,
+                &mut |node, rect| {
+                    if let CompiledNode::Module { instance, .. } = node {
+                        modules.push((self.ui.resolve(*instance), rect));
+                    }
+                },
             );
         }
         modules
+    }
+
+    pub(crate) fn visible_modules<'n>(
+        self,
+        node: &'n CompiledNode,
+    ) -> Option<Vec<(&'n CompiledNode, Rect)>> {
+        let mut modules: Vec<(&CompiledNode, Rect)> = Vec::new();
+        let viewport = self
+            .viewport
+            .or_else(|| {
+                self.ui.viewport.map(|v| Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: v.design_size.0,
+                    h: v.design_size.1,
+                })
+            })
+            .unwrap_or(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            });
+        walk(
+            node,
+            viewport,
+            self.with_viewport(None),
+            &mut |node, rect| modules.push((node, rect)),
+        )?;
+        Some(modules)
     }
 
     /// Module instance highlighted by an active OS file drag, if any.
@@ -393,22 +427,30 @@ fn extent(axis: MeasureAxis, rect: Rect) -> f32 {
     }
 }
 
-fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'a str, Rect)>) {
+fn walk<'n>(
+    node: &'n CompiledNode,
+    rect: Rect,
+    ctx: Ctx<'_, '_>,
+    out: &mut impl FnMut(&'n CompiledNode, Rect),
+) -> Option<()> {
     if is_hidden(node, &ctx) {
-        return;
+        return Some(());
     }
     match node {
-        CompiledNode::Optional { child, .. } => walk(child, rect, ctx, out),
-        CompiledNode::Module { instance, .. } => out.push((ctx.ui.resolve(*instance), rect)),
+        CompiledNode::Optional { child, .. } => walk(child, rect, ctx, out)?,
+        CompiledNode::Module { .. } => out(node, rect),
         CompiledNode::Adaptive {
             axis, base, steps, ..
         } => {
+            if extent(*axis, rect) <= 0.0 {
+                return None;
+            }
             let branch = steps
                 .iter()
                 .rev()
                 .find(|(from, _)| extent(*axis, rect) >= *from)
                 .map_or_else(|| base.as_ref(), |(_, node)| node);
-            walk(branch, rect, ctx, out);
+            walk(branch, rect, ctx, out)?;
         }
         CompiledNode::Split {
             axis,
@@ -425,6 +467,15 @@ fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'
                         })
                 })
                 .collect();
+            if rect.w <= 0.0 || rect.h <= 0.0 {
+                if measure.is_some() {
+                    return None;
+                }
+                for cell in cells {
+                    walk(&cell.node, rect, ctx, out)?;
+                }
+                return Some(());
+            }
             let sizes: Vec<_> = cells
                 .iter()
                 .map(|cell| compiled_node_size_with_hidden(&cell.node, ctx.skin, &ctx))
@@ -455,11 +506,12 @@ fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'
                     h: item.size.height,
                 };
                 if bounds.w > 0.0 && bounds.h > 0.0 {
-                    walk(&cell.node, bounds, ctx, out);
+                    walk(&cell.node, bounds, ctx, out)?;
                 }
             }
         }
     }
+    Some(())
 }
 
 struct Boxes<'a>(&'a [crate::size::SizeSpec]);

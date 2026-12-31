@@ -15,18 +15,16 @@ impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
+    pub(crate) fn timestamp_input(&self, since_frame: Duration) {
+        self.presentation
+            .advance(self.clock.elapsed.saturating_add(since_frame));
+    }
+
     /// Tells the document that its window lost the focus.
     pub fn blur(&mut self) {
         self.text(TextEvent::WindowFocusChange(false));
-        self.presentation.reset_contacts();
         self.lose_pointer();
         self.settle();
-    }
-
-    /// Acknowledge one successful presentation.
-    pub fn complete_frame(&mut self) -> bool {
-        let root = self.root.complete_frame();
-        self.presentation.complete_frame() || root
     }
 
     /// The instance of the module that takes drops and contains `at`.
@@ -127,6 +125,7 @@ where
     /// Ends the gesture under way, because its pointer can lift where the
     /// document cannot see.
     pub(super) fn lose_pointer(&mut self) {
+        self.presentation.reset_contacts();
         let lost = PointerInput::cancel_every();
         if let Some(event) = self.pointers.event(lost, self.scale) {
             self.pointer_input(event);
@@ -134,7 +133,14 @@ where
     }
 
     fn map_pointer(&mut self, pointer: &mut PointerInput) -> bool {
-        let Some(at) = pointer.at else { return true };
+        let Some(at) = pointer.at else {
+            self.presentation.positionless(*pointer);
+            return true;
+        };
+        if self.root.covering_surface(Some(at)).is_some() {
+            self.presentation.positionless(*pointer);
+            return true;
+        }
         let Some((point, preempt)) =
             self.presentation
                 .route(logical_viewport(self.size, self.scale), at, Some(*pointer))
@@ -201,6 +207,9 @@ where
 
     delegate::delegate! {
         to self.root {
+            /// Acknowledge both the widget tree and the displayed layers.
+            #[expr($ | self.presentation.complete_frame())]
+            pub fn complete_frame(&mut self) -> bool;
             /// Whether the widget holding the keyboard takes text input, so a
             /// paste the window reads belongs to it.
             pub fn editing_text(&self) -> bool;

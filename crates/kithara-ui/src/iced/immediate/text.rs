@@ -192,8 +192,8 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
         let state = tree.state.downcast_ref::<PaintState<Words>>();
         if let Some(recording) = &self.recording {
             let local = Rect {
-                x: 0.,
-                y: 0.,
+                x: 0.0,
+                y: 0.0,
                 w: bounds.width,
                 h: bounds.height,
             };

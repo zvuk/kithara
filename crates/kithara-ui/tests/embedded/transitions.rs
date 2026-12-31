@@ -7,7 +7,7 @@ use kithara_ui::{
     render::presentation::{AdmissionError, TransitionError},
 };
 
-#[path = "../fixtures/transition.rs"]
+#[path = "../support/transition.rs"]
 mod fixture;
 
 #[kithara::test(timeout(Long))]
@@ -101,4 +101,59 @@ fn visibility_changes_keep_the_stage_slot_and_ignore_a_late_release() {
         ui.input(Input::Pointer(mouse(phase, at)));
     }
     assert_eq!(ui.app().actions, 2);
+    assert_eq!(ui.app().last.as_deref(), Some("fixture.fire"));
+}
+
+#[kithara::test(timeout(Long))]
+fn a_keyed_stage_can_appear_in_the_wide_branch_after_mount() {
+    let mut resolver = fixture::documents();
+    resolver.insert("first.ron",r#"(schema:"kithara.layout",version:1,id:"first",
+    root:Adaptive(id:"bank",measure:Width,size:(w:Fill,h:Fill),
+    base:Module(instance:"small",source:"plain.module.ron"),
+    steps:[(from:160.0,node:Module(instance:"demo",source:"first.module.ron",size:(w:Fill,h:Fill)))]))"#);
+    resolver.insert(
+        "plain.module.ron",
+        r#"(schema:"kithara.module",version:1,id:"narrow",chrome:Plain,
+    root:Text(id:"small",label:"Small"))"#,
+    );
+    resolver.insert(
+        "first.module.ron",
+        r#"(schema:"kithara.module",version:1,id:"wide",chrome:Plain,
+    root:Optional(id:"holder",hidden:Model(id:"fixture.hidden"),
+    child:Stage(id:"deck",size:Some((w:Fill,h:Fill)),children:[
+    Object(id:"card",layer:Some("art"),transform:(position:(40.0,0.0)),
+    child:Text(id:"title",label:"Wide",size:(w:Fixed(64.0),h:Fixed(48.0))))])))"#,
+    );
+    let mut endpoints = MapEndpoints::default();
+    endpoints.insert(
+        EndpointCategory::Model,
+        "fixture.hidden",
+        EndpointDesc::new(ValueKind::Bool),
+    );
+    let mut ui = fixture::mount(&resolver, &endpoints);
+    ui.render().unwrap();
+    ui.complete_frame();
+    ui.app().hidden.set(true);
+    ui.try_resize((200, 64), 1.0).unwrap();
+    ui.render().unwrap();
+    ui.complete_frame();
+    ui.app().hidden.set(false);
+    ui.frame(Duration::ZERO);
+    ui.render().unwrap();
+    ui.complete_frame();
+    assert!(ui.take_transition_error().is_none());
+    let bounds = ui.rect_of("demo/title").unwrap();
+    assert_eq!(bounds.x, 40.);
+    assert_eq!(
+        ui.local_point(
+            "demo/title",
+            Pt {
+                x: 46.,
+                y: bounds.y + 4.
+            }
+        )
+        .unwrap()
+        .x,
+        6.
+    );
 }

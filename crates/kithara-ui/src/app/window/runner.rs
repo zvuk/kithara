@@ -222,6 +222,8 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
+        let elapsed = WallInstant::now().saturating_duration_since(live.frames.last);
+        live.ui.timestamp_input(elapsed);
         match event {
             WindowEvent::Resized(size) => live.resize(size),
             WindowEvent::ScaleFactorChanged { .. } => live.resize(live.window.inner_size()),

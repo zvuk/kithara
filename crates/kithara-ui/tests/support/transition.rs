@@ -15,6 +15,7 @@ use kithara_ui::{
 pub(super) struct Pages {
     pub(super) hidden: Cell<bool>,
     pub(super) actions: usize,
+    pub(super) last: Option<String>,
     pub(super) selected: Cell<usize>,
     skin: Skin,
     rule: Transition,
@@ -43,7 +44,10 @@ impl App for Pages {
         (self.selected.get() != 0).then_some(&self.rule)
     }
 
-    fn update(&mut self, _: UiEvent) {
+    fn update(&mut self, event: UiEvent) {
+        if let UiEvent::Write { key, .. } = event {
+            self.last = Some(key);
+        }
         self.actions += 1;
     }
 }
@@ -67,7 +71,7 @@ pub(super) fn documents() -> MemResolver {
 
 pub(super) fn mount<'a>(resolver: &'a MemResolver, endpoints: &'a MapEndpoints) -> Ui<'a, Pages> {
     let track = Track::builder()
-        .key(LayerKey::new("art").expect("valid card key"))
+        .key(LayerKey::try_new("art").expect("valid card key"))
         .input(InputPolicy::Destination)
         .role(Role::Shared)
         .timing(
@@ -79,6 +83,7 @@ pub(super) fn mount<'a>(resolver: &'a MemResolver, endpoints: &'a MapEndpoints) 
     let pages = Pages {
         hidden: Cell::new(false),
         actions: 0,
+        last: None,
         selected: Cell::new(0),
         skin: builtin::skin().clone(),
         rule: Transition::builder()

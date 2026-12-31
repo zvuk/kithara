@@ -470,7 +470,10 @@ impl Node {
 
 /// Checks whether `node`'s masks and decorative flags admit `pos`.
 pub(crate) fn admits_pointer(node: &Node, ctx: &QueryCtx<'_>, pos: Point) -> bool {
-    if node.decorative || !node.transform.is_invertible() {
+    if node.decorative
+        || !node.transform.is_invertible()
+        || node.recording.as_ref().is_some_and(Recording::excluded)
+    {
         return false;
     }
     let hit = local_hit(ctx, pos);
@@ -797,8 +800,7 @@ impl Widget for Node {
                 for part in group.picture(parent).iter() {
                     let mut piece = Scene::new();
                     replay(&part.list, &mut VelloBackend::new(&mut piece));
-                    let at = Point::new(part.bounds.x.into(), part.bounds.y.into());
-                    local.append(&piece, Some(Affine::translate(at.to_vec2())));
+                    local.append(&piece, Some(affine(part.map())));
                 }
                 let mask = Clip::new(
                     clip.x.into(),
@@ -818,18 +820,22 @@ impl Widget for Node {
         paint_node_background(bounds, self.background, self.round, self.radius, &mut list);
         replay(&list.finish(), &mut VelloBackend::new(scene));
         if let Some(leaf) = self.layout.leaf() {
-            let origin = ctx.window_origin();
-            let position = Rect {
-                x: origin.x.as_(),
-                y: origin.y.as_(),
-                ..bounds
-            };
-            leaf.paint(
-                bounds,
-                scale,
-                scene,
-                self.recording.as_ref().map(|rec| (rec, position)),
-            );
+            let recording = self.recording.as_ref().map(|rec| {
+                let [xx, yx, xy, yy, x, y] =
+                    ctx.window_transform().as_coeffs().map(AsPrimitive::as_);
+                (
+                    rec,
+                    Rect { x, y, ..bounds },
+                    Transform {
+                        xx,
+                        yx,
+                        xy,
+                        yy,
+                        ..Transform::IDENTITY
+                    },
+                )
+            });
+            leaf.paint(bounds, scale, scene, recording);
         }
     }
 

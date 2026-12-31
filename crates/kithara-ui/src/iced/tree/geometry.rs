@@ -27,7 +27,11 @@ use crate::{
     interact::iced as iced_interact,
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
-    render::{Published, Skin, document::Ctx, presentation::Presentation},
+    render::{
+        Published, Skin,
+        document::Ctx,
+        presentation::{Presentation, Recording},
+    },
     size::{SizeSpec, Snapshot, branch, floats, is_hidden},
     skin::ColorRole,
 };
@@ -170,6 +174,10 @@ pub(super) fn apply_box<'a>(
 }
 
 pub(super) enum HostedLayout {
+    Layer {
+        member: Recording,
+        child: Box<Self>,
+    },
     Chrome {
         drop: Option<HostedControlPlan<()>>,
         header: Option<String>,
@@ -246,12 +254,23 @@ impl HostedLayout {
                     .collect(),
             },
             ExpandedNode::Object {
-                layer: Some(name), ..
-            } if ctx
-                .presentation
-                .is_some_and(|p| p.blocked(ctx.ui.resolve(*name))) =>
-            {
-                Self::Control(None)
+                layer: Some(name),
+                child,
+                ..
+            } => {
+                let key = ctx.ui.resolve(*name);
+                if ctx.presentation.is_some_and(|p| p.blocked(key)) {
+                    return Self::Control(None);
+                }
+                let child = Self::new(child, ctx, skin);
+                if let Some(member) = ctx.presentation.and_then(|p| p.member(key)) {
+                    Self::Layer {
+                        member,
+                        child: Box::new(child),
+                    }
+                } else {
+                    child
+                }
             }
             ExpandedNode::Object { child, .. }
             | ExpandedNode::Optional { child, .. }
@@ -281,25 +300,22 @@ impl HostedLayout {
             ExpandedNode::Stage { id, children, .. } => {
                 let mut layers: Vec<Self> = Vec::with_capacity(children.len());
                 let mut slot = 0;
-                for child in [false, true]
+                let visible = [false, true]
                     .into_iter()
                     .flat_map(|floating| {
                         children
                             .iter()
                             .filter(move |child| floats(child) == floating)
                     })
-                    .filter(|child| !is_hidden(*child, snapshot))
-                {
+                    .filter(|child| !is_hidden(*child, snapshot));
+                for child in visible {
                     layers.push(Self::new(child, ctx, skin));
                     if Presentation::keyed(child) {
                         slot = layers.len();
                     }
                 }
-                if ctx
-                    .presentation
-                    .is_some_and(|p| p.matches(ctx.ui.resolve(*id)))
-                {
-                    layers.insert(slot, Self::Control(None));
+                if let Some(p) = ctx.presentation.filter(|p| p.matches(ctx.ui.resolve(*id))) {
+                    layers.insert(p.slot(slot, layers.len()), Self::Control(None));
                 }
                 Self::Stage { children: layers }
             }
@@ -377,6 +393,7 @@ impl HostedLayout {
             }
             Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
             Self::Group { .. }
+            | Self::Layer { .. }
             | Self::Measured { .. }
             | Self::Slot { .. }
             | Self::Stage { .. }
@@ -464,7 +481,9 @@ impl HostedLayout {
                     child.for_each_layout(visit);
                 }
             }
-            Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
+            Self::Layer { child, .. }
+            | Self::Scroll { child, .. }
+            | Self::Wrapper { child, .. } => {
                 child.for_each_layout(visit);
             }
             Self::Pressable {
@@ -578,6 +597,11 @@ fn append_targets<'a>(
     }
     visit(node);
     match node {
+        HostedLayout::Layer { member, child } => {
+            if !member.excluded() || cursor.position().is_none() {
+                append_targets(child, layout, cursor, engine, targets, visit);
+            }
+        }
         HostedLayout::Chrome {
             drop,
             header,

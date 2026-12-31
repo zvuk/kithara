@@ -52,12 +52,8 @@ pub fn try_render<'a>(
     node: &CompiledNode,
     ctx: Ctx<'a, '_>,
     skin: &'a Skin,
-) -> Result<Element<'a, Published>, Unsupported> {
-    admit(ctx.ui)?;
-    let mut presentation = Presentation::new();
-    let child = try_present(node, ctx, skin, &presentation, None).map_err(|_| Unsupported::Clip)?;
-    presentation.complete_frame();
-    Ok(child)
+) -> Result<Element<'a, Published>, AdmissionError> {
+    try_present(node, ctx, skin, &Presentation::new(), None).map_err(|rejected| rejected.cause)
 }
 
 pub(super) fn titlebar<'a>(
@@ -161,7 +157,8 @@ impl Operation for Semantics {
     }
 }
 
-/// Admits the visible stage before mounting its destination.
+/// Prepares a destination. Set [`Ctx::with_viewport`] for measured stages.
+/// Call [`Presentation::try_complete_frame`] after drawing to commit it.
 ///
 /// # Errors
 /// Returns the rejected revision without replacing the active flight.
@@ -172,18 +169,9 @@ pub fn try_present<'a>(
     presentation: &Presentation,
     transition: Option<&Transition>,
 ) -> Result<Element<'a, Published>, Rejected> {
-    admit(ctx.ui).map_err(|error| {
-        Rejected::new(
-            transition,
-            AdmissionError::Mount {
-                reason: error.to_string(),
-            },
-        )
-    })?;
-    if let Some(error) = presentation.handle().take_error() {
-        return Err(error);
-    }
-    presentation.admit(node, ctx, transition)?;
+    admit(ctx.ui).map_err(|error| Rejected::new(transition, error))?;
+    presentation.reject_backend();
+    presentation.admit(node, ctx, crate::render::ArtBackend::Iced, transition)?;
     presentation.sync_input();
     let ctx = ctx.presenting(presentation);
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));

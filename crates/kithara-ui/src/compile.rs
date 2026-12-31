@@ -55,6 +55,8 @@ pub struct CompiledUi {
     /// A host that stops redrawing animates this only on unrelated wakes, such
     /// as mouse movement, and freezes once input stops.
     pub animates: bool,
+    #[cfg(feature = "render")]
+    pub(crate) keyed: bool,
     /// Where each press of this screen writes the screen's own state.
     ///
     /// The host handles these itself. Documents turning their own state list it
@@ -309,6 +311,8 @@ pub fn compile(
         size,
         min,
         animates,
+        #[cfg(feature = "render")]
+        keyed: unprompted.keyed,
         driven,
         includes,
         arena,

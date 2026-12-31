@@ -157,6 +157,7 @@ impl Program<()> for Picture {
             vec![crate::render::presentation::Part {
                 bounds: bounds.into(),
                 list: picture(),
+                axes: Transform::IDENTITY,
             }]
             .into(),
             builtin::skin().text_resources.clone(),

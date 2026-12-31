@@ -29,10 +29,17 @@ use num_traits::cast::AsPrimitive;
 
 use super::iced_canvas::{layer_ranges, ordered};
 use crate::{
-    draw::{Rect, Transform},
+    draw::{Rect, Transform, ink, union},
     render::presentation::Part,
     shaping::TextResources,
 };
+
+mod consts {
+    pub(super) const MESH_STRIDE: u64 = 24;
+    pub(super) const GRADIENT_STRIDE: u64 = 104;
+    pub(super) const UNIFORM_BINDING: u32 = 2;
+    pub(super) const QUAD_VERTICES: u32 = 4;
+}
 
 pub(crate) struct Composite {
     pub(crate) refused: Arc<OnceLock<()>>,
@@ -140,7 +147,7 @@ impl Pipeline for Program {
         let mesh = make(
             wgpu::include_wgsl!("mesh.wgsl"),
             &[wgpu::VertexBufferLayout {
-                array_stride: 24,
+                array_stride: consts::MESH_STRIDE,
                 step_mode: VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x4],
             }],
@@ -150,7 +157,7 @@ impl Pipeline for Program {
         let gradient = make(
             wgpu::include_wgsl!("gradient.wgsl"),
             &[wgpu::VertexBufferLayout {
-                array_stride: 104,
+                array_stride: consts::GRADIENT_STRIDE,
                 step_mode: VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0=>Float32x2,1=>Uint32x4,2=>Uint32x4,3=>Uint32x4,4=>Uint32x4,5=>Uint32x4,6=>Float32x4],
             }],
@@ -209,7 +216,7 @@ impl Program {
                     resource: BindingResource::Sampler(&self.sampler),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
+                    binding: consts::UNIFORM_BINDING,
                     resource: buffer.as_entire_binding(),
                 },
             ],
@@ -294,7 +301,7 @@ impl Program {
                 yx / h,
                 yy / h,
                 (offset.y + rect.center_y() - (yx + yy) * 0.5) / h,
-                1.,
+                1.0,
             ];
             let (_, binding) = self.bind(
                 device,
@@ -305,7 +312,7 @@ impl Program {
             pass.set_pipeline(&self.image);
             pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
             pass.set_bind_group(0, &binding, &[]);
-            pass.draw(0..4, 0..1);
+            pass.draw(0..consts::QUAD_VERTICES, 0..1);
         }
     }
 
@@ -351,18 +358,19 @@ impl Program {
         let local = Rectangle::with_size(bounds.size());
         for part in group.list.iter() {
             let offset = part.bounds;
+            let leaf = Rect {
+                x: 0.0,
+                y: 0.0,
+                ..offset
+            };
+            let region = ink(&part.list).map_or(leaf, |bounds| union(leaf, bounds));
             for range in layer_ranges(&part.list) {
                 let mut frame = Frame::new(local);
                 ordered(
                     &part.list.commands()[range],
                     &mut frame,
                     &group.resources,
-                    Rect {
-                        x: 0.,
-                        y: 0.,
-                        w: offset.w,
-                        h: offset.h,
-                    },
+                    region,
                 );
                 let Geometry::Live { meshes, images, .. } = frame.into_geometry() else {
                     continue;
@@ -441,11 +449,14 @@ impl Primitive for Composite {
     type Pipeline = Program;
 
     fn draw(&self, program: &Program, pass: &mut wgpu::RenderPass<'_>) -> bool {
+        if self.refused.get().is_some() {
+            return false;
+        }
         if let Some((binding, clip)) = self.prepared.get() {
             pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
             pass.set_pipeline(&program.pipeline);
             pass.set_bind_group(0, binding, &[]);
-            pass.draw(0..4, 0..1);
+            pass.draw(0..consts::QUAD_VERTICES, 0..1);
         }
         true
     }

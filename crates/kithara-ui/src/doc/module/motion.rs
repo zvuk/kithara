@@ -48,7 +48,13 @@ impl Pose {
     #[must_use]
     pub fn between(&self, to: &Self, phase: f32) -> Self {
         let phase = phase.clamp(0.0, 1.0);
-        let travel = |from: f32, to: f32| (to - from).mul_add(phase, from);
+        let travel = |from: f32, to: f32| {
+            if from.is_sign_negative() == to.is_sign_negative() {
+                (to - from).mul_add(phase, from)
+            } else {
+                (1.0 - phase).mul_add(from, phase * to)
+            }
+        };
         let pair = |from: (f32, f32), to: (f32, f32)| (travel(from.0, to.0), travel(from.1, to.1));
         Self {
             position: pair(self.position, to.position),
