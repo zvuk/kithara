@@ -154,7 +154,7 @@ fn confirmed_player_sync_and_two_ordinary_instruments_follow_tempo() {
 }
 
 #[kithara::test]
-fn player_seek_preserves_both_instrument_phases() {
+fn player_seek_does_not_retime_ordinary_instruments() {
     let (mut host, control, probe, id, logs) = mixed();
     probe.send(TrackCommand::Seek {
         to: position(48_000),

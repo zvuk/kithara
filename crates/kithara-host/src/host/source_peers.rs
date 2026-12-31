@@ -41,9 +41,6 @@ const RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
     None => unreachable!(),
 };
 const BLOCK: u64 = 512;
-// A fader close settles at the sixth block after it lands, and an echo that
-// holds per block rings one block more. A window that closes a fader runs
-// six blocks, seven with such an echo, before this tail.
 const TAIL: usize = 4 * BLOCK as usize * 2;
 const PERIOD: usize = 7;
 
@@ -480,8 +477,6 @@ fn bypass_skips_master_fx_but_remains_limited() {
     .expect("the bypass strip registers");
     enable_master_slot(&bypassed.host);
     let limited = render_pcm(&mut bypassed.host, 0..16 * BLOCK);
-    // The inter-sample detector reads a DC input a little above its level, so
-    // the limiter holds it just under the ceiling.
     assert!((0.199..=0.2).contains(&flat(&channel(tail(&limited), 0))));
     assert!((0.199..=0.2).contains(&flat(&channel(tail(&limited), 1))));
 

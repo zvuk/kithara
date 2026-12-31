@@ -138,7 +138,8 @@ where
     }
 
     /// Hands one dispatcher receipt to the owner that admitted it. A deck
-    /// whose source waits or leaves keeps its ledger and skips the visit.
+    /// that is releasing, or whose source is closing or draining, keeps its
+    /// ledger and skips the visit. A pending swap still receives its answers.
     pub(super) fn route_dispatch(&mut self, receipt: Receipt<DispatcherProtocol<ResourceLoad>>) {
         let seq = receipt.seq();
         let Some(index) = self
@@ -393,7 +394,8 @@ where
 }
 
 /// Releases every loaded lane of `work` the dispatcher can take. A full
-/// dispatcher keeps the lane for the next pass; a closed one ends the ledger.
+/// dispatcher keeps the lane for the next pass. A closed one drops the unsent
+/// lane releases and keeps the outstanding sequences.
 fn release_lanes(
     dispatcher: &mut Sender<DispatcherProtocol<ResourceLoad>>,
     work: &mut DispatchWork,
