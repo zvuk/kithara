@@ -229,6 +229,7 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 #[case::arc_past_a_turn("sweep_angle: 7.0", "knob.sweep_angle")]
 #[case::arc_of_a_full_turn("sweep_angle: 6.2831855", "knob.sweep_angle")]
 #[case::arc_over_the_bottom("start_angle: 0.0", "knob.start_angle")]
+#[case::arc_off_the_top_tick("start_angle: 3.1415927", "knob.start_angle")]
 #[case::negative_ring("track_width: -2.0", "knob.track_width")]
 #[case::invisible_ring("track_width: 0.0", "knob.track_width")]
 #[case::opaque_past_one("disabled_alpha: 1.5", "knob.disabled_alpha")]

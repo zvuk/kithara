@@ -30,7 +30,7 @@ use crate::{
         immediate::{clipped, corner_radius, frame_overlay},
         skin::IcedSkin,
     },
-    interact::{PointerInput, iced as iced_interact},
+    interact::{PointerId, PointerInput, iced as iced_interact},
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
@@ -51,8 +51,6 @@ pub(crate) enum PressKind {
     Custom,
     /// An open surface that keeps the press from the document under it.
     Blocked,
-    /// The pointer already drives a capture, so the document keeps the press.
-    Held,
 }
 
 pub(crate) struct Picked {
@@ -80,7 +78,7 @@ impl Picked {
 
     /// Whether this target keeps the press from an independent contact.
     pub(crate) fn vetoes(&self) -> bool {
-        matches!(self.kind, PressKind::Blocked | PressKind::Held)
+        matches!(self.kind, PressKind::Blocked)
     }
 }
 
@@ -117,6 +115,9 @@ impl Probe {
 struct Request(Option<Probe>);
 struct Report(Option<Picked>);
 struct Miss(String);
+
+/// The pointer a captured component answers.
+pub(crate) struct Capture(pub(crate) PointerId);
 
 /// Finds what owns a press before the document routes it.
 pub(crate) struct Pick {

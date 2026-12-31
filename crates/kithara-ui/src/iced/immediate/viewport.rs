@@ -26,10 +26,10 @@ use crate::{
     hosts::scroll::{Bar, Window},
     iced::tree::{
         absorb_shell, blur_skipped,
-        geometry::{Pick, Picked, PressKind},
+        geometry::{Capture, Pick, Picked, PressKind},
     },
     interact::{
-        CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
+        CursorShape, Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
         iced as iced_interact,
     },
     render::{ControlAction, Published, ScrollSnap, Skin},
@@ -708,6 +708,8 @@ pub(crate) struct Admission<'shell, 'messages> {
     pub(crate) target: Option<Picked>,
     pub(crate) contact: bool,
     pub(crate) started: bool,
+    /// The pointer a captured component in the document answers.
+    pub(crate) holder: Option<PointerId>,
 }
 
 impl Admission<'_, '_> {
@@ -738,7 +740,7 @@ impl Admission<'_, '_> {
                 self.claimed = true;
                 return;
             }
-            PressKind::Control | PressKind::Blocked | PressKind::Held => return,
+            PressKind::Control | PressKind::Blocked => return,
         };
         held.snap(Input::Pointer(self.pointer), bounds, slot, self.shell);
         self.started = held.window.has_contact(self.pointer.id) && held.window.dragging();
@@ -748,6 +750,10 @@ impl Admission<'_, '_> {
 
 impl Operation for Admission<'_, '_> {
     fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(capture) = state.downcast_mut::<Capture>() {
+            self.holder = Some(capture.0);
+            return;
+        }
         if let Some(destination) = state.downcast_mut::<Destination>() {
             destination.0 = self
                 .target

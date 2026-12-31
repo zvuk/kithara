@@ -139,24 +139,7 @@ impl KnobSkin {
         ] {
             check_positive(field, value, origin)?;
         }
-        let bottom =
-            (std::f32::consts::FRAC_PI_2 - self.start_angle).rem_euclid(std::f32::consts::TAU);
-        if self.sweep_angle >= std::f32::consts::TAU || bottom < self.sweep_angle {
-            let (field, value, reason) = if self.sweep_angle >= std::f32::consts::TAU {
-                (
-                    "knob.sweep_angle",
-                    self.sweep_angle,
-                    "must not reach a full turn",
-                )
-            } else {
-                (
-                    "knob.start_angle",
-                    self.start_angle,
-                    "the arc must leave the bottom gap",
-                )
-            };
-            return Err(bad_metric(field, value, reason, origin));
-        }
+        check_arc(self.start_angle, self.sweep_angle, origin)?;
         for (field, value) in [
             ("knob.body_ratio", self.body_ratio),
             ("knob.small_indicator_start", self.small_indicator_start),
@@ -977,6 +960,31 @@ macro_rules! define_text_skin {
 }
 
 text_roles!(define_text_skin);
+
+/// Refuses an arc that closes the gap at the bottom, or whose middle leaves
+/// the top tick a signed dial draws at twelve o'clock. An arc centred there
+/// and shorter than a full turn keeps both ends clear of the bottom.
+fn check_arc(start: f32, sweep: f32, origin: &SourceUri) -> Result<(), UiDocError> {
+    const TOP: f32 = std::f32::consts::FRAC_PI_2 * 3.0;
+    const TOLERANCE: f32 = 1.0e-4;
+    if sweep >= std::f32::consts::TAU {
+        return Err(bad_metric(
+            "knob.sweep_angle",
+            sweep,
+            "must not reach a full turn",
+            origin,
+        ));
+    }
+    if (start + sweep / 2.0 - TOP).abs() > TOLERANCE {
+        return Err(bad_metric(
+            "knob.start_angle",
+            start,
+            "the arc must be centred on the top tick",
+            origin,
+        ));
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

@@ -2,7 +2,7 @@ use kithara_platform::time::Instant;
 use kithara_ui_draw::{Pt, Rect};
 
 use super::{
-    super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase},
+    super::{CursorShape, Hit, Hover, Input, Key, Outcome, PointerInput, PointerPhase, Scroll},
     DoubleClick, HeldKeys, wheel,
 };
 
@@ -238,21 +238,7 @@ impl Scalar {
                 state.cancel_pointer();
                 Outcome::IGNORED
             }
-            Input::Wheel(scroll) if hit.over() => {
-                let Some(wheel) = self.wheel else {
-                    return Outcome::IGNORED;
-                };
-                let steps = wheel::steps(&mut state.wheel_accum, scroll);
-                if steps == 0.0 {
-                    return Outcome::captured();
-                }
-                let value = wheel.step.mul_add(steps, wheel.value);
-                let next = self.stepped(wheel.value, value).clamp(0.0, 1.0);
-                if self.detent.is_some() {
-                    self.rebase(state, next);
-                }
-                Outcome::set(next)
-            }
+            Input::Wheel(scroll) if hit.over() => self.on_wheel(state, scroll),
             Input::ModifiersChanged(modifiers)
                 if matches!(self.track, Track::RelativeVertical { fine: Some(_), .. }) =>
             {
@@ -307,6 +293,24 @@ impl Scalar {
             state.arm(state.position, next);
             state.shown = next;
         }
+    }
+
+    /// A wheel edit steps the value and, where a detent is set, counts the
+    /// travel of an active drag from here on.
+    fn on_wheel(&self, state: &mut ScalarState, scroll: Scroll) -> Outcome {
+        let Some(wheel) = self.wheel else {
+            return Outcome::IGNORED;
+        };
+        let steps = wheel::steps(&mut state.wheel_accum, scroll);
+        if steps == 0.0 {
+            return Outcome::captured();
+        }
+        let value = wheel.step.mul_add(steps, wheel.value);
+        let next = self.stepped(wheel.value, value).clamp(0.0, 1.0);
+        if self.detent.is_some() {
+            self.rebase(state, next);
+        }
+        Outcome::set(next)
     }
 
     /// The value an edit gives where it lands on `value`.

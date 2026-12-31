@@ -17,7 +17,7 @@ use iced::{
 };
 use kithara_platform::time::Instant;
 
-use super::geometry::{HostedLayout, Pick, Picked, PressKind};
+use super::geometry::{Capture, HostedLayout, Pick, Picked, PressKind};
 use crate::{
     backends::rect_rectangle,
     consts,
@@ -492,6 +492,9 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let bounds = layout.bounds();
         operation.custom(None, bounds, &mut tree.state.downcast_mut::<State>().zone);
         let Some(probe) = Pick::request(operation, bounds) else {
+            if let Some(holder) = tree.state.downcast_ref::<State>().holder {
+                operation.custom(None, bounds, &mut Capture(holder));
+            }
             self.child
                 .as_widget_mut()
                 .operate(&mut tree.children[0], layout, renderer, operation);
@@ -512,14 +515,13 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .operate(&mut tree.children[0], layout, renderer, &mut child);
         let misses = std::mem::take(&mut child.misses);
         let found = child.target.take();
-        let state = tree.state.downcast_ref::<State>();
-        child.target = if state.engine.captures_pointer() && state.holder == Some(probe.pointer.id)
-        {
-            Some(Picked::surface(PressKind::Held))
-        } else {
-            self.layout
-                .press_target(layout, probe.cursor(), &state.engine, found, &misses)
-        };
+        child.target = self.layout.press_target(
+            layout,
+            probe.cursor(),
+            &tree.state.downcast_ref::<State>().engine,
+            found,
+            &misses,
+        );
         child.misses = misses;
         child.finish(operation, bounds);
     }
@@ -612,11 +614,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         }
         let state = tree.state.downcast_mut::<State>();
         let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
-        if state.engine.captures_pointer()
-            && let Some(Input::Pointer(pointer)) = input
-        {
-            state.holder = Some(pointer.id);
-        }
+        note_holder(state, input);
         if state.engine.focused_path().is_some()
             && focus_before.as_deref() != state.engine.focused_path()
         {
@@ -816,6 +814,18 @@ fn hovered_control<'a>(targets: &[Target<'a>]) -> Option<&'a str> {
         .rev()
         .find(|target| target.hit.over())
         .map(|target| target.path)
+}
+
+/// Records which pointer a captured component answers, and forgets it once
+/// the capture ends.
+fn note_holder(state: &mut State, input: Option<Input<'_>>) {
+    if !state.engine.captures_pointer() {
+        state.holder = None;
+        return;
+    }
+    if let Some(Input::Pointer(pointer)) = input {
+        state.holder = Some(pointer.id);
+    }
 }
 
 fn captures_event(
