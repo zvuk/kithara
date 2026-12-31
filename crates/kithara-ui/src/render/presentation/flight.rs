@@ -208,9 +208,8 @@ impl Timeline {
 
     fn moving(&self) -> bool {
         let at = self.elapsed();
-        self.tracks
-            .iter()
-            .any(|m| at >= m.timing.delay && !m.done(at))
+        let moving = |m: &Motion| at >= m.timing.delay && !m.done(at);
+        self.tracks.iter().any(moving)
     }
 
     fn refused(&self) -> Option<(String, u64, LayerKey)> {
@@ -248,11 +247,8 @@ impl Timeline {
             let Contact::Layer(id, path) = owner else {
                 continue;
             };
-            let live = self
-                .recordings
-                .get(path)
-                .cloned()
-                .or_else(|| self.others.iter().find_map(|p| p.recording(path)));
+            let peer = || self.others.iter().find_map(|p| p.recording(path));
+            let live = self.recordings.get(path).cloned().or_else(peer);
             if all || !live.is_some_and(|r| r.owner.as_ref() == Some(id) && !r.blocked()) {
                 *owner = Contact::Retired;
             }
@@ -372,10 +368,8 @@ impl Presentation {
         let before = t.elapsed();
         t.now = t.now.max(now);
         let after = t.elapsed();
-        t.dirty |= after > before
-            && t.tracks
-                .iter()
-                .any(|m| after > m.timing.delay && !m.done(before));
+        let advanced = |m: &Motion| after > m.timing.delay && !m.done(before);
+        t.dirty |= after > before && t.tracks.iter().any(advanced);
     }
 
     #[cfg(any(feature = "masonry", test))]
@@ -435,7 +429,6 @@ impl Presentation {
         self.needs_frame()
     }
 
-    #[cfg(any(feature = "masonry", test))]
     pub(crate) fn discard_frame(&self) {
         self.prepared.take();
         let t = self.inner.borrow();
@@ -531,16 +524,18 @@ impl Presentation {
     }
 
     pub(crate) fn reject_backend(&self) {
-        let mut t = self.inner.borrow_mut();
         let refused = self.prepared.borrow().as_ref().and_then(Timeline::refused);
-        let Some(refusal) = refused.filter(|_| t.stale == 0) else {
+        let Some(refusal) = refused.filter(|_| self.inner.borrow().stale == 0) else {
             return;
         };
-        self.prepared.take();
-        let mut prior = self.displayed.borrow().clone().unwrap_or_default();
-        prior.contacts = std::mem::take(&mut t.contacts);
-        prior.refusal = Some(refusal);
-        *t = prior;
+        self.discard_frame();
+        let mut t = self.inner.borrow_mut();
+        if !t.ready.get() {
+            let mut prior = self.displayed.borrow().clone().unwrap_or_default();
+            prior.contacts = std::mem::take(&mut t.contacts);
+            *t = prior;
+        }
+        t.refusal = Some(refusal);
         drop(t);
         self.sync_input();
     }

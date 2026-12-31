@@ -2,8 +2,8 @@ use kithara_platform::{sync::Arc, time::Duration};
 use kithara_test_utils::kithara;
 
 use super::super::{
-    Endpoint, InputPolicy, LayerKey, LayerState, Presentation, Role, Timing, Track, Transition,
-    TransitionError,
+    AdmissionError::Plan, Endpoint, InputPolicy, LayerKey, LayerState, Presentation, Role, Timing,
+    Track, Transition, TransitionError,
 };
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
@@ -321,21 +321,26 @@ fn refused_frame_keeps_the_display_and_allows_the_same_revision_to_retry() {
     };
     draw(5.);
     p.show();
+    let refuse = |x| {
+        let r = draw(x);
+        p.paint(rect(0., 100.), Transform::IDENTITY, |_, _, g| {
+            assert_eq!(g.picture[0].bounds.x, x);
+            g.refused.set(()).unwrap();
+        });
+        (r, p.try_complete_frame().unwrap_err())
+    };
+    let (rebuilt, _) = refuse(5.);
+    let at = Pt { x: 6., y: 1. };
+    p.hover(at);
+    assert_eq!(rebuilt.point(), Some(at));
     for (revision, x, last) in [(1, 20., 5.), (2, 30., 20.)] {
         let mut request = rule(revision);
         request.tracks[0].input = InputPolicy::Blocked;
         let submit = || p.request(x, &request).unwrap();
         submit();
-        draw(x);
-        p.paint(rect(0., 100.), Transform::IDENTITY, |_, _, g| {
-            assert_eq!(g.picture[0].bounds.x, x);
-            g.refused.set(()).unwrap();
-        });
-        let refused = p.try_complete_frame().unwrap_err();
+        let (_, refused) = refuse(x);
         assert_eq!(refused.revision, revision);
-        let super::super::AdmissionError::Plan(cause) = refused.cause else {
-            panic!()
-        };
+        let Plan(cause) = refused.cause else { panic!() };
         assert!(matches!(cause, TransitionError::Unsupported { .. }));
         assert_eq!(shown(), last);
         assert_eq!(p.snapshot()[0].layer.state, state(0.));
