@@ -723,43 +723,57 @@ pub(crate) fn pointing(
     double_click: &mut bool,
     scale: f64,
 ) -> Option<(Input<'static>, Option<Pt>)> {
-    let pointer = match event {
+    let at = at(event);
+    Some((portable(event, double_click, at, scale)?, at))
+}
+
+/// Only a primary press and its release form a double click.
+pub(super) fn portable(
+    event: &PointerEvent,
+    double_click: &mut bool,
+    at: Option<Pt>,
+    scale: f64,
+) -> Option<Input<'static>> {
+    let (phase, button, clicks) = match event {
         PointerEvent::Down(button) => {
-            *double_click = button.state.count >= 2;
-            Some((
+            if matches!(button.button, Some(PointerButton::Primary) | None) {
+                *double_click = button.state.count >= 2;
+            }
+            (
                 PointerPhase::Down,
                 button.button.map(pointer_button),
                 button.state.count,
-            ))
+            )
         }
-        PointerEvent::Move(update) => Some((PointerPhase::Move, None, update.current.count)),
+        PointerEvent::Move(update) => (PointerPhase::Move, None, update.current.count),
         PointerEvent::Up(button) => {
-            let phase = if std::mem::take(double_click) {
+            let phase = if matches!(button.button, Some(PointerButton::Primary) | None)
+                && std::mem::take(double_click)
+            {
                 PointerPhase::DoubleClick
             } else {
                 PointerPhase::Up
             };
-            Some((phase, button.button.map(pointer_button), button.state.count))
+            (phase, button.button.map(pointer_button), button.state.count)
         }
-        PointerEvent::Leave(_) => Some((PointerPhase::Leave, None, 0)),
-        PointerEvent::Cancel(_) => Some((PointerPhase::Cancel, None, 0)),
-        PointerEvent::Enter(_) | PointerEvent::Scroll(_) | PointerEvent::Gesture(_) => None,
+        PointerEvent::Leave(_) => (PointerPhase::Leave, None, 0),
+        PointerEvent::Cancel(info) => {
+            *double_click = false;
+            if info.pointer_id.is_none() {
+                return Some(Input::Pointer(PointerInput::cancel_every()));
+            }
+            (PointerPhase::Cancel, None, 0)
+        }
+        PointerEvent::Scroll(scroll) => {
+            return Some(Input::Wheel(portable_scroll(scroll.delta, scale)?));
+        }
+        PointerEvent::Enter(_) | PointerEvent::Gesture(_) => return None,
     };
-    let at = at(event);
-    match (pointer, event) {
-        (Some((phase, button, clicks)), _) => Some((
-            Input::Pointer(PointerInput::new(
-                portable_pointer_id(event),
-                button,
-                phase,
-                at,
-                clicks,
-            )),
-            at,
-        )),
-        (None, PointerEvent::Scroll(scroll)) => {
-            Some((Input::Wheel(portable_scroll(scroll.delta, scale)?), at))
-        }
-        (None, _) => None,
-    }
+    Some(Input::Pointer(PointerInput::new(
+        portable_pointer_id(event),
+        button,
+        phase,
+        at,
+        clicks,
+    )))
 }

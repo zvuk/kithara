@@ -1,0 +1,12 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-routing-tab",
+    root: Column(
+        gap: Some(18.0),
+        pad: Some(14.0),
+        children: [
+            Include(id: "controls", source: "../primitives/routing.kmodule.ron"),
+        ],
+    ),
+)

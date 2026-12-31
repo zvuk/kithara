@@ -233,6 +233,11 @@ pub(crate) mod consts {
             control: r#"Lottie(id: "control", artwork: "pulse", seconds: 1.6, read: Model(id: "deck.view.zoom"))"#,
             interaction: Interaction::DataChange,
         },
+        Scenario {
+            name: "BipolarKnob",
+            control: r#"BipolarKnob(id: "control", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+            interaction: Interaction::Drag,
+        },
     ];
     pub(crate) const WIDTH: u16 = 240;
 }

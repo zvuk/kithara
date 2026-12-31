@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::{any::Any, ops::Range};
 
 use iced::{
     Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
@@ -17,7 +17,7 @@ use iced::{
 };
 use kithara_platform::time::Instant;
 
-use super::geometry::HostedLayout;
+use super::geometry::{Capture, HostedLayout, Pick, Picked, PressKind};
 use crate::{
     backends::rect_rectangle,
     consts,
@@ -25,14 +25,14 @@ use crate::{
     expand::ExpandedNode,
     iced::{
         controls::{blur_artwork, snapped, sync_tree_scroll},
-        immediate::{Pressed, blur_custom, blur_window, clipped},
+        immediate::{Pressed, blur_custom, blur_window, clipped, project_capture},
         picker::{hosted_picker_overlay, sync_picker},
         skin::IcedSkin,
         table::sync_table_scroll,
         text_input::{blur_field, sync_text_input},
         tree::{engine as engine_event, measure},
     },
-    interact::{Hit, Input, PointerPhase, iced as iced_interact},
+    interact::{Hit, Input, PointerId, PointerPhase, iced as iced_interact},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
     skin::ColorRole,
@@ -77,7 +77,8 @@ pub(in crate::iced) fn blur_skipped(tree: &mut Tree, shell: &mut Shell<'_, Publi
 
 fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
     if tree.tag == Tag::of::<State>() {
-        let engine = &mut tree.state.downcast_mut::<State>().engine;
+        let state = tree.state.downcast_mut::<State>();
+        let engine = &mut state.engine;
         if let Some(shell) = skipped.as_deref_mut() {
             if engine.focused_path().is_some() {
                 engine.router.clear_focus(&mut engine.components);
@@ -86,6 +87,9 @@ fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
             }
         } else {
             engine.retain_visible_input(&[]);
+            if state.holder.take().is_some() {
+                mark_windows(&mut tree.children[0], &[]);
+            }
         }
     } else if tree.tag == Tag::of::<measure::State>()
         && let Some((_, surface)) = &mut tree.state.downcast_mut::<measure::State>().surface
@@ -101,6 +105,20 @@ fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
     }
     for child in &mut tree.children {
         blur(child, skipped.as_deref_mut());
+    }
+}
+
+pub(in crate::iced) fn engine_captured(tree: &Tree) -> bool {
+    (tree.tag == Tag::of::<State>() && tree.state.downcast_ref::<State>().engine.captures_pointer())
+        || tree.children.iter().any(engine_captured)
+}
+
+fn mark_windows(tree: &mut Tree, paths: &[&str]) {
+    if tree.tag != Tag::of::<State>() {
+        project_capture(tree, paths);
+        for child in &mut tree.children {
+            mark_windows(child, paths);
+        }
     }
 }
 
@@ -145,6 +163,8 @@ struct State {
     last_hovered_control: Option<String>,
     last_mouse_interaction: Option<mouse::Interaction>,
     zone: Zone,
+    /// The pointer whose input last reached a component that captures it.
+    holder: Option<PointerId>,
 }
 
 #[derive(Default)]
@@ -175,6 +195,7 @@ impl State {
                 path: layout.drop_zone().map(str::to_owned),
                 hovered: false,
             },
+            holder: None,
         }
     }
 }
@@ -198,6 +219,30 @@ impl Zone {
 }
 
 impl Host<'_> {
+    fn sync_capture(&self, tree: &mut Tree, layout: Layout<'_>, state: &State) {
+        let mut paths: Vec<&str> = Vec::new();
+        if state.holder.is_some() {
+            let mut targets: Vec<Target<'_>> = Vec::new();
+            let mut windows: Vec<(&str, Range<usize>)> = Vec::new();
+            super::geometry::append_targets(
+                &self.layout,
+                layout,
+                Cursor::Unavailable,
+                Some(&state.engine),
+                &mut targets,
+                &mut |_| {},
+                &mut |path, range| windows.push((path, range)),
+            );
+            paths.extend(windows.into_iter().filter_map(|(path, range)| {
+                targets[range]
+                    .iter()
+                    .any(|target| state.engine.captures(target.path))
+                    .then_some(path)
+            }));
+        }
+        mark_windows(tree, &paths);
+    }
+
     fn child_first(
         &self,
         input: Option<Input<'_>>,
@@ -428,6 +473,10 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let child_layout = Layout::new(&node);
         let state = tree.state.downcast_mut::<State>();
         let targets = self.layout.reconcile(child_layout, &mut state.engine);
+        if state.holder.is_some() {
+            note_holder(state, None);
+            self.sync_capture(&mut tree.children[0], child_layout, state);
+        }
         for target in &targets {
             state
                 .engine
@@ -493,14 +542,42 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.custom(
-            None,
-            layout.bounds(),
-            &mut tree.state.downcast_mut::<State>().zone,
-        );
+        let bounds = layout.bounds();
+        operation.custom(None, bounds, &mut tree.state.downcast_mut::<State>().zone);
+        let Some(probe) = Pick::request(operation, bounds) else {
+            if let Some(holder) = tree.state.downcast_ref::<State>().holder {
+                operation.custom(None, bounds, &mut Capture(holder));
+            }
+            self.child
+                .as_widget_mut()
+                .operate(&mut tree.children[0], layout, renderer, operation);
+            return;
+        };
+        if self
+            .layout
+            .picker_snapshots(&tree.state.downcast_ref::<State>().engine)
+            .iter()
+            .any(|(_, snapshot)| snapshot.open)
+        {
+            Pick::report(operation, bounds, Picked::surface(PressKind::Blocked));
+            return;
+        }
+        let mut child = Pick::new(probe);
         self.child
             .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+            .operate(&mut tree.children[0], layout, renderer, &mut child);
+        let misses = std::mem::take(&mut child.misses);
+        let found = child.target.take();
+        child.target = super::geometry::press_target(
+            &self.layout,
+            layout,
+            probe.cursor(),
+            &tree.state.downcast_ref::<State>().engine,
+            found,
+            &misses,
+        );
+        child.misses = misses;
+        child.finish(operation, bounds);
     }
 
     fn overlay<'a>(
@@ -590,9 +667,17 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             merge_child(shell, child, pointer_down(input));
         }
         let state = tree.state.downcast_mut::<State>();
+        let holder = state.holder;
         let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
-        if state.engine.focused_path().is_some()
-            && focus_before.as_deref() != state.engine.focused_path()
+        note_holder(state, input);
+        if holder != state.holder {
+            self.sync_capture(&mut tree.children[0], layout, state);
+            shell.request_redraw();
+        }
+        if state
+            .engine
+            .focused_path()
+            .is_some_and(|path| focus_before.as_deref() != Some(path))
         {
             let mut unfocus = focusable::unfocus();
             self.child.as_widget_mut().operate(
@@ -790,6 +875,18 @@ fn hovered_control<'a>(targets: &[Target<'a>]) -> Option<&'a str> {
         .rev()
         .find(|target| target.hit.over())
         .map(|target| target.path)
+}
+
+/// Records which pointer a captured component answers, and forgets it once
+/// the capture ends.
+fn note_holder(state: &mut State, input: Option<Input<'_>>) {
+    if !state.engine.captures_pointer() {
+        state.holder = None;
+        return;
+    }
+    if let Some(Input::Pointer(pointer)) = input {
+        state.holder = Some(pointer.id);
+    }
 }
 
 fn captures_event(
@@ -1708,6 +1805,7 @@ mod tests {
             "atoms",
             "buttons",
             "faders",
+            "routing",
             "modules",
             "typography",
             "assets",
@@ -2006,7 +2104,7 @@ mod tests {
                 ControlSpec::Fader { .. } => {
                     components.push("fader");
                 }
-                ControlSpec::Knob { .. } => {
+                ControlSpec::Knob { .. } | ControlSpec::BipolarKnob { .. } => {
                     components.push("knob");
                 }
                 ControlSpec::VuStereo { .. } => {
@@ -4454,7 +4552,7 @@ mod tests {
         assert_eq!(ui.resolve(*module), "gallery-nav");
         let mut components = Vec::new();
         claimed_components(root, &mut components);
-        assert_eq!(components, ["activation"; 34]);
+        assert_eq!(components, ["activation"; 35]);
 
         let full = render_compiled(&ui.root, ctx(&ui, &reads), builtin::skin());
         let full_tree = Tree::new(full.as_widget());
@@ -4472,6 +4570,7 @@ mod tests {
                 "gallery/atoms/item",
                 "gallery/buttons/item",
                 "gallery/faders/item",
+                "gallery/routing/item",
                 "gallery/modules/item",
                 "gallery/typography/item",
                 "gallery/assets/item",

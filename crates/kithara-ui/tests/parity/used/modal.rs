@@ -356,10 +356,10 @@ pub(super) enum Step {
     Resize((u32, u32)),
 }
 
-pub(super) fn with_retained<R>(
+pub(super) fn with_retained<A: App, R>(
     resolver: &MemResolver,
-    app: Page,
-    check: impl FnOnce(&mut Ui<'_, Page>) -> R,
+    app: A,
+    check: impl FnOnce(&mut Ui<'_, A>) -> R,
 ) -> R {
     let endpoints = Endpoints::default();
     let mut ui = Ui::new(
@@ -372,11 +372,11 @@ pub(super) fn with_retained<R>(
         WINDOW,
         1.0,
     )
-    .unwrap_or_else(|error| panic!("the page must mount on the retained host: {error}"));
+    .expect("the fixture must mount with the page endpoints");
     check(&mut ui)
 }
 
-pub(super) fn laid(ui: &Ui<'_, Page>, path: &str) -> Rect {
+pub(super) fn laid<A: App>(ui: &Ui<'_, A>, path: &str) -> Rect {
     ui.rect_of(path)
         .unwrap_or_else(|| panic!("{path} must be laid out"))
 }

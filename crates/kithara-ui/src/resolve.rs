@@ -260,6 +260,7 @@ impl Loader<'_> {
             | ControlNode::Readout { .. }
             | ControlNode::Chip { .. }
             | ControlNode::Knob { .. }
+            | ControlNode::BipolarKnob { .. }
             | ControlNode::VuStereo { .. }
             | ControlNode::VuVertical { .. }
             | ControlNode::Meter { .. } => Ok(()),

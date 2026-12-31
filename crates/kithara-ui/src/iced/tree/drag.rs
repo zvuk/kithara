@@ -17,18 +17,25 @@ use iced::{
     keyboard::{self, Modifiers},
 };
 
-use super::host::Zone;
+use super::{
+    geometry::{Pick, Probe},
+    host::{Zone, blur_skipped},
+};
 use crate::{
     hosts::{
         drag::{Carried, DragSession},
         window::DragGhost,
     },
     iced::{
-        immediate::{Admission, Release, Retired, cancel_captures, captured, reconcile_captures},
+        immediate::{
+            Admission, Pressed, Release, Retired, cancel_captures, captured, reconcile_captures,
+        },
         layer::draw_host_layer,
         table::carried,
     },
-    interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
+    interact::{
+        Input, LeadPointer, MOUSE, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
+    },
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
 };
@@ -58,6 +65,24 @@ pub(super) struct Root {
     text: RefCell<Option<TextContext>>,
 }
 
+fn document_pointer(event: &Event) -> Option<PointerInput> {
+    if let Some(Input::Pointer(pointer)) = iced_interact::input(event) {
+        return Some(pointer);
+    }
+    let (button, phase) = match event {
+        Event::Mouse(mouse::Event::ButtonPressed(button)) => (button, PointerPhase::Down),
+        Event::Mouse(mouse::Event::ButtonReleased(button)) => (button, PointerPhase::Up),
+        _ => return None,
+    };
+    let button = match button {
+        mouse::Button::Middle => PointerButton::Auxiliary,
+        mouse::Button::Back => PointerButton::Back,
+        mouse::Button::Forward => PointerButton::Forward,
+        _ => return None,
+    };
+    Some(PointerInput::new(MOUSE, Some(button), phase, None, 1))
+}
+
 impl Root {
     fn dispatch(
         &mut self,
@@ -75,7 +100,7 @@ impl Root {
             }
             _ => {}
         }
-        let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
+        let Some(pointer) = document_pointer(event) else {
             return Some((cursor, None));
         };
         let at = if matches!(event, Event::Touch(_)) {
@@ -519,28 +544,21 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             root.retire(release.0);
         }
         root.flush(shell);
-        let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
-            iced_interact::input(event)
-            && (matches!(event, Event::Touch(_)) || pointer.presses_primary())
-        {
-            let mut admission = Admission {
-                shell,
-                pointer,
-                claimed: false,
-                preserve_focus: None,
-            };
-            child.operate(&mut children[0], layout, renderer, &mut admission);
-            if admission.shell.is_event_captured() {
-                return;
-            }
-            (
-                matches!(event, Event::Touch(_)) && admission.claimed,
-                admission.preserve_focus,
-            )
-        } else {
-            (false, None)
-        };
         let cursor = Root::event_cursor(&mut root.mouse, event, cursor);
+        let mut walk = Walk {
+            child: &mut *child,
+            children: &mut children[..],
+            layout,
+            renderer,
+            viewport,
+        };
+        let (independent, preserve_focus) = match admit(root, &mut walk, event, cursor, shell) {
+            Routed::Consumed => return,
+            Routed::Open {
+                independent,
+                preserve_focus,
+            } => (independent, preserve_focus),
+        };
         let Some((cursor, before)) = root.dispatch(event, cursor, independent, shell) else {
             shell.capture_event();
             return;
@@ -596,6 +614,160 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             fn size_hint(&self) -> Size<Length>;
         }
     }
+}
+
+/// What the document pre-pass did with one event.
+enum Routed {
+    /// The pre-pass took the event, so the document must not hear it.
+    Consumed,
+    /// The event goes on, on its own or through the lead.
+    Open {
+        independent: bool,
+        preserve_focus: Option<widget::Id>,
+    },
+}
+
+impl Routed {
+    /// The event goes on through the lead, which is what every other event does.
+    fn open() -> Self {
+        Self::Open {
+            independent: false,
+            preserve_focus: None,
+        }
+    }
+}
+
+/// The traversal one pre-pass walks.
+struct Walk<'a, 'widget> {
+    child: &'a mut (dyn IcedWidget<Published, Theme, Renderer> + 'widget),
+    children: &'a mut [Tree],
+    layout: Layout<'a>,
+    renderer: &'a Renderer,
+    viewport: &'a Rectangle,
+}
+
+/// Offers the pointer to every window before the document routes it.
+fn admit(
+    root: &mut Root,
+    walk: &mut Walk<'_, '_>,
+    event: &Event,
+    cursor: Cursor,
+    shell: &mut Shell<'_, Published>,
+) -> Routed {
+    let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
+        return Routed::open();
+    };
+    if pointer.is_other_button()
+        || !matches!(
+            pointer.phase,
+            PointerPhase::Down | PointerPhase::Move | PointerPhase::Up | PointerPhase::Cancel
+        )
+    {
+        return Routed::open();
+    }
+    let mut admission = Admission {
+        shell,
+        pointer,
+        claimed: false,
+        preserve_focus: None,
+        target: None,
+        contact: false,
+        started: false,
+        holder: None,
+    };
+    walk.child.operate(
+        &mut walk.children[0],
+        walk.layout,
+        walk.renderer,
+        &mut admission,
+    );
+    if admission.contact {
+        if matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel) {
+            root.lead.routes(pointer);
+        }
+        return Routed::Consumed;
+    }
+    if pointer.presses_primary() && admission.holder == Some(pointer.id) {
+        return Routed::Consumed;
+    }
+    pick_and_start(walk, pointer, &mut admission)
+}
+
+/// Picks the destination of a primary press and starts its contact.
+fn pick_and_start(
+    walk: &mut Walk<'_, '_>,
+    pointer: PointerInput,
+    admission: &mut Admission<'_, '_>,
+) -> Routed {
+    if pointer.presses_primary()
+        && !admission.claimed
+        && pointer
+            .at
+            .is_some_and(|at| walk.viewport.contains(at.into()))
+    {
+        let mut pick = Pick::new(Probe {
+            pointer,
+            clip: *walk.viewport,
+        });
+        walk.child
+            .operate(&mut walk.children[0], walk.layout, walk.renderer, &mut pick);
+        if let Some(target) = pick.target
+            && target.viewport.is_some()
+            && !target.vetoes()
+        {
+            admission.target = Some(target);
+            walk.child
+                .operate(&mut walk.children[0], walk.layout, walk.renderer, admission);
+        }
+    }
+    if admission.started {
+        return settle_started(walk, pointer, admission);
+    }
+    if admission.shell.is_event_captured() {
+        return Routed::Consumed;
+    }
+    Routed::Open {
+        independent: admission.claimed,
+        preserve_focus: admission.preserve_focus.take(),
+    }
+}
+
+/// Gives a started contact the focus it owns and ends the event.
+fn settle_started(
+    walk: &mut Walk<'_, '_>,
+    pointer: PointerInput,
+    admission: &mut Admission<'_, '_>,
+) -> Routed {
+    let at = pointer
+        .at
+        .map_or(Cursor::Unavailable, |point| Cursor::Available(point.into()));
+    if admission.preserve_focus.is_none() {
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
+            &mut focusable::unfocus(),
+        );
+    }
+    blur_skipped(&mut walk.children[0], admission.shell);
+    if let Some(mut pressed) = Pressed::of(Some(Input::Pointer(pointer)), at) {
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
+            &mut pressed,
+        );
+    }
+    if let Some(id) = admission.preserve_focus.take() {
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
+            &mut focusable::focus::<()>(id),
+        );
+    }
+    admission.shell.request_redraw();
+    Routed::Consumed
 }
 
 #[cfg(test)]

@@ -290,6 +290,21 @@ mod tests {
             ("faders/volume", "fader"),
         ],
     )]
+    #[case::routing(
+        "routing",
+        "routing",
+        |path| path.starts_with("routing/") && !path.contains("/two-") && !path.contains("/four-"),
+        &[
+            ("routing/controls/arc-alone", "knob"),
+            ("routing/controls/disabled", "knob"),
+            ("routing/controls/insert-full", "knob"),
+            ("routing/controls/insert-zero", "knob"),
+            ("routing/controls/live", "knob"),
+            ("routing/controls/off", "knob"),
+            ("routing/controls/send-full", "knob"),
+            ("routing/controls/send-zero", "knob"),
+        ],
+    )]
     #[case::tree(
         "tree",
         "tree",
@@ -371,6 +386,7 @@ mod tests {
             ("gallery/motion/item", "activation"),
             ("gallery/objects/item", "activation"),
             ("gallery/pivot/item", "activation"),
+            ("gallery/routing/item", "activation"),
             ("gallery/scene/item", "activation"),
             ("gallery/search/item", "activation"),
             ("gallery/settings/item", "activation"),
@@ -417,7 +433,7 @@ mod tests {
             ControlSpec::ContextBar { .. } => &["picker"],
             ControlSpec::Crossfader { .. } => &["crossfader"],
             ControlSpec::Fader { .. } => &["fader"],
-            ControlSpec::Knob { .. } => &["knob"],
+            ControlSpec::Knob { .. } | ControlSpec::BipolarKnob { .. } => &["knob"],
             ControlSpec::Segmented { .. } => &["segmented"],
             ControlSpec::Table { .. } => &["track-list"],
             ControlSpec::VuStereo { .. } => &["stereo-meter"],
