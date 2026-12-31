@@ -29,6 +29,7 @@ struct BroadcastStream<S> {
     completed: Option<Sender<()>>,
     encoder: Option<StreamEncoder>,
     encoder_delay_frames: Option<u32>,
+    has_pcm: bool,
     segmenter: Segmenter,
 }
 
@@ -58,6 +59,7 @@ where
             completed: Some(completed),
             encoder: Some(encoder),
             encoder_delay_frames,
+            has_pcm: false,
             segmenter,
         };
         Ok(Self { stream, receiver })
@@ -92,7 +94,10 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
     }
 
     fn finish_encoder(&mut self) -> BroadcastResult<()> {
-        if let Some(encoder) = self.encoder.take() {
+        if self.has_pcm
+            && let Some(encoder) = self.encoder.take()
+        {
+            self.has_pcm = false;
             self.package(encoder.finish()?)?;
         }
         Ok(())
@@ -157,6 +162,7 @@ impl<S: Send + Sync + 'static> LiveConsumer for BroadcastStream<S> {
         if let Some(spec) = spec {
             return self.reconfigure(spec);
         }
+        self.finish_encoder()?;
         if let Some(segment) = self.segmenter.mark_drop() {
             self.publish(segment);
         }
@@ -180,11 +186,13 @@ impl<S: Send + Sync + 'static> LiveConsumer for BroadcastStream<S> {
     }
 
     fn push(&mut self, samples: &[f32]) -> BroadcastResult<()> {
-        if let Some(encoder) = self.encoder.as_mut() {
-            let units = encoder.push(samples)?;
-            self.package(units)?;
-        }
-        Ok(())
+        let encoder = match &mut self.encoder {
+            Some(encoder) => encoder,
+            slot @ None => slot.insert(Self::open_encoder(&self.config)?),
+        };
+        let units = encoder.push(samples)?;
+        self.has_pcm = true;
+        self.package(units)
     }
 }
 

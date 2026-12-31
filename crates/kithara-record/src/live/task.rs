@@ -3,7 +3,10 @@ use std::num::NonZeroU64;
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_output::{Drain, LiveConsumer, LiveIntakeControl, LiveReceiver};
 use kithara_pcm_intake::{MarkerReader, STEREO_CHANNELS, is_stereo_channels, pop_stereo_scratch};
-use kithara_platform::sync::{Arc, atomic::Ordering};
+use kithara_platform::{
+    CancelToken,
+    sync::{Arc, atomic::Ordering},
+};
 use kithara_signal::AudioSpec;
 use kithara_worker::{Task, TickResult};
 
@@ -22,6 +25,7 @@ pub(super) struct RecordingTask<F: PartSinkFactory> {
 
 struct Recording<F: PartSinkFactory> {
     control: Arc<Control>,
+    cancel: CancelToken,
     factory: F,
     core: Option<RecordingCore<F::Sink>>,
     on_part_committed: Option<PartCommittedCallback>,
@@ -42,9 +46,11 @@ where
         config: LiveRecordingConfig<F, S>,
         receiver: LiveReceiver<RingCons<SampleBuffer>, SampleBuffer, MarkerReader>,
         control: Arc<Control>,
+        cancel: CancelToken,
     ) -> Self {
         let recording = Recording {
             control,
+            cancel,
             factory: config.factory,
             core: None,
             on_part_committed: config.on_part_committed,
@@ -74,6 +80,9 @@ impl<F: PartSinkFactory> Recording<F> {
     fn finish_part(&mut self) -> Result<(), LiveRecordingError> {
         if self.part_frames == 0 {
             return Ok(());
+        }
+        if self.cancel.is_cancelled() {
+            return Err(LiveRecordingError::Cancelled);
         }
         let part = self.next_part()?;
         let Some(core) = self.core.take() else {

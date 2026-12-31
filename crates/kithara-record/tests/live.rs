@@ -223,6 +223,7 @@ fn manual_cut_and_rotation_publish_exact_independent_parts(record_labels: Vec<f3
 #[derive(Clone)]
 struct Lifecycle {
     aborted: Arc<AtomicBool>,
+    gate: Arc<Mutex<()>>,
     opened: Arc<AtomicBool>,
 }
 
@@ -236,6 +237,7 @@ impl PartSinkFactory for LifecycleFactory {
 
     fn open(&mut self, _part: u64) -> Result<Self::Sink, io::Error> {
         self.lifecycle.opened.store(true, Ordering::Release);
+        let _held = self.lifecycle.gate.lock();
         Ok(LifecycleSink {
             fail_write: self.fail_write,
             lifecycle: self.lifecycle.clone(),
@@ -271,6 +273,7 @@ impl RecordingSink for LifecycleSink {
 fn lifecycle() -> Lifecycle {
     Lifecycle {
         aborted: Arc::new(AtomicBool::new(false)),
+        gate: Arc::new(Mutex::new(())),
         opened: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -280,6 +283,40 @@ fn wait_true(value: &AtomicBool, message: &str) {
     while !value.load(Ordering::Acquire) {
         assert!(Instant::now() < deadline, "{message}");
         thread::yield_now();
+    }
+}
+
+#[kithara::test(native)]
+fn dropping_the_handle_during_open_aborts_without_a_commit() {
+    for keep_output in [true, false] {
+        let worker = Worker::new(WorkerConfig::new());
+        let lifecycle = lifecycle();
+        let commits = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&commits);
+        let callback: PartCommittedCallback = Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::Release);
+        });
+        let config = LiveRecordingConfig::builder(
+            worker.clone(),
+            pools(),
+            LifecycleFactory {
+                lifecycle: lifecycle.clone(),
+                fail_write: false,
+            },
+        )
+        .on_part_committed(callback)
+        .build();
+        let (mut output, handle) = LiveRecorder::start(config).expect("start live recorder");
+        let held = lifecycle.gate.lock();
+        output.write_stereo(1, &[0.25], &[-0.25]);
+        wait_true(&lifecycle.opened, "recorder did not enter open");
+        drop(handle);
+        let retained = keep_output.then_some(output);
+        drop(held);
+        wait_true(&lifecycle.aborted, "cancelled recording did not abort");
+        worker.shutdown();
+        assert_eq!(commits.load(Ordering::Acquire), 0);
+        drop(retained);
     }
 }
 

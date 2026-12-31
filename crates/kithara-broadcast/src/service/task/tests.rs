@@ -95,21 +95,45 @@ fn full_ring_counts_missing_samples_and_preserves_the_accepted_format() {
 
 #[kithara::test(native)]
 fn separate_gaps_in_one_worker_pass_mark_separate_segments() {
-    let (mut output, mut task) = task(24_576, 1);
     let samples = vec![0.1; 8_192];
-    for _ in 0..2 {
+    for middle in [512, samples.len()] {
+        let total = 2 * samples.len() + middle;
+        let (mut output, mut task) = task(total, 1);
+        for frames in [samples.len(), middle] {
+            output.write_stereo(frames, &samples, &samples);
+            output.write_stereo(1, &[], &[]);
+        }
         output.write_stereo(samples.len(), &samples, &samples);
-        output.write_stereo(1, &[], &[]);
+        drop(output);
+        assert_eq!(task.tick(), TickResult::Done);
+        assert_eq!(
+            task.receiver.frames(),
+            u64::try_from(total).expect("frames")
+        );
+        assert!(task.stream.origin.last_error().is_none());
+        let snapshot = task.stream.origin.snapshot.load();
+        assert!(snapshot.is_finished);
+        assert_eq!(snapshot.segments.len(), 3);
+        assert!(!snapshot.segments[0].discontinuity);
+        assert!(snapshot.segments[1].discontinuity);
+        assert!(snapshot.segments[2].discontinuity);
+        assert_eq!(task.stream.control.dropped(), 4);
     }
-    output.write_stereo(samples.len(), &samples, &samples);
+}
+
+#[kithara::test(native)]
+fn gaps_around_one_short_span_publish_only_that_span() {
+    let (mut output, mut task) = task(512, 1);
+    output.write_stereo(1, &[], &[]);
+    output.write_stereo(512, &[0.1; 512], &[-0.1; 512]);
+    output.write_stereo(1, &[], &[]);
     drop(output);
     assert_eq!(task.tick(), TickResult::Done);
+    assert!(task.stream.origin.last_error().is_none());
     let snapshot = task.stream.origin.snapshot.load();
     assert!(snapshot.is_finished);
-    assert_eq!(
-        snapshot.segments.iter().filter(|s| s.discontinuity).count(),
-        2
-    );
+    assert_eq!(snapshot.segments.len(), 1);
+    assert!(snapshot.segments[0].discontinuity);
     assert_eq!(task.stream.control.dropped(), 4);
 }
 

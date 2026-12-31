@@ -230,7 +230,6 @@ impl LiveRecordingHandle {
 
 impl Drop for LiveRecordingHandle {
     fn drop(&mut self) {
-        self.control.intake.finish();
         self.task.cancel();
         self.dispatcher.shutdown();
     }
@@ -292,7 +291,9 @@ impl LiveRecorder {
             TaskConfig::new()
                 .with_max_compute_tasks(config.max_compute_tasks)
                 .with_priority(config.priority),
-            move |_| RecordingTask::new(config, receiver, task_control),
+            move |context| {
+                RecordingTask::new(config, receiver, task_control, context.token().clone())
+            },
         )?;
         let handle = LiveRecordingHandle {
             control,

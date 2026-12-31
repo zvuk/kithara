@@ -70,17 +70,30 @@ async fn render_blocks(harness: &OfflinePlayer, blocks: usize) -> Vec<f32> {
     rendered
 }
 
-async fn render_tone(harness: &OfflinePlayer, frames: usize) {
-    let mut audible = 0;
-    for _ in 0..MAX_BLOCKS {
+fn audible_frames(samples: &[f32]) -> usize {
+    samples.iter().step_by(2).filter(|s| s.abs() > 0.0).count()
+}
+
+async fn render_tone(harness: &OfflinePlayer, frames: usize, prefix: &[f32]) {
+    let mut audible = audible_frames(prefix);
+    for _ in prefix.len() / (2 * BLOCK_FRAMES)..MAX_BLOCKS {
         let block = harness.render(BLOCK_FRAMES).await;
         let _ = harness.tick_and_drain().await;
-        audible += block.iter().step_by(2).filter(|s| s.abs() > 0.0).count();
+        audible += audible_frames(&block);
         if audible >= frames {
             return;
         }
     }
     panic!("the session rendered {audible} of {frames} audible frames over {MAX_BLOCKS} blocks");
+}
+
+fn discontinuities(playlist: &Playlist) -> u64 {
+    playlist
+        .entries
+        .iter()
+        .fold(playlist.discontinuity_sequence, |count, entry| {
+            count + u64::from(entry.discontinuity)
+        })
 }
 
 fn left_channel(interleaved: &[f32]) -> Vec<f32> {
@@ -181,27 +194,13 @@ impl OnAir {
         }
     }
 
-    async fn wait_for_break(&self) {
-        let mut published = 1;
-        loop {
-            wait_until(
-                Duration::from_secs(20),
-                "publish a post-gap segment",
-                || self.handle.status().segments > published,
-            )
-            .await
-            .expect("worker publishes the discontinuity");
-            published = self.handle.status().segments;
-            let playlist = Playlist::parse(self.media_playlist().await);
-            if playlist
-                .entries
-                .iter()
-                .skip(usize::from(playlist.media_sequence == 0))
-                .any(|entry| entry.discontinuity)
-            {
-                return;
-            }
-        }
+    async fn playlist_after(&self, published: u64) -> Playlist {
+        wait_until(Duration::from_secs(20), "publish another segment", || {
+            self.handle.status().segments > published
+        })
+        .await
+        .expect("worker publishes the next segment");
+        Playlist::parse(self.media_playlist().await)
     }
 }
 
@@ -232,7 +231,7 @@ async fn the_engine_mix_reaches_an_http_client_as_the_source_tone() {
     let harness = playing_harness().await;
     let on_air = OnAir::start(&harness, ROOMY_RING, None).await;
 
-    render_tone(&harness, TONE_RENDER_FRAMES).await;
+    render_tone(&harness, TONE_RENDER_FRAMES, &[]).await;
     let on_air = spawn_blocking(move || {
         on_air.handle.stop();
         on_air
@@ -275,9 +274,17 @@ async fn an_intake_gap_breaks_the_served_playlist() {
     let on_air = OnAir::start(&harness, ROOMY_RING, Some(GAP_AFTER_WRITES)).await;
     let start = harness.host().position();
 
-    render_tone(&harness, OVERRUN_FRAMES).await;
-    on_air.wait_for_break().await;
-    render_tone(&harness, TAIL_FRAMES).await;
+    let prefix = render_blocks(&harness, GAP_AFTER_WRITES / 2).await;
+    let mut playlist = on_air.playlist_after(0).await;
+    assert_eq!(on_air.handle.status().dropped_samples, 0);
+    let before_gap = discontinuities(&playlist);
+    render_tone(&harness, OVERRUN_FRAMES, &prefix).await;
+    while discontinuities(&playlist) <= before_gap {
+        let published =
+            playlist.media_sequence + u64::try_from(playlist.entries.len()).expect("segment count");
+        playlist = on_air.playlist_after(published).await;
+    }
+    render_tone(&harness, TAIL_FRAMES, &[]).await;
     let on_air = spawn_blocking(move || {
         on_air.handle.stop();
         on_air
@@ -288,6 +295,7 @@ async fn an_intake_gap_breaks_the_served_playlist() {
     let rendered_frames = harness.host().position() - start;
     let playlist = Playlist::parse(on_air.media_playlist().await);
     assert!(playlist.text.contains("#EXT-X-ENDLIST\n"));
+    assert!(discontinuities(&playlist) > before_gap, "{}", playlist.text);
     assert!(on_air.handle.status().last_error.is_none());
     let after_break = playlist.uris_after_last_discontinuity().unwrap_or_else(|| {
         panic!(
