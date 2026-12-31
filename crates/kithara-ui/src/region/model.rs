@@ -411,7 +411,7 @@ pub(super) enum Motion {
 }
 
 impl Motion {
-    /// Round the local grab target once before adding the display origin.
+    /// Round the displayed grab target once.
     pub(super) fn target(&self, x: f32, origin: f64) -> f32 {
         let Self::OffsetDrag(axis, area, at, old, bounds, press) = *self else {
             return x;
