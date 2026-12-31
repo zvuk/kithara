@@ -144,8 +144,8 @@ impl RenderPass {
     pub(crate) fn control_values(&self) -> [f64; DeckParameter::CHANNELS] {
         [
             f64::from(self.trim_value),
-            f64::from(f32::from(self.mix.volume())),
-            f64::from(f32::from(self.mix.crossfader())),
+            f64::from(self.output_value(DeckParameter::VOLUME)),
+            f64::from(self.output_value(DeckParameter::CROSSFADER)),
         ]
     }
 
@@ -177,7 +177,12 @@ impl RenderPass {
             match &mut self.output_factors[index] {
                 OutputFactor::Combined { .. } => output.fill(1.0),
                 OutputFactor::Fixed => output.fill(value),
-                OutputFactor::Takeover(glide) => write_takeover(glide, output),
+                OutputFactor::Takeover { glide, applied } => {
+                    write_takeover(glide, output);
+                    if let Some(&value) = output.last() {
+                        *applied = value;
+                    }
+                }
                 OutputFactor::Program(_) => {
                     let Some(values) = programs.and_then(|rows| rows.values(index, frames)) else {
                         output.fill(value);
@@ -256,7 +261,7 @@ impl RenderPass {
         if separate {
             if matches!(
                 self.output_factors[DeckParameter::VOLUME],
-                OutputFactor::Takeover(_)
+                OutputFactor::Takeover { .. }
             ) {
                 kithara_dsp::multiply_in_place(output, &volume[..frames]);
                 kithara_dsp::multiply_in_place(output, &crossfader[..frames]);
@@ -335,12 +340,12 @@ impl RenderPass {
             match self.output_factors[index] {
                 OutputFactor::Program(_) => self.release_output(index),
                 OutputFactor::Fixed => self.start_output_glide(index),
-                OutputFactor::Combined { .. } | OutputFactor::Takeover(_) => {}
+                OutputFactor::Combined { .. } | OutputFactor::Takeover { .. } => {}
             }
         }
         self.mix.apply_change(change);
         if let Some(index) = index
-            && let OutputFactor::Takeover(glide) = &mut self.output_factors[index]
+            && let OutputFactor::Takeover { glide, .. } = &mut self.output_factors[index]
         {
             glide.set_value(output_amplitude(self.mix, index));
         }
@@ -365,7 +370,7 @@ impl RenderPass {
         retune(&mut self.trim, sample_rate);
         retune(&mut self.output, sample_rate);
         for factor in &mut self.output_factors {
-            let OutputFactor::Takeover(glide) = factor else {
+            let OutputFactor::Takeover { glide, .. } = factor else {
                 continue;
             };
             retune(glide, sample_rate);

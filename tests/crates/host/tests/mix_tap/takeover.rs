@@ -22,9 +22,9 @@ use kithara::{
     play::{
         CrossfaderGain, CurveShape, DeckEqChange, DeckFxChange, DeckMixSettingsChange,
         DeckMixerConfig, DeckParameter, DeckPart, DeckPass, DeckProgram, DeckSnapshot,
-        EqBandConfig, FxSlotAddress::Rack, FxSlotChange, FxTarget, GainDb, HostedDeck, Outbox,
-        ParameterKnot, PlayError, PlayWorker, ProgramVerdict, Returned, RouteKnob, SlotGainProgram,
-        TrackReceipt, Trim,
+        EqBandConfig, FxSlotAddress::Rack, FxSlotChange, FxTarget, GainDb, HostedDeck,
+        LayoutRevision, Outbox, ParameterKnot, PlayError, PlayWorker, ProgramVerdict, Returned,
+        RouteKnob, SlotGainProgram, TrackReceipt, Trim,
     },
     queue::{Queue, QueueConfig, QueueControl, QueueError, Transition},
     signal::{FaderValue, SessionFrame},
@@ -507,9 +507,10 @@ fn eq_gain(db: f64) -> GainDb {
     GainDb::from(narrow(db))
 }
 
-fn cut_band() -> DeckEqChange {
+fn cut_band(layout: LayoutRevision) -> DeckEqChange {
     DeckEqChange::Gain {
         band: 0,
+        layout,
         gain: GainDb::checked(-3.0).expect("dB"),
     }
 }
@@ -597,7 +598,7 @@ async fn eq_takeover(callback: usize) -> Vec<f32> {
             &control,
             &commands,
             When::At(SessionFrame::new(i64::from(frontier).saturating_sub(1))),
-            cut_band(),
+            cut_band(layout),
         )
         .await,
         Err(PlayError::Late)
@@ -608,7 +609,7 @@ async fn eq_takeover(callback: usize) -> Vec<f32> {
         &control,
         &commands,
         When::At(frame(takeover)),
-        cut_band(),
+        cut_band(layout),
     )
     .await
     .expect("eq takeover");
@@ -881,15 +882,21 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
             .is_some()
     );
     let frontier = snap.at;
+    let change = DeckFxChange::Param {
+        unit: 0,
+        change: FxParamChange {
+            index: 0,
+            value: 1.5,
+        },
+    };
     assert!(matches!(
         harness
-            .host()
-            .fx(
-                When::At(SessionFrame::new(i64::from(frontier) + 12)),
-                vec![FxSlotChange::new(Rack(0), 0, 1.5)]
-            )
+            .with_queue(move |q| q.fx(
+                When::At(SessionFrame::new(i64::from(frontier).saturating_sub(1))),
+                vec![change],
+            ))
             .await,
-        Err(PlayError::Late)
+        Err(QueueError::Play(PlayError::Late))
     ));
     let snap = harness.deck_snapshot();
     assert!(
@@ -905,11 +912,7 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
             .is_some()
     );
     harness
-        .host()
-        .fx(
-            When::At(frame(takeover)),
-            vec![FxSlotChange::new(Rack(0), 0, 1.5)],
-        )
+        .with_queue(move |q| q.fx(When::At(frame(takeover)), vec![change]))
         .await
         .expect("param takeover");
     let rest = usize::try_from(FIRST).expect("first") + 512 + GLIDE - into;

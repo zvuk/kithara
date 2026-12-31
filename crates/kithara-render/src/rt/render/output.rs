@@ -17,7 +17,10 @@ pub(super) enum OutputFactor {
         stable: Option<f32>,
     },
     Program(Seq),
-    Takeover(SmoothedParam),
+    Takeover {
+        glide: SmoothedParam,
+        applied: f32,
+    },
     /// Keep a settled manual factor outside a moving output ramp.
     Fixed,
 }
@@ -35,7 +38,7 @@ impl OutputFactor {
     }
 
     pub(super) fn manual_factor(&self) -> bool {
-        matches!(self, Self::Takeover(_) | Self::Fixed)
+        matches!(self, Self::Takeover { .. } | Self::Fixed)
     }
 }
 
@@ -72,8 +75,8 @@ impl RenderPass {
     pub(super) fn finish_takeovers(&mut self) {
         for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
             let factor = &mut self.output_factors[index];
-            if let OutputFactor::Takeover(glide) = factor
-                && glide.has_settled()
+            if let OutputFactor::Takeover { glide, applied } = factor
+                && glide.has_settled_at(*applied)
             {
                 *factor = OutputFactor::Fixed;
             }
@@ -140,7 +143,24 @@ impl RenderPass {
         let mut glide = self.output;
         glide.set_value(output_amplitude(self.mix, index));
         glide.reset_to_target();
-        self.output_factors[index] = OutputFactor::Takeover(glide);
+        self.output_factors[index] = OutputFactor::Takeover {
+            applied: glide.target_value(),
+            glide,
+        };
+    }
+
+    pub(super) fn output_value(&self, index: usize) -> f32 {
+        let amplitude = match self.output_factors[index] {
+            OutputFactor::Takeover { applied, .. } => applied,
+            OutputFactor::Combined { gain, stable: None } if self.mute_gain == 1.0 => gain,
+            _ if index == DeckParameter::VOLUME => return f32::from(self.mix.volume()),
+            _ => return f32::from(self.mix.crossfader()),
+        };
+        if index == DeckParameter::VOLUME {
+            amplitude.sqrt()
+        } else {
+            amplitude
+        }
     }
 
     pub(super) fn snap_output(&mut self, value: f32) {

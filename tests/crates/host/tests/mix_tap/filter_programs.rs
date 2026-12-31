@@ -32,8 +32,6 @@ fn knob(value: f64) -> FilterKnob {
     FilterKnob::checked(value).expect("knob position")
 }
 
-/// The knob of an S-shaped program from `left` at `start` to `right` after
-/// `frames`, as the deck computes it.
 fn s_curve(at: u64, start: u64, frames: u64, left: f64, right: f64) -> f64 {
     if at >= start + frames {
         return right;
@@ -54,7 +52,6 @@ fn s_program(start: u64, frames: u64, left: f64, right: f64) -> DeckProgram {
     .expect("knob program")
 }
 
-/// One frame of the reference deck filter on a constant stereo input.
 fn tick(reference: &mut FilterEffect, input: f32, program: Option<f64>) -> [f32; 2] {
     let (mut left, mut right) = ([input], [input]);
     let planes = &mut [&mut left[..], &mut right[..]];
@@ -190,7 +187,6 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
         })
         .await
         .expect("public return to center");
-    // The manual glide to center lasts 62 ms, about 2734 frames.
     let returned = render_effect_window(&harness, 4096).await;
     assert_eq!(tap.drain(), returned);
     assert_eq!(

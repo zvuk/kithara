@@ -8,7 +8,7 @@ use kithara_effects::eq::{EqConfig, EqLayout};
 use kithara_render::{
     DispatcherCommand, DispatcherProtocol, LaneFrame, LaneId, LaneProtocol, LoadRequest,
     ServiceClass,
-    bridge::{DeckEvent, DeckPart, DeckProtocol, Slot},
+    bridge::{DeckEvent, DeckPart, DeckProtocol, Returned, Slot},
 };
 pub use kithara_signal::Bound;
 use kithara_signal::SessionFrame;
@@ -678,8 +678,14 @@ impl TrackReceipt<'_> {
     #[must_use]
     pub fn names(&self, slot: Slot) -> bool {
         match self {
-            Self::Deck { batch, .. } => batch.basis.iter().any(|&(named, _)| named == slot)
-                || batch.commands.iter().any(|part| matches!(part, DeckPart::GainProgram { slot: named, .. } if *named == slot)),
+            Self::Deck { batch, .. } => {
+                batch.basis.iter().any(|&(named, _)| named == slot)
+                    || batch.commands.iter().any(|part| {
+                        matches!(part, DeckPart::GainProgram { slot: named, .. }
+                            | DeckPart::Returned(Returned::GainProgram { slot: named, .. })
+                            if *named == slot)
+                    })
+            }
             Self::Event(
                 DeckEvent::Ended { slot: named, .. }
                 | DeckEvent::Failed { slot: named, .. }

@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use kithara_command::Seq;
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-use super::{PlayerTrack, RtSink};
+use super::PlayerTrack;
 use crate::{
     bridge::{ParameterCurve, SlotBinding, SlotOutputSnapshot},
     consts::FADE_CHUNK,
@@ -163,14 +163,7 @@ impl PlayerTrack {
         );
     }
 
-    pub(in crate::rt) fn cancel_output(
-        &mut self,
-        curve: Option<&ParameterCurve>,
-        at: SessionFrame,
-    ) -> Option<Seq> {
-        if let Some(curve) = curve {
-            self.output.observe(curve, at);
-        }
+    pub(in crate::rt) fn cancel_output(&mut self) -> Option<Seq> {
         self.output.cancel()
     }
 
@@ -189,20 +182,6 @@ impl PlayerTrack {
             self.output.program(),
             self.output.authority(),
         )
-    }
-
-    pub(in crate::rt) fn poll_output_end(
-        &mut self,
-        offset: Option<usize>,
-        budget: &mut usize,
-        sink: &mut RtSink<'_>,
-        curve: Option<&ParameterCurve>,
-    ) -> Option<Seq> {
-        let offset = offset?;
-        if !self.poll_end(offset, budget, sink) {
-            return None;
-        }
-        self.cancel_output(curve, sink.at(offset))
     }
 
     pub(in crate::rt) fn revoke_output(
@@ -346,7 +325,6 @@ mod tests {
         Cubic(f64, f64),
     }
 
-    /// The scalar segment law in its fixed f64 operation order.
     fn scalar_gain(law: Law, [left, right]: [f64; 2], time: f64) -> f64 {
         let progress = match law {
             Law::Hold => 0.0,

@@ -3,18 +3,22 @@ use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::super::{processor::Deck, track::PlayerTrack};
 use crate::bridge::{
-    DeckPart, DeckProtocol, DeckRefusal, ParameterCurve, ProgramVerdict, Slot, SlotState,
+    DeckPart, DeckProtocol, DeckRefusal, ParameterCurve, ProgramVerdict, Returned, Slot,
+    SlotGainProgram, SlotState,
 };
 
-fn gain_curve(commands: &[DeckPart], slot: Slot) -> Option<&ParameterCurve> {
-    commands.iter().find_map(|part| match part {
-        DeckPart::GainProgram {
-            slot: target,
-            program,
-            ..
-        } if *target == slot => Some(program.curve()),
-        _ => None,
-    })
+fn gain_program(commands: &mut [DeckPart], slot: Slot) -> &mut SlotGainProgram {
+    commands
+        .iter_mut()
+        .find_map(|part| match part {
+            DeckPart::Returned(Returned::GainProgram {
+                slot: target,
+                program,
+                ..
+            }) if *target == slot => Some(program),
+            _ => None,
+        })
+        .expect("invariant: active output owns its slot program")
 }
 
 pub(in crate::rt) fn output_curve<'block>(
@@ -24,8 +28,8 @@ pub(in crate::rt) fn output_curve<'block>(
 ) -> Option<&'block ParameterCurve> {
     let commands = level
         .committed_mut(seq?)
-        .expect("active output owns its committed batch");
-    Some(gain_curve(commands, slot).expect("active output owns its slot program"))
+        .expect("invariant: active output owns its committed batch");
+    Some(gain_program(commands, slot).curve())
 }
 
 fn invalidates_output(part: &DeckPart, slot: Slot) -> bool {
@@ -51,6 +55,22 @@ impl Deck {
         }
     }
 
+    pub(in crate::rt) fn finish_gain(
+        &self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        seq: Seq,
+        slot: Slot,
+        until: SessionFrame,
+    ) {
+        if let Some(commands) = level.committed_mut(seq) {
+            let program = gain_program(commands, slot);
+            if program.end() < until {
+                program.set_verdict(ProgramVerdict::Completed);
+            }
+        }
+        self.complete_output(level, seq);
+    }
+
     pub(in crate::rt) fn interrupt_output(
         &mut self,
         due: &mut Due<'_, DeckProtocol>,
@@ -69,18 +89,13 @@ impl Deck {
         };
         let at = due.at();
         let current = due.seq();
-        let previous = track.output_program();
-        let curve = match previous {
-            Some(seq) if seq == current => gain_curve(due.commands(), slot),
-            Some(seq) => Some(
-                gain_curve(
-                    due.committed_mut(seq)
-                        .expect("active output owns its committed batch"),
-                    slot,
-                )
-                .expect("active output owns its slot program"),
-            ),
-            None => None,
+        let curve = if let Some(seq) = track.output_program() {
+            let commands = due
+                .committed_mut(seq)
+                .expect("invariant: active output owns its committed batch");
+            Some(gain_program(commands, slot).curve())
+        } else {
+            None
         };
         let previous = if matches!(part, DeckPart::GainProgram { .. }) {
             track.supersede_output(curve, at)
@@ -89,23 +104,9 @@ impl Deck {
         };
         if let Some(seq) = previous
             && let Some(commands) = due.committed_mut(seq)
+            && self.output_finished(commands, seq)
         {
-            if matches!(part, DeckPart::GainProgram { .. }) {
-                let displaced = commands.iter_mut().filter_map(|command| match command {
-                    DeckPart::GainProgram {
-                        slot: named,
-                        program,
-                        ..
-                    } if *named == slot => Some(program),
-                    _ => None,
-                });
-                for program in displaced {
-                    program.set_verdict(ProgramVerdict::Superseded);
-                }
-            }
-            if self.output_finished(commands, seq) {
-                due.complete(seq, ());
-            }
+            due.complete(seq, ());
         }
     }
 
@@ -113,7 +114,6 @@ impl Deck {
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
         epoch: SessionEpoch,
-        at: SessionFrame,
     ) {
         if self.epoch == Some(epoch) {
             return;
@@ -123,7 +123,7 @@ impl Deck {
             let previous = self
                 .tracks
                 .at_mut(slot)
-                .and_then(|track| track.cancel_output(None, at));
+                .and_then(PlayerTrack::cancel_output);
             if let Some(seq) = previous {
                 self.complete_output(level, seq);
             }

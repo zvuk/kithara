@@ -48,14 +48,6 @@ impl ThresholdRig {
             .expect("threshold command");
     }
 
-    fn gain_program(&mut self, program: SlotGainProgram) -> Result<Option<Seq>, PlayError> {
-        let command = QueueCommand::GainProgram {
-            item: THRESHOLD_ITEM,
-            program,
-        };
-        self.pass(|queue, out| Player::apply(queue, command, out))
-    }
-
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     fn observe(&mut self) {
         use kithara_render::{Dispatched, DispatcherCommand};
@@ -592,7 +584,14 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
         ParameterKnot::new(end, 0.5, CurveShape::HOLD).expect("program endpoint"),
     ])
     .expect("bounded gain program");
-    rig.gain_program(program).expect("program admitted");
+    let schedule = |rig: &mut ThresholdRig, program| {
+        let command = QueueCommand::GainProgram {
+            item: THRESHOLD_ITEM,
+            program,
+        };
+        rig.pass(|queue, out| Player::apply(queue, command, out))
+    };
+    schedule(&mut rig, program).expect("program admitted");
 
     let started = rig.read(THRESHOLD_BLOCK + 1).await;
     assert_eq!(started[0][THRESHOLD_BLOCK].to_bits(), baseline.to_bits());
@@ -608,9 +607,10 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
         .output
         .program()
         .expect("running gain program");
-    let late = SlotGainProgram::manual(SessionFrame::new(i64::from(start) - 1), 0.25)
-        .expect("bounded manual gain");
-    assert!(matches!(rig.gain_program(late), Err(PlayError::Late)));
+    for at in [rig.frame - 1, rig.frame + lead - 1] {
+        let late = SlotGainProgram::manual(SessionFrame::new(at), 0.25).expect("manual gain");
+        assert!(matches!(schedule(&mut rig, late), Err(PlayError::Late)));
+    }
     {
         let output = rig.mixer.as_mut().expect("real mixer").ends.snapshot.read();
         assert_eq!(output.slots[0].output.program(), Some(seq));
@@ -642,8 +642,7 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
 
     let reachable = SessionFrame::new(rig.frame + lead);
     let manual = SlotGainProgram::manual(reachable, 0.75).expect("bounded manual gain");
-    let owner = rig
-        .gain_program(manual)
+    let owner = schedule(&mut rig, manual)
         .expect("reachable manual gain")
         .expect("scheduled write");
     rig.read(THRESHOLD_BLOCK + 1).await;

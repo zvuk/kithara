@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    A, AudioSpec, B, BLOCK, CrossfadeCurve, CrossfadeSettings, DeckEqChange, DeckEvent,
+    DeckMixerConfig, DeckPart, DeckRefusal, Duration, Fade, FadeDir, GainDb, LEVEL, NonZeroU32,
+    Outcome, PacketRing, PcmPacket, PlayerTrack, RATE, Rejection, Returned, Seconds, SegmentId,
+    SessionEpoch, Slot, SlotState, When, assert_applied_at, assert_stopped_once, at, cast, chunk,
+    constant_half, eq_layout, frame_at, kithara, mixer, mixer_without_declick, outcome_of, pcm,
+    pcm_samples, receipts, render, render_frames, render_frames_in, send, send_on, shape,
+};
 use crate::mock::pcm_fixture::{PcmFixture, chunk as fixture_chunk};
 
 #[kithara::test]
@@ -159,7 +166,6 @@ fn eof_during_an_explicit_stop_returns_its_resume_mark_once() {
     );
 }
 
-/// A slot started on a frame inside a block is silent before that frame and sounds after it.
 #[kithara::test(tokio)]
 async fn a_started_slot_sounds_from_its_frame(constant_half: &'static [u8]) {
     const START: usize = 100;
@@ -191,8 +197,6 @@ async fn a_started_slot_sounds_from_its_frame(constant_half: &'static [u8]) {
     assert_applied_at(outcome_of(&receipts(&mut ends), start), START);
 }
 
-/// A slot that enters with a crossfade sounds the incoming gain of `gains` frame by frame from
-/// the frame it started on.
 #[kithara::test(tokio)]
 async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u8]) {
     let settings = CrossfadeSettings::new(Seconds(0.016), CrossfadeCurve::EqualPower, 0.7, 0.3)
@@ -377,7 +381,6 @@ async fn a_crossfade_start_follows_the_incoming_gains(constant_half: &'static [u
     );
 }
 
-/// A fade down to silence stops its slot and reports the frame it went silent on.
 #[kithara::test(tokio)]
 async fn a_fade_to_silence_stops_the_slot_and_reports_faded(constant_half: &'static [u8]) {
     const FADE_AT: usize = BLOCK + 10;
@@ -427,8 +430,6 @@ async fn a_fade_to_silence_stops_the_slot_and_reports_faded(constant_half: &'sta
     );
 }
 
-/// A replace ramps the old consumer's next frames to silence in the slot's tail.
-/// The new consumer starts on the same frame, and the old consumer is returned.
 #[kithara::test(tokio)]
 #[case::different_item(false)]
 #[case::same_item(true)]
@@ -511,8 +512,6 @@ async fn a_replace_plays_the_old_consumer_out_of_the_tail(
     );
 }
 
-/// A chain starts its slot on the frame after the other slot's last, sample for sample, and
-/// applies on that frame.
 #[kithara::test(tokio)]
 async fn a_chain_starts_its_slot_on_the_frame_after_the_end(constant_half: &'static [u8]) {
     let (mut mixer, mut ends) = mixer_without_declick();
@@ -765,7 +764,6 @@ fn a_late_chain_enters_after_repeated_eof_observation() {
     );
 }
 
-/// A chain whose slot another batch shifted while it waited comes back stale.
 #[kithara::test(tokio)]
 async fn a_chain_whose_slot_shifted_comes_back_stale(constant_half: &'static [u8]) {
     let (mut mixer, mut ends) = mixer();
@@ -823,8 +821,6 @@ async fn a_chain_whose_slot_shifted_comes_back_stale(constant_half: &'static [u8
     );
 }
 
-/// Detaching a chained slot refuses the chain behind it: attached again, the slot waits for its
-/// own start instead of being started by the chain.
 #[kithara::test(tokio)]
 async fn a_detached_slot_refuses_the_chain_behind_it(constant_half: &'static [u8]) {
     let (mut mixer, mut ends) = mixer();
@@ -886,7 +882,6 @@ async fn a_detached_slot_refuses_the_chain_behind_it(constant_half: &'static [u8
     );
 }
 
-/// Attaching to a slot that holds a track refuses the whole batch.
 #[kithara::test(tokio)]
 async fn an_attach_to_an_occupied_slot_is_refused(constant_half: &'static [u8]) {
     let (mut mixer, mut ends) = mixer();
@@ -927,8 +922,6 @@ async fn an_attach_to_an_occupied_slot_is_refused(constant_half: &'static [u8]) 
     );
 }
 
-/// A band cut sent to a playing deck rides the deck's own ring: the block after it renders the
-/// deck lowered by the cut.
 #[kithara::test(tokio)]
 async fn a_band_cut_lowers_the_deck_output_in_the_next_block(constant_half: &'static [u8]) {
     const CUT_DB: f32 = -12.0;
@@ -953,11 +946,13 @@ async fn a_band_cut_lowers_the_deck_output_in_the_next_block(constant_half: &'st
     render(&mut mixer, 0);
     let open = render(&mut mixer, BLOCK)[BLOCK - 1];
 
+    let layout = ends.deck.snapshot.read().eq.layout().expect("EQ layout");
     send(
         &mut ends,
         When::Next,
         vec![DeckPart::Eq(DeckEqChange::Gain {
             band: 0,
+            layout,
             gain: GainDb::from(CUT_DB),
         })],
     );
@@ -971,8 +966,6 @@ async fn a_band_cut_lowers_the_deck_output_in_the_next_block(constant_half: &'st
     );
 }
 
-/// Events the owner does not drain are dropped once the ring is full and counted in the
-/// snapshot, instead of blocking the audio thread.
 #[kithara::test(tokio)]
 async fn a_full_event_ring_counts_its_overflows(constant_half: &'static [u8]) {
     let (mut mixer, mut ends) = mixer();
@@ -1510,10 +1503,8 @@ fn a_source_continuation_catches_up_to_the_executed_pcm_cut(
     if let ContinuationOutcome::OwedFailed { behind } | ContinuationOutcome::OwedClosed { behind } =
         expected
     {
-        // The outgoing source stays open and starved, so its debt never clears.
         let failed = matches!(expected, ContinuationOutcome::OwedFailed { .. });
         if behind {
-            // Wholly behind the frozen logical position, so never a cut.
             incoming.push(packet(128, 2048, 64, -0.25, incoming_spec, 2));
         }
         if failed {
@@ -1590,8 +1581,6 @@ fn a_source_continuation_catches_up_to_the_executed_pcm_cut(
     if owed {
         outgoing.push(packet(delivered, 500, 4096, 0.125, spec, 2));
         incoming.push(packet(128, 2048, 512, -0.25, incoming_spec, 2));
-        // The cut lands one frame later than the plain cut, so the motion
-        // window needs PCM past lane 768.
         incoming.push(packet(640, 2048, 256, 0.375, incoming_spec, 2));
         let repaid = render_frames(&mut mixer, applied_at, 1);
         assert!(

@@ -8,7 +8,8 @@ use kithara_platform::time::Duration;
 use kithara_render::{
     CrossfadeSettings, DispatcherProtocol, LaneProtocol, PcmPacket,
     bridge::{
-        DeckPart, DeckRefusal, Fade, FadeDir, ParameterKnot, ProgramVerdict, SlotGainProgram,
+        DeckPart, DeckRefusal, Fade, FadeDir, ParameterKnot, ProgramVerdict, Returned,
+        SlotGainProgram,
     },
     mock::{PacketRing, chunk, pcm_samples},
     rt::{DeckMixerConfig, StreamShape},
@@ -18,14 +19,13 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::{
-    A, B, Outbox, Track, TrackCommand, TrackReceipt, TrackStatus, frame, mock, pools,
-    prepared_track, seated, with_mixer,
+    A, B, Outbox, Seat, Track, TrackCommand, TrackReceipt, TrackStatus, frame, mock, pools,
+    prepared_track, with_mixer,
 };
 use crate::{
     CrossfadeLength::Seconds, CurveShape, DeckMixSettings, PlayError, Player, ResourceLoad,
 };
 
-/// Allocation cases exclude the test flight recorder, which allocates per probe.
 #[global_allocator]
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
@@ -375,7 +375,6 @@ fn future_gain_program_cannot_mute_a_reused_attachment() {
             .expect("replacement processing");
     });
     assert_eq!(&left[..2], &[0.25; 2]);
-    // The old consumer retains the declared 512-frame eviction ramp.
     for (offset, sample) in left[2..].iter().enumerate() {
         let progress = offset.to_f32().expect("small tail offset") / 511.0;
         assert_eq!(*sample, -0.125 + 0.5 * (1.0 - progress));
@@ -543,7 +542,7 @@ fn committed_gain_batch_returns_only_after_its_last_slot_finishes() {
         batch
             .commands
             .iter()
-            .all(|part| matches!(part, DeckPart::GainProgram { .. }))
+            .all(|part| matches!(part, DeckPart::Returned(Returned::GainProgram { program, .. }) if program.verdict() == ProgramVerdict::Completed))
     );
     assert!(mixer.ring.receipt().is_none());
     for slot in &mixer.ends.snapshot.read().slots[..2] {
@@ -620,6 +619,7 @@ fn with_mixer_lead<R>(
         deck_delivery,
         output: &output,
         deck,
+        tempo_revision: None,
         planned_tempo: &planned_tempo,
     });
     run(&mut out)
@@ -713,7 +713,7 @@ fn manual_slot_gain_enforces_deck_delivery_lead_without_revoking_program() {
             assert!(matches!(outcome, Outcome::Applied { at, .. } if at == frame(ORIGIN + 20)));
             assert!(matches!(
                 batch.commands.as_slice(),
-                [DeckPart::GainProgram { program, .. }]
+                [DeckPart::Returned(Returned::GainProgram { program, .. })]
                     if program.verdict() == ProgramVerdict::Superseded
             ));
             saw_superseded = true;
@@ -833,7 +833,9 @@ fn delayed_superseded_gain_receipt_keeps_manual_owner_on_track() {
         .commands
         .iter()
         .filter_map(|part| match part {
-            DeckPart::GainProgram { slot, program, .. } => Some((*slot, program.verdict())),
+            DeckPart::Returned(Returned::GainProgram { slot, program, .. }) => {
+                Some((*slot, program.verdict()))
+            }
             _ => None,
         })
         .collect();

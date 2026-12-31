@@ -2,9 +2,10 @@ use kithara_command::Target;
 use kithara_dsp::param::SmoothedParam64;
 
 use super::{
-    A, BLOCK, DeckMixerConfig, DeckPart, DeckRefusal, Outcome, Rejection, Returned, SmootherConfig,
-    TestEnds, ToPrimitive, assert_applied_at, at, frame_at, kithara, mixer_with_config, outcome_of,
-    receipts, render_frames, send, shape, start_dc,
+    A, BLOCK, DeckMixerConfig, DeckPart, DeckRefusal, Fade, Outcome, Rejection, Returned,
+    SessionEpoch, SmootherConfig, TestEnds, ToPrimitive, assert_applied_at, at, frame_at, kithara,
+    mixer_with_config, outcome_of, pcm_start, receipts, render_frames, render_frames_in, send,
+    shape, start_dc,
 };
 use crate::bridge::{
     CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram, ParameterKnot, ProgramVerdict,
@@ -86,7 +87,7 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
     let superseded = |id| {
         replies.iter().any(|(seq, _, parts)| {
             *seq == id
-                && matches!(parts.as_slice(), [DeckPart::GainProgram { program, .. }]
+                && matches!(parts.as_slice(), [DeckPart::Returned(Returned::GainProgram { program, .. })]
                     if program.verdict() == ProgramVerdict::Superseded)
         })
     };
@@ -104,6 +105,69 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
     assert_eq!(output.authority(), Some(owner));
     assert_eq!(output.program(), None);
     assert_eq!(output.gain(), reference.current_value());
+}
+
+#[kithara::test]
+#[case::stop(Some(DeckPart::Stop { slot: A, fade: Fade::Declick }))]
+#[case::detach(Some(DeckPart::Detach { slot: A }))]
+#[case::epoch(None)]
+fn transport_revocation_returns_the_interrupted_gain(#[case] revoke: Option<DeckPart>) {
+    let (mut mixer, mut ends) = mixer_with_config(DeckMixerConfig::default(), 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let program = SlotGainProgram::new(vec![
+        ParameterKnot::new(frame_at(BLOCK), 1.0, CurveShape::LINEAR).expect("start"),
+        ParameterKnot::new(frame_at(BLOCK + 64), 0.0, CurveShape::HOLD).expect("end"),
+    ])
+    .expect("slot program");
+    let command = slot_part(&mut ends, program);
+    let seq = send(&mut ends, at(BLOCK), vec![command]);
+    render_frames(&mut mixer, BLOCK, 8);
+    assert!(receipts(&mut ends).is_empty());
+    if let Some(part) = revoke {
+        send(&mut ends, at(BLOCK + 8), vec![part]);
+        render_frames(&mut mixer, BLOCK + 8, 1);
+    } else {
+        render_frames_in(&mut mixer, SessionEpoch::new(1), BLOCK + 8, 1);
+    }
+    let replies = receipts(&mut ends);
+    assert_applied_at(outcome_of(&replies, seq), BLOCK);
+    assert!(replies.iter().any(|(answered, _, parts)| {
+        *answered == seq
+            && matches!(parts.as_slice(),
+            [DeckPart::Returned(Returned::GainProgram { slot: A, program, .. })]
+                if program.verdict() == ProgramVerdict::Superseded)
+    }));
+}
+
+#[kithara::test]
+#[case::finished(7, ProgramVerdict::Completed)]
+#[case::revoked(8, ProgramVerdict::Superseded)]
+fn the_last_rendered_frame_decides_the_gain_verdict_at_eof(
+    #[case] end: usize,
+    #[case] expected: ProgramVerdict,
+) {
+    for block in [1, 16] {
+        let (mut mixer, mut ends) = mixer_with_config(DeckMixerConfig::default(), 64);
+        send(&mut ends, at(0), pcm_start(&[A], &[1.0; 16], true));
+        render_frames(&mut mixer, 0, 1);
+        let program = SlotGainProgram::new(vec![
+            ParameterKnot::new(frame_at(1), 1.0, CurveShape::LINEAR).expect("start"),
+            ParameterKnot::new(frame_at(end), 0.0, CurveShape::HOLD).expect("end"),
+        ])
+        .expect("slot program");
+        let command = slot_part(&mut ends, program);
+        let seq = send(&mut ends, at(1), vec![command]);
+        for offset in (1..17).step_by(block) {
+            render_frames(&mut mixer, offset, block);
+        }
+        let replies = receipts(&mut ends);
+        assert!(replies.iter().any(|(answered, _, parts)| {
+            *answered == seq
+                && matches!(parts.as_slice(),
+                [DeckPart::Returned(Returned::GainProgram { slot: A, program, .. })]
+                    if program.verdict() == expected)
+        }));
+    }
 }
 
 #[kithara::test]

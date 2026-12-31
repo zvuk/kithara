@@ -16,6 +16,12 @@ impl LayoutRevision {
         Self { scope, instance }
     }
 
+    /// Address a layout already sent to this scope before its first rendered frame.
+    #[must_use]
+    pub const fn after(self, seq: Seq) -> Self {
+        Self::new(self.scope, Some(seq))
+    }
+
     #[must_use]
     pub fn instance(&self) -> Option<Seq> {
         self.instance

@@ -4,8 +4,9 @@ use super::{
     outcome_of, receipts, render_frames, send, shape, start_dc,
 };
 use crate::bridge::{
-    CurveShape, DeckEqChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
-    DeckRefusal, LayoutRevision, ParameterKnot, ProgramVerdict, Returned, Trim,
+    CrossfaderGain, CurveShape, DeckEqChange, DeckMixSettings, DeckMixSettingsChange,
+    DeckParameter, DeckPart, DeckProgram, DeckRefusal, LayoutRevision, ParameterKnot,
+    ProgramVerdict, Returned, Trim,
 };
 
 fn program(
@@ -215,8 +216,8 @@ fn output_factor_ownership_is_continuous_from_manual_to_program_held_and_back(
     #[case] parameter: DeckParameter,
 ) {
     let half_volume = kithara_signal::FaderValue::checked(0.5).expect("half volume");
-    let half_cross = crate::bridge::CrossfaderGain::checked(0.5).expect("half crossfader");
-    let mix = crate::bridge::DeckMixSettings::builder()
+    let half_cross = CrossfaderGain::checked(0.5).expect("half crossfader");
+    let mix = DeckMixSettings::builder()
         .volume(half_volume)
         .crossfader(half_cross)
         .build();
@@ -245,9 +246,7 @@ fn output_factor_ownership_is_continuous_from_manual_to_program_held_and_back(
             kithara_signal::FaderValue::checked(0.25).expect("manual volume"),
         )
     } else {
-        DeckMixSettingsChange::Crossfader(
-            crate::bridge::CrossfaderGain::checked(0.25).expect("manual crossfader"),
-        )
+        DeckMixSettingsChange::Crossfader(CrossfaderGain::checked(0.25).expect("manual crossfader"))
     };
     let mut target = mix;
     kithara_config::LiveConfig::apply_change(&mut target, change);
@@ -290,7 +289,6 @@ fn output_factor_ownership_is_continuous_from_manual_to_program_held_and_back(
 #[case::ordinary(0.5_f32)]
 #[case::tiny(1.0e-20_f32)]
 fn output_program_entry_snaps_overlapping_manual_ramps_to_remainder_targets(#[case] first: f32) {
-    use crate::bridge::{CrossfaderGain, DeckMixSettingsChange};
     let (mut mixer, mut ends) =
         mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
     start_dc(&mut mixer, &mut ends, &[A]);
@@ -334,7 +332,6 @@ fn output_program_entry_snaps_overlapping_manual_ramps_to_remainder_targets(#[ca
 
 #[kithara::test]
 fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
-    use crate::bridge::{CrossfaderGain, DeckMixSettings, DeckMixSettingsChange};
     let mix = DeckMixSettings::builder()
         .crossfader(CrossfaderGain::checked(0.8).expect("manual crossfader"))
         .build();
@@ -379,9 +376,6 @@ fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
     );
 }
 
-/// Checked-block witness for curved `SlotOutput` automation.
-/// Descending linear and ascending odd cubic segments split across two renders
-/// match the scalar law at every frame.
 #[kithara::test]
 fn slot_output_automation_renders_curves_inside_the_checked_block() {
     use crate::bridge::SlotGainProgram;
@@ -466,9 +460,9 @@ fn channel_mix(parameter: DeckParameter, value: f32) -> DeckPart {
             kithara_signal::FaderValue::checked(value).expect("manual volume"),
         ),
         DeckParameter::Trim => DeckMixSettingsChange::Trim(Trim::checked(value).expect("trim")),
-        DeckParameter::Crossfader => DeckMixSettingsChange::Crossfader(
-            crate::bridge::CrossfaderGain::checked(value).expect("crossfader"),
-        ),
+        DeckParameter::Crossfader => {
+            DeckMixSettingsChange::Crossfader(CrossfaderGain::checked(value).expect("crossfader"))
+        }
         _ => unreachable!("channel test parameter"),
     })
 }
@@ -497,7 +491,21 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
         let before = (offset > 0).then(|| render_frames(&mut mixer, BLOCK, offset));
         let takeover = BLOCK + offset;
         let owner = send(&mut ends, at(takeover), vec![channel_mix(parameter, 0.875)]);
-        let after = render_frames(&mut mixer, takeover, 20);
+        let mut after = render_frames(&mut mixer, takeover, 1);
+        let first = ends
+            .deck
+            .snapshot
+            .read()
+            .parameter(parameter)
+            .expect("channel");
+        let applied = if parameter == DeckParameter::Volume {
+            after[0].sqrt()
+        } else {
+            after[0]
+        };
+        assert_eq!(first.value(), Some(f64::from(applied)));
+        assert_ne!(first.value(), Some(0.875));
+        after.extend(render_frames(&mut mixer, takeover + 1, 19));
         let native = match offset {
             0 => 0.75,
             2 => 0.710_937_5,
@@ -542,14 +550,44 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
     }
 }
 
+#[kithara::test]
+fn an_older_manual_batch_cannot_overwrite_a_newer_takeover() {
+    let (mut mixer, mut ends) = mixer_with_config(DeckMixerConfig::default(), 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let volume = DeckParameter::Volume;
+    let trim = DeckParameter::Trim;
+    let running = part(&mut ends, program(volume, BLOCK, BLOCK + 64, 1.0, 0.5));
+    send(&mut ends, at(BLOCK), vec![running]);
+    let stale = send(
+        &mut ends,
+        at(BLOCK + 20),
+        vec![channel_mix(trim, 0.5), channel_mix(volume, 0.25)],
+    );
+    let owner = send(&mut ends, at(BLOCK + 8), vec![channel_mix(volume, 0.75)]);
+    render_frames(&mut mixer, BLOCK, 21);
+    let replies = receipts(&mut ends);
+    assert_applied_at(outcome_of(&replies, owner), BLOCK + 8);
+    assert!(matches!(
+        outcome_of(&replies, stale),
+        Outcome::Rejected(Rejection::Refused(DeckRefusal::ParameterOutdated {
+            parameter: DeckParameter::Volume
+        }))
+    ));
+    let snapshot = ends.deck.snapshot.read();
+    let volume = snapshot.parameter(volume).expect("fader");
+    assert_eq!((volume.authority(), volume.program()), (Some(owner), None));
+    let trim = snapshot.parameter(trim).expect("trim");
+    assert_eq!((trim.value(), trim.authority()), (Some(1.0), None));
+}
+
 fn mute_with_held_volume(
     muted: bool,
     level: f64,
     crossfader: f32,
 ) -> (TestMixer, TestEnds, Seq, usize) {
-    let mix = crate::bridge::DeckMixSettings::builder()
+    let mix = DeckMixSettings::builder()
         .muted(!muted)
-        .crossfader(crate::bridge::CrossfaderGain::checked(crossfader).expect("crossfader"))
+        .crossfader(CrossfaderGain::checked(crossfader).expect("crossfader"))
         .build();
     let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
     let (mut mixer, mut ends) = mixer_with_config(config, 64);
@@ -683,9 +721,9 @@ fn crossfader_takeover_keeps_an_early_settled_mute_gain(#[case] muted: bool) {
 #[kithara::test]
 fn unchanged_crossfader_takeover_keeps_the_settled_manual_volume() {
     let low = 1.0_f32 / 128.0;
-    let mix = crate::bridge::DeckMixSettings::builder()
+    let mix = DeckMixSettings::builder()
         .muted(true)
-        .crossfader(crate::bridge::CrossfaderGain::checked(low).expect("crossfader"))
+        .crossfader(CrossfaderGain::checked(low).expect("crossfader"))
         .build();
     let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
     let (mut mixer, mut ends) = mixer_with_config(config, 64);
@@ -715,10 +753,10 @@ fn unchanged_crossfader_takeover_keeps_the_settled_manual_volume() {
 
 #[kithara::test]
 fn unmuting_behind_a_closed_crossfader_preserves_the_volume_ramp() {
-    let mix = crate::bridge::DeckMixSettings::builder()
+    let mix = DeckMixSettings::builder()
         .muted(true)
         .volume(kithara_signal::FaderValue::MIN)
-        .crossfader(crate::bridge::CrossfaderGain::MIN)
+        .crossfader(CrossfaderGain::MIN)
         .build();
     let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
     let (mut mixer, mut ends) = mixer_with_config(config, 64);
@@ -763,9 +801,9 @@ fn entering_program_preserves_the_other_output_glide(
     #[case] entering: DeckParameter,
 ) {
     for (manual_first, block) in [(true, 1), (false, 1), (true, 32), (false, 32)] {
-        let mix = crate::bridge::DeckMixSettings::builder()
+        let mix = DeckMixSettings::builder()
             .volume(kithara_signal::FaderValue::checked(0.5).expect("volume"))
-            .crossfader(crate::bridge::CrossfaderGain::checked(0.5).expect("crossfader"))
+            .crossfader(CrossfaderGain::checked(0.5).expect("crossfader"))
             .build();
         let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
         let (mut mixer, mut ends) = mixer_with_config(config, 64);
@@ -907,7 +945,7 @@ fn pending_takeover_preserves_an_existing_manual_ramp(
             shape().sample_rate,
         );
         reference.set_value(0.0);
-        let mut mix = crate::bridge::DeckMixSettings::builder().build();
+        let mut mix = DeckMixSettings::builder().build();
         let DeckPart::Mix(change) = channel_mix(taken, level) else {
             unreachable!("channel mix")
         };

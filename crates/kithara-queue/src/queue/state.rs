@@ -4,7 +4,7 @@ use kithara_command::mailbox;
 use kithara_events::{EventBus, TrackId};
 use kithara_platform::{CancelScope, CancelToken, tokio::runtime::Handle as RuntimeHandle};
 use kithara_play::{
-    PlayError, Player, PlayerEvent, PlayerFactory, SeekBatch, Track, TrackFactory,
+    LayoutRevision, PlayError, Player, PlayerEvent, PlayerFactory, SeekBatch, Track, TrackFactory,
     TrackStatus as PlayingStatus,
 };
 use kithara_signal::{FrameCount, SessionFrame};
@@ -63,6 +63,7 @@ where
     pub(super) events: Vec<QueueEvent>,
     pub(super) clock: Option<(SessionFrame, FrameCount)>,
     pub(super) deck: DeckObservation,
+    pub(super) pending_eq_layout: Option<(LayoutRevision, usize)>,
     pub(super) meters: MeterReaders,
 }
 
@@ -122,6 +123,7 @@ where
             events: Vec::new(),
             clock: None,
             deck,
+            pending_eq_layout: None,
             meters: MeterReaders::default(),
         }
     }
@@ -370,7 +372,7 @@ pub(crate) mod tests {
 
     use super::{
         super::{QueueCommand, types::Placement},
-        *,
+        PendingHandover, PlayerEvent, Queue, QueueConfig, Role, RuntimeHandle,
     };
     use crate::{
         CrossfadeLength::Seconds,
@@ -587,7 +589,6 @@ pub(crate) mod tests {
         HostedDeck::hold(&mut queue, Waker::from(Arc::new(Wakes(woke_tx))));
 
         let (control, appended) = {
-            // WHY: The append caller is a real thread that Flash does not count as busy.
             let _real_io = kithara_platform::flash::real_io();
             let append = thread::spawn(move || {
                 let appended = control.append("https://example.com/a.mp3");

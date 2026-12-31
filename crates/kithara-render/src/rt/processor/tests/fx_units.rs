@@ -27,8 +27,6 @@ use crate::{
     },
 };
 
-/// Its wet signal is its input `delay` frames late, scaled by its first
-/// parameter; it records every sample rate it is tuned to.
 struct Probe {
     parameters: Vec<FxParamDescriptor>,
     line: Vec<f32>,
@@ -99,7 +97,6 @@ fn shape_at(hz: u32) -> StreamShape {
     )
 }
 
-/// Unit `unit` routed to `value`.
 fn route_to(unit: usize, value: f32) -> DeckPart {
     DeckPart::Fx(DeckFxChange::Route {
         unit,
@@ -131,8 +128,6 @@ fn live_epoch(ends: &mut TestEnds) -> SessionEpoch {
     ends.deck.snapshot.read().epoch.expect("live axis")
 }
 
-/// A program of `parameter` through `knots` on the live axis with no prior owner.
-/// Each knot gives a frame, value, and outgoing shape.
 fn unowned(
     ends: &mut TestEnds,
     parameter: DeckParameter,
@@ -408,8 +403,6 @@ fn negotiated_defaults_must_restate_the_declared_schema() {
 #[kithara::test]
 fn a_programmed_route_mixes_while_positive_and_closes_the_gate_from_its_crossing() {
     const START: usize = 2 * BLOCK;
-    /// Frames from the program's first knot to its last: zero falls between
-    /// frames `START + N - 1` and `START + N`.
     const SPAN: usize = 2 * N - 1;
     let heard = heard();
     let (mut mixer, mut ends) = deck(vec![Scaled::boxed(2.0, &heard)]);
@@ -564,7 +557,6 @@ fn a_route_programmed_open_on_a_silent_deck_fades_its_gate_in_from_the_crossing_
 
 #[kithara::test]
 fn a_closed_slot_on_an_idle_deck_takes_the_latest_value_before_processing() {
-    /// It keeps every value set on its one parameter and has no tail.
     struct Logged([FxParamDescriptor; 1], Arc<Mutex<Vec<f64>>>);
 
     impl DeckEffect for Logged {
@@ -729,11 +721,13 @@ fn the_eq_alone_does_not_hold_the_deck_after_eof() {
     let config = DeckMixerConfig::builder().eq_bands(3).build();
     let (mut mixer, mut ends) =
         mixer_with_shape(config, vec![feedback_delay(100, 0.0)], 64, shape());
+    let layout = ends.deck.snapshot.read().eq.layout().expect("EQ layout");
     send(
         &mut ends,
         at(0),
         vec![DeckPart::Eq(DeckEqChange::Gain {
             band: 0,
+            layout,
             gain: GainDb::MIN,
         })],
     );
@@ -858,6 +852,53 @@ fn an_unadmitted_fx_request_refuses_the_whole_batch_before_the_deck_changes() {
         (level.clone(), level),
         "a refused batch leaves the running level"
     );
+}
+
+#[kithara::test]
+fn invalid_scoped_fx_writes_keep_the_running_program_and_route() {
+    let descriptor = |mapping| {
+        FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, mapping).expect("domain")
+    };
+    let probe = Probe {
+        parameters: vec![descriptor(Some(FxParamMapping::Linear)), descriptor(None)],
+        line: Vec::new(),
+        cursor: 0,
+        gain: 1.0,
+        rates: rates(),
+    };
+    let (mut mixer, mut ends) = deck(vec![Box::new(probe)]);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let program = unowned(
+        &mut ends,
+        param(0, 0),
+        &[
+            (BLOCK, 0.5, CurveShape::HOLD),
+            (BLOCK + 64, 1.0, CurveShape::HOLD),
+        ],
+    );
+    let owner = send(&mut ends, at(BLOCK), vec![program]);
+    render_frames(&mut mixer, BLOCK, 1);
+    let writes = [(0, f64::NAN), (0, 2.5), (1, 1.0), (2, 1.0)];
+    for (offset, (index, value)) in writes.into_iter().enumerate() {
+        let start = BLOCK + 1 + offset;
+        let part = DeckPart::Fx(DeckFxChange::Param {
+            unit: 0,
+            change: FxParamChange { index, value },
+        });
+        let seq = send(&mut ends, at(start), vec![route_to(0, 1.0), part]);
+        render_frames(&mut mixer, start, 1);
+        let replies = receipts(&mut ends);
+        assert_eq!(replies.len(), 1);
+        assert!(matches!(
+            outcome_of(&replies, seq),
+            Outcome::Rejected(Rejection::Refused(DeckRefusal::ParameterUnavailable { parameter }))
+                if *parameter == param(0, index)
+        ));
+        let snapshot = ends.deck.snapshot.read();
+        let gain = snapshot.parameter(param(0, 0)).expect("gain");
+        assert_eq!((gain.program(), gain.value()), (Some(owner), Some(0.5)));
+        assert_eq!(snapshot.fx[0].route.authority(), None);
+    }
 }
 
 fn block_with_store(mixer: &mut TestMixer, store: &FxSlotStore, start: usize) {

@@ -360,6 +360,12 @@ where
                 outcome,
                 batch,
             } => {
+                if self
+                    .pending_eq_layout
+                    .is_some_and(|(layout, _)| layout.instance() == Some(seq))
+                {
+                    self.pending_eq_layout = None;
+                }
                 let settled = self.settle_deck_receipt(seq, outcome, batch, out);
                 outcomes = settled.outcomes;
                 handover = settled.handover;

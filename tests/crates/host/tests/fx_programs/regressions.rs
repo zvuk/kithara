@@ -1,8 +1,11 @@
 use kithara::{
-    command::Outcome,
+    command::{Outcome, Rejection},
     host::DeckControl,
     platform::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    play::{DeckEqChange, HostedDeck, Outbox, PlayWorker, ResourcePrep, TrackReceipt},
+    play::{
+        DeckEqChange, DeckFxChange, FxSlotAddress::Rack, FxSlotChange, HostedDeck, Outbox,
+        PlayWorker, ResourcePrep, TrackReceipt,
+    },
     queue::{Queue, QueueConfig},
     render::{
         bridge::{DeckPart, Returned},
@@ -49,17 +52,19 @@ impl HostedDeck<TestPools> for EqInbox {
         out: &mut Outbox<'_>,
     ) {
         if let TrackReceipt::Deck { outcome, batch, .. } = &receipt {
-            if batch
-                .commands
-                .iter()
-                .any(|part| matches!(part, DeckPart::Eq(DeckEqChange::Gain { .. })))
-            {
-                assert!(
-                    matches!(outcome, Outcome::Applied { .. }),
-                    "EQ gain admission remains applied"
-                );
-            }
             for part in &batch.commands {
+                if let DeckPart::Eq(DeckEqChange::Gain { band, .. }) = part {
+                    if *band < pass.deck.eq.bands() {
+                        assert!(matches!(outcome, Outcome::Applied { .. }));
+                    } else {
+                        assert!(matches!(
+                            outcome,
+                            Outcome::Rejected(Rejection::Refused(DeckRefusal::ParameterUnavailable {
+                                parameter: DeckParameter::EqBand { band: rejected, .. },
+                            })) if rejected == band
+                        ));
+                    }
+                }
                 if let DeckPart::Returned(Returned::Program(program)) = part {
                     let _ = self.returned.send(program.parameter());
                 }
@@ -88,7 +93,7 @@ impl HostedDeck<TestPools> for EqInbox {
 #[kithara::test(tokio, platform = all)]
 #[case::route(FxTarget::Route)]
 #[case::parameter(FxTarget::Param(0))]
-async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: FxTarget) {
+async fn eq_and_fx_takeovers_change_only_the_addressed_field_and_deck(#[case] target: FxTarget) {
     let harness = prepared_with(64, tone, RouteKnob::DEFAULT).await;
     let mut decks = Vec::new();
     for _ in 0..2 {
@@ -169,12 +174,13 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
                 .collect::<Vec<_>>()
         })
         .collect();
-    // Past the EQ bands lie the deck's one unit's route, then its parameters.
+    let layout = decks[0].1.lock().eq.layout().expect("first deck layout");
     let band = DeckMixerConfig::default().eq_bands() + usize::from(target != FxTarget::Route);
     decks[0]
         .2
         .send(DeckEqChange::Gain {
             band,
+            layout,
             gain: kithara::effects::GainDb::from(-3.0),
         })
         .expect("raw EQ command");
@@ -199,6 +205,7 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
         .2
         .send(DeckEqChange::Gain {
             band: 0,
+            layout,
             gain: kithara::effects::GainDb::from(-3.0),
         })
         .expect("valid EQ command");
@@ -225,6 +232,48 @@ async fn invalid_eq_gain_preserves_fx_programs_and_other_deck(#[case] target: Fx
             .program(),
         owners[1][2].0
     );
+    let change = DeckFxChange::Param {
+        unit: 0,
+        change: FxParamChange {
+            index: 0,
+            value: 1.5,
+        },
+    };
+    harness
+        .run(decks[0].0.control(), move |queue| {
+            queue.fx(When::Next, vec![change])
+        })
+        .await
+        .expect("deck parameter");
+    let _ = render(&harness, WARM, 64).await;
+    harness
+        .host()
+        .fx(When::Next, vec![FxSlotChange::new(Rack(1), 0, 1.25)])
+        .await
+        .expect("unrelated rack change");
+    let _ = render(&harness, 128, 64).await;
+    let rack = harness.host().fx_snapshot().await;
+    assert_eq!(rack.value(Rack(1), 0), Some(1.25));
+    assert_eq!(rack.value(Rack(0), 0), Some(1.0));
+    assert_eq!(
+        decks[0].3.try_recv().expect("one parameter"),
+        addresses[0][1]
+    );
+    assert!(decks[0].3.try_recv().is_err());
+    assert!(decks[1].3.try_recv().is_err());
+    for (deck, (_, snapshot, _, _)) in decks.iter().enumerate() {
+        let snapshot = snapshot.lock();
+        let route = snapshot.parameter(addresses[deck][0]).expect("route");
+        assert_eq!((route.program(), route.authority()), owners[deck][0]);
+        let param = snapshot.parameter(addresses[deck][1]).expect("parameter");
+        if deck == 0 {
+            assert_eq!((param.program(), param.value()), (None, Some(1.5)));
+            assert!(param.authority().is_some());
+        } else {
+            assert_eq!((param.program(), param.authority()), owners[deck][1]);
+            assert!(param.value().is_some_and(|value| value < 1.0));
+        }
+    }
     drop(decks);
     harness.close().await;
 }
@@ -313,11 +362,7 @@ async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
 
 #[kithara::test(tokio, platform = all)]
 async fn session_rack_supplies_deck_slots_in_order() {
-    use kithara::{
-        host::HostConfig,
-        play::{FxSlotAddress::Rack, FxSlotChange},
-        queue::QueueControl,
-    };
+    use kithara::{host::HostConfig, queue::QueueControl};
     use kithara_integration_tests::bufpool_ext::pools;
     let empty = OfflinePlayer::new(HostConfig::offline(pools()).build()).await;
     empty.render(64).await;

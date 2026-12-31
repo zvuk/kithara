@@ -3,11 +3,11 @@ use kithara_effects::filter::{FilterEffect, FilterKnob};
 
 use super::{
     A, BLOCK, CrossfadeCurve, CrossfadeSettings, DeckEvent, DeckMixerConfig, DeckPart, DeckRefusal,
-    Fade, Outcome, Rejection, SegmentId, SlotState, SmootherConfig, TestEnds, ToPrimitive, When,
-    assert_applied_at, at,
+    Fade, Outcome, Rejection, SegmentId, SessionEpoch, SlotState, SmootherConfig, TestEnds,
+    ToPrimitive, When, assert_applied_at, at,
     filter::{bits, prepared, reference, turn},
     frame_at, kithara, mixer_with_config, mixer_without_declick, outcome_of, pcm_samples, receipts,
-    render_frames, send, shape,
+    render_frames, render_frames_in, send, shape,
 };
 use crate::{
     CrossfadeLength::Seconds,
@@ -34,7 +34,6 @@ fn program_part(ends: &mut TestEnds, program: DeckProgram) -> DeckPart {
     }
 }
 
-/// The knob of a linear segment on frame `frame`, as the program computes it.
 fn position(frame: usize, start: usize, end: usize, left: f64, right: f64) -> f64 {
     if frame >= end {
         return right;
@@ -44,7 +43,6 @@ fn position(frame: usize, start: usize, end: usize, left: f64, right: f64) -> f6
     left + (right - left) * (elapsed / duration)
 }
 
-/// Runs `knobs` through `filter` on a constant input, one value per frame.
 fn programmed(filter: &mut FilterEffect, knobs: &[f64]) -> Vec<f32> {
     let mut planes = [vec![1.0; knobs.len()], vec![1.0; knobs.len()]];
     filter
@@ -133,6 +131,36 @@ fn the_high_pass_and_volume_follow_their_simultaneous_programs() {
         *sample *= volume * volume;
     }
     assert_eq!(bits(&actual), bits(&expected));
+}
+
+#[kithara::test]
+fn a_new_epoch_preserves_the_manual_filter_glide() {
+    let take = |epoch| {
+        let (mut mixer, mut ends) = prepared();
+        let sweep = program_part(&mut ends, linear(BLOCK, BLOCK + 32, -0.2, -0.8));
+        send(&mut ends, at(BLOCK), vec![sweep]);
+        let owner = send(&mut ends, at(BLOCK + 8), vec![turn(-0.75)]);
+        render_frames(&mut mixer, BLOCK, 11);
+        let before = ends.deck.snapshot.read().filter.knob();
+        let epoch = SessionEpoch::new(epoch);
+        let mut pcm = render_frames_in(&mut mixer, epoch, BLOCK + 11, BLOCK);
+        let moving = ends.deck.snapshot.read().filter.knob();
+        assert!((-0.75..before).contains(&moving));
+        for block in 2..=6 {
+            pcm.extend(render_frames_in(
+                &mut mixer,
+                epoch,
+                block * BLOCK + 11,
+                BLOCK,
+            ));
+        }
+        let filter = ends.deck.snapshot.read().filter;
+        assert_eq!(filter.authority(), Some(owner));
+        assert_eq!(filter.program(), None);
+        assert_eq!(filter.knob(), -0.75);
+        bits(&pcm)
+    };
+    assert_eq!(take(1), take(0));
 }
 
 #[kithara::test]
@@ -327,8 +355,6 @@ fn a_filter_tail_and_program_outlive_eof_until_the_owner_closes() {
     assert!(ends.events.drain().next().is_none());
 }
 
-/// A program that slams the knob between both ends for its whole length is
-/// admitted and keeps normalized PCM finite.
 #[kithara::test]
 fn a_program_switching_between_the_knob_ends_is_admitted_and_stays_finite() {
     const PERIOD: usize = 552;

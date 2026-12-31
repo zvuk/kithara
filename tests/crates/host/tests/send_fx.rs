@@ -46,12 +46,8 @@ use kithara_test_utils::{bufpool::pools, off_thread::OffThread};
 use crate::deck_fx::route_to;
 
 const SAMPLE_RATE: u32 = 44_100;
-/// Level of a constant deck. LOW of Tone scales it by its gain, and no master
-/// position clips it for the next one.
 const LEVEL: f32 = 0.2;
 
-/// Its wet signal is its left input `line.len()` frames late, with the right
-/// plane inverted. Its tail is spent once it has heard that many silent frames.
 struct Late {
     line: Vec<f32>,
     cursor: usize,
@@ -130,8 +126,6 @@ impl DeckEffect for Loud {
 
 const TICK: f32 = 1.0 / 65_536.0;
 
-/// Left wet output counts processed frames to expose resets, drops, or extra
-/// instances in its slope. Right wet output echoes the left input.
 #[derive(Default)]
 struct Clock(f32);
 
@@ -269,10 +263,8 @@ fn control(slot: FxSlotAddress, choice: MasterFx, index: usize, value: f64) -> F
     FxSlotChange { edit, slot }
 }
 
-/// Frames of a session block. The limiter looks for peaks inside one at a time.
 const BLOCK: usize = 512;
 
-/// The last frame of a block of a take, at which a live edit moves Drive.
 const LIVE: usize = 17 * BLOCK - 1;
 
 const DRIVEN: f64 = 1.0;
@@ -291,7 +283,6 @@ async fn an_idle_master_chain_leaves_both_taps_untouched() {
 #[case::whole(SessionDuckingMode::Off)]
 #[case::ducked(SessionDuckingMode::Hard)]
 async fn the_master_chain_processes_the_mix_ahead_of_ducking(#[case] ducking: SessionDuckingMode) {
-    /// Frames of a take that tell a wrong chain from the right one.
     const WRONG_FRAMES: usize = 8 * BLOCK;
 
     let whole = SessionDuckingMode::Off;
@@ -859,7 +850,6 @@ async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
     .await
     .expect("a null realtime host takes and hands back the deck");
     let started = WallInstant::now();
-    // The limiter's lookahead holds back the first frames of the ring.
     while ringing.load(Ordering::SeqCst) < HELD / 2 {
         assert!(
             started.elapsed() < Duration::from_secs(3),
@@ -874,6 +864,7 @@ async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
 mod slot_params_and_production_rack {
     use kithara::{
         config::Configure,
+        dsp::param::{SmoothedParam64, SmootherConfig},
         effects::{
             FxPrepareError, FxSlotParam,
             MasterFx::{Drive, Glue, Sub, Tone},
@@ -1116,12 +1107,28 @@ mod slot_params_and_production_rack {
         set_slot(&h, When::At(frame_after(&h, 101)), 0.25).await;
         let after = left(&h.render(256).await);
         assert_level(&after[100..101], 3.5);
-        assert_level(&after[101..], 1.75);
+        let rate = NonZeroU32::new(SAMPLE_RATE).expect("sample rate");
+        let mut glide = SmoothedParam64::new(0.0, 1.0, SmootherConfig::default(), rate);
+        glide.set_value(1.0);
+        let mut applied = [1.5];
+        for sample in &after[101..] {
+            glide.next_smoothed();
+            glide.settle();
+            applied[0] = glide.current_value();
+            CurveShape::LINEAR.process(&mut applied, [1.5, 0.25]);
+            assert_level(
+                std::slice::from_ref(sample),
+                1.5 + applied[0].to_f32().expect("gain"),
+            );
+        }
         assert_eq!(receipts.try_recv().ok(), Some(PARAM_0));
         let rs = h.host().fx_snapshot().await;
         let (root_auth, dp) = (rs.parameter(Rack(0), 0).expect("s").authority(), ap());
         assert!(root_auth.is_some() && dp.program().is_none());
-        assert_eq!((dp.value(), dp.authority()), (Some(0.25), root_auth));
+        assert_eq!((dp.value(), dp.authority()), (Some(applied[0]), root_auth));
+        let settled = left(&h.render(4096).await);
+        assert_level(&settled[4032..], 1.75);
+        assert_eq!((ap().value(), ap().authority()), (Some(0.25), root_auth));
         drop((manual_owned, auto_owned));
         h.close().await;
     }

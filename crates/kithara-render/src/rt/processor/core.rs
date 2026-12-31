@@ -219,9 +219,12 @@ impl<E: SessionInbox> DeckMixer<E> {
             record.killed = self.deck.render.eq_killed(band).unwrap_or(false);
         }
         snapshot.eq.set_active(active);
+        snapshot.epoch = if self.retired { None } else { self.deck.epoch };
+        snapshot
+            .eq
+            .set_layout((!self.retired).then(|| self.deck.programs.layout_revision()));
         self.deck.programs.publish(
             snapshot,
-            if self.retired { None } else { self.deck.epoch },
             self.deck.render.control_values(),
             self.deck.render.filter_knob(),
             self.deck.render.fx_routes(),
@@ -308,7 +311,7 @@ impl<E: SessionInbox> DeckMixer<E> {
         self.deck.recycle.fill(self.recycle_per_block);
         if let Some(context) = context {
             self.deck
-                .observe_output_epoch(level, context.session_epoch(), start);
+                .observe_output_epoch(level, context.session_epoch());
         }
         let fx_dirty = self.deck.begin_fx_block(level, fx_slots, frames, start);
         self.deck.arrivals(level);
@@ -442,6 +445,7 @@ impl Deck {
                     output_curve(level, Some(seq), slot).expect("the output program is active");
                 track.advance_output(curve, at)
             });
+            let until = sink.at(range.end);
             let stopped = track.take_stop();
             if let Some((seq, resume)) = stopped
                 && level
@@ -451,7 +455,7 @@ impl Deck {
                 self.complete_output(level, seq);
             }
             if let Some(seq) = completed {
-                self.complete_output(level, seq);
+                self.finish_gain(level, seq, slot, until);
             }
         }
     }
@@ -483,10 +487,9 @@ impl Deck {
             let mut sink = RtSink::new(&mut self.events, &self.metrics, slot, start);
             if track.poll_end(cursor, &mut self.recycle[slot.index()], &mut sink) {
                 ended = true;
-                let curve = output_curve(level, track.output_program(), slot);
-                let completed = track.cancel_output(curve, sink.at(cursor));
-                if let Some(seq) = completed {
-                    self.complete_output(level, seq);
+                if let Some(seq) = track.cancel_output() {
+                    let until = sink.at(cursor);
+                    self.finish_gain(level, seq, slot, until);
                 }
             }
         }
@@ -560,13 +563,12 @@ impl Deck {
                 &mut sink,
                 curve,
             );
-            if let Some(seq) = track.poll_output_end(
-                outcome.ended_at(&range),
-                &mut self.recycle[slot.index()],
-                &mut sink,
-                curve,
-            ) {
-                self.complete_output(level, seq);
+            if let Some(offset) = outcome.ended_at(&range)
+                && track.poll_end(offset, &mut self.recycle[slot.index()], &mut sink)
+                && let Some(seq) = track.cancel_output()
+            {
+                let until = sink.at(offset);
+                self.finish_gain(level, seq, slot, until);
             }
             sounded = true;
         }

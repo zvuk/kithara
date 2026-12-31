@@ -5,7 +5,9 @@ use super::{
     eq_layout, frame_at, kithara, mixer_with_config, outcome_of, pools, receipts, render_frames,
     send, shape, start_dc,
 };
-use crate::bridge::{CurveShape, DeckParameter, DeckProgram, LayoutRevision, ParameterKnot};
+use crate::bridge::{
+    CurveShape, DeckParameter, DeckProgram, LayoutRevision, ParameterKnot, ProgramVerdict,
+};
 
 fn prepared(bands: usize) -> (TestMixer, TestEnds) {
     prepared_with_capacity(bands, 64)
@@ -136,7 +138,7 @@ fn eq_kill_is_timed_and_preserves_the_running_program_and_authority(#[case] offs
 }
 
 #[kithara::test]
-fn eq_kill_refuses_a_stale_layout_or_unknown_band_before_any_batch_changes() {
+fn eq_writes_refuse_a_stale_layout_or_unknown_band_before_any_batch_changes() {
     let (mut mixer, mut ends) = prepared(2);
     let revision = ends.deck.snapshot.read().eq.layout().expect("layout");
     let kill = |band| {
@@ -150,6 +152,12 @@ fn eq_kill_refuses_a_stale_layout_or_unknown_band_before_any_batch_changes() {
     let same_batch = send(&mut ends, at(BLOCK), vec![layout(), kill(0)]);
     let invalid = send(&mut ends, at(BLOCK + 1), vec![kill(0), kill(2)]);
     let stale = send(&mut ends, at(BLOCK + 4), vec![kill(0)]);
+    let gain = DeckPart::Eq(DeckEqChange::Gain {
+        band: 0,
+        layout: revision,
+        gain: GainDb::MIN,
+    });
+    let stale_gain = send(&mut ends, at(BLOCK + 5), vec![gain]);
     render_frames(&mut mixer, BLOCK, 2);
     assert_eq!(ends.deck.snapshot.read().eq.layout(), Some(revision));
     assert_eq!(ends.deck.snapshot.read().eq.killed(0), Some(false));
@@ -157,7 +165,7 @@ fn eq_kill_refuses_a_stale_layout_or_unknown_band_before_any_batch_changes() {
     let replacement = send(&mut ends, at(BLOCK + 2), vec![layout()]);
     render_frames(&mut mixer, BLOCK + 2, 4);
     let replies = receipts(&mut ends);
-    for seq in [same_batch, stale] {
+    for seq in [same_batch, stale, stale_gain] {
         assert!(matches!(
             outcome_of(&replies, seq),
             Outcome::Rejected(Rejection::Refused(DeckRefusal::ParameterOutdated {
@@ -175,6 +183,7 @@ fn eq_kill_refuses_a_stale_layout_or_unknown_band_before_any_batch_changes() {
     let snapshot = ends.deck.snapshot.read();
     assert_eq!(snapshot.eq.killed(0), Some(false));
     assert_eq!(snapshot.eq.killed(1), None);
+    assert_eq!(snapshot.eq.gain(0), Some(GainDb::MAX));
 }
 
 #[kithara::test]
@@ -268,11 +277,13 @@ fn manual_eq_starts_from_the_final_knot_after_a_program_ends() {
     ];
     let program = part(&mut ends, eq_program(0, knots));
     send(&mut ends, at(BLOCK), vec![program]);
+    let layout = ends.deck.snapshot.read().eq.layout().expect("EQ layout");
     send(
         &mut ends,
         at(BLOCK + 5),
         vec![DeckPart::Eq(DeckEqChange::Gain {
             band: 0,
+            layout,
             gain: GainDb::MAX,
         })],
     );
@@ -318,6 +329,7 @@ fn same_frame_manual_control_does_not_start_from_an_unrendered_replacement() {
         let replacement = part(&mut ends, replacement);
         let manual = DeckPart::Eq(DeckEqChange::Gain {
             band: 0,
+            layout: ends.deck.snapshot.read().eq.layout().expect("EQ layout"),
             gain: GainDb::MAX,
         });
         let (manual_seq, replacement_seq) = if manual_first {
@@ -568,6 +580,7 @@ fn closing_the_parameter_owner_confirms_only_rendered_values_and_returns_knots()
             })
         })
         .expect("terminal program storage");
+    assert_eq!(returned.verdict(), ProgramVerdict::Superseded);
     assert_eq!(returned.start(), frame_at(BLOCK));
     assert_eq!(returned.end(), frame_at(BLOCK + 128));
     assert_eq!(value_at(returned.curve(), returned.end()), 0.0);
@@ -592,11 +605,13 @@ fn manual_control_revokes_only_its_eq_field() {
         );
         programs.push(send(&mut ends, at(BLOCK), vec![command]));
     }
+    let layout = ends.deck.snapshot.read().eq.layout().expect("EQ layout");
     send(
         &mut ends,
         at(BLOCK + 8),
         vec![DeckPart::Eq(DeckEqChange::Gain {
             band: 0,
+            layout,
             gain: GainDb::MAX,
         })],
     );
@@ -720,6 +735,7 @@ fn eq_refusals_preserve_running_pcm_and_return_the_original_program(#[case] kind
             0,
             DeckPart::Eq(DeckEqChange::Gain {
                 band: 0,
+                layout: ends.deck.snapshot.read().eq.layout().expect("EQ layout"),
                 gain: GainDb::MIN,
             }),
         );
@@ -812,11 +828,13 @@ fn neutral_programs_on_every_band_leave_the_pcm_unchanged() {
 fn manual_eq_steps_keep_their_pcm_law_at_the_exact_deck_frame() {
     for block in [1, 13, 128] {
         let (mut mixer, mut ends) = prepared(1);
+        let layout = ends.deck.snapshot.read().eq.layout().expect("EQ layout");
         let seq = send(
             &mut ends,
             at(BLOCK + 17),
             vec![DeckPart::Eq(DeckEqChange::Gain {
                 band: 0,
+                layout,
                 gain: GainDb::MIN,
             })],
         );
@@ -861,7 +879,7 @@ fn manual_eq_steps_keep_their_pcm_law_at_the_exact_deck_frame() {
 
 #[kithara::test]
 fn eq_reset_at_a_knot_matches_a_manual_return_to_neutral() {
-    let take = |change| {
+    let take = |reset: bool| {
         let (mut mixer, mut ends) = prepared(1);
         let sweep = eq_program(
             0,
@@ -872,14 +890,20 @@ fn eq_reset_at_a_knot_matches_a_manual_return_to_neutral() {
         );
         let command = part(&mut ends, sweep);
         send(&mut ends, at(BLOCK), vec![command]);
+        let change = if reset {
+            DeckEqChange::Reset
+        } else {
+            DeckEqChange::Gain {
+                band: 0,
+                layout: ends.deck.snapshot.read().eq.layout().expect("EQ layout"),
+                gain: GainDb::DEFAULT,
+            }
+        };
         send(&mut ends, at(BLOCK + 8), vec![DeckPart::Eq(change)]);
         render_frames(&mut mixer, BLOCK, 16)
     };
-    let reset = take(DeckEqChange::Reset);
-    let manual = take(DeckEqChange::Gain {
-        band: 0,
-        gain: GainDb::DEFAULT,
-    });
+    let reset = take(true);
+    let manual = take(false);
     assert!(reset[8] < reset[7]);
     assert_eq!(reset, manual);
 }
