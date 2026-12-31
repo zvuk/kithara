@@ -385,11 +385,6 @@ impl Window {
         Some((snap.path.clone(), key))
     }
 
-    #[cfg(feature = "iced")]
-    pub(crate) fn snap_path(&self) -> Option<&str> {
-        self.snap.as_ref().map(|snap| snap.path.as_str())
-    }
-
     pub(crate) fn coasting(&self) -> bool {
         self.snap
             .as_ref()
@@ -607,6 +602,10 @@ impl Window {
             pub(crate) fn position(&self) -> Option<ScrollPosition>;
             #[call(is_some)]
             pub(crate) const fn snapping(&self) -> bool;
+            #[cfg(feature = "iced")]
+            #[expr($.map(|snap| snap.path.as_str()))]
+            #[call(as_ref)]
+            pub(crate) fn snap_path(&self) -> Option<&str>;
         }
     }
 }
