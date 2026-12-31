@@ -1,8 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
 use std::{
     marker::PhantomData,
     sync::atomic::AtomicU64,
@@ -19,16 +14,12 @@ use kithara_download::Downloader;
 use kithara_net::NetError;
 #[cfg(target_arch = "wasm32")]
 use kithara_platform::thread;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_platform::tokio::task::spawn_sync;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, OnceLock, Weak},
-    tokio::{self, runtime::Handle, sync::watch, task::spawn_on},
+    tokio::{self, runtime::Handle, sync::watch, task},
 };
 use kithara_storage::StorageError;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_storage::snapshot::SnapshotReader;
 use url::Url;
 
 use crate::{Decoder, Directory, Error, Limits, PackPin, ReadyPack, transfer::Stage};
@@ -148,7 +139,7 @@ pub struct PackLoader<S: HasPool<u8> + Send + Sync + 'static> {
 enum Source<S: HasPool<u8> + Send + Sync + 'static> {
     Remote(Downloader, Url, PhantomData<fn() -> S>),
     #[cfg(not(target_arch = "wasm32"))]
-    Local(PathBuf, PoolRegion<S>),
+    Local(std::path::PathBuf, PoolRegion<S>),
 }
 
 /// Keep the transfer alive until concurrent callers finish attachment.
@@ -172,7 +163,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Drop for Waiter<S> {
                 .await;
         });
         if release.as_mut().now_or_never().is_none() {
-            drop(spawn_on(&self.runtime, release));
+            drop(task::spawn_on(&self.runtime, release));
         }
     }
 }
@@ -223,7 +214,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         }
         let runtime = Handle::try_current().map_err(|_| LoadError::Runtime)?;
         let (mut reply, result) = oneshot::channel();
-        drop(spawn_on(&runtime, async move {
+        drop(task::spawn_on(&runtime, async move {
             tokio::select! {
                 biased;
                 () = reply.cancellation() => {}
@@ -246,7 +237,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         if self.store.ephemeral_cache_capacity().is_none() {
             let store = self.store.clone();
             let candidate = key.clone();
-            if spawn_sync(move || store.invalidate_damaged_file(&candidate))
+            if task::spawn_sync(move || store.invalidate_damaged_file(&candidate))
                 .await
                 .map_err(|_| LoadError::Interrupted)??
             {
@@ -324,29 +315,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
                 name: format!("{}-{}", hex::encode(pin.sha256), pin.byte_length),
             })
             .map_err(LoadError::from)
-    }
-
-    /// Copy an absolute local file into a pinned store snapshot on a miss.
-    ///
-    /// # Errors
-    /// Returns source, acquisition or verification errors.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn local(
-        &self,
-        path: &Path,
-        pin: PackPin,
-        limits: Limits,
-        cancel: CancelToken,
-    ) -> Result<ReadyPack<S>, LoadError> {
-        let identity = AssetSource::Local { path: path.into() };
-        self.open(
-            identity,
-            Source::Local(path.into(), self.pools.clone()),
-            pin,
-            limits,
-            cancel,
-        )
-        .await
     }
 
     async fn open(
@@ -474,7 +442,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            spawn_sync(verify)
+            task::spawn_sync(verify)
                 .await
                 .map_err(|_| LoadError::Interrupted)?
         }
@@ -496,22 +464,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         let verified = match source {
             Source::Remote(downloader, url, _) => stage.fetch(&downloader, url, pin, cancel).await,
             #[cfg(not(target_arch = "wasm32"))]
-            Source::Local(path, pools) => spawn_sync(move || {
-                let mut file = SnapshotReader::open(&path)?
-                    .ok_or(Error::Invalid("source must be a regular file"))?;
-                if file.byte_length() != pin.byte_length {
-                    return Err(Error::Integrity.into());
-                }
-                let directory = Self::read_chunks(&pools, pin, &cancel, stage, |_, buffer| {
-                    file.read(buffer).map_err(StorageError::from)
-                })?;
-                if !file.finish()? {
-                    return Err(Error::Integrity.into());
-                }
-                Ok(directory)
-            })
-            .await
-            .unwrap_or(Err(LoadError::Interrupted)),
+            Source::Local(path, pools) => Self::copy_local(path, pools, pin, cancel, stage).await,
         };
         match verified {
             Ok(directory) => {
@@ -535,6 +488,9 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
 
 #[cfg(test)]
 #[path = "tests/mod.rs"]

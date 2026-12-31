@@ -44,8 +44,7 @@ impl<D: DriverIo> ResourceCore<D> {
         let mut state = self.inner.gate.lock();
         if !state.committed && state.failed.is_none() {
             state.refilling = true;
-            self.inner
-                .edit_available(state, |available| available.clear());
+            self.inner.edit_available(state, rangemap::RangeSet::clear);
         }
     }
 
