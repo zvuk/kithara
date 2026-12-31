@@ -14,7 +14,12 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    fn scroll_at(&self, at: Pt) -> Option<(usize, Option<String>)> {
+    fn scroll_at(&self, at: Pt, input: Input<'_>) -> Option<(usize, Option<String>)> {
+        if self.engines.iter().any(|e| {
+            e.item.has_open_picker() && (!matches!(input, Input::Wheel(_)) || e.item.picker_at(at))
+        }) {
+            return None;
+        }
         let target = self.scroll_target(at)?;
         self.aligned.iter().enumerate().find_map(|(index, item)| {
             if !item.target.shows(at) {
@@ -53,7 +58,7 @@ where
         match picker::pointing(event, &mut false, scale) {
             Some((Input::Pointer(pointer), _)) => self.scroll_pointer(pointer),
             Some((input @ Input::Wheel(_), Some(at))) if !self.has_contact() => {
-                let Some((index, _)) = self.scroll_at(at) else {
+                let Some((index, _)) = self.scroll_at(at, input) else {
                     return Ok(false);
                 };
                 let taken = self.scroll_input(index, input, None)?;
@@ -164,9 +169,6 @@ where
     }
 
     fn scroll_target(&self, at: Pt) -> Option<WidgetId> {
-        if self.engines.iter().any(|e| e.item.has_open_picker()) {
-            return None;
-        }
         let point = Point::new(at.x.into(), at.y.into());
         if self.window_owns(point) {
             return None;
@@ -206,7 +208,7 @@ where
         } else if pointer.presses_primary()
             && !self.owns_contact(pointer.id)
             && let Some(at) = pointer.at
-            && let Some(index) = self.scroll_at(at)
+            && let Some(index) = self.scroll_at(at, Input::Pointer(pointer))
         {
             let item = &self.aligned[index.0];
             if item.view.borrow().dragging() || self.captured_in(item.target.node) {

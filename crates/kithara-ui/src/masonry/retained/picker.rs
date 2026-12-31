@@ -352,6 +352,18 @@ impl HostedEngine {
             .any(|target| target.open_menu(&engine).is_some())
     }
 
+    pub(crate) fn picker_at(&self, at: Pt) -> bool {
+        let engine = self.engine.borrow();
+        self.targets(&engine, Some(at), None, None)
+            .iter()
+            .any(|target| {
+                target.hit.over()
+                    && engine
+                        .picker_snapshot(target.path)
+                        .is_some_and(|menu| menu.open)
+            })
+    }
+
     pub(crate) fn input_method_area(&self) -> Option<Rect> {
         let engine = self.engine.borrow();
         let focused = engine.focused_path()?;

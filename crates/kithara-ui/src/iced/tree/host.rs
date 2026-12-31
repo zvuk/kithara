@@ -608,7 +608,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             move |event, (cursor, room), shell| {
                 let room = Rectangle::with_size(room) - translation;
                 let at = (layout, cursor - translation, room.into());
-                route_open_picker(layout_tree, &mut state.engine, at, event, shell)
+                route_open_picker(layout_tree, state, at, event, shell)
             },
         ))
     }
@@ -797,7 +797,7 @@ pub(super) fn document_input(event: &Event, cursor: Cursor) -> Option<Input<'_>>
 
 fn route_open_picker(
     layout_tree: &HostedLayout,
-    engine: &mut Engine,
+    state: &mut State,
     (layout, cursor, room): (Layout<'_>, Cursor, Rect),
     event: &Event,
     shell: &mut Shell<'_, Published>,
@@ -805,6 +805,7 @@ fn route_open_picker(
     let Some(input @ (Input::Pointer(_) | Input::Wheel(_))) = document_input(event, cursor) else {
         return false;
     };
+    let engine = &mut state.engine;
     if let Input::Pointer(pointer) = input
         && !matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move)
         && !engine.captures_pointer()
@@ -824,16 +825,23 @@ fn route_open_picker(
                     .any(|(path, menu)| menu.open && *path == target.path)
         });
     }
-    let Some(emission) = engine.handle(input, &targets, Instant::now()) else {
+    let emission = engine.handle(input, &targets, Instant::now());
+    if state.holder.is_some() != engine.captures_pointer()
+        || before != layout_tree.picker_snapshots(engine)
+    {
+        // Layout clears the old holder and its viewport marks together.
+        if state.holder.is_none() {
+            note_holder(state, Some(input));
+        }
+        shell.request_redraw();
+        shell.invalidate_layout();
+    }
+    let Some(emission) = emission else {
         return false;
     };
     let captured = emission.outcome.is_captured();
     if let Some(action) = engine_event(&emission.path, emission.child, emission.outcome) {
         publish_action(shell, action);
-    }
-    if before != layout_tree.picker_snapshots(engine) {
-        shell.request_redraw();
-        shell.invalidate_layout();
     }
     if captured {
         shell.capture_event();

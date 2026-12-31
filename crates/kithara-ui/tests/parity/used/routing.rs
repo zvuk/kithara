@@ -2,22 +2,35 @@ use kithara_test_utils::kithara;
 use kithara_ui::{
     interact::PointerPhase::{Down, Move, Up},
     render::{
-        UiEvent, WriteValue,
+        ScrollPhase, UiEvent, WriteValue,
         WriteValue::{Index, Scalar},
     },
 };
 
-use super::dial::{
-    Act::{
-        self, Blur, Disable, Finger, HoldEnter, Press, Release, RightUp, Secondary, Touch, Travel,
-        Wheel,
+use super::{
+    bipolar::routing_page,
+    dial::{
+        Act::{
+            self, Blur, Disable, Finger, HoldEnter, Press, Release, RightUp, Secondary, Touch,
+            Travel, Wheel,
+        },
+        DIAL, DOWN, Desk, END, ENTER, ESC, HOME, MODULES, SPACE, UP, WIDE, adaptive, documents,
+        published, row, write,
     },
-    DIAL, DOWN, Desk, END, ENTER, ESC, HOME, MODULES, SPACE, UP, WIDE, adaptive, documents,
-    published, row, write,
+    modal::{Step, both, centre, laid, page, with_retained},
+    rack::pt,
 };
 
 const RING: Act = Travel(17.0, 0.0);
 const BACK: Act = Travel(-17.0, 0.0);
+const SNAP_LIST: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+    child: Column(gap: 0.0, pad: 0.0, children: [
+        DualRingKnob(id: "dial", read: Model(id: "fixture.dial"),
+            write: Parameter(id: "fixture.dial"), mode: Model(id: "fixture.mode"),
+            write_mode: Command(id: "fixture.scope"), selector: Menu,
+            items: ["OFF", "SND", "INS"], off_index: Some(0)),
+        Spacer(id: "tail", size: Some((w: Fill, h: Fixed(400.0)))),
+    ]))"#;
 
 type Case<'case> = (&'case str, &'case [Act], &'case [UiEvent]);
 
@@ -467,6 +480,75 @@ fn routing_menu_follows_the_dial_when_its_parent_scrolls() {
         ],
         &[Index(2)],
     );
+}
+
+fn advanced(events: &[UiEvent]) -> bool {
+    matches!(events,
+        [UiEvent::Scroll { path, phase: ScrollPhase::Rest { changed: true }, position, .. }]
+        if path == "demo/list" && position.key == 9)
+}
+
+#[kithara::test]
+fn a_menu_dismissal_blocks_a_second_pan_until_release() {
+    for module in MODULES {
+        let resolver = page(module, SNAP_LIST, false);
+        let (dial, tail) = with_retained(&resolver, routing_page(None), |ui| {
+            let dial = centre(laid(ui, DIAL));
+            (dial, pt(dial.x, laid(ui, "demo/tail").y + 6.0))
+        });
+        let pan = pt(tail.x, tail.y - 12.0);
+        let steps = [
+            Step::Touch(0, Down, dial),
+            Step::Touch(0, Up, dial),
+            Step::Touch(1, Down, dial),
+            Step::Touch(2, Down, tail),
+            Step::Touch(2, Move, pan),
+            Step::Touch(2, Up, pan),
+            Step::Touch(1, Up, dial),
+            Step::Wheel(tail, -1.0),
+        ];
+        let events = both(&resolver, || routing_page(None), &steps);
+        assert!(
+            events.iter().all(|trace| advanced(trace)),
+            "{module}: {events:?}"
+        );
+    }
+}
+
+#[kithara::test]
+fn a_menu_leaves_the_wheel_outside_its_rows_to_the_snap_viewport() {
+    for module in MODULES {
+        let resolver = page(module, SNAP_LIST, false);
+        let dial = with_retained(&resolver, routing_page(None), |ui| centre(laid(ui, DIAL)));
+        let free = pt(dial.x + 160.0, dial.y);
+        let steps = [
+            Step::Touch(0, Down, dial),
+            Step::Touch(0, Up, dial),
+            Step::Wheel(free, -1.0),
+        ];
+        let events = both(&resolver, || routing_page(None), &steps);
+        assert!(
+            events.iter().all(|trace| advanced(trace)),
+            "{module}: {events:?}"
+        );
+    }
+}
+
+#[kithara::test]
+fn the_wheel_over_a_menu_row_cannot_turn_the_page() {
+    for module in MODULES {
+        let resolver = page(module, SNAP_LIST, false);
+        let dial = with_retained(&resolver, routing_page(None), |ui| centre(laid(ui, DIAL)));
+        let first = pt(dial.x + 42.0, dial.y + 34.0);
+        let steps = [
+            Step::Click(dial),
+            Step::Wheel(first, -1.0),
+            Step::Click(first),
+        ];
+        for events in both(&resolver, || routing_page(None), &steps) {
+            assert_eq!(events, [write("fixture.scope", Index(0))], "{module}");
+        }
+    }
 }
 
 #[kithara::test]
