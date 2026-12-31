@@ -80,30 +80,56 @@ fn slot(player: &OfflinePlayer, id: TrackId) -> Option<SlotSnapshot> {
         .find(|slot| slot.binding.is_some_and(|binding| binding.item() == id))
 }
 
-async fn admitted_ready(
-    trace: &usdt_trace::Scope,
-    segment: u64,
-    consumed: u64,
-    budget: Duration,
-) -> bool {
-    let block = u64::try_from(BLOCK).expect("block frames");
-    timeout(
-        budget,
-        trace.wait_for(|events| {
+struct OutgoingGate(SegmentGateHandle);
+
+impl Drop for OutgoingGate {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+struct Admission<'a> {
+    trace: &'a usdt_trace::Scope,
+    outgoing: Option<OutgoingGate>,
+}
+
+impl Admission<'_> {
+    async fn ready(&mut self, lane: LaneFrame, budget: Duration) -> bool {
+        let end = lane
+            .frame
+            .saturating_add(BLOCK.to_u64().expect("block frames"));
+        let admitted = |events: &[usdt_trace::ProbeEvent]| {
             events.iter().rev().any(|event| {
                 event.probe == "chunk_admitted"
-                    && event.field("segment") == Some(segment)
+                    && event.field("segment") == Some(lane.segment.get())
                     && event
                         .field("lane_frame")
                         .zip(event.field("frames"))
-                        .is_some_and(|(start, frames)| {
-                            start.saturating_add(frames) >= consumed.saturating_add(block)
-                        })
+                        .is_some_and(|(start, frames)| start.saturating_add(frames) >= end)
             })
-        }),
-    )
-    .await
-    .is_ok()
+        };
+        timeout(budget, async {
+            if self.outgoing.is_some() {
+                let mut covered = false;
+                self.trace
+                    .wait_for(|events| {
+                        covered = events.iter().rev().any(|event| {
+                            event.probe == "incoming_frontier_covered"
+                                && event.field("variant") == FLAC.to_u64()
+                        });
+                        covered || admitted(events)
+                    })
+                    .await;
+                if !covered {
+                    return;
+                }
+                drop(self.outgoing.take());
+            }
+            self.trace.wait_for(admitted).await;
+        })
+        .await
+        .is_ok()
+    }
 }
 
 struct AdmittedSpan {
@@ -290,11 +316,11 @@ struct Recovery<'a> {
     player: &'a OfflinePlayer,
     id: TrackId,
     gate: &'a SegmentGateHandle,
-    trace: &'a usdt_trace::Scope,
+    admission: Admission<'a>,
 }
 
 async fn recover(
-    recovery: &Recovery<'_>,
+    recovery: &mut Recovery<'_>,
     events: &mut Receiver<DeckEvent>,
     start: DeckEvent,
     origin: SlotMark,
@@ -346,13 +372,10 @@ async fn recover(
         .mark
         .expect("held mark");
     assert!(
-        admitted_ready(
-            recovery.trace,
-            held.lane.segment.get(),
-            held.lane.frame,
-            Duration::from_secs(1)
-        )
-        .await,
+        recovery
+            .admission
+            .ready(held.lane, Duration::from_secs(1))
+            .await,
         "FLAC did not resume"
     );
     pcm.extend_from_slice(&player.render(BLOCK).await);
@@ -452,7 +475,7 @@ async fn capture(
     gate: &SegmentGateHandle,
     rate: u32,
     start_variant: usize,
-    trace: &usdt_trace::Scope,
+    admission: Admission<'_>,
     goal: CaptureGoal,
 ) -> (LaneFrame, Vec<f32>, Vec<f32>) {
     let mut pcm = Vec::new();
@@ -461,11 +484,11 @@ async fn capture(
     let mut events = player.subscribe_underruns();
     let mut before = SlotSnapshot::default();
     let mut initial = None;
-    let recovery = Recovery {
+    let mut recovery = Recovery {
         player,
         id,
         gate,
-        trace,
+        admission,
     };
     loop {
         hang_tick!();
@@ -484,8 +507,7 @@ async fn capture(
                 __hang_detector.remaining()
             };
             assert!(
-                admitted_ready(trace, mark.lane.segment.get(), mark.lane.frame, budget).await
-                    || at_gate,
+                recovery.admission.ready(mark.lane, budget).await || at_gate,
                 "producer stalled outside the held segment"
             );
         }
@@ -564,7 +586,8 @@ async fn capture(
             Ok(start) => {
                 let origin = initial.expect("FLAC must play before starvation");
                 assert!(recovered_at.is_none(), "second underrun {start:?}");
-                recovered_at = Some(recover(&recovery, &mut events, start, origin, &mut pcm).await);
+                recovered_at =
+                    Some(recover(&mut recovery, &mut events, start, origin, &mut pcm).await);
                 after = slot(player, id).expect("recovered track");
             }
             Err(TryRecvError::Empty) => {}
@@ -611,7 +634,10 @@ async fn outgoing_reference(
         gate,
         rate,
         initial,
-        &trace,
+        Admission {
+            trace: &trace,
+            outgoing: None,
+        },
         CaptureGoal::AacReference { end },
     )
     .await;
@@ -991,7 +1017,9 @@ async fn flac_realtime_player_continuity(
 ) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
-    let (_helper, created, gate) = flac_source;
+    let (helper, created, gate) = flac_source;
+    let outgoing = (initial != FLAC)
+        .then(|| OutgoingGate(helper.register_segment_gate(created.token(), initial, 1)));
     let config = source_config(&created, backend, initial);
     let player = offline_player(out_rate).await;
     let trace = usdt_trace::scope();
@@ -1002,7 +1030,10 @@ async fn flac_realtime_player_continuity(
         &gate,
         out_rate,
         initial,
-        &trace,
+        Admission {
+            trace: &trace,
+            outgoing,
+        },
         CaptureGoal::FlacRecovery,
     )
     .await;
