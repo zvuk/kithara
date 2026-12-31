@@ -35,10 +35,8 @@ pub(crate) fn launch_window(
 }
 
 /// The stride of a launch grid: `0.0` when `grid` is `None`, so the launch
-/// is `origin` alone.
-///
-/// # Errors
-/// Returns [`CycleReject::Grid`] for a grid that is not finite and positive.
+/// is `origin` alone, or the rejection of a grid that is not finite and
+/// positive.
 fn stride(grid: Option<f64>) -> Result<f64, CycleReject> {
     match grid {
         None => Ok(0.0),
@@ -53,11 +51,11 @@ fn stride(grid: Option<f64>) -> Result<f64, CycleReject> {
 /// is bit-exact with `kithara_sync::entry`.
 ///
 /// # Errors
-/// Returns the faults of [`stride`], `CycleReject::NonFinite` for a
-/// non-finite origin, `CycleReject::Grid` for a grid too fine for its frame,
-/// `CycleReject::Overflow` when a beat is not representable or the ordinal
-/// space runs out, and `CycleReject::Window` when no grid point lies inside
-/// the window.
+/// Returns [`CycleReject::Grid`] for a grid that is not finite and positive
+/// or too fine for its frame, `CycleReject::NonFinite` for a non-finite
+/// origin, `CycleReject::Overflow` when a beat is not representable or the
+/// ordinal space runs out, and `CycleReject::Window` when no grid point lies
+/// inside the window.
 pub fn resolve_launch(
     trajectory: &TempoTrajectory,
     origin: f64,

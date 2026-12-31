@@ -30,9 +30,12 @@ pub struct CycleBlock<'block> {
 /// The published cycle view of the block that `info` describes, or `None`
 /// when the transport published no cycle view for that block.
 #[must_use]
-pub fn open_cycle_block(store: &ProcStore, info: &ProcInfo) -> Option<CycleBlock<'_>> {
+pub fn open_cycle_block<'block>(
+    store: &'block ProcStore,
+    info: &ProcInfo,
+) -> Option<CycleBlock<'block>> {
     let runtime = store.try_get::<TransportState>()?.cycles();
-    let (_, frames) = runtime.block?;
+    let (_, frames) = runtime.block.as_ref()?;
     let end = info
         .clock_samples
         .0
@@ -41,11 +44,11 @@ pub fn open_cycle_block(store: &ProcStore, info: &ProcInfo) -> Option<CycleBlock
         .then_some(CycleBlock { runtime })
 }
 
-impl CycleBlock<'_> {
+impl<'block> CycleBlock<'block> {
     /// The fences and occurrences of one binding in this block. A binding
     /// that names no destination yields an empty batch.
     #[must_use]
-    pub fn batch(&self, binding: Binding) -> EventBatch<'_, MusicalEvent> {
+    pub fn batch(&self, binding: Binding) -> EventBatch<'block, MusicalEvent> {
         self.runtime
             .output(binding)
             .map_or_else(EventBatch::empty, |output| EventBatch {
@@ -287,10 +290,6 @@ impl Slot {
 }
 
 impl Occurrence {
-    pub(super) fn full_mask(&self) -> u8 {
-        (1u8 << self.bindings) - 1
-    }
-
     /// What this occurrence still holds for `destination` in the block that
     /// ends at `end`.
     pub(super) fn readiness(&self, destination: DestinationId, end: SessionFrame) -> Readiness {
@@ -309,7 +308,7 @@ impl Occurrence {
         readiness
     }
 
-    /// Marks the delivery to `destination` in the block that ends at `end`
+    /// Marks the delivery to `destination` in the block that ends at `end`.
     pub(super) fn claim(
         &mut self,
         destination: DestinationId,

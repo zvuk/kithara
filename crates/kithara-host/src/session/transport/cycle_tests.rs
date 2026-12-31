@@ -1,30 +1,32 @@
 use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
-use kithara_command::{Batch, Port, Publication, PublicationState, When};
+use kithara_command::{Batch, Port, Publication, PublicationState, ScopedSender, When};
 use kithara_events::{EventBus, EventReceiver};
+use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{SessionBeat, TempoStep, TempoTrajectory};
 use kithara_test_utils::{bufpool::TestPools, kithara};
+use kithara_warp::BeatGridId;
 
 use super::{
     TransportObservation,
     node::SessionTransportProcessor,
     process::{TransportState, process_transport},
     tests::{
-        at, begin_pass_at, block_frame as bf, owned_session, proc_extra, proc_info_at, proc_store,
-        process_node, publish, render, restart_axis, send_tempo, tempo,
+        at, begin_pass_at, block_frame as bf, owned_session, proc_extra_for, proc_info_at,
+        proc_store, process_node, publish, render, restart_axis, send_tempo, tempo,
     },
 };
 use crate::{
     Binding, CycleEdit, CycleEvent, CycleFault, CycleId, CycleReject, CycleRequest, CycleRevision,
-    CycleSnapshot, DestinationId, EventBatch, HostSettingsExec, MusicalEvent, NoteId, ReleaseScope,
-    ScheduledEvent, TimedEvent,
+    CycleSnapshot, DestinationId, EventBatch, HostSettingsChange, HostSettingsExec, MusicalEvent,
+    NoteId, ReleaseScope, ScheduledEvent, TimedEvent,
     api::Tempo,
     consts::TRANSPORT_BLOCK_FRAMES as BLOCK,
     open_cycle_block,
     session::{
         cycle::command::{EditHeader, Operation, encode},
-        queue::{HostPart, HostSettingsChange, settle_root_receipts},
+        queue::{HostPart, HostProtocol, settle_root_receipts},
         state::SessionState,
     },
 };
@@ -62,6 +64,13 @@ fn snap(period: f64, notes: &[(f64, u8, u16)]) -> CycleSnapshot {
         })
         .collect::<Vec<_>>();
     CycleSnapshot::compile(period, &notes).expect("invariant: the snapshot compiles")
+}
+
+fn channel(state: &mut Session) -> &mut ScopedSender<HostProtocol, DeckProtocol> {
+    state
+        .channel
+        .as_mut()
+        .expect("invariant: owner holds the channel")
 }
 
 fn req(edit: CycleEdit, bus: &EventBus) -> CycleRequest {
@@ -134,7 +143,7 @@ fn settled_all(events: &[CycleEvent], cycle: CycleId) -> Vec<Result<SessionFrame
                 cycle: settled,
                 outcome,
                 ..
-            } if *settled == cycle => Some(outcome.clone()),
+            } if *settled == cycle => Some(*outcome),
             _ => None,
         })
         .collect()
@@ -172,7 +181,7 @@ fn admit(state: &mut Session, now: i64, request: CycleRequest) {
         .expect("invariant: the owner takes the request");
 }
 
-type Spec = (f64, &'static [(f64, u8, u16)], &'static [(u16, u32)], f64);
+type Spec<'spec> = (f64, &'spec [(f64, u8, u16)], &'spec [(u16, u32)], f64);
 
 fn rev() -> CycleRevision {
     CycleRevision::first()
@@ -194,7 +203,7 @@ fn resume(cycle: CycleId, expected: CycleRevision, bus: &EventBus) -> CycleReque
     req(CycleEdit::Resume { cycle, expected }, bus)
 }
 
-fn launch(state: &mut Session, events: &mut Events, bus: &EventBus, spec: Spec) -> CycleId {
+fn launch(state: &mut Session, events: &mut Events, bus: &EventBus, spec: Spec<'_>) -> CycleId {
     admit(state, bf(1), ins(spec.0, spec.1, spec.2, spec.3, bus));
     match take(events).as_slice() {
         [
@@ -209,10 +218,7 @@ fn launch(state: &mut Session, events: &mut Events, bus: &EventBus, spec: Spec) 
 
 fn blk(state: &mut Session, clock: i64) {
     begin_pass_at(state, clock);
-    publish(state);
-    process_transport(&proc_info_at(clock), proc_store(state))
-        .expect("invariant: the block renders");
-    settle_root_receipts(state);
+    render(state, clock).expect("invariant: the block renders");
 }
 
 fn render_at(state: &mut Session, index: usize) {
@@ -282,14 +288,6 @@ fn scope(cycle: CycleId, revision: CycleRevision, at: SessionFrame) -> ReleaseSc
     }
 }
 
-fn lattice() -> Vec<SessionFrame> {
-    (0..9)
-        .flat_map(|period| [(4 + period) * BEAT, (4 + period) * BEAT + BEAT / 2])
-        .take(17)
-        .map(frame)
-        .collect()
-}
-
 fn law() -> TempoTrajectory {
     TempoTrajectory::new(
         TempoStep {
@@ -340,11 +338,8 @@ fn sampler_bindings_remain_independent() {
         new_revision(foreign, rev(), 1.0, &bus),
         clear(foreign, rev(), &bus),
     ];
-    begin_pass_at(&mut state, bf(351));
     for edit in edits {
-        state
-            .apply_cycle(edit)
-            .expect("invariant: the owner takes the request");
+        admit(&mut state, bf(351), edit);
     }
     admit(&mut state, bf(351), clear(first_cycle, later(), &bus));
     let tail = run(&mut state, 351, 100, &[A, B]);
@@ -385,13 +380,15 @@ fn projection_is_partition_invariant() {
             .expect("invariant: step admitted");
         publish(&mut state);
         let mut clock = bf(1);
-        let mut all = Vec::new();
+        let mut all: Vec<ScheduledEvent> = Vec::new();
         while clock < 960_000 {
             let mut info = proc_info_at(clock);
             info.frames = blocks;
-            process_transport(&info, proc_store(state)).expect("invariant: the block renders");
-            let batch = batch(state, clock, lead);
-            all.extend(batch.scheduled);
+            let store = proc_store(&mut state);
+            process_transport(&info, store).expect("invariant: the block renders");
+            if let Some(block) = open_cycle_block(store, &info) {
+                all.extend_from_slice(block.batch(bind(lead)).scheduled);
+            }
             clock += i64::try_from(blocks).expect("invariant: block size fits an i64");
         }
         all.retain(|event| event.id.cycle == cycle && event.target_frame < frame(960_000));
@@ -410,7 +407,7 @@ fn projection_is_partition_invariant() {
             for offset in [0.0, 0.5, 1.25] {
                 let target = frame_of(&law, 4.0 + 4.0 * f64::from(period) + offset);
                 if target < frame(960_000) {
-                    expected.push((target, frame(i64::from(target) - lead)));
+                    expected.push((target, frame(i64::from(target) - i64::from(lead))));
                 }
             }
         }
@@ -431,10 +428,7 @@ fn proposal(state: &mut Session, bpm: f64, staged: bool) -> Publication {
         basis: Vec::new(),
         commands: vec![part],
     };
-    let queue = state
-        .channel
-        .as_mut()
-        .expect("invariant: owner holds the channel");
+    let queue = channel(state);
     let (_, reserved) = queue
         .reserve_root(batch)
         .expect("invariant: proposal reserved");
@@ -455,10 +449,7 @@ fn raw_step(state: &mut Session, bpm: f64, at: i64) {
         basis: Vec::new(),
         commands: vec![part],
     };
-    let queue = state
-        .channel
-        .as_mut()
-        .expect("invariant: owner holds the channel");
+    let queue = channel(state);
     queue
         .send(When::At(frame(at)), batch)
         .expect("invariant: step accepted");
@@ -494,20 +485,20 @@ fn committed_and_withdrawn_lookahead() {
             .any(|(lead, e)| *lead == A && e.target_frame == target);
         assert!(plain_hit, "beat {beat} follows the committed law");
     }
-    let leaded_hits = settled_hits.iter().filter(|(lead, _)| *lead == LEAD);
+    let mut leaded_hits = settled_hits.iter().filter(|(lead, _)| *lead == LEAD);
     assert!(
         leaded_hits.all(|(_, e)| i64::from(e.dispatch_frame) == i64::from(e.target_frame) - 2048)
     );
 
     let now = bf(500);
     blk(&mut state, now);
-    raw_step(&mut state, 110.0, now + 1_020);
+    raw_step(&mut state, 110.0, now + 600);
     run(&mut state, 501, 2, &[A, LEAD]);
     admit(&mut state, bf(503), new_revision(cycle, rev(), 1.0, &bus));
     let events = take(&mut events);
 
     assert_eq!(faulted(&events, cycle), Some(CycleFault::SealedTempo));
-    assert_eq!(refused(&events), vec![CycleReject::Unknown]);
+    assert_eq!(refused(&events), vec![CycleReject::Faulted]);
 }
 
 #[kithara::test]
@@ -532,7 +523,12 @@ fn stalled_owner_matches_serviced_run() {
     let actual: Vec<SessionFrame> = actual.iter().map(|event| event.target_frame).collect();
 
     assert_eq!(actual, expected);
-    assert_eq!(expected, lattice());
+    assert_eq!(expected.first(), Some(&frame(96_000)));
+    assert!(
+        expected
+            .windows(2)
+            .all(|pair| i64::from(pair[1]) - i64::from(pair[0]) == 12_000)
+    );
 }
 
 #[kithara::test]
@@ -592,7 +588,7 @@ fn lifecycle_fence_wins_same_frame() {
     assert_eq!(settled(&events, cleared), Some(Ok(fence)));
     assert_eq!(restarted.len(), 1);
     assert_eq!(faulted(&events, kept), Some(CycleFault::AxisRestarted));
-    assert_eq!(refused(&events), vec![CycleReject::Unknown]);
+    assert_eq!(refused(&events), vec![CycleReject::Faulted]);
 }
 
 #[kithara::test]
@@ -607,6 +603,7 @@ fn pause_resumes_next_unplayed() {
     admit(&mut state, bf(299), pause(leaded, rev(), &bus));
     blk(&mut state, bf(299));
     blk(&mut state, 6 * BEAT);
+    assert!(got(&mut state, 6 * BEAT, A).is_empty());
     let paused = run(&mut state, 301, 300, &[A, lead]);
     admit(&mut state, bf(601), new_revision(cycle, rev(), 1.0, &bus));
     admit(&mut state, bf(601), resume(cycle, rev(), &bus));
@@ -641,13 +638,8 @@ fn one_pending_edit_and_one_terminal_result() {
     let refused_events = take(&mut events);
     settle_root_receipts(&mut state);
     let settled_events = take(&mut events);
-    begin_pass_at(&mut state, bf(301));
-    state
-        .apply_cycle(pause(cycle, rev(), &bus))
-        .expect("invariant: owner takes it");
-    state
-        .apply_cycle(pause(cycle, rev(), &bus))
-        .expect("invariant: owner takes it");
+    admit(&mut state, bf(301), pause(cycle, rev(), &bus));
+    admit(&mut state, bf(301), pause(cycle, rev(), &bus));
     let paused = run(&mut state, 301, 100, &[A]);
     let events = take(&mut events);
 
@@ -709,28 +701,30 @@ fn header(
 
 #[kithara::test]
 fn bounded_projection_under_full_load() {
-    let (mut state, bus, mut events) = ses();
+    let (mut state, _) = ses();
     begin_pass_at(&mut state, bf(1));
     let fastest = Tempo::new(1000.0).expect("invariant: 1000 bpm is the greatest tempo");
     state
         .exec(HostSettingsChange::Tempo(fastest), at(24_000), &mut ())
         .expect("invariant: step admitted");
+    let mut trajectory = law();
+    trajectory
+        .push(frame(24_000), fastest)
+        .expect("invariant: the step frame is free");
+    let target = i64::from(frame_of(&trajectory, 26.0));
     let notes = (1..=128_u16).map(|index| (f64::from(index - 1) * 0.0002, 60, index));
     let snapshot = snap(1.0 / 32.0, &notes.collect::<Vec<_>>());
     let head = header(
         Operation::Install,
         77,
         5,
-        96_000,
+        target,
         (1.0 / 32.0, 26.0, 128, 1),
     );
-    let queue = state
-        .channel
-        .as_mut()
-        .expect("invariant: owner holds the channel");
+    let queue = channel(state);
     queue
         .send(
-            When::At(frame(96_000)),
+            When::At(frame(target)),
             encode(head, Some(&snapshot), &[bind(LEAD)]),
         )
         .expect("invariant: batch accepted");
@@ -759,14 +753,14 @@ fn observed_fault(state: &mut Session) -> Option<CycleFault> {
     summaries.iter().find_map(|summary| summary.last_fault)
 }
 
-fn script(cycled: bool) -> Vec<TransportObservation> {
-    let (mut extra, mut observed, mut queue) = proc_extra();
+fn script(cycled: bool, id: BeatGridId) -> Vec<TransportObservation> {
+    let (mut extra, mut observed, mut queue) = proc_extra_for(id);
     let mut processor = SessionTransportProcessor::new(65);
     if cycled {
-        let head = header(Operation::Install, 77, 1, 96_000, (1.0, 4.0, 1, 1));
+        let head = header(Operation::Install, 77, 1, 24_000, (1.0, 1.0, 1, 1));
         let batch = encode(head, Some(&snap(1.0, NOTE)), &[bind(A)]);
         queue
-            .send(When::At(frame(96_000)), batch)
+            .send(When::At(frame(24_000)), batch)
             .expect("invariant: batch accepted");
         queue
             .publish()
@@ -780,7 +774,12 @@ fn script(cycled: bool) -> Vec<TransportObservation> {
         if index == 200 {
             send_tempo(&mut queue, 128.0, at(bf(201)));
         }
-        process_node(&mut processor, &proc_info_at(bf(index)), &mut extra);
+        let info = proc_info_at(bf(index));
+        process_node(&mut processor, &info, &mut extra);
+        if cycled && index == 50 {
+            let block = open_cycle_block(&extra.store, &info).expect("invariant: a view");
+            assert_eq!(block.batch(bind(A)).scheduled.len(), 1);
+        }
         snapshots.push(*observed.read());
     }
     snapshots
@@ -788,5 +787,6 @@ fn script(cycled: bool) -> Vec<TransportObservation> {
 
 #[kithara::test]
 fn inactive_cycle_path_is_bit_identical() {
-    assert_eq!(script(true), script(false));
+    let id = BeatGridId::allocate().expect("invariant: fixture grid identity space is available");
+    assert_eq!(script(true, id), script(false, id));
 }

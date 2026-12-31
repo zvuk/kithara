@@ -57,6 +57,11 @@ type Harness = (
 );
 
 type Answer = (Seq, Result<SessionFrame, Rejection<PlayError>>);
+type Extra = (
+    ProcExtra,
+    Output<TransportObservation>,
+    ScopedSender<HostProtocol, DeckProtocol>,
+);
 
 pub(super) fn sample_rate() -> NonZeroU32 {
     NonZeroU32::new(consts::TRANSPORT_SAMPLE_RATE)
@@ -100,15 +105,13 @@ pub(super) fn block_frame(blocks: usize) -> i64 {
         .expect("invariant: test block frame fits i64")
 }
 
-pub(crate) fn proc_extra() -> (
-    ProcExtra,
-    Output<TransportObservation>,
-    ScopedSender<HostProtocol, DeckProtocol>,
-) {
+pub(crate) fn proc_extra() -> Extra {
+    proc_extra_for(BeatGridId::allocate().expect("invariant: fixture grid identity is available"))
+}
+
+pub(super) fn proc_extra_for(id: BeatGridId) -> Extra {
     let (logger, _logger_rx) = realtime_logger(RealtimeLoggerConfig::default());
-    let session_grid = SessionGridGeneration::new(
-        BeatGridId::allocate().expect("invariant: fixture grid identity space is available"),
-    );
+    let session_grid = SessionGridGeneration::new(id);
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);
     let config = crate::HostConfig::builder(pools()).build().channel_config();

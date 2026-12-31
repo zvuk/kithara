@@ -5,7 +5,10 @@ use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_sync::SessionAnchor;
 
 use super::{event::CycleFault, launch::lead_frames};
-use crate::{rt::AppliedSpans, session::queue::HostProtocol};
+use crate::{
+    rt::AppliedSpans,
+    session::queue::{HostPart, HostProtocol, HostSettingsChange},
+};
 
 /// The committed tempo laws that follow the block. The transport seals them
 /// once per block over the lookahead window, so a leaded projection never
@@ -37,28 +40,35 @@ impl Frontier {
         self.sealed_anchor = None;
     }
 
-    /// Whether a tempo step that applied inside the block `start..` lands
-    /// before the bound of the last seal with a law the seal did not hold.
-    pub(super) fn drifts_into(&self, spans: &AppliedSpans, start: SessionFrame) -> bool {
+    /// Whether the tempo transitions that applied inside the block
+    /// `start..end` differ from the transitions the last seal holds there.
+    pub(super) fn drifts_into(
+        &self,
+        spans: &AppliedSpans,
+        start: SessionFrame,
+        end: SessionFrame,
+    ) -> bool {
+        let Some(until) = self.sealed_until else {
+            return false;
+        };
+        let limit = until.min(end);
         let mut previous = self.sealed_anchor;
-        spans
+        let actual = spans
             .closed
             .iter()
             .chain(std::iter::once(&spans.current))
-            .any(|span| {
-                let Some(anchor) = span.anchor else {
-                    return false;
-                };
-                let stepped = previous != Some(anchor);
-                previous = Some(anchor);
+            .filter_map(|span| {
+                let anchor = span.anchor?;
+                let stepped = previous.replace(anchor) != Some(anchor);
                 let frame = start + FrameCount::new(span.offset);
-                stepped
-                    && self.sealed_until.is_some_and(|until| frame < until)
-                    && !self
-                        .sealed
-                        .iter()
-                        .any(|(sealed, law)| *sealed == frame && *law == anchor)
-            })
+                (stepped && frame < limit).then_some((frame, anchor))
+            });
+        let expected = self
+            .sealed
+            .iter()
+            .copied()
+            .filter(|(at, _)| *at >= start && *at < limit);
+        !expected.eq(actual)
     }
 
     /// Seals the tempo laws through `end + lead`. An undecided proposal inside
@@ -85,7 +95,11 @@ impl Frontier {
             if at >= bound {
                 break;
             }
-            let Some(tempo) = commands.iter().find_map(|part| part.tempo_step()) else {
+            let step = |part: &HostPart| match part {
+                HostPart::Settings(HostSettingsChange::Tempo(tempo)) => Some(*tempo),
+                _ => None,
+            };
+            let Some(tempo) = commands.iter().find_map(step) else {
                 continue;
             };
             if !committed
@@ -115,18 +129,13 @@ impl Frontier {
         Ok(())
     }
 
-    /// Whether a law sealed for `end..until` is absent from or differs in the
-    /// laws that follow it.
+    /// Whether the laws sealed for `end..until` differ from the laws that follow.
     fn drifts(&self, end: SessionFrame, until: SessionFrame) -> bool {
-        let mut laws = self.laws.iter();
-        self.sealed
+        let inside = |(at, _): &(SessionFrame, SessionAnchor)| *at >= end && *at < until;
+        !self
+            .sealed
             .iter()
-            .filter(|(frame, _)| *frame >= end && *frame < until)
-            .any(|sealed| {
-                !laws
-                    .by_ref()
-                    .take_while(|law| law.0 <= sealed.0)
-                    .any(|law| law == sealed)
-            })
+            .filter(|law| inside(law))
+            .eq(self.laws.iter().filter(|law| inside(law)))
     }
 }

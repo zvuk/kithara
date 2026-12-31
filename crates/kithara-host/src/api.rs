@@ -31,7 +31,6 @@ pub enum CrossfaderBus {
 pub struct CycleEnvelope(Box<dyn Any + Send>);
 
 impl CycleEnvelope {
-    /// Wraps one request.
     #[must_use]
     pub fn new<T: Any + Send>(request: T) -> Self {
         Self(Box::new(request))

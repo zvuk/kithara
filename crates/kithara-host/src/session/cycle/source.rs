@@ -8,10 +8,7 @@ pub trait EventSource {
     type Event;
 
     /// The fences and occurrences this source holds for `block`.
-    fn events<'block>(
-        &'block self,
-        block: &'block CycleBlock<'_>,
-    ) -> EventBatch<'block, Self::Event>;
+    fn events<'block>(&self, block: &CycleBlock<'block>) -> EventBatch<'block, Self::Event>;
 }
 
 /// A bound destination of cycle occurrences.
@@ -40,10 +37,7 @@ impl BeatCycle {
 impl EventSource for BeatCycle {
     type Event = MusicalEvent;
 
-    fn events<'block>(
-        &'block self,
-        block: &'block CycleBlock<'_>,
-    ) -> EventBatch<'block, MusicalEvent> {
+    fn events<'block>(&self, block: &CycleBlock<'block>) -> EventBatch<'block, MusicalEvent> {
         block.batch(self.binding)
     }
 }

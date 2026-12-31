@@ -2,16 +2,17 @@ use kithara_command::Seq;
 use kithara_events::Event;
 use kithara_signal::{SessionEpoch, SessionFrame};
 
-/// Identity of one cycle, unique inside its Host.
+/// Identity of one cycle: its Host and its number inside that Host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CycleId {
+    scope: u64,
     value: u64,
 }
 
 impl CycleId {
     #[must_use]
     pub const fn new(value: u64) -> Self {
-        Self { value }
+        Self { scope: 0, value }
     }
 
     /// The `index`th cycle of the Host whose beat grid identity is `scope`.
@@ -19,7 +20,8 @@ impl CycleId {
     #[must_use]
     pub(crate) fn scoped(scope: u64, index: u32) -> Self {
         Self {
-            value: ((scope & 0xffff_ffff) << 32) | u64::from(index),
+            scope,
+            value: u64::from(index),
         }
     }
 }
@@ -150,7 +152,7 @@ impl PreparedEvent {
     /// The iteration whose note this event belongs to. `None` when a
     /// note-off of iteration zero ends a note that started before the launch.
     #[must_use]
-    pub const fn attack_iteration(self, iteration: u64) -> Option<u64> {
+    pub fn attack_iteration(self, iteration: u64) -> Option<u64> {
         iteration.checked_sub(u64::from(self.pairing.back))
     }
 }

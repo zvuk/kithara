@@ -1,8 +1,8 @@
 use kithara_command::{Rejection, Seq, When};
 use kithara_host::{HostOwner, ResolvedLaunch, api::Tempo};
 use kithara_play::{
-    Bound, HostedDeck, PlayError, Player, Settled, Track, TrackClock, TrackCommand, TrackReceipt,
-    TrackStatus,
+    Bound, HostedDeck, PlayError, Player, Position, Settled, Track, TrackClock, TrackCommand,
+    TrackReceipt, TrackStatus,
 };
 use kithara_render::bridge::{DeckEvent, Slot};
 use kithara_signal::{FrameCount, SessionFrame};
@@ -464,70 +464,25 @@ fn launched(host: &TempoTrajectory, origin: f64, period: f64, start: SessionFram
 fn launch_matches_link_entry() {
     let plain = || source_grid(&grid(24_000, 0, None, 480_000));
     let metered = || source_grid(&grid(24_000, 0, Some((4, 0)), 480_000));
+    let flat = || trajectory(120.0, 4);
+    let fast = || stepped(36_000, 150.0);
+    let slow = || stepped(36_000, 90.0);
     let cases = [
-        (
-            trajectory(120.0, 4),
-            plain(),
-            30_000,
-            4.0,
-            false,
-            48_000,
-            Some(54_000),
-        ),
-        (
-            stepped(36_000, 150.0),
-            plain(),
-            48_000,
-            4.0,
-            false,
-            36_000,
-            Some(45_648),
-        ),
+        (flat(), plain(), 30_000, 1.0, false, 48_000, Some(54_000)),
+        (fast(), plain(), 48_000, 1.0, false, 36_000, Some(45_648)),
         (
             stepped(47_400, 150.0),
             plain(),
             48_000,
-            4.0,
+            1.0,
             false,
             45_000,
             None,
         ),
-        (
-            stepped(36_000, 90.0),
-            plain(),
-            48_000,
-            4.0,
-            false,
-            36_000,
-            Some(51_920),
-        ),
-        (
-            stepped(36_000, 90.0),
-            plain(),
-            48_000,
-            4.0,
-            false,
-            24_000,
-            Some(24_000),
-        ),
-        (
-            stepped(36_000, 150.0),
-            metered(),
-            48_000,
-            4.0,
-            false,
-            36_000,
-            Some(45_648),
-        ),
-        (
-            trajectory(120.0, 4),
-            plain(),
-            30_000,
-            4.0,
-            true,
-            30_000,
-            Some(30_000),
-        ),
+        (slow(), plain(), 48_000, 1.0, false, 36_000, Some(51_920)),
+        (slow(), plain(), 48_000, 1.0, false, 24_000, Some(24_000)),
+        (fast(), metered(), 48_000, 4.0, false, 36_000, Some(45_648)),
+        (flat(), plain(), 30_000, 1.0, true, 30_000, Some(30_000)),
     ];
     for (host, source, cue, period, before_cue, start, expected) in cases {
         let (cue, start) = (position(cue), SessionFrame::new(start));

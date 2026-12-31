@@ -8,7 +8,7 @@ use super::{
 use crate::consts::{CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES};
 
 /// Appends to `plan` every occurrence that `destination` receives in the
-/// block that ends at `end`: in dispatch order, and in registration order on
+/// block that ends at `end`, in dispatch order and in registration order on
 /// equal frames. Returns the slot whose occurrence exceeds the destination
 /// bound. The plan never grows past its reserved capacity.
 fn plan_block(
@@ -39,9 +39,7 @@ fn plan_block(
                 }
             }
         }
-        let Some((index, _)) = best else {
-            return None;
-        };
+        let (index, _) = best?;
         if plan.len() == CYCLE_DESTINATION_EVENTS {
             return Some(index);
         }

@@ -14,7 +14,7 @@ use super::{
     SessionError,
     context::SessionGraph,
     cycle::{
-        command::{CyclePart, EditHeader},
+        command::{CyclePart, EditHeader, Operation},
         launch::lead_frames,
     },
     dispatch::invalidate_audio_route,
@@ -45,18 +45,12 @@ impl HostPart {
         }
     }
 
-    /// The committed tempo step this part carries, when it carries one.
-    pub(crate) fn tempo_step(self) -> Option<Tempo> {
-        match self.settings_change() {
-            Some(HostSettingsChange::Tempo(tempo)) => Some(tempo),
-            _ => None,
-        }
-    }
-
     pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
         let epoch = match self {
-            Self::TempoProposal { epoch, .. }
-            | Self::Cycle(CyclePart::Header(EditHeader { epoch, .. })) => Some(epoch),
+            Self::TempoProposal { epoch, .. } => Some(epoch),
+            Self::Cycle(CyclePart::Header(EditHeader {
+                operation, epoch, ..
+            })) if operation != Operation::Ack => Some(epoch),
             _ => None,
         };
         if epoch.is_some_and(|epoch| epoch != actual) {

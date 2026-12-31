@@ -72,8 +72,12 @@ impl CycleRuntime {
         let Some(header) = decode(parts) else {
             return Err(TransportProcessError::CycleEdit);
         };
-        if header.epoch != epoch || (!header.operation.untargeted() && header.target < due.at()) {
+        let timed = !header.operation.untargeted() && header.target < due.at();
+        if header.operation != Operation::Ack && (header.epoch != epoch || timed) {
             return Err(TransportProcessError::CycleEdit);
+        }
+        if header.operation == Operation::Install {
+            self.reclaim();
         }
         let index = self.slot_for(header)?;
         match header.operation {
@@ -86,17 +90,24 @@ impl CycleRuntime {
     }
 
     /// The slot an edit of this header names, when that slot takes the edit.
+    /// An install needs a free registration; an ack retires a faulted slot of
+    /// the same identity on any session axis.
     fn slot_for(&self, header: EditHeader) -> Result<usize, TransportProcessError> {
-        let slots = &self.slots;
-        let named = |wanted: fn(SlotState) -> bool| {
-            slots.iter().position(|slot| {
-                slot.taken() && slot.matches(header) && slot.next.is_none() && wanted(slot.state)
-            })
-        };
         let index = match header.operation {
-            Operation::Install => slots.iter().position(|slot| slot.state == SlotState::Empty),
-            Operation::Ack => named(|state| state == SlotState::Faulted),
-            operation => named(|state| takes(state, operation)),
+            Operation::Install => self
+                .slots
+                .iter()
+                .position(|slot| slot.state == SlotState::Empty && self.registrations != u32::MAX),
+            Operation::Ack => self
+                .slots
+                .iter()
+                .position(|slot| slot.state == SlotState::Faulted && slot.matches(header)),
+            operation => self.slots.iter().position(|slot| {
+                slot.taken()
+                    && slot.matches(header)
+                    && slot.next.is_none()
+                    && takes(slot.state, operation)
+            }),
         };
         index.ok_or(TransportProcessError::CycleEdit)
     }
@@ -135,19 +146,17 @@ impl CycleRuntime {
     /// new cycle in the slot; any other edit waits for its target frame.
     fn stage(&mut self, index: usize, header: EditHeader, parts: &[HostPart]) {
         let spare = 1 - self.slots[index].active;
-        let mut kept = [Binding::default(); CYCLE_MAX_BINDINGS];
-        for (kept, binding) in kept
-            .iter_mut()
-            .zip(&self.slots[index].banks[1 - spare].bindings)
-        {
-            *kept = *binding;
-        }
         let slot = &mut self.slots[index];
         if header.operation == Operation::Install {
             slot.recycle();
         }
         if header.operation.carries_snapshot() {
-            let bank = &mut slot.banks[spare];
+            let [first, second] = &mut slot.banks;
+            let (bank, active) = if spare == 0 {
+                (first, second)
+            } else {
+                (second, first)
+            };
             bank.events.clear();
             bank.bindings.clear();
             for part in parts {
@@ -158,7 +167,7 @@ impl CycleRuntime {
                 }
             }
             if header.operation == Operation::Replace {
-                bank.bindings.extend(kept);
+                bank.bindings.extend_from_slice(&active.bindings);
             }
             bank.revision = header.revision;
             bank.lead = bank
@@ -169,7 +178,7 @@ impl CycleRuntime {
                 .unwrap_or(0);
         }
         if header.operation == Operation::Install {
-            self.registrations = self.registrations.wrapping_add(1).max(1);
+            self.registrations = self.registrations.saturating_add(1).max(1);
             slot.order = self.registrations;
             slot.verify = true;
             slot.id = header.cycle;
@@ -217,7 +226,7 @@ impl CycleRuntime {
                 if let Some(output) = output {
                     output.destination = Some(binding.destination);
                     output.lead = binding.lead;
-                    output.generation = output.generation.wrapping_add(1).max(1);
+                    output.generation = self.registrations;
                 }
             }
         }
@@ -263,7 +272,6 @@ impl CycleRuntime {
         end: SessionFrame,
         epoch: SessionEpoch,
     ) {
-        self.reclaim();
         for output in &mut self.outputs {
             output.scheduled.clear();
             output.releases.clear();
@@ -271,8 +279,7 @@ impl CycleRuntime {
         let Some(current) = spans.current.anchor else {
             return;
         };
-        let lead = self.max_lead;
-        let sealed = self.seal(root, spans, current, start, end, lead, epoch);
+        let sealed = self.seal(root, spans, current, start, end, epoch);
         if self.collect_laws(spans, start) {
             return;
         }
@@ -280,7 +287,7 @@ impl CycleRuntime {
         for index in 0..self.slots.len() {
             let fault = sealed.err().or_else(|| {
                 self.verify(index)
-                    .and_then(|()| self.generate(index, end, lead))
+                    .and_then(|()| self.generate(index, end))
                     .err()
             });
             if self.slots[index].taken()
@@ -303,14 +310,14 @@ impl CycleRuntime {
         current: SessionAnchor,
         start: SessionFrame,
         end: SessionFrame,
-        lead: u32,
         epoch: SessionEpoch,
     ) -> Result<(), CycleFault> {
+        let lead = self.max_lead;
         if lead == 0 {
             self.frontier.reset();
             return Ok(());
         }
-        let drifted = self.frontier.drifts_into(spans, start);
+        let drifted = self.frontier.drifts_into(spans, start, end);
         self.frontier.seal(root, current, end, lead, epoch)?;
         if drifted {
             return Err(CycleFault::SealedTempo);
@@ -364,7 +371,12 @@ impl CycleRuntime {
     pub(crate) fn restart(&mut self, at: SessionFrame) {
         self.frontier.reset();
         for index in 0..self.slots.len() {
-            self.fault(index, CycleFault::AxisRestarted, at);
+            let clearing = self.slots[index].state == SlotState::Clearing;
+            if clearing {
+                self.slots[index].recycle();
+            } else {
+                self.fault(index, CycleFault::AxisRestarted, at);
+            }
         }
         self.max_lead = 0;
     }
@@ -391,9 +403,11 @@ impl CycleRuntime {
         }
     }
 
-    /// Advances the cursor of `index` over the block that ends at `end`.
-    fn generate(&mut self, index: usize, end: SessionFrame, lead: u32) -> Result<(), CycleFault> {
-        let limit = end + lead_frames(lead);
+    /// Advances the cursor of `index` over the block that ends at `end` and
+    /// the lead of its own bank, never past what another cycle's lead sees.
+    fn generate(&mut self, index: usize, end: SessionFrame) -> Result<(), CycleFault> {
+        let slot = &self.slots[index];
+        let limit = end + lead_frames(slot.banks[slot.active].lead);
         let mut work = 0usize;
         loop {
             let Some(staged) = self.slots[index]
@@ -589,6 +603,9 @@ impl CycleRuntime {
     /// Applies the staged edit of `index` from its target frame on.
     fn handover(&mut self, index: usize, staged: Staged) {
         let frame = staged.target;
+        self.slots[index]
+            .outstanding
+            .retain(|occurrence| occurrence.target < frame);
         if staged.operation == Operation::Replace {
             let cursor = self.cursor_at(index, staged.bank, frame);
             let Ok((iteration, index_in_bank)) = cursor else {
@@ -639,7 +656,7 @@ impl CycleRuntime {
                 }
                 None
             }
-            Operation::Install | Operation::Replace | Operation::Ack | Operation::Interrupt => None,
+            Operation::Install | Operation::Replace | Operation::Resume | Operation::Ack => None,
         };
         if let Some(fence) = fence {
             self.keep_fence(fence);
@@ -690,7 +707,7 @@ impl CycleRuntime {
     fn settle_slots(&mut self, start: SessionFrame) {
         for slot in &mut self.slots {
             slot.outstanding
-                .retain(|occurrence| occurrence.delivered != occurrence.full_mask());
+                .retain(|occurrence| occurrence.delivered != (1u8 << occurrence.bindings) - 1);
             if slot.state == SlotState::Clearing
                 && slot.sequence.is_none()
                 && slot.outstanding.is_empty()
@@ -736,7 +753,7 @@ impl CycleRuntime {
                 revision: slot.banks[slot.active].revision,
                 pending: slot.next.map(|staged| staged.revision),
                 epoch: slot.epoch,
-                phase: slot.phase(),
+                phase: slot.origin + slot.phase(),
                 frame: slot.frame,
                 faults: slot.faults,
                 last_fault: slot.last_fault,

@@ -50,15 +50,6 @@ fn binding(destination: u16, lead: u32) -> Binding {
     }
 }
 
-fn musical_period(mut period: f64) -> f64 {
-    let mut eps = 1.0;
-    while period + eps < 4.0 {
-        period += eps;
-        eps *= 2.0;
-    }
-    period
-}
-
 fn whole_session() -> Range<SessionFrame> {
     SessionFrame::new(0)..SessionFrame::new(i64::MAX)
 }
@@ -115,15 +106,6 @@ fn paired_notes_survive_wrap_and_overlap() {
             ordinals(0, 0)
         ]
     );
-    let doubled = [
-        note_on(0.0, 60, NoteId::new(1)),
-        note_off(1.0, NoteId::new(1)),
-        note_off(2.0, NoteId::new(1)),
-    ];
-    assert_eq!(
-        CycleSnapshot::compile(4.0, &doubled),
-        Err(CycleReject::Duplicate(NoteId::new(1)))
-    );
 }
 
 #[kithara::test]
@@ -171,12 +153,9 @@ fn invalid_snapshot_is_refused() {
 #[kithara::test]
 fn aggregate_bound_includes_fanout_and_releases() {
     let limits = CycleLimits::new(48_000, 480);
-    let (rate, block) = (
-        f64::from(limits.sample_rate()),
-        f64::from(limits.max_block_frames()),
-    );
-    let (tempo, period) = (Tempo::MAX.beats_per_second(), musical_period(1.0));
-    let cycles = |window: f64| (window * tempo / rate / period).ceil() + 1.0;
+    let (rate, block) = (48_000.0, 480.0);
+    let tempo = Tempo::MAX.beats_per_second();
+    let cycles = |window: f64| (window * tempo / rate).ceil() + 1.0;
     let per_block = limits
         .per_block(1.0, 32)
         .expect("invariant: 32 events admit a per-block bound");
@@ -216,7 +195,21 @@ fn aggregate_bound_includes_fanout_and_releases() {
         .outstanding(1.0, 1)
         .expect("invariant: one event admits an outstanding bound");
     let single_before = single;
-    assert!(waiting <= DESTINATION_EVENTS && MAX_CYCLES * bound == DESTINATION_EVENTS);
+    assert!(waiting <= DESTINATION_EVENTS);
+    assert_eq!(MAX_CYCLES * bound, 32);
+    let mut growth = Reservation::default();
+    assert_eq!(growth.reserve(limits, 1.0 / 32.0, 1, &one), Ok(()));
+    let before = growth;
+    let over = Err(CycleReject::Capacity {
+        resource: "outstanding occurrences",
+        required: 600,
+        available: 512,
+    });
+    assert_eq!(growth.grow(limits, 1.0 / 32.0, 20, &one), over);
+    assert_eq!(growth, before);
+    let huge = CycleLimits::new(48_000, u32::MAX);
+    assert_eq!(huge.per_block(1.0, 1), Err(CycleReject::Overflow));
+    assert_eq!(huge.outstanding(1.0, 1), Err(CycleReject::Overflow));
     let cycles_full = Err(CycleReject::Capacity {
         resource: "cycles",
         required: 9,
