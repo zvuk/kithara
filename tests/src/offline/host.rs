@@ -892,7 +892,7 @@ pub struct TapProbe {
 }
 
 impl TapProbe {
-    pub(crate) fn channel(capacity: usize) -> (MixTapWriter, Self) {
+    pub fn channel(capacity: usize) -> (MixTapWriter, Self) {
         let (pcm_tx, pcm_rx) = HeapRb::<f32>::new(capacity).split();
         let drops = Arc::new(AtomicU64::new(0));
         (
