@@ -74,7 +74,8 @@ fn both_renderers_isolate_overlaps_and_clip_glyphs() {
     state.pose.position.0 = 32.;
     let layer = Endpoint::new(key.clone(), state, false);
     p.submit("deck", vec![layer], None, Duration::ZERO).unwrap();
-    p.reconcile([(key, vec!["x".into()])].into(), &[], ArtBackend::Iced, 1);
+    let parts = [(key, vec![("x".into(), 1)])];
+    p.reconcile(parts.into(), &[], ArtBackend::Iced, 1);
     let bounds = rect(-32., 0., 64., 64.);
     p.recording("x")
         .unwrap()

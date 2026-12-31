@@ -134,7 +134,14 @@ where
     /// # Errors
     /// Returns a host error if the window event fails.
     pub fn set_access_tree(&mut self, enabled: bool) -> Result<(), RunError> {
-        self.root.set_access_tree(enabled)?;
+        let event = if enabled {
+            WindowEvent::EnableAccessTree
+        } else {
+            WindowEvent::DisableAccessTree
+        };
+        self.root
+            .handle_window_event(event)
+            .map_err(|error| RunError::Host(error.to_string()))?;
         self.access_tree = enabled;
         Ok(())
     }
@@ -237,10 +244,9 @@ where
             self.clock,
             (&view, &presentation, self.rule()),
         )?;
-        next.handle_window_event(WindowEvent::Resize(self.size))
-            .map_err(|error| RunError::Host(error.to_string()))?;
+        next.handle_window_event(WindowEvent::Resize(self.size))?;
         if self.access_tree {
-            next.set_access_tree(true)?;
+            next.handle_window_event(WindowEvent::EnableAccessTree)?;
         }
         let transfer = self.rule().is_some().then_some((&self.state, &state));
         self.root.replace_with(next, transfer)?;
@@ -255,13 +261,9 @@ where
     }
 
     fn change(&mut self, old: ViewState) -> Result<(), RunError> {
-        let result = self.turn();
-        if result.is_err() {
-            self.view = old;
-        } else {
-            self.app.turned(&self.view);
-        }
-        result
+        self.turn().inspect_err(|_| self.view = old)?;
+        self.app.turned(&self.view);
+        Ok(())
     }
 
     fn compile(&self, source: &(String, Skin)) -> Result<CompiledUi, RunError> {

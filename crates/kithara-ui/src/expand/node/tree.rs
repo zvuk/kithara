@@ -335,6 +335,15 @@ pub enum ControlSpec {
         disabled: Option<Binding>,
         hint: Option<HintSpec>,
     },
+    BipolarKnob {
+        label: Option<InternId>,
+        dot: bool,
+        codes: Option<[InternId; 3]>,
+        /// Whether a press is a command of its own.
+        presses: bool,
+        disabled: Option<Binding>,
+        hint: Option<HintSpec>,
+    },
     Meter,
     VuStereo {
         style: VuStereoStyle,
@@ -518,7 +527,9 @@ impl ControlSpec {
     pub(crate) fn hint(&self) -> Option<HintSpec> {
         match self {
             Self::NavItem { hint, .. } => hint.map(HintSpec::Text),
-            Self::Knob { hint, .. } | Self::Text { hint, .. } => hint.clone(),
+            Self::Knob { hint, .. } | Self::BipolarKnob { hint, .. } | Self::Text { hint, .. } => {
+                hint.clone()
+            }
             _ => None,
         }
     }
@@ -555,6 +566,7 @@ impl ControlSpec {
             | Self::Fader { .. }
             | Self::Glyph { .. }
             | Self::Knob { .. }
+            | Self::BipolarKnob { .. }
             | Self::Lottie { .. }
             | Self::Meter
             | Self::NavItem { .. }
@@ -592,6 +604,7 @@ impl ControlSpec {
         matches!(
             self,
             Self::Knob { .. }
+                | Self::BipolarKnob { .. }
                 | Self::TabLarge {
                     side: TabSide::Left,
                     ..
@@ -761,6 +774,7 @@ impl<'a> ControlSite<'a> {
 pub(crate) struct SlotWrites<'a> {
     pub(crate) secondary: Option<&'a BindingRef>,
     pub(crate) double: Option<&'a BindingRef>,
+    pub(crate) press: Option<&'a BindingRef>,
     pub(crate) reset: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,
     pub(crate) loop_start: Option<&'a BindingRef>,

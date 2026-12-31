@@ -185,15 +185,12 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Option<Self::Output> {
         let route = self.ctx.ui.route(path);
-        let skin = self.skin.at(self.ctx.ui.resolve(path));
+        let path = self.ctx.ui.resolve(path);
+        let skin = self.skin.at(path);
         let painter = Illustrated::new(skin, spec, size);
         let (grip, event) = Illustrated::input(&frame);
         let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
-            .recording(
-                self.ctx
-                    .presentation
-                    .and_then(|p| p.recording(self.ctx.ui.resolve(path))),
-            )
+            .recording(self.ctx.presentation.and_then(|p| p.recording(path)))
             .posed(transform);
         Some(Gesture::with_grip(route, paint, grip, event))
     }

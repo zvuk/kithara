@@ -7,7 +7,7 @@ use kithara_ui::{
     registry::{
         EndpointCategory::{Command, Model},
         EndpointDesc, MapEndpoints,
-        ValueKind::{Bool, Trigger},
+        ValueKind::{Bool, Text, Trigger},
     },
     render::{
         ReadValue, Reads, Skin, UiEvent,
@@ -59,6 +59,8 @@ pub(super) fn documents(buttons: bool) -> (MemResolver, MapEndpoints) {
     let mut map = MapEndpoints::default();
     for (kind, key, value) in [
         (Model, "fixture.hidden", Bool),
+        (Model, "fixture.query", Text),
+        (Command, "fixture.query", Text),
         (Command, "fixture.fire", Trigger),
         (Command, "fixture.next", Trigger),
     ] {
@@ -80,7 +82,9 @@ pub(super) fn documents(buttons: bool) -> (MemResolver, MapEndpoints) {
         let card = if buttons && name != "bad" {
             format!(
                 r#"Optional(id:"panel",hidden:Model(id:"fixture.hidden"),child:Object(id:"card",layer:Some("art"),transform:(position:({x}.0,0.0)),
-                child:Button(id:"fire",label:"Go",write:Command(id:"fixture.fire"),size:(w:Fixed(64.0),h:Fixed(48.0)))))"#
+                child:Stage(id:"ink",size:Some((w:Fixed(64.0),h:Fixed(48.0))),children:[
+                Button(id:"fire",label:"Go",write:Command(id:"fixture.fire"),size:(w:Fixed(64.0),h:Fixed(48.0))),
+                Text(id:"label",label:"Top",size:(w:Fixed(64.0),h:Fixed(48.0)))])))"#
             )
         } else {
             format!(

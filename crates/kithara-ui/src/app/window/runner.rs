@@ -36,7 +36,8 @@ use crate::{
     backends::paint_color,
     draw::{Pt, TRANSPARENT},
     interact::{
-        Input, InputMethod, Key, MOUSE, Modifiers, PointerId, PointerInput, PointerPhase, Scroll,
+        Input, InputMethod, Key, MOUSE, Modifiers, PointerButton, PointerId, PointerInput,
+        PointerPhase, Scroll,
     },
     masonry::{external::Placeholders, shader::ShaderPass, vis::VisPass},
     render::{OsFileEvent, WindowCommand, WindowEdge},
@@ -232,11 +233,11 @@ where
             WindowEvent::CursorMoved { position, .. } => {
                 live.pointer = position;
                 live.pointer_known = true;
-                live.point(PointerPhase::Move);
+                live.point(PointerPhase::Move, None);
             }
             WindowEvent::CursorLeft { .. } => {
                 live.pointer_known = false;
-                live.point(PointerPhase::Leave);
+                live.point(PointerPhase::Leave, None);
             }
             WindowEvent::HoveredFile(path) => {
                 let at = live.logical_pointer();
@@ -252,14 +253,11 @@ where
                 live.ui.os_file(OsFileEvent::Dropped { path, at });
                 live.request_redraw();
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => live.point(match state {
-                ElementState::Pressed => PointerPhase::Down,
-                ElementState::Released => PointerPhase::Up,
-            }),
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some((phase, button)) = mouse_event(state, button) {
+                    live.point(phase, Some(button));
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => live.wheel(delta),
             WindowEvent::Touch(touch) => live.touch(&touch),
             WindowEvent::Focused(false) => live.ui.blur(),
@@ -273,6 +271,25 @@ where
             event_loop.exit();
         }
     }
+}
+
+pub(super) const fn mouse_event(
+    state: ElementState,
+    button: MouseButton,
+) -> Option<(PointerPhase, PointerButton)> {
+    let phase = match state {
+        ElementState::Pressed => PointerPhase::Down,
+        ElementState::Released => PointerPhase::Up,
+    };
+    let button = match button {
+        MouseButton::Left => PointerButton::Primary,
+        MouseButton::Right => PointerButton::Secondary,
+        MouseButton::Middle => PointerButton::Auxiliary,
+        MouseButton::Back => PointerButton::Back,
+        MouseButton::Forward => PointerButton::Forward,
+        MouseButton::Other(_) => return None,
+    };
+    Some((phase, button))
 }
 
 /// Turns a physical window pointer into the logical point the UI speaks in.
@@ -520,16 +537,18 @@ where
 
     /// Turns the window's physical pointer position into the logical point the
     /// neutral input contract speaks in.
-    fn point(&mut self, phase: PointerPhase) {
+    fn point(&mut self, phase: PointerPhase, button: Option<PointerButton>) {
         let at = logical_point(self.pointer, self.window.scale_factor());
-        let clicks = if phase == PointerPhase::Down {
-            self.clicks.press(self.pointer, Instant::now())
-        } else {
-            self.clicks.count.max(1)
+        let clicks = match (button, phase) {
+            (Some(PointerButton::Primary), PointerPhase::Down) => {
+                self.clicks.press(self.pointer, Instant::now())
+            }
+            (Some(PointerButton::Primary) | None, _) => self.clicks.count.max(1),
+            _ => 1,
         };
         self.ui.input(Input::Pointer(PointerInput::new(
             MOUSE,
-            None,
+            button,
             phase,
             Some(at),
             clicks,

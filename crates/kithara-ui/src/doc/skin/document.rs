@@ -6,13 +6,14 @@ use serde::{Deserialize, Serialize};
 use super::{
     blanket::{FramePatch, Frames, Roles, TextRolePatch},
     controls::{
-        ButtonPatch, ButtonSkin, CellPatch, CellSkin, CheckboxPatch, CheckboxSkin, ChipPatch,
-        ChipSkin, CrossfaderPatch, CrossfaderSkin, DeckTagPatch, DeckTagSkin, FaderPatch,
-        FaderSkin, KnobPatch, KnobSkin, MenuPatch, MenuSkin, NavPatch, NavSkin, PortalMapPatch,
-        PortalMapSkin, RangePatch, RangeSkin, ReadoutPatch, ReadoutSkin, SegmentedPatch,
-        SegmentedSkin, SelectPatch, SelectSkin, StatusDotPatch, StatusDotSkin, SwatchPatch,
-        SwatchSkin, TabLargePatch, TabLargeSkin, TextPatch, TextSkin, TogglePatch, ToggleSkin,
-        VisPatch, VisSkin, VuStereoPatch, VuStereoSkin, VuVerticalPatch, VuVerticalSkin,
+        BipolarKnobPatch, BipolarKnobSkin, ButtonPatch, ButtonSkin, CellPatch, CellSkin,
+        CheckboxPatch, CheckboxSkin, ChipPatch, ChipSkin, CrossfaderPatch, CrossfaderSkin,
+        DeckTagPatch, DeckTagSkin, FaderPatch, FaderSkin, KnobPatch, KnobSkin, MenuPatch, MenuSkin,
+        NavPatch, NavSkin, PortalMapPatch, PortalMapSkin, RangePatch, RangeSkin, ReadoutPatch,
+        ReadoutSkin, SegmentedPatch, SegmentedSkin, SelectPatch, SelectSkin, StatusDotPatch,
+        StatusDotSkin, SwatchPatch, SwatchSkin, TabLargePatch, TabLargeSkin, TextPatch, TextSkin,
+        TogglePatch, ToggleSkin, VisPatch, VisSkin, VuStereoPatch, VuStereoSkin, VuVerticalPatch,
+        VuVerticalSkin,
     },
     custom::{CustomDoc, CustomPatch},
     palette::{PaletteDoc, PalettePatch},
@@ -44,6 +45,7 @@ use crate::{
 macro_rules! skin_sections {
     ($expand:ident) => {
         $expand! {
+            bipolar_knob: BipolarKnobSkin => BipolarKnobPatch,
             button: ButtonSkin => ButtonPatch,
             cell: CellSkin => CellPatch,
             checkbox: CheckboxSkin => CheckboxPatch,
@@ -152,13 +154,17 @@ macro_rules! define_skin_doc {
         }
 
         impl SkinLayer {
-            pub(crate) fn apply(self, doc: &mut SkinDoc) {
+            fn apply_shared(&self, target: &mut (impl Frames + Roles)) {
                 if let Some(frames) = self.frames {
-                    doc.each_frame(&mut |frame| frames.apply(frame));
+                    target.each_frame(&mut |frame| frames.apply(frame));
                 }
                 if let Some(roles) = self.text_roles {
-                    doc.each_role(&mut |role| roles.apply(role));
+                    target.each_role(&mut |role| roles.apply(role));
                 }
+            }
+
+            pub(crate) fn apply(self, doc: &mut SkinDoc) {
+                self.apply_shared(doc);
                 $(if let Some(section) = self.$field {
                     doc.$field.patch(section);
                 })*
@@ -306,24 +312,29 @@ fn rebase_patch_sources(patch: &mut SkinPatch, origin: &SourceUri) -> Result<(),
     Ok(())
 }
 
+/// Validates one section as the skin states it and as each override dresses it.
+macro_rules! validate_dressed {
+    ($skin:ident, $section:ident, $($context:expr),+) => {
+        $skin.$section.validate($($context),+)?;
+        for layer in $skin.overrides.values() {
+            let mut dressed = $skin.$section;
+            layer.apply_shared(&mut dressed);
+            if let Some(patch) = layer.$section {
+                dressed.patch(patch);
+            }
+            dressed.validate($($context),+)?;
+        }
+    };
+}
+
 impl SkinDoc {
     pub(crate) fn validate_sections(&self, origin: &SourceUri) -> Result<(), UiDocError> {
         self.palette.validate(origin)?;
         self.custom.validate(origin)?;
-        self.wave.validate(&self.palette, origin)?;
-        self.scroll.validate(origin)?;
-        for layer in self.overrides.values() {
-            if let Some(wave_patch) = layer.wave {
-                let mut dressed = self.wave;
-                dressed.patch(wave_patch);
-                dressed.validate(&self.palette, origin)?;
-            }
-            if let Some(scroll_patch) = layer.scroll {
-                let mut dressed = self.scroll;
-                dressed.patch(scroll_patch);
-                dressed.validate(origin)?;
-            }
-        }
+        validate_dressed!(self, wave, &self.palette, origin);
+        validate_dressed!(self, scroll, origin);
+        validate_dressed!(self, knob, origin);
+        validate_dressed!(self, bipolar_knob, origin);
         Ok(())
     }
 }

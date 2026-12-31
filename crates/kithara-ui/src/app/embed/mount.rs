@@ -14,7 +14,7 @@ use super::{
 use crate::{
     compile::{CompiledUi, compile},
     masonry::retained::MasonryHost,
-    render::presentation::{Presentation, Transition},
+    render::presentation::{Presentation, Rejected, Transition},
     source::UiConfig,
 };
 
@@ -35,11 +35,7 @@ pub(super) fn compile_document(
         view,
     )
     .map_err(|error| match rule {
-        Some(_) => Box::new(crate::render::presentation::Rejected::new(
-            rule,
-            Box::new(error),
-        ))
-        .into(),
+        Some(_) => Box::new(Rejected::new(rule, Box::new(error))).into(),
         None => RunError::Document(error),
     })
 }

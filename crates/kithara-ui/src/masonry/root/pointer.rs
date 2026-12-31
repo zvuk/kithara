@@ -44,7 +44,7 @@ where
         }
     }
 
-    pub(super) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
+    pub(crate) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
         self.scroll_pointer(PointerInput::cancel_every())?;
         self.cancel_owner()
     }
@@ -60,11 +60,18 @@ where
         if let Some(Contact { info, .. }) = self.contact.take() {
             self.cancelled = Some(info);
             self.reset_pointers = true;
-            let event = PointerEvent::Cancel(info);
             if self.root.pointer_capture_target().is_some() {
-                self.route_root_pointer(event)?;
+                self.route_root_pointer(PointerEvent::Cancel(info))?;
             } else {
-                self.route_pointer(event, None)?;
+                self.cancel_drag();
+                self.double_click = false;
+                let captured = self
+                    .engines
+                    .iter()
+                    .filter(|engine| engine.item.captures_pointer());
+                for engine in captured {
+                    engine.item.retain_visible_input(&[]);
+                }
             }
         }
         Ok(())
@@ -295,6 +302,21 @@ where
         covered.is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
 
+    fn releases_contact(&self, event: &PointerEvent) -> bool {
+        matches!(event, PointerEvent::Up(_))
+            && self
+                .contact
+                .as_ref()
+                .is_some_and(|contact| contact.info.pointer_id == pointer_info(event).pointer_id)
+            && self.has_contact()
+    }
+
+    pub(in crate::masonry) fn finish_release(&mut self, releasing: bool) {
+        if releasing && !self.has_contact() {
+            self.contact = None;
+        }
+    }
+
     /// Routes captured input to its owner and other input in reverse paint order.
     fn route_engines(
         &mut self,
@@ -358,7 +380,9 @@ where
             return self.route_root_pointer(event);
         }
         let at = picker::at(&event);
+        let releasing = self.releases_contact(&event);
         let handled = if self.route_engines(&event, picked)? {
+            self.finish_release(releasing);
             self.sync()?;
             Handled::Yes
         } else {
@@ -373,7 +397,9 @@ where
     }
 
     fn route_root_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
+        let releasing = self.releases_contact(&event);
         let handled = self.root.handle_pointer_event(event);
+        self.finish_release(releasing);
         self.sync_popovers();
         self.sync()?;
         Ok(handled)

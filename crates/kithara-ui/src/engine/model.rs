@@ -1,10 +1,15 @@
 use std::ops::Range;
 
-use crate::interact::{
-    CursorShape, Hit, Hover, Outcome, ScrollAxis, TextInputLayout,
-    recognizers::{DragEvent, Scalar, Track, WheelStep},
-};
+use num_traits::cast::AsPrimitive;
+
 pub(crate) use crate::render::document::Presses;
+use crate::{
+    atoms::knob::reported,
+    interact::{
+        CursorShape, Hit, Hover, Outcome, ScrollAxis, TextInputLayout,
+        recognizers::{DragEvent, Scalar, Track, WheelStep},
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScrollConfig {
@@ -150,6 +155,8 @@ pub(crate) enum Descriptor {
     Knob {
         path: String,
         knob: KnobInput,
+        /// The endpoint a signed dial turns.
+        owner: Option<String>,
     },
     StereoMeter {
         path: String,
@@ -177,11 +184,47 @@ pub(crate) struct KnobInput {
     pub(crate) fine_drag: f32,
     pub(crate) step: f32,
     pub(crate) owner_resets: bool,
+    pub(crate) signed: Option<SignedInput>,
+}
+
+/// What a dial of two directions adds. Its travel runs from -1 to 1.
+#[derive(Clone, Copy)]
+pub(crate) struct SignedInput {
+    pub(crate) detent: f32,
+    /// Whether a press is a command of its own.
+    pub(crate) presses: bool,
+    /// The position as the owner reports it.
+    pub(crate) position: f64,
+}
+
+impl SignedInput {
+    /// The position at this share of the travel.
+    pub(crate) fn position_at(travel: f32) -> f64 {
+        2.0 * f64::from(travel) - 1.0
+    }
+
+    fn travel(position: f64) -> f32 {
+        ((position + 1.0) / 2.0).as_()
+    }
 }
 
 impl KnobInput {
     /// Where a knob without an owner to ask resets: the middle of its travel.
-    const RESET: f32 = 0.5;
+    pub(crate) const RESET: f32 = 0.5;
+
+    /// The signed dial at the position its owner reports, or nothing for a
+    /// position outside its domain.
+    pub(crate) fn at(self, value: f64) -> Option<Self> {
+        let signed = self.signed?;
+        reported(value).map(|_| Self {
+            current: SignedInput::travel(value),
+            signed: Some(SignedInput {
+                position: value,
+                ..signed
+            }),
+            ..self
+        })
+    }
 
     pub(super) fn scalar(self) -> Scalar {
         let step = WheelStep {
@@ -194,6 +237,7 @@ impl KnobInput {
                 value: self.current,
                 fine: Some(self.fine_drag),
             })
+            .maybe_detent(self.signed.map(|signed| signed.detent / 2.0))
             .hover(Hover::new(CursorShape::ResizeV))
             .keys(step)
             .reset(Self::RESET)
@@ -285,8 +329,8 @@ impl Descriptor {
         }
     }
 
-    pub(crate) fn knob(path: String, knob: KnobInput) -> Self {
-        Self::Knob { path, knob }
+    pub(crate) fn knob(path: String, knob: KnobInput, owner: Option<String>) -> Self {
+        Self::Knob { path, knob, owner }
     }
 
     pub(super) fn path(&self) -> &str {
@@ -374,8 +418,6 @@ pub(crate) enum EngineEvent {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Target<'a> {
-    #[cfg(feature = "iced")]
-    pub(crate) claimed: Option<&'a std::cell::Cell<bool>>,
     pub(crate) path: &'a str,
     pub(crate) hit: Hit,
     pub(crate) index: Option<usize>,
@@ -390,8 +432,6 @@ impl<'a> Target<'a> {
             path,
             hit,
             native: false,
-            #[cfg(feature = "iced")]
-            claimed: None,
             blocks: false,
             parent: None,
             index: None,

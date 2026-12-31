@@ -31,10 +31,10 @@ pub const MOUSE: PointerId = PointerId(Kind::Mouse);
 
 /// The one pointer that a document follows.
 ///
-/// The first pointer to go down leads until it lifts or is lost, and the
-/// document hears no other pointer in the meantime. A host asks this once,
-/// where pointer events enter the document. No control below has to tell two
-/// pointers apart.
+/// The first pointer to go down leads until it lifts its last button or is
+/// lost. The document hears no other pointer in the meantime. A host asks this
+/// once, where pointer events enter the document. No control below has to tell
+/// two pointers apart.
 #[derive(Debug, Default)]
 pub struct LeadPointer {
     lead: Option<PointerId>,
@@ -169,6 +169,12 @@ impl PointerInput {
     #[must_use]
     pub const fn cancel_every() -> Self {
         Self::new(PointerId::EVERY, None, PointerPhase::Cancel, None, 0)
+    }
+
+    /// Whether this event is about a button that is not the primary one.
+    #[must_use]
+    pub const fn is_other_button(&self) -> bool {
+        !matches!(self.button, Some(PointerButton::Primary) | None)
     }
 
     /// Whether a press owns this event. Motion has no button.

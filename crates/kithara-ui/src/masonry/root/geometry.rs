@@ -236,16 +236,6 @@ where
         self.forward_window_event(WindowEvent::Resize(size))
     }
 
-    pub(crate) fn set_access_tree(&mut self, enabled: bool) -> Result<(), MasonryRootError> {
-        let event = if enabled {
-            WindowEvent::EnableAccessTree
-        } else {
-            WindowEvent::DisableAccessTree
-        };
-        self.handle_window_event(event)?;
-        Ok(())
-    }
-
     /// Updates host occlusion in logical points.
     ///
     /// # Errors

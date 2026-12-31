@@ -1,11 +1,22 @@
 use std::{collections::HashMap, rc::Rc};
 
-use super::{ArtBackend, Contact, InputPolicy, LayerKey, Presentation, Pt, Recording};
+use super::{
+    super::document::Members, ArtBackend, Contact, InputPolicy, LayerKey, Presentation, Pt,
+    Recording,
+};
 #[cfg(feature = "masonry")]
 use crate::draw::Transform;
-use crate::interact::{LeadPointer, PointerInput, PointerPhase};
+use crate::interact::{LeadPointer, PointerId, PointerInput, PointerPhase};
 
 impl Presentation {
+    pub(crate) fn admitted(&self, pointer: PointerInput) {
+        if pointer.presses_primary() && !self.matches("") {
+            let owner = self.winner().map_or(Contact::Outside, |(owner, _)| owner);
+            let mut t = self.inner.borrow_mut();
+            t.contacts.insert(pointer.id, (pointer, owner));
+        }
+    }
+
     #[cfg(any(feature = "iced", test))]
     pub(crate) fn clear_immediate(&self) {
         for other in &self.inner.borrow().others {
@@ -30,25 +41,19 @@ impl Presentation {
     }
 
     pub(crate) fn hover(&self, at: Pt) {
-        self.project(at, None, &mut |_| false);
+        let iced = self.inner.borrow().backend == ArtBackend::Iced;
+        self.project(at, None, &mut |_| iced);
     }
 
-    pub(crate) fn pointer(
-        &self,
-        pointer: PointerInput,
-        mut probe: impl FnMut(Pt) -> bool,
-    ) -> Option<bool> {
+    pub(crate) fn pointer(&self, pointer: PointerInput, mut probe: impl FnMut(Pt) -> bool) -> bool {
         if pointer.presses_primary() {
             if let Some(at) = pointer.at {
                 self.project(at, None, &mut probe);
             }
-            let (owner, nav) = self.winner().unwrap_or((Contact::Outside, false));
-            let mut t = self.inner.borrow_mut();
-            let cancel = nav && t.retire(true);
-            if !t.scope.is_empty() {
-                t.contacts.insert(pointer.id, (pointer, owner));
+            if self.winner().is_some_and(|(_, nav)| nav) {
+                self.inner.borrow_mut().retire(true);
             }
-            return Some(cancel);
+            return true;
         }
         if pointer.id == PointerInput::cancel_every().id {
             self.reset_contacts();
@@ -63,12 +68,12 @@ impl Presentation {
         }
         drop(t);
         if matches!(owner, Some(Contact::Retired)) {
-            return None;
+            return false;
         }
         if let Some(at) = pointer.at {
-            self.project(at, owner.as_ref(), &mut |_| false);
+            self.project(at, owner.as_ref(), &mut |_| true);
         }
-        Some(false)
+        true
     }
 
     fn project(
@@ -95,29 +100,38 @@ impl Presentation {
             let Some((point, path)) = s.hit(parent, &t.scope, capture) else {
                 continue;
             };
-            let mut local = point;
-            let mut selected = None;
-            if t.backend == ArtBackend::Iced {
-                let Some(part) = group.picture.iter().rev().find(|p| {
-                    path.map_or_else(|| p.contains(point), |path| group.parts[p.slot] == path)
-                }) else {
+            let select = |slot: Option<usize>, value| {
+                for (i, (name, end)) in group.parts.iter().enumerate() {
+                    if slot.is_some_and(|s| !(i..*end).contains(&s)) {
+                        continue;
+                    }
+                    if let Some(r) = active.recordings.get(name).filter(|r| !r.blocked()) {
+                        r.selected.set(value);
+                    }
+                }
+            };
+            if t.backend != ArtBackend::Iced {
+                select(None, Some(t.parent.apply(point)));
+                if probe(at) {
+                    break;
+                }
+                continue;
+            }
+            for part in group.picture.iter().rev() {
+                let name = &group.parts[part.slot].0;
+                if path.is_some_and(|p| name != p) {
+                    continue;
+                }
+                let Some(local) = part.project(point, path.is_some()) else {
                     continue;
                 };
-                selected = Some(part.slot);
-                local = part.map().unapply(point)?;
-                local.x += part.bounds.x;
-                local.y += part.bounds.y;
-            }
-            let mapped = t.parent.apply(local);
-            for (slot, name) in group.parts.iter().enumerate() {
-                let eligible = selected
-                    .is_none_or(|i| i == slot || !group.picture.iter().any(|p| p.slot == slot));
-                if eligible && let Some(r) = active.recordings.get(name).filter(|r| !r.blocked()) {
-                    r.selected.set(Some(mapped));
+                let slot = Some(part.slot);
+                select(slot, Some(t.parent.apply(local)));
+                if path.is_some() || probe(at) {
+                    active.recordings.get(name)?.claimed.set(true);
+                    return Some(());
                 }
-            }
-            if probe(at) || selected.is_some() {
-                break;
+                select(slot, None);
             }
         }
         Some(())
@@ -125,8 +139,8 @@ impl Presentation {
 
     pub(crate) fn reconcile(
         &self,
-        paths: HashMap<LayerKey, Vec<String>>,
-        hidden: &[String],
+        paths: HashMap<LayerKey, Members>,
+        hidden: &[(String, usize)],
         backend: ArtBackend,
         slot: usize,
     ) {
@@ -140,18 +154,20 @@ impl Presentation {
         let mut previous = std::mem::take(&mut data.recordings);
         if backend == ArtBackend::Iced {
             previous.clear();
+        } else if let Some(peer) = data.others.iter().find(|p| p.matches(&data.scope)) {
+            previous = peer.inner.borrow().recordings.clone();
         }
         let mut register = |name: &str, owner| {
             let mut r = previous.remove(name).unwrap_or_default();
             r.owner = owner;
             data.recordings.insert(name.to_owned(), r);
         };
-        for name in hidden {
+        for (name, _) in hidden {
             register(name, None);
         }
         for (key, parts) in paths {
             let owner = Rc::new((data.scope.clone(), key.clone()));
-            for name in &parts {
+            for (name, _) in &parts {
                 register(name, Some(owner.clone()));
             }
             data.groups.entry(key).or_default().parts = parts;
@@ -171,13 +187,14 @@ impl Presentation {
         Some(r)
     }
 
-    pub(crate) fn release_retired(&self, lead: &mut LeadPointer) -> bool {
+    pub(crate) fn release_retired(&self, lead: &mut LeadPointer) -> Option<PointerId> {
+        lead.held().first()?;
         let t = self.inner.borrow();
         let cancel = PointerInput::cancel_every();
-        !lead.held().is_empty()
-            && t.contacts.iter().any(|(&id, (_, owner))| {
-                matches!(owner, Contact::Retired) && lead.admits(PointerInput { id, ..cancel })
-            })
+        t.contacts.iter().find_map(|(&id, (_, owner))| {
+            (matches!(owner, Contact::Retired) && lead.admits(PointerInput { id, ..cancel }))
+                .then_some(id)
+        })
     }
 
     pub(crate) fn reset_contacts(&self) {

@@ -101,11 +101,18 @@ where
                 }
                 Handled::Yes
             }
-            Input::Pointer(pointer) if !self.map_pointer(pointer) => Handled::Yes,
-            Input::Pointer(pointer) => self
-                .pointers
-                .event(pointer, self.scale)
-                .map_or(Handled::No, |event| self.pointer_input(event)),
+            Input::Pointer(p) => {
+                let route = self.presentation.pointer(p, |at| self.root.claim_layer(at));
+                self.retire_layers();
+                if !route {
+                    Handled::Yes
+                } else if let Some(event) = self.pointers.event(p, self.scale) {
+                    self.presentation.admitted(p);
+                    self.pointer_input(event)
+                } else {
+                    Handled::No
+                }
+            }
             Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
             Input::KeyPressed { .. }
             | Input::KeyReleased { .. }
@@ -126,19 +133,6 @@ where
         if let Some(event) = self.pointers.event(lost, self.scale) {
             self.pointer_input(event);
         }
-    }
-
-    fn map_pointer(&mut self, pointer: PointerInput) -> bool {
-        let Some(preempt) = self
-            .presentation
-            .pointer(pointer, |at| self.root.claim_layer(at))
-        else {
-            return false;
-        };
-        if preempt {
-            self.retire_layers();
-        }
-        true
     }
 
     #[must_use]
@@ -171,8 +165,10 @@ where
     }
 
     pub(super) fn retire_layers(&mut self) {
-        if self.presentation.release_retired(&mut self.pointers.lead) {
+        let lead = &mut self.pointers.lead;
+        if self.presentation.release_retired(lead).is_some() {
             self.root.cancel_for_layout();
+            self.root.take_pointer_reset();
         }
     }
 

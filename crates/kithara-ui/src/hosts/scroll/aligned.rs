@@ -563,6 +563,12 @@ impl Window {
         let Some(snap) = self.snap.as_mut() else {
             return Outcome::IGNORED;
         };
+        if let Input::Pointer(pointer) = input
+            && matches!(pointer.phase, PointerPhase::Up | PointerPhase::DoubleClick)
+            && pointer.is_other_button()
+        {
+            return Outcome::IGNORED;
+        }
         if let Motion::Retired(id) = snap.motion
             && let Input::Pointer(pointer) = input
             && pointer.id == id
@@ -610,6 +616,10 @@ impl Window {
             pub(crate) fn position(&self) -> Option<ScrollPosition>;
             #[call(is_some)]
             pub(crate) const fn snapping(&self) -> bool;
+            #[cfg(feature = "iced")]
+            #[expr($.map(|snap| snap.path.as_str()))]
+            #[call(as_ref)]
+            pub(crate) fn snap_path(&self) -> Option<&str>;
         }
     }
 }

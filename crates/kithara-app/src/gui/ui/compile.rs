@@ -129,22 +129,16 @@ impl AppUi {
 
     pub(in crate::gui) fn resize(&mut self, size: Size) {
         self.cache.window.set_size(size);
-        let ui = screen(&self.single, &self.dual, self.cache.layout());
-        ui.views().dismiss_unplaced(&mut self.view, |view| {
-            Ctx::new(
-                ui,
-                &self.cache.modules,
-                view,
-                self.package.skin().document(),
-                self.clock,
-            )
-            .modules_at(Rect {
-                x: 0.0,
-                y: 0.0,
-                w: size.width,
-                h: size.height,
-            })
-        });
+        let current = (self.cache.layout(), &mut self.view);
+        let staged = self.staged.as_mut().map(|(l, v, _)| (*l, v));
+        let skin = self.package.skin().document();
+        let bounds = Rectangle::with_size(size).into();
+        for (layout, view) in std::iter::once(current).chain(staged) {
+            let ui = screen(&self.single, &self.dual, layout);
+            ui.views().dismiss_unplaced(view, |v| {
+                Ctx::new(ui, &self.cache.modules, v, skin, self.clock).modules_at(bounds)
+            });
+        }
     }
 
     pub(crate) fn window_min(&self) -> Size {

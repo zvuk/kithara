@@ -243,8 +243,7 @@ impl Timeline {
         }
     }
 
-    fn retire(&mut self, all: bool) -> bool {
-        let mut retired = false;
+    fn retire(&mut self, all: bool) {
         for (_, owner) in self.contacts.values_mut() {
             let Contact::Layer(id, path) = owner else {
                 continue;
@@ -256,10 +255,8 @@ impl Timeline {
                 .or_else(|| self.others.iter().find_map(|p| p.recording(path)));
             if all || !live.is_some_and(|r| r.owner.as_ref() == Some(id) && !r.blocked()) {
                 *owner = Contact::Retired;
-                retired = true;
             }
         }
-        retired
     }
 
     fn samples(&self, viewport: Rect) -> Vec<Sample> {
@@ -330,16 +327,25 @@ impl Presentation {
         let t = self.inner.borrow();
         let same_doc = t.document.as_deref() == Some(ctx.ui);
         let repeated = rule.is_some_and(|r| t.scope == scope && t.current == Some(r.revision));
-        let changed_parts = || {
-            stage
+        let changed = !same_doc
+            || t.branches != branches
+            || stage
                 .parts
                 .iter()
                 .any(|(key, names)| t.groups.get(key).is_none_or(|g| &g.parts != names))
-        };
-        if repeated && (!same_doc || t.branches != branches || changed_parts()) {
+            || t.others.len() != others.len()
+            || t.others.iter().zip(&others).any(|(a, b)| {
+                let (a, b) = (a.inner.borrow(), b.inner.borrow());
+                a.scope != b.scope
+                    || a.target != b.target
+                    || b.groups
+                        .iter()
+                        .any(|(k, g)| a.groups.get(k).is_none_or(|old| g.parts != old.parts))
+            });
+        if repeated && changed {
             return Err(TransitionError::StaleRevision);
         }
-        let changed = backend == ArtBackend::Iced && (!same_doc || t.view != *ctx.view);
+        let changed = backend == ArtBackend::Iced && (changed || t.view != *ctx.view);
         drop(t);
         self.submit(scope, stage.layers, rule, ctx.clock.elapsed)?;
         self.reconcile(stage.parts, &stage.hidden, backend, stage.slot);
@@ -384,8 +390,7 @@ impl Presentation {
 
     #[cfg(feature = "masonry")]
     pub(crate) fn commit(&self, candidate: &Self) {
-        let mut a = self.inner.borrow_mut();
-        let mut b = candidate.inner.borrow_mut();
+        let (mut a, mut b) = (self.inner.borrow_mut(), candidate.inner.borrow_mut());
         for (p, q) in a.others.iter().zip(&b.others) {
             if Rc::ptr_eq(&p.inner, &q.inner) {
                 continue;
@@ -410,16 +415,17 @@ impl Presentation {
         };
         let mut t = self.inner.borrow_mut();
         if frame.elapsed() >= frame.end {
-            frame.tracks.clear();
-            frame
-                .groups
-                .retain(|key, _| frame.target.iter().any(|e| &e.key == key));
-            t.tracks.clear();
-            t.groups.retain(|key, _| frame.groups.contains_key(key));
+            for state in [&mut frame, &mut *t] {
+                state.tracks.clear();
+                state
+                    .groups
+                    .retain(|k, _| state.target.iter().any(|e| &e.key == k));
+            }
         }
         t.dirty = t.now > frame.now && !t.tracks.is_empty();
         frame.ready.set(true);
         frame.dirty = false;
+        frame.stale = 0;
         frame.contacts.clear();
         frame.refusal = None;
         *self.displayed.borrow_mut() = Some(frame);
@@ -448,20 +454,14 @@ impl Presentation {
 
     #[cfg(feature = "masonry")]
     pub(crate) fn needs_mount(&self, candidate: &Self) -> bool {
-        let old = self.inner.borrow();
-        let next = candidate.inner.borrow();
-        old.scope != next.scope
-            || old.branches != next.branches
-            || old.others.len() != next.others.len()
-            || old
-                .others
-                .iter()
-                .zip(&next.others)
-                .any(|(a, b)| a.needs_mount(b))
-            || next
-                .recordings
-                .keys()
-                .any(|name| !old.recordings.contains_key(name))
+        let (a, b) = (self.inner.borrow(), candidate.inner.borrow());
+        let mut peers = a.others.iter().zip(&b.others);
+        let missing = |name| !a.recordings.contains_key(name);
+        a.scope != b.scope
+            || a.branches != b.branches
+            || a.others.len() != b.others.len()
+            || peers.any(|(p, q)| p.needs_mount(q))
+            || b.recordings.keys().any(missing)
     }
 
     #[must_use]
@@ -526,15 +526,15 @@ impl Presentation {
 
     pub(crate) fn reject_backend(&self) {
         let mut t = self.inner.borrow_mut();
-        let refusal = self.prepared.borrow().as_ref().and_then(Timeline::refused);
-        let Some(refusal) = refusal.filter(|_| t.stale == 0) else {
+        let refused = self.prepared.borrow().as_ref().and_then(Timeline::refused);
+        let Some(refusal) = refused.filter(|_| t.stale == 0) else {
             return;
         };
         self.prepared.take();
-        let contacts = std::mem::take(&mut t.contacts);
-        *t = self.displayed.borrow().clone().unwrap_or_default();
-        t.contacts = contacts;
-        t.refusal = Some(refusal);
+        let mut prior = self.displayed.borrow().clone().unwrap_or_default();
+        prior.contacts = std::mem::take(&mut t.contacts);
+        prior.refusal = Some(refusal);
+        *t = prior;
         drop(t);
         self.sync_input();
     }
@@ -606,9 +606,7 @@ impl Presentation {
         self.invalidate(&mut t);
         if let Some(frame) = previous {
             t.slot = frame.slot.saturating_sub(frame.target.len());
-            let exits = tracks.iter().filter(|m| m.exit);
-            for motion in exits {
-                let key = &motion.layer.key;
+            for key in tracks.iter().filter(|m| m.exit).map(|m| &m.layer.key) {
                 if let Some(group) = frame.groups.get(key) {
                     let frozen = t.groups.entry(key.clone()).or_default();
                     frozen.parts.clear();
@@ -655,11 +653,9 @@ impl Presentation {
     #[cfg(feature = "iced")]
     pub(crate) fn wait(&self) -> Option<Duration> {
         let t = self.inner.borrow();
-        if t.moving() {
-            return Some(Duration::ZERO);
-        }
-        self.next_deadline()
-            .map(|deadline| deadline.saturating_sub(t.now))
+        t.moving()
+            .then_some(Duration::ZERO)
+            .or_else(|| self.next_deadline().map(|at| at.saturating_sub(t.now)))
     }
 }
 
@@ -716,13 +712,12 @@ fn plan(
         );
     }
     check_capacity(tracks.len())?;
-    if let Some(layer) = target
-        .iter()
-        .find(|e| !tracks.iter().any(|m| m.layer.key == e.key))
-    {
-        return Err(TransitionError::Missing {
-            key: layer.key.clone(),
-        });
+    for layer in target {
+        if tracks.iter().all(|m| m.layer.key != layer.key) {
+            return Err(TransitionError::Missing {
+                key: layer.key.clone(),
+            });
+        }
     }
     Ok((tracks, end))
 }

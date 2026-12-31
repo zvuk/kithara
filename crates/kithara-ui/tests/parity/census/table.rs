@@ -9,26 +9,10 @@ use kithara_ui::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Paints {
     Yes,
-    /// A native pass draws this control after the Vello scene.
     Native,
-    /// There is no picture to draw. A window-drag region lets the hand grab
-    /// the window, and the immediate host draws nothing too. An empty scene is
-    /// expected here. That
-    /// claim is checked on both hosts rather than taken on trust, by
-    /// `the_retained_window_drag_region_carries_the_drag_and_draws_nothing` in
-    /// `render::masonry` and `a_drag_surface_carries_the_window_and_draws_nothing`
-    /// in `render::window::surface`.
     Nothing,
 }
 
-/// Every control the shared base draws, and whether Masonry draws it today.
-///
-/// Native output is counted separately from Vello output, so an intentionally
-/// empty Vello scene cannot make a working second-pass control look undrawn.
-///
-/// Every `ControlSpec` variant has a row. A census that covered only the
-/// controls someone remembered to add left the rest invisible: not drawn, and
-/// not reported as undrawn either.
 pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
     ("Brand", Paints::Yes, r#"Brand(id: "control")"#),
     ("Spacer", Paints::Yes, r#"Spacer(id: "control")"#),
@@ -133,6 +117,11 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
         "Knob",
         Paints::Yes,
         r#"Knob(id: "control", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+    ),
+    (
+        "BipolarKnob",
+        Paints::Yes,
+        r#"BipolarKnob(id: "control", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
     ),
     (
         "Chip",

@@ -3,15 +3,32 @@ use std::path::PathBuf;
 use kithara_platform::time::{Duration, Instant, WallInstant};
 use kithara_test_utils::kithara;
 use wgpu_vello::SurfaceError;
-use winit::dpi::PhysicalPosition;
+use winit::{
+    dpi::PhysicalPosition,
+    event::{ElementState, MouseButton},
+};
 
 use super::runner::{
-    Clicks, FrameClock, SurfaceRecovery, scale_pointer, surface_recovery, wake_at,
+    Clicks, FrameClock, SurfaceRecovery, mouse_event, scale_pointer, surface_recovery, wake_at,
 };
 use crate::{
     draw::Pt,
+    interact::{PointerButton, PointerPhase},
     render::{OsFileEvent, UiEvent},
 };
+
+#[kithara::test]
+fn the_window_forwards_both_edges_of_a_right_click() {
+    for (state, phase) in [
+        (ElementState::Pressed, PointerPhase::Down),
+        (ElementState::Released, PointerPhase::Up),
+    ] {
+        assert_eq!(
+            mouse_event(state, MouseButton::Right),
+            Some((phase, PointerButton::Secondary))
+        );
+    }
+}
 
 #[kithara::test]
 fn the_frame_clock_reports_the_gap_between_two_wakes() {

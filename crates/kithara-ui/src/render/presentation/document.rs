@@ -41,21 +41,23 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    pub(crate) fn contains(&self, at: Pt) -> bool {
-        self.map().unapply(at).is_some_and(|p| {
-            (0.0..self.bounds.w).contains(&p.x)
-                && (0.0..self.bounds.h).contains(&p.y)
-                && self.masks.iter().all(|(m, region)| {
-                    m.unapply(at)
-                        .zip(region.as_ref())
-                        .is_some_and(|(at, r)| r.contains(at))
-                })
-        })
-    }
-
     pub(crate) fn map(&self) -> Transform {
         let Rect { x, y, .. } = self.bounds;
         self.axes.then(Transform::translate(Pt { x, y }))
+    }
+
+    pub(super) fn project(&self, at: Pt, capture: bool) -> Option<Pt> {
+        let mut p = self.map().unapply(at)?;
+        let Rect { x, y, w, h } = self.bounds;
+        let inside = (0.0..w).contains(&p.x) && (0.0..h).contains(&p.y);
+        let visible = |(m, r): &(Transform, Option<HitRegion>)| {
+            m.unapply(at)
+                .zip(r.as_ref())
+                .is_some_and(|(q, r)| r.contains(q))
+        };
+        p.x += x;
+        p.y += y;
+        (capture || inside && self.masks.iter().all(visible)).then_some(p)
     }
 
     fn relative(mut self, mut parent: Transform) -> Option<Self> {
@@ -109,20 +111,20 @@ impl Recording {
 
     pub(crate) fn keep_transformed(&self, bounds: Rect, list: &DrawList, axes: Transform) {
         let mut part = self.part.borrow_mut();
-        if part.as_ref().is_none_or(|old| {
-            old.bounds != bounds
-                || old.axes != axes
-                || old.masks != *self.masks.borrow()
-                || *old.list != *list
+        let masks = self.masks.borrow();
+        if part.as_ref().is_some_and(|old| {
+            old.bounds == bounds && old.axes == axes && old.masks == *masks && *old.list == *list
         }) {
-            *part = Some(Part {
-                slot: 0,
-                masks: self.masks.borrow().clone(),
-                bounds,
-                axes,
-                list: Arc::new(list.clone()),
-            });
+            return;
         }
+        let list = Arc::new(list.clone());
+        *part = Some(Part {
+            slot: 0,
+            masks: masks.clone(),
+            bounds,
+            axes,
+            list,
+        });
     }
 
     pub(crate) fn point(&self) -> Option<Pt> {
@@ -135,10 +137,13 @@ impl Recording {
     }
 }
 
+/// A member path and the exclusive end of its subtree in paint order.
+pub(super) type Members = Vec<(String, usize)>;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Group {
     pub(crate) refused: Arc<OnceLock<()>>,
-    pub(crate) parts: Vec<String>,
+    pub(crate) parts: Members,
     pub(crate) picture: Arc<Vec<Part>>,
 }
 
@@ -148,15 +153,12 @@ impl Group {
             return;
         }
         let slots = self.parts.iter().enumerate();
-        self.picture = Arc::new(
-            slots
-                .filter_map(|(slot, path)| {
-                    let mut part = members[path].part.borrow().clone()?;
-                    part.slot = slot;
-                    part.relative(parent)
-                })
-                .collect(),
-        );
+        let parts = slots.filter_map(|(slot, (path, _))| {
+            let mut part = members[path].part.borrow().clone()?;
+            part.slot = slot;
+            part.relative(parent)
+        });
+        self.picture = Arc::new(parts.collect());
     }
 }
 
@@ -164,8 +166,8 @@ impl Group {
 pub(super) struct Stage {
     pub(super) layers: Vec<Endpoint>,
     pub(super) slot: usize,
-    pub(super) parts: HashMap<LayerKey, Vec<String>>,
-    pub(super) hidden: Vec<String>,
+    pub(super) parts: HashMap<LayerKey, Members>,
+    pub(super) hidden: Members,
     gap: bool,
 }
 
@@ -184,8 +186,8 @@ fn content(
     ctx: Ctx<'_, '_>,
     backend: ArtBackend,
     key: &LayerKey,
-    paths: &mut Vec<String>,
-    hidden: &mut Vec<String>,
+    paths: &mut Members,
+    hidden: &mut Members,
 ) -> Result<(), TransitionError> {
     let refused = || TransitionError::Unsupported {
         key: key.clone(),
@@ -194,19 +196,19 @@ fn content(
     let children = match node {
         Node::Control { spec, .. } if unsupported(spec, backend) => return Err(refused()),
         Node::Pressable {
-            hover_background: Some(_),
-            ..
-        } => return Err(refused()),
-        Node::Control { path, .. }
-        | Node::Pressable {
-            path, art: Some(_), ..
-        } => {
-            paths.push(ctx.ui.resolve(*path).to_owned());
+            hover_background, ..
+        } if hover_background.is_some() => return Err(refused()),
+        Node::Control { path, .. } | Node::Pressable { path, .. } => {
+            let slot = paths.len();
+            paths.push((ctx.ui.resolve(*path).to_owned(), slot + 1));
+            if let Node::Pressable {
+                art: None, child, ..
+            } = node
+            {
+                content(child, ctx, backend, key, paths, hidden)?;
+                paths[slot].1 = paths.len();
+            }
             return Ok(());
-        }
-        Node::Pressable { path, child, .. } => {
-            paths.push(ctx.ui.resolve(*path).to_owned());
-            return content(child, ctx, backend, key, paths, hidden);
         }
         Node::Optional { child, .. } if is_hidden(node, &ctx) => {
             if backend == ArtBackend::Iced {
@@ -248,13 +250,12 @@ fn collect(
     node: &Node,
     ctx: Ctx<'_, '_>,
     backend: ArtBackend,
-    room: Rect,
+    mut room: Rect,
     stages: &mut Selection,
 ) -> Result<(), TransitionError> {
     if is_hidden(node, &ctx) {
         return Ok(());
     }
-    let mut room = room;
     if let Some(size) = size::effective_size(node, ctx.skin, &ctx) {
         room.w = room.w.min(size.w.max().unwrap_or(room.w));
         room.h = room.h.min(size.h.max().unwrap_or(room.h));
@@ -453,7 +454,7 @@ fn stage_children(
         } = root
         {
             let key = LayerKey::try_new(ctx.ui.resolve(*name))?;
-            let mut paths = vec![ctx.ui.resolve(*path).to_owned()];
+            let mut paths = vec![(ctx.ui.resolve(*path).to_owned(), 1)];
             content(child, ctx, backend, &key, &mut paths, &mut stage.hidden)?;
             if hidden {
                 stage.hidden.extend(paths);

@@ -100,7 +100,7 @@ fn main() -> Result<(), kithara_ui::error::UiDocError> {
 
 ## Integration
 
-A skin supplies caller-owned Lottie JSON through its ordinary resolver:
+A skin resolves caller-owned Lottie JSON.
 
 ```ron
 (schema: "kithara.skin", version: 1, id: "caller",
@@ -115,9 +115,10 @@ Use `Skin::resolve_for_layout` to validate the first layout and skin together.
 It reports the control path, state and backend for invalid control images.
 Standalone `Skin::resolve` checks all declarations without layout context.
 
-Set `UiConfig.art_backend` before compilation and use WGPU for keys.
-`AdmissionError::Image` reports image errors. Unsupported groups and device
-refusals return `AdmissionError::Plan(TransitionError::Unsupported)`.
+Set `UiConfig.art_backend` before compilation. Use WGPU for keys.
+With keys and no presentation, `try_render` returns
+`AdmissionError::Image(Unsupported::Group)`. Plan or device group refusal
+returns `AdmissionError::Plan(TransitionError::Unsupported)`.
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.

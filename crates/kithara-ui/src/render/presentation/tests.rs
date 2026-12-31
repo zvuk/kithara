@@ -66,7 +66,8 @@ impl Presentation {
     }
 
     fn record(&self, backend: ArtBackend, x: f32) -> super::Recording {
-        self.reconcile([(key("card"), vec!["card".into()])].into(), &[], backend, 2);
+        let parts = [(key("card"), vec![("card".into(), 1)])];
+        self.reconcile(parts.into(), &[], backend, 2);
         let rec = self.recording("card").unwrap();
         rec.keep_transformed(rect(x, 20.), &DrawList::default(), Transform::IDENTITY);
         rec
@@ -200,9 +201,8 @@ fn omitted_exits_count_toward_capacity_and_retire_on_acknowledgement() {
 #[kithara::test]
 fn invalid_track_data_never_changes_the_displayed_endpoint() {
     let p = Presentation::initial(0.);
-    let mut bad = endpoint(40.);
+    let (mut bad, mut invalid) = (endpoint(40.), endpoint(40.));
     bad.state.clip = Some(rect(0., -1.));
-    let mut invalid = endpoint(40.);
     invalid.state.opacity = f32::NAN;
     for target in [bad, invalid, endpoint(f32::INFINITY)] {
         let error = p.set(vec![target], Some(&rule(1))).unwrap_err();
@@ -292,18 +292,17 @@ fn an_exit_keeps_local_commands_when_the_parent_moves_and_the_destination_repain
 
 #[kithara::test]
 fn nested_recording_keeps_only_the_scale_below_the_stage() {
-    let mut group = super::Group::default();
-    let rec = super::Recording::default();
+    let (mut group, rec) = (super::Group::default(), super::Recording::default());
     let scale = |x| Transform::scale(Pt { x, y: x });
     let bounds = rect(10., 20.);
     rec.keep_transformed(bounds, &DrawList::default(), scale(4.));
-    group.parts.push("card".to_owned());
+    group.parts.push(("card".to_owned(), 1));
     let members = [("card".to_owned(), rec.clone())].into();
     group.record(scale(2.), &members);
     let picture = &group.picture;
     assert_eq!(picture[0].map().apply(Pt { x: 20., y: 0. }).x, 45.);
-    assert!(picture[0].contains(Pt { x: 44., y: 5. }));
-    assert!(!picture[0].contains(Pt { x: 46., y: 5. }));
+    let hit = |x| picture[0].project(Pt { x, y: 5. }, false).is_some();
+    assert!(hit(44.) && !hit(46.));
     rec.keep_transformed(bounds, &DrawList::default(), scale(2.));
     group.record(scale(2.), &members);
     assert_eq!(group.picture[0].axes, Transform::IDENTITY);
@@ -313,49 +312,50 @@ fn nested_recording_keeps_only_the_scale_below_the_stage() {
 fn refused_frame_keeps_the_display_and_allows_the_same_revision_to_retry() {
     let p = Presentation::initial(0.);
     let draw = |x| p.record(ArtBackend::Iced, x);
+    let shown = || {
+        p.displayed.borrow().as_ref().unwrap().groups[&key("card")].picture[0]
+            .bounds
+            .x
+    };
     draw(5.);
     p.show();
-    let mut request = rule(1);
-    request.tracks[0].input = InputPolicy::Blocked;
-    let submit = || p.request(80., &request);
-    submit().unwrap();
-    draw(20.);
-    p.paint(rect(0., 100.), Transform::IDENTITY, |_, _, g| {
-        assert_eq!(g.picture[0].bounds.x, 20.);
-        g.refused.set(()).unwrap();
-    });
-    let refused = p.try_complete_frame().unwrap_err();
-    assert_eq!(refused.revision, 1);
-    assert!(matches!(
-        refused.cause,
-        super::super::AdmissionError::Plan(TransitionError::Unsupported {
-            operation: "group renderer or texture dimensions",
-            ..
-        })
-    ));
-    assert_eq!(p.snapshot()[0].layer.state, state(0.));
-    p.paint(rect(0., 100.), Transform::IDENTITY, |_, _, g| {
-        assert_eq!(g.picture[0].bounds.x, 5.);
-    });
-    submit().unwrap();
-    let recording = draw(20.);
-    p.draw();
-    assert!(p.try_complete_frame().unwrap());
-    let displayed = || {
-        let frame = p.displayed.borrow();
-        let group = &frame.as_ref().unwrap().groups[&key("card")];
-        group.picture[0].bounds.x
-    };
-    assert_eq!(displayed(), 5.);
-    assert!(p.try_complete_frame().unwrap());
-    assert_eq!(displayed(), 20.);
-    assert!(recording.blocked());
+    for (revision, x, last) in [(1, 20., 5.), (2, 30., 20.)] {
+        let mut request = rule(revision);
+        request.tracks[0].input = InputPolicy::Blocked;
+        let submit = || p.request(x, &request).unwrap();
+        submit();
+        draw(x);
+        p.paint(rect(0., 100.), Transform::IDENTITY, |_, _, g| {
+            assert_eq!(g.picture[0].bounds.x, x);
+            g.refused.set(()).unwrap();
+        });
+        let refused = p.try_complete_frame().unwrap_err();
+        assert_eq!(refused.revision, revision);
+        let super::super::AdmissionError::Plan(cause) = refused.cause else {
+            panic!()
+        };
+        assert!(matches!(cause, TransitionError::Unsupported { .. }));
+        assert_eq!(shown(), last);
+        assert_eq!(p.snapshot()[0].layer.state, state(0.));
+        if revision == 1 {
+            p.draw();
+        }
+        submit();
+        let recording = draw(x);
+        assert!(p.show());
+        if revision == 1 {
+            assert_eq!(shown(), last);
+            assert!(p.try_complete_frame().unwrap());
+        }
+        assert_eq!(shown(), x);
+        assert!(recording.blocked());
+        submit();
+        assert!(p.needs_frame());
+    }
     let duplicate = vec![endpoint(5.), endpoint(8.)];
     let error = p.set(duplicate, Some(&rule(2))).unwrap_err();
     assert_eq!(error, TransitionError::Duplicate { key: key("card") });
-    submit().unwrap();
-    assert!(p.needs_frame());
-    p.advance(Duration::from_secs(1));
+    p.advance(ms(1000));
     assert!(!p.show());
-    assert!(!recording.blocked());
+    assert!(!p.recording("card").unwrap().blocked());
 }

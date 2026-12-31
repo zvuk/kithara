@@ -8,7 +8,7 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     draw::Pt,
     interact::{Input, PointerPhase, mouse as pointer_mouse},
-    registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
+    registry::MapEndpoints,
     render::{
         Ctx,
         presentation::{AdmissionError, InputPolicy, LayerKey, Presentation, TransitionError},
@@ -175,6 +175,11 @@ fn navigation_and_a_rejected_rebuild_release_the_lead() {
         iced.presentation.try_complete_frame().unwrap();
     }
     let at = |x| Pt { x, y: 24. };
+    for (id, x) in [(4, 124.), (5, 6.), (6, 86.)] {
+        iced.finger_at(id, PointerPhase::Down, at(x));
+    }
+    assert_eq!(iced.app().actions, 0);
+    iced.finger_at(4, PointerPhase::Up, at(124.));
     iced.finger_at(1, PointerPhase::Down, at(6.));
     iced.finger_at(1, PointerPhase::Move, at(156.));
     iced.finger_at(2, PointerPhase::Down, at(86.));
@@ -183,18 +188,21 @@ fn navigation_and_a_rejected_rebuild_release_the_lead() {
     iced.app().selected.set(0);
     iced.show(&b).unwrap();
     iced.finger_at(2, PointerPhase::Up, at(86.));
+    iced.finger_at(3, PointerPhase::Down, at(6.));
+    iced.finger_at(3, PointerPhase::Up, at(6.));
+    assert_eq!(iced.app().actions, 2);
     iced.draw();
     iced.presentation.try_complete_frame().unwrap_err();
     iced.app().selected.set(1);
     iced.show(&a).unwrap();
     iced.touch_at(at(6.));
     assert_eq!(iced.app().last.as_deref(), Some("fixture.fire"));
-    assert_eq!(iced.app().actions, 3);
+    assert_eq!(iced.app().actions, 4);
 }
 
 #[kithara::test]
 fn an_identity_layer_cannot_bypass_composition_with_native_search() {
-    let (mut resolver, mut endpoints) = fixture::documents(false);
+    let (mut resolver, endpoints) = fixture::documents(false);
     resolver.insert(
         "bad.module.ron",
         r#"(schema:"kithara.module",version:1,id:"search",chrome:Plain,
@@ -202,13 +210,15 @@ fn an_identity_layer_cannot_bypass_composition_with_native_search() {
     Object(id:"card",layer:Some("art"),layer_opacity:Some(0.0),
     child:Search(id:"query",read:Model(id:"fixture.query"),write:Command(id:"fixture.query")))]))"#,
     );
-    for kind in [EndpointCategory::Command, EndpointCategory::Model] {
-        endpoints.insert(kind, "fixture.query", EndpointDesc::new(ValueKind::Text));
-    }
     let ui = fixture::mount(&resolver, &endpoints);
     let skin = ui.app().skin();
     let doc = document("bad.ron", &resolver, &endpoints);
     let ctx = Ctx::new(&doc, ui.app(), &view::EMPTY, skin.document(), ui.clock());
+    let missing = tree::try_render(&doc.root, ctx, skin);
+    assert!(matches!(
+        missing,
+        Err(AdmissionError::Image(kithara_ui::draw::Unsupported::Group))
+    ));
     assert!(matches!(
         tree::try_present(&doc.root, ctx, skin, &Presentation::new(), None).map_err(|e| e.cause),
         Err(AdmissionError::Plan(TransitionError::Unsupported {

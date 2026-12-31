@@ -38,10 +38,14 @@ use crate::{
         immediate::cache,
         paint::PainterLength,
         table::local_rect,
-        tree::{activate, publish, scalar},
+        tree::{
+            activate,
+            geometry::{Pick, Picked, PressKind},
+            publish, scalar,
+        },
     },
     interact::{
-        CursorShape, Hit, Hover, Input, Outcome, iced as iced_interact,
+        CursorShape, Hit, Hover, Input, Outcome, PointerInput, iced as iced_interact,
         recognizers::{Crossing, Scalar, ScalarState, Span as SpanRecognizer, SpanState, click},
     },
     render::{Published, Skin, presentation::Recording},
@@ -296,6 +300,10 @@ where
         builder.finish()
     }
 
+    fn cursor(&self, cursor: Cursor) -> Cursor {
+        self.recording.as_ref().map_or(cursor, |r| r.cursor(cursor))
+    }
+
     pub(crate) fn draw_list(
         &self,
         state: &ControlState<Painter>,
@@ -423,10 +431,6 @@ where
     pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
         self.stretch = stretch;
         self
-    }
-
-    fn cursor(&self, cursor: Cursor) -> Cursor {
-        self.recording.as_ref().map_or(cursor, |r| r.cursor(cursor))
     }
 
     pub(crate) fn recording(mut self, recording: Option<Recording>) -> Self {
@@ -636,6 +640,25 @@ where
         Hit::new(hit.at(), self.paint.grip_bounds(hit.area()))
     }
 
+    /// Whether this leaf takes a press at `pointer`, by its own recognizer.
+    fn accepts_press(&self, pointer: PointerInput, bounds: Rectangle) -> bool {
+        if !pointer.presses_primary()
+            || Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled)
+        {
+            return false;
+        }
+        let input = Input::Pointer(pointer);
+        let hit = Hit::new(pointer.at, bounds.into());
+        match &self.recognize {
+            Recognize::Press => click::on_input(input, &hit).is_captured(),
+            Recognize::Drag(_) => self.gripped(hit).inside().is_some(),
+            Recognize::Index { count, .. } => self.paint.index_at(&hit, *count).is_some(),
+            Recognize::Span(span) => span
+                .on_input(&mut SpanState::default(), input, &self.gripped(hit))
+                .is_captured(),
+        }
+    }
+
     pub(crate) fn index(
         path: &str,
         paint: Paint<'skin, Painter>,
@@ -840,22 +863,33 @@ where
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
-        renderer: &Renderer,
-        op: &mut dyn Operation,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
     ) {
-        let Some(r) = &self.paint.recording else {
+        let bounds = layout.bounds();
+        let Some(mut probe) = Pick::request(operation, bounds) else {
+            if self.paint.recording.is_some() {
+                let mut retire = crate::iced::tree::Retire(None);
+                operation.custom(None, bounds, &mut retire);
+                if retire.0.is_some() {
+                    tree.state = self.state();
+                }
+            }
             return;
         };
-        let mut probe = crate::iced::tree::InputProbe::default();
-        op.custom(None, layout.bounds(), &mut probe);
-        if let Some(cursor) = probe.0 {
-            if cursor == Cursor::Unavailable {
-                tree.state = self.state();
-            } else if self.mouse_interaction(tree, layout, cursor, &layout.bounds(), renderer)
-                != Interaction::None
-            {
-                r.claimed.set(true);
+        if let Some(r) = &self.paint.recording {
+            if r.excluded() {
+                return;
             }
+            probe.pointer.at = r.point();
+        }
+        if self.accepts_press(probe.pointer, bounds) {
+            let kind = if matches!(&self.recognize, Recognize::Press) {
+                PressKind::Activation
+            } else {
+                PressKind::Control
+            };
+            Pick::report(operation, bounds, Picked::control(&self.path, kind));
         }
     }
 

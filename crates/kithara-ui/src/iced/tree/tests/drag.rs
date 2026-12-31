@@ -132,6 +132,17 @@ impl<'a> Rig<'a> {
     }
 }
 
+#[kithara::test]
+fn an_initial_error_reports_once_across_rebuilds() {
+    let error = || super::frame_root(Space::new().into(), builtin::skin(), None, true);
+    let mut rig = Rig::new(error(), 100.);
+    let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let messages = rig.event(&redraw);
+    assert!(matches!(messages.as_slice(), [Published::Presented(false)]));
+    rig.replace(error());
+    assert!(rig.event(&redraw).is_empty());
+}
+
 fn write(key: &str) -> Published {
     pair_write(key, 0.5, 0.5)
 }
@@ -658,6 +669,18 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
             ..
         })
     ));
+}
+
+#[kithara::test]
+fn a_pager_picks_the_pad_at_the_press_before_the_next_move() {
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Direct), 300.0);
+    let position = Point::new(50.0, 50.0);
+    let end = Cursor::Available(Point::new(95.0, 50.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    assert!(rig.send(&moved, end).is_empty());
+    assert_eq!(rig.send(&down, end), [write("preview")]);
 }
 
 #[kithara::test]

@@ -20,6 +20,7 @@ pub(crate) fn check_controls(
 ) -> Result<(), UiDocError> {
     check_context_scope(site, origin)?;
     check_knob_label(site, origin)?;
+    check_routing_bindings(site, origin)?;
     check_custom_kind(site, origin, kinds)?;
     if matches!(site.control, ControlNode::Table { .. }) {
         check_table(
@@ -158,6 +159,23 @@ pub(super) fn check_context_scope(
         origin: origin.clone(),
         path: site.path.to_owned(),
     })
+}
+
+/// A routing control shows and writes what it turns, so it cannot stand unbound.
+fn check_routing_bindings(site: ControlSite<'_>, origin: &SourceUri) -> Result<(), UiDocError> {
+    if !matches!(site.control, ControlNode::BipolarKnob { .. }) {
+        return Ok(());
+    }
+    for (field, binding) in [("read", site.read), ("write", site.write)] {
+        if binding.is_none() {
+            return Err(UiDocError::MissingBinding {
+                field,
+                origin: origin.clone(),
+                path: site.path.to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn check_knob_label(site: ControlSite<'_>, origin: &SourceUri) -> Result<(), UiDocError> {

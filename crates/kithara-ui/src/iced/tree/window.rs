@@ -7,7 +7,7 @@ use iced::{
 };
 
 use super::{
-    drag::{DragRoot, drag_root},
+    drag::{drag_root, frame_root},
     node::IcedHost,
 };
 use crate::{
@@ -44,13 +44,7 @@ pub fn render<'a>(node: &CompiledNode, ctx: Ctx<'a, '_>, skin: &'a Skin) -> Elem
         if ctx.presentation.is_none() {
             return child;
         }
-        Element::new(DragRoot {
-            child,
-            skin,
-            presentation: None,
-            ticket: None,
-            automatic: true,
-        })
+        frame_root(child, skin, None, true)
     })
 }
 
@@ -200,14 +194,6 @@ pub fn try_present<'a>(
     let automatic = ctx.presentation.is_some();
     let ctx = ctx.with_presentation(presentation);
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
-    if presentation.matches("") && !automatic {
-        return Ok(drag_root(child, skin));
-    }
-    Ok(Element::new(DragRoot {
-        child,
-        skin,
-        presentation: Some(presentation.clone()),
-        ticket: Some(presentation.ready()),
-        automatic,
-    }))
+    let active = (automatic || !presentation.matches("")).then_some(presentation);
+    Ok(frame_root(child, skin, active, automatic))
 }

@@ -598,11 +598,15 @@ where
         let sample = read.and_then(|binding| ctx.read(binding));
         let missing = rail && read.is_some() && !matches!(sample, Some(ReadValue::Bool(_)));
         let value = missing.then_some(ReadValue::Bool(false)).or(sample);
-        let resolve = Resolving {
-            ctx,
-            skin: self.skin,
-        };
-        let plan = HostedControlPlan::resolved(route, spec, value, read, ctx.scope(read), resolve);
+        let skin = self.skin.at(path);
+        let plan = HostedControlPlan::resolved(
+            route,
+            spec,
+            value,
+            read,
+            ctx.scope(read),
+            Resolving { skin, ctx },
+        );
         let owns_pointer = pointer_owner(owner, spec);
         let custom = self.custom.remove(path);
         let custom_installed = custom.is_some();
@@ -614,7 +618,7 @@ where
             reading_path: path,
             plan: plan.as_ref(),
             read,
-            skin: self.skin.at(path),
+            skin,
         };
         let mut output = custom.map_or_else(
             || cx.mount(self, spec),
