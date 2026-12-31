@@ -266,16 +266,16 @@ where
     }
 
     fn park_on_running_fetch(&self, inner: &Arc<FileInner<S>>) -> bool {
-        let (cancel, end_exclusive, start) = {
-            let current = self.transfer.current.lock();
-            let Some(fetch) = current.as_ref() else {
-                return false;
-            };
-            if fetch.replay {
-                return true;
-            }
-            (fetch.cancel.clone(), fetch.end_exclusive, fetch.start)
+        let current = self.transfer.current.lock();
+        let Some(fetch) = current.as_ref() else {
+            return false;
         };
+        if fetch.replay {
+            return true;
+        }
+        let (cancel, end_exclusive, start) =
+            (fetch.cancel.clone(), fetch.end_exclusive, fetch.start);
+        drop(current);
         let frontier = landed_frontier(&inner.asset.reader, start, end_exclusive);
         let overtaken =
             steering_cursor(inner, inner.declared_total_bytes()).is_some_and(|cursor| {
