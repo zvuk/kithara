@@ -177,7 +177,6 @@ impl PointerInput {
         !matches!(self.button, Some(PointerButton::Primary) | None)
     }
 
-
     /// Whether a press owns this event. Motion has no button.
     #[must_use]
     pub fn owns(self, event: Self) -> bool {
