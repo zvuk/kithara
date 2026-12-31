@@ -868,7 +868,7 @@ where
         FxSlotAddress::Master,
     );
     let mut added = Vec::with_capacity(crate::consts::SESSION_OUTPUT_NODES);
-    let ([session_id, limiter_id, metronome_id], send_ids) =
+    let ([session_id, master_id, limiter_id, metronome_id], send_ids) =
         match build_session_output(fw_ctx, limiter, metronome, sends, chain, &mut added) {
             Ok(nodes) => nodes,
             Err(error) => {
@@ -887,6 +887,7 @@ where
     state.session_send_node_ids = send_ids;
     state.session_limiter_node_id = Some(limiter_id);
     state.session_metronome_node_id = Some(metronome_id);
+    state.output.master_node_id = Some(master_id);
     tap::install_requested(state)?;
     debug!(
         ?session_id,
@@ -897,6 +898,7 @@ where
     Ok(())
 }
 
+/// Builds the output graph: session, master, limiter, and metronome node ids, then send ids.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
     limiter: LimiterNode<S, SessionLimiter>,
@@ -904,7 +906,7 @@ fn build_session_output<S>(
     sends: Vec<SendNode>,
     chain: Vec<SendNode>,
     added: &mut Vec<NodeID>,
-) -> Result<([NodeID; 3], Vec<NodeID>), SessionError>
+) -> Result<([NodeID; 4], Vec<NodeID>), SessionError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
@@ -958,7 +960,7 @@ where
     ctx.update().map_err(|err| {
         SessionError::Graph(format!("session output graph update failed: {err:?}"))
     })?;
-    Ok(([session_id, limiter_id, metronome_id], send_ids))
+    Ok(([session_id, master_id, limiter_id, metronome_id], send_ids))
 }
 
 #[cfg(all(

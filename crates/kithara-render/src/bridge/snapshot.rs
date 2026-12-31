@@ -1,5 +1,3 @@
-use std::num::NonZeroUsize;
-
 use kithara_command::Seq;
 use kithara_effects::GainDb;
 use kithara_signal::AudioChunkInfo;
@@ -8,6 +6,7 @@ use super::{
     DeckParameter, FilterSnapshot, FxTarget, LayoutRevision, RtMetricsSnapshot, SlotBinding,
     SlotMark, SlotOutputSnapshot, SlotState,
 };
+use crate::rt::SlotCount;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct DeckSnapshot {
@@ -99,9 +98,9 @@ impl Clone for FxSnapshot {
 
 impl DeckSnapshot {
     #[must_use]
-    pub fn new(slots: NonZeroUsize, eq_bands: usize) -> Self {
+    pub fn new<S: Into<SlotCount>>(slots: S, eq_bands: usize) -> Self {
         Self {
-            slots: vec![SlotSnapshot::default(); slots.get()],
+            slots: vec![SlotSnapshot::default(); slots.into().get()],
             eq: EqSnapshot {
                 active: eq_bands,
                 bands: vec![EqBandSnapshot::default(); eq_bands],
@@ -289,6 +288,8 @@ pub struct SlotSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use kithara_test_utils::kithara;
 
     use super::*;
