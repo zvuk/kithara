@@ -5356,7 +5356,13 @@ mod tests {
         }
 
         impl Window {
-            fn event(&mut self, ui: &CompiledUi, reads: &DropReads, event: &Event, at: Point) {
+            pub(super) fn event(
+                &mut self,
+                ui: &CompiledUi,
+                reads: &DropReads,
+                event: &Event,
+                at: Point,
+            ) {
                 let mut element: Element<'_, Published> =
                     render(&ui.root, super::ctx(ui, reads), builtin::skin());
                 let tree = self
@@ -5687,6 +5693,60 @@ mod tests {
         window.pick_up_and_carry(&ui, &reads);
 
         assert!(!window.host_saw_a_carry());
+    }
+
+    #[kithara::test]
+    fn unfocused_cancels_table_drag_without_a_drop() {
+        let ui = drop_fixture::compiled();
+        let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
+        let mut window = dropping::Window::open();
+        let ghost = dropping::ghost_alone(drop_fixture::DRAGGED_TITLE);
+        let at = drop_fixture::OVER_THE_DECK;
+
+        window.pick_up_and_carry(&ui, &reads);
+        assert_eq!(window.lit(&ui, &reads), [drop_fixture::ZONE]);
+        assert!(ghost.shown_in(&window.photo(&ui, &reads, at)));
+        window.event(
+            &ui,
+            &reads,
+            &Event::Window(window::Event::Unfocused),
+            Point::new(at.0, at.1),
+        );
+        assert_eq!(window.session().label(), None);
+        assert_eq!(window.session().hovered(), None);
+        assert!(window.lit(&ui, &reads).is_empty());
+        assert!(!ghost.shown_in(&window.photo(&ui, &reads, at)));
+        assert!(drop_fixture::DropHost::let_go(&mut window, &ui, &reads, at).is_empty());
+    }
+
+    #[kithara::test]
+    fn modal_takeover_cancels_a_carried_table_row() {
+        let ui = drop_fixture::compiled_with_modal();
+        let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
+        let mut window = dropping::Window::open();
+        let ghost = dropping::ghost_alone(drop_fixture::DRAGGED_TITLE);
+        let at = drop_fixture::OVER_THE_DECK;
+
+        window.pick_up_and_carry(&ui, &reads);
+        assert_eq!(window.lit(&ui, &reads), [drop_fixture::ZONE]);
+        assert!(ghost.shown_in(&window.photo(&ui, &reads, at)));
+        for open in [true, false] {
+            reads.modal.set(open);
+            window.to(&ui, &reads, at);
+            assert_eq!(window.session().label(), None);
+            assert_eq!(window.session().hovered(), None);
+            assert!(window.lit(&ui, &reads).is_empty());
+            assert!(!ghost.shown_in(&window.photo(&ui, &reads, at)));
+        }
+        assert!(!window.host_saw_a_carry());
+        assert!(
+            drop_fixture::DropHost::let_go(&mut window, &ui, &reads, drop_fixture::FROM).is_empty()
+        );
+        window.pick_up_and_carry(&ui, &reads);
+        assert_eq!(
+            window.let_go(&ui, &reads),
+            [drop_fixture::load(drop_fixture::DRAGGED)]
+        );
     }
 
     #[kithara::test]

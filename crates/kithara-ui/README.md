@@ -14,7 +14,7 @@
 
 # kithara-ui
 
-RON layouts combine reusable modules, bindings and skins. `compile` validates the graph and returns a `CompiledUi` or a typed error.
+RON layouts compile to `CompiledUi`.
 
 - An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
   `layer_opacity`. Keys must be unique in the visible stage. Tracks preserve
@@ -122,9 +122,19 @@ Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.
 
-The Iced drawing adapter preserves linear interpolation, coincident stops and
-premultiplied opacity with native vertex-colour meshes. Geometry is prepared
-before caching, so unchanged controls reuse it without retessellation.
+Iced uses native vertex-colour meshes for linear interpolation, coincident
+stops and premultiplied opacity. It caches prepared geometry to avoid
+retessellation.
+
+Use `region::Editor::bind` to switch sources and `replace` for updates.
+
+Linked width error is <= 2 * ulp(original width).
+At step 0.1, [0.0, 0.1] can move to [0.2, 0.3].
+An exact shift can snap one ULP to a bound at the same tick count.
+
+Forward slot input and share the editor frame with `region::Wave`.
+Nested lists use `list.child()` to reuse a supplied draw pool.
+Custom hosts can start with an unpooled list.
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui).
 

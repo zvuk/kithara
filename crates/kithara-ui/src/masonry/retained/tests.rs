@@ -812,11 +812,11 @@ fn a_cell_comes_back_when_the_room_grows_to_reach_it() {
     );
 }
 
-const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
+fn stashed_branches(width: u32) -> Vec<bool> {
+    const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
     base: Spacer(id: "narrow", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
     steps: [(from: 200.0, node: Spacer(id: "wide", size: Some((w: Fixed(40.0), h: Fixed(20.0)))))])"#;
 
-fn stashed_branches(width: u32) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("adaptive-block", ADAPTIVE_BLOCK, &registry);
@@ -873,11 +873,6 @@ fn a_rebuilt_host_keeps_only_the_current_trees_paths() {
     }
 }
 
-const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
-    gap: 0.0, pad: 0.0, children: [
-        Reveal(from: 200.0, child: WindowControls(id: "controls")),
-    ])"#;
-
 fn composes_a_picture<Action>(root: &mut MasonryRoot<Action>) -> bool
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -890,6 +885,11 @@ where
 }
 
 fn controls_draw(width: u32, resizes: &[u32]) -> Vec<bool> {
+    const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
+    gap: 0.0, pad: 0.0, children: [
+        Reveal(from: 200.0, child: WindowControls(id: "controls")),
+    ])"#;
+
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-controls", REVEALING_CONTROLS, &registry);
@@ -5007,6 +5007,48 @@ fn a_table_with_write_width_resizes_the_column_dragged_by_its_border() {
         ),
         "the border drag must publish the column's width: {published:?}"
     );
+}
+
+#[kithara::test(timeout(Long))]
+fn cancel_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, _, _| hand(root, PointerEvent::Cancel(pointer_info())));
+}
+
+#[kithara::test(timeout(Long))]
+fn blur_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, _, _| {
+        root.handle_text_event(TextEvent::WindowFocusChange(false))
+            .unwrap_or_else(|error| panic!("focus loss must route: {error}"));
+    });
+}
+
+#[kithara::test(timeout(Long))]
+fn modal_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, ui, reads| {
+        for open in [true, false] {
+            reads.modal.set(open);
+            root.refresh(ctx(ui, reads));
+        }
+    });
+}
+
+fn check_drag_cancel(
+    cancel: impl FnOnce(&mut MasonryRoot<TestAction>, &CompiledUi, &drop_fixture::DropReads),
+) {
+    let ui = drop_fixture::compiled_with_modal();
+    let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
+    let mut root = dropping_root(&ui, &reads);
+    let skin = builtin::skin();
+    let accent = skin.rgba(skin.chrome.drop_zone_color);
+    let idle = painted_in(&mut root, accent);
+    pick_up_and_carry(&mut root);
+    assert!(painted_in(&mut root, accent) > idle);
+    drop(document_actions(&mut root));
+    cancel(&mut root, &ui, &reads);
+    assert_eq!(painted_in(&mut root, accent), idle);
+    let released =
+        drop_fixture::DropHost::let_go(&mut root, &ui, &reads, drop_fixture::OVER_THE_DECK);
+    assert!(released.is_empty(), "{released:?}");
 }
 
 #[kithara::test(timeout(Long))]
