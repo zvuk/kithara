@@ -378,7 +378,7 @@ impl Presentation {
                 .any(|m| after > m.timing.delay && !m.done(before));
     }
 
-    #[cfg(feature = "masonry")]
+    #[cfg(any(feature = "masonry", test))]
     pub(crate) fn candidate(&self) -> Self {
         Self {
             inner: Rc::new(self.inner.borrow().clone().into()),
@@ -417,9 +417,8 @@ impl Presentation {
         if frame.elapsed() >= frame.end {
             for state in [&mut frame, &mut *t] {
                 state.tracks.clear();
-                state
-                    .groups
-                    .retain(|k, _| state.target.iter().any(|e| &e.key == k));
+                let live = &state.target;
+                state.groups.retain(|k, _| live.iter().any(|e| &e.key == k));
             }
         }
         t.dirty = t.now > frame.now && !t.tracks.is_empty();
@@ -439,9 +438,8 @@ impl Presentation {
     #[cfg(any(feature = "masonry", test))]
     pub(crate) fn discard_frame(&self) {
         self.prepared.take();
-        for other in &self.inner.borrow().others {
-            other.discard_frame();
-        }
+        let t = self.inner.borrow();
+        t.others.iter().for_each(Self::discard_frame);
     }
 
     fn invalidate(&self, t: &mut Timeline) {
@@ -547,20 +545,24 @@ impl Presentation {
         self.sync_input();
     }
 
-    #[cfg(feature = "masonry")]
+    #[cfg(any(feature = "masonry", test))]
     pub(crate) fn replacement(&self) -> Self {
-        let next = self.candidate();
-        for r in next.inner.borrow_mut().recordings.values_mut() {
-            let old = std::mem::take(r);
-            r.input.set(old.input.get());
-        }
-        for peer in &mut next.inner.borrow_mut().others {
-            *peer = peer.replacement();
-        }
-        for (press, owner) in self.inner.borrow().contacts.values() {
-            if let (Some(at), Contact::Layer(..)) = (press.at, owner) {
-                next.project(at, Some(owner), &mut |_| false);
+        let source = self.inner.borrow();
+        let isolate = |stage: &Self| {
+            let next = stage.candidate();
+            for r in next.inner.borrow_mut().recordings.values_mut() {
+                let old = std::mem::take(r);
+                let down = source.contacts.values().find_map(|(p, owner)| match owner {
+                    Contact::Layer(id, _) if Some(id) == old.owner.as_ref() => p.at,
+                    _ => None,
+                });
+                r.selected.set(down);
             }
+            next
+        };
+        let next = isolate(self);
+        for peer in &mut next.inner.borrow_mut().others {
+            *peer = isolate(peer);
         }
         next
     }
@@ -571,10 +573,8 @@ impl Presentation {
 
     pub(crate) fn stage(&self, name: &str) -> Option<Self> {
         let t = self.inner.borrow();
-        std::iter::once(self)
-            .chain(&t.others)
-            .find(|p| p.matches(name))
-            .cloned()
+        let mut stages = std::iter::once(self).chain(&t.others);
+        stages.find(|p| p.matches(name)).cloned()
     }
 
     pub(crate) fn submit(
@@ -711,17 +711,15 @@ fn plan(
         }
         let mut to = layer.state;
         to.opacity = 0.0;
-        tracks.insert(
-            index.min(tracks.len()),
-            Motion {
-                layer: layer.clone(),
-                from: layer.state,
-                to,
-                timing: Timing::builder().duration(end).build(),
-                input: InputPolicy::Blocked,
-                exit: true,
-            },
-        );
+        let exit = Motion {
+            layer: layer.clone(),
+            from: layer.state,
+            to,
+            timing: Timing::builder().duration(end).build(),
+            input: InputPolicy::Blocked,
+            exit: true,
+        };
+        tracks.insert(index.min(tracks.len()), exit);
     }
     check_capacity(tracks.len())?;
     for Endpoint { key, .. } in target {

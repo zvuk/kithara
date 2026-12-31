@@ -428,9 +428,9 @@ impl DragRoot<'_> {
             }
             _ => return true,
         };
-        let accepted = presentation.pointer(pointer, |_| {
+        let accepted = presentation.pointer(pointer, |at| {
             let mut pick = Pick::new(Probe {
-                pointer,
+                pointer: crate::interact::mouse(PointerPhase::Down, Some(at)),
                 clip: Rectangle::INFINITE,
             });
             visit(&mut pick);
@@ -454,19 +454,22 @@ impl DragRoot<'_> {
             .map_or(self.automatic, |ready| !ready.get())
     }
 
-    fn settle(&self, tree: &mut Tree, shell: &mut Shell<'_, Published>) -> bool {
+    fn settle(&mut self, tree: &mut Tree, shell: &mut Shell<'_, Published>) -> bool {
         let pending = self.pending();
         let root = tree.state.downcast_mut::<Root>();
         if self.automatic {
             let frame = self.presentation.as_ref();
             let failed = frame.is_none_or(|p| p.try_complete_frame().is_err());
+            if failed {
+                self.ticket = None;
+            }
             if (failed && !root.refused) || (pending && !self.pending()) {
                 shell.publish(Published::Presented(!failed));
             }
             root.refused = failed || (root.refused && self.pending());
         }
         if self.pending() {
-            if !root.refused {
+            if self.ticket.is_some() {
                 shell.request_redraw();
             }
             return false;

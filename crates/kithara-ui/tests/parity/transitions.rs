@@ -6,7 +6,7 @@ use kithara_ui::{
     builtin,
     capture::{Geometry, Offscreen, Photographer},
     compile::{CompiledUi, compile},
-    draw::Pt,
+    draw::{Pt, Unsupported::Group},
     interact::{Input, PointerPhase, mouse as pointer_mouse},
     registry::MapEndpoints,
     render::{
@@ -207,10 +207,7 @@ fn an_identity_layer_cannot_bypass_composition_with_native_search() {
     let doc = document("bad.ron", &resolver, &endpoints);
     let ctx = Ctx::new(&doc, ui.app(), &view::EMPTY, skin.document(), ui.clock());
     let missing = tree::try_render(&doc.root, ctx, skin);
-    assert!(matches!(
-        missing,
-        Err(AdmissionError::Image(kithara_ui::draw::Unsupported::Group))
-    ));
+    assert!(matches!(missing, Err(AdmissionError::Image(Group))));
     assert!(matches!(
         tree::try_present(&doc.root, ctx, skin, &Presentation::new(), None).map_err(|e| e.cause),
         Err(AdmissionError::Plan(TransitionError::Unsupported {

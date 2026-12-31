@@ -7,6 +7,7 @@ use super::super::{
 };
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
+    interact::{PointerPhase, mouse},
     render::ArtBackend,
     source::SourceResolver as _,
 };
@@ -26,12 +27,8 @@ fn endpoint(x: f32) -> Endpoint {
 }
 
 fn rect(x: f32, w: f32) -> Rect {
-    Rect {
-        x,
-        w,
-        y: 0.,
-        h: 60.,
-    }
+    let (y, h) = (0., 60.);
+    Rect { x, y, w, h }
 }
 
 fn rule(revision: u64) -> Transition {
@@ -106,6 +103,8 @@ fn reverse_skips_the_unpresented_endpoint_and_stops_after_acknowledgement() {
     let point = Pt { x: 26., y: 1. };
     p.hover(point);
     assert_eq!(r.point().unwrap().x, 6.);
+    r.claimed.set(true);
+    p.admitted(mouse(PointerPhase::Down, Some(point)));
     p.set(vec![endpoint(80.)], None).unwrap();
     p.request(0., &rule(2)).unwrap();
     assert_eq!(p.snapshot()[0].hit(point, "main", None).unwrap().0.x, 6.);
@@ -116,6 +115,10 @@ fn reverse_skips_the_unpresented_endpoint_and_stops_after_acknowledgement() {
     assert!(!p.show());
     p.advance(ms(950));
     assert!(!p.needs_frame());
+    p.hover(Pt { x: 45., ..point });
+    assert_eq!(r.point().unwrap().x, 45.);
+    let next = p.replacement().recording("card").unwrap();
+    assert_eq!(next.point().unwrap().x, 6.);
 }
 
 #[kithara::test]

@@ -9,9 +9,12 @@ use crate::draw::Transform;
 use crate::interact::{LeadPointer, PointerId, PointerInput, PointerPhase};
 
 impl Presentation {
-    pub(crate) fn admitted(&self, pointer: PointerInput) {
+    pub(crate) fn admitted(&self, mut pointer: PointerInput) {
         if pointer.presses_primary() && !self.matches("") {
-            let owner = self.winner().map_or(Contact::Outside, |(owner, _)| owner);
+            let owner = self.winner().map_or(Contact::Outside, |(owner, at, _)| {
+                pointer.at = Some(at);
+                owner
+            });
             let mut t = self.inner.borrow_mut();
             t.contacts.insert(pointer.id, (pointer, owner));
         }
@@ -62,14 +65,14 @@ impl Presentation {
         }
         if let Some(at) = pointer.at {
             self.project(at, owner.as_ref(), &mut probe);
-            if press && self.winner().is_some_and(|(_, nav)| nav) {
+            if press && self.winner().is_some_and(|(_, _, nav)| nav) {
                 self.inner.borrow_mut().retire(true);
             }
         }
         true
     }
 
-    pub(super) fn project(
+    fn project(
         &self,
         at: Pt,
         capture: Option<&Contact>,
@@ -196,9 +199,7 @@ impl Presentation {
 
     pub(crate) fn sync_input(&self) {
         let t = self.inner.borrow();
-        for p in &t.others {
-            p.sync_input();
-        }
+        t.others.iter().for_each(Self::sync_input);
         let shown = self.displayed.borrow();
         let policy = shown
             .as_ref()
@@ -221,7 +222,7 @@ impl Presentation {
         }
     }
 
-    fn winner(&self) -> Option<(Contact, bool)> {
+    fn winner(&self) -> Option<(Contact, Pt, bool)> {
         let t = self.inner.borrow();
         let mut members = t.recordings.iter();
         let hit = members.find(|(_, r)| r.claimed.get() && !r.excluded());
@@ -229,6 +230,6 @@ impl Presentation {
             return t.others.iter().find_map(Self::winner);
         };
         let owner = Contact::Layer(r.owner.clone()?, path.clone());
-        Some((owner, r.input.get() == InputPolicy::Navigation))
+        Some((owner, r.point()?, r.input.get() == InputPolicy::Navigation))
     }
 }
