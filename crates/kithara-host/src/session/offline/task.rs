@@ -62,7 +62,7 @@ struct OfflineSessionTask<S, O: HostOwner<S>> {
     position: Arc<AtomicU64>,
     /// Dropped after the owner and cursor publisher, acknowledging their closure.
     shutdown_completion: Option<mpsc::Sender<()>>,
-    posts: OwnerPosts,
+    posts: OwnerPosts<O::Command>,
     max_block_frames: NonZeroU32,
     pools: PoolRegion<S>,
     marker: PhantomData<fn() -> S>,

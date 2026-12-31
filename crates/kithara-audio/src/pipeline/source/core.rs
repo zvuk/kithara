@@ -199,6 +199,14 @@ impl<T: StreamType> StreamAudioSource<T> {
 impl<T: StreamType> AudioSource for StreamAudioSource<T> {
     type Chunk = AudioChunk;
 
+    fn abort_seek(&mut self) {
+        self.release_seek_abr();
+    }
+
+    fn cancel_source(&mut self) {
+        self.fail(TrackFailureKind::SourceCancelled, None);
+    }
+
     fn commit_source_end(&mut self, end: crate::SourceEnd, meta: kithara_signal::AudioChunkInfo) {
         if meta.source_revision == self.decode.discontinuity().revision()
             && meta.visible_origin == self.decode.active().visible_origin()
@@ -223,6 +231,10 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
 
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         self.host_rate
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.shared_stream.phase() == SourcePhase::Cancelled
     }
 
     fn media_end(&self) -> Option<Duration> {

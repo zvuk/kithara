@@ -1,3 +1,5 @@
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) mod checkpoint;
 pub(crate) mod energy;
 pub(crate) mod frame;
 pub(crate) mod local;

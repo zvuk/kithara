@@ -86,15 +86,16 @@ async fn eq_layout_change_during_crossover_stays_continuous() {
         .await
         .expect("second layout accepted");
     after.extend(observe(&harness, consts::OBSERVE_BLOCKS).await);
+    let before_peak = peak(&before);
     assert!(
-        last_block_peak(&after) > peak(&before) * 0.95,
+        last_block_peak(&after) > before_peak * 0.95,
         "the final unity layout must become audible"
     );
     assert_step_is_ramped(
         "layout replaced during crossover",
         &before,
         &after,
-        peak(&before),
+        before_peak,
         consts::EQ_SMOOTH_SECONDS,
         consts::EQ_SETTLE_RATIO,
     );

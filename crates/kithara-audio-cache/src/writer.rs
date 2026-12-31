@@ -6,7 +6,7 @@ use kithara_signal::{PlaneStorage, SourceSpan};
 
 use crate::{
     AudioCache, AudioProducer, CacheElement, CacheError, CacheWritePolicy, MaterializationKey,
-    MaterializedAudio, SpillStatus, cache::Page,
+    MaterializedAudio, PacketTimeline, SpillStatus, cache::Page,
 };
 
 pub(crate) type DiskLease = OnceLock<Option<Arc<dyn Send + Sync>>>;
@@ -33,22 +33,9 @@ pub enum WriteStatus {
 }
 
 impl AudioCacheWriter {
-    fn can_reuse<B: PlaneStorage>(
-        &self,
-        page: &Page<B>,
-        frames: usize,
-        span: Option<SourceSpan>,
-    ) -> bool {
-        self.policy == CacheWritePolicy::BackgroundScan
-            || (page.frames == frames && page.span == span)
-    }
-
-    fn check_write<S: Send + Sync + 'static, B: PlaneStorage>(
+    pub(crate) fn check_owner<S: Send + Sync + 'static, B: PlaneStorage>(
         &self,
         cache: &AudioCache<S, B>,
-        index: usize,
-        frames: usize,
-        span: Option<SourceSpan>,
     ) -> Result<(), CacheError> {
         if self.cancel.is_cancelled() {
             return Err(CacheError::Cancelled);
@@ -60,6 +47,17 @@ impl AudioCacheWriter {
         if current.is_none_or(|token| !Arc::ptr_eq(&token, &self.cancel)) {
             return Err(CacheError::Configuration);
         }
+        Ok(())
+    }
+
+    fn check_write<S: Send + Sync + 'static, B: PlaneStorage>(
+        &self,
+        cache: &AudioCache<S, B>,
+        index: usize,
+        frames: usize,
+        span: Option<SourceSpan>,
+    ) -> Result<(), CacheError> {
+        self.check_owner(cache)?;
         let pf = cache.config.page_frames;
         if span.is_some_and(|span| usize::try_from(span.output_frames()) != Ok(frames))
             || frames > pf
@@ -76,7 +74,7 @@ impl AudioCacheWriter {
     /// Publish one complete page. An existing page is never mutated.
     ///
     /// # Errors
-    /// Returns an error for cancellation, invalid samples, budget refusal, or failed disk invalidation.
+    /// Returns an error for cancellation, invalid samples, budget or disk invalidation failure.
     pub fn write<S, B, P>(
         &self,
         cache: &mut AudioCache<S, B>,
@@ -91,16 +89,60 @@ impl AudioCacheWriter {
         B::Element: CacheElement,
         P: AudioProducer<B::Element> + ?Sized,
     {
-        self.check_write(cache, index, frames, span)?;
-        let pf = cache.config.page_frames;
-        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index))
-            && self.can_reuse(&entry.page, frames, span)
+        self.publish(
+            cache,
+            index,
+            frames,
+            span,
+            PacketTimeline::default(),
+            producer,
+        )
+    }
+
+    fn existing_status<S: Send + Sync + 'static, B: PlaneStorage>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        (index, frames): (usize, usize),
+        span: Option<SourceSpan>,
+        packets: &PacketTimeline,
+    ) -> Option<WriteStatus> {
+        let entry = cache.pages.get_mut(&(self.key.clone(), index))?;
+        let session = cache.packets.as_ref().filter(|s| s.key == self.key);
+        if entry.page.frames == frames
+            && entry.page.span == span
+            && entry.page.packets.visible(session)
         {
             cache.clock = cache.clock.saturating_add(1);
             entry.touched = cache.clock;
-            return Ok(WriteStatus::Resident);
+            return Some(WriteStatus::Resident);
         }
-        let mut page = match cache.allocate_page(&self.key, self.policy) {
+        let no_disk = cache.config.disk.is_none() || cache.config.codec.is_none();
+        let skip = self.policy == CacheWritePolicy::BackgroundScan
+            && (packets.owner() != Some(0) || entry.page.packets.owner() == Some(0) || no_disk);
+        skip.then_some(WriteStatus::Skipped)
+    }
+
+    fn publish<S, B, P>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        index: usize,
+        frames: usize,
+        span: Option<SourceSpan>,
+        packets: PacketTimeline,
+        producer: &mut P,
+    ) -> Result<WriteStatus, CacheError>
+    where
+        S: Send + Sync + 'static,
+        B: PlaneStorage + Send + Sync + 'static,
+        B::Element: CacheElement,
+        P: AudioProducer<B::Element> + ?Sized,
+    {
+        self.check_write(cache, index, frames, span)?;
+        if let Some(status) = self.existing_status(cache, (index, frames), span, &packets) {
+            return Ok(status);
+        }
+        let pf = cache.config.page_frames;
+        let mut page = match cache.allocate_page(&self.key, self.policy, packets.bytes()) {
             Ok(p) => p,
             Err(CacheError::Budget) if self.policy == CacheWritePolicy::BackgroundScan => {
                 return Ok(WriteStatus::Skipped);
@@ -123,11 +165,12 @@ impl AudioCacheWriter {
             return Err(CacheError::Cancelled);
         }
         let page = Page {
-            samples: page,
+            packets,
             frames,
             span,
+            samples: page,
         };
-        if let (Some(disk), Some(_)) = (&cache.config.disk, &cache.config.codec) {
+        if let (Some(disk), Some(_)) = (&mut cache.config.disk, &cache.config.codec) {
             if self.policy == CacheWritePolicy::BackgroundScan {
                 return Ok(WriteStatus::Disk(cache.spill(
                     &self.key,
@@ -136,10 +179,36 @@ impl AudioCacheWriter {
                     Some(&self.lease),
                 )));
             }
-            disk.invalidate_superseded(&self.key, (index, frames), span)?;
+            if disk.invalidate_superseded(&self.key, (index, frames), span, &page.packets)? {
+                tracing::warn!("stale audio page quarantined");
+            }
         }
         cache.insert(&self.key, index, page);
         Ok(WriteStatus::Resident)
+    }
+
+    /// Publish packet boundaries only for PCM admitted to RAM or disk.
+    ///
+    /// # Errors
+    /// Returns a page write error or an invalid packet range.
+    pub fn write_packets<S, B, P>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        index: usize,
+        span: SourceSpan,
+        producer: &mut P,
+    ) -> Result<WriteStatus, CacheError>
+    where
+        S: Send + Sync + 'static,
+        B: PlaneStorage + Send + Sync + 'static,
+        B::Element: CacheElement,
+        P: AudioProducer<B::Element> + ?Sized,
+    {
+        let frames =
+            usize::try_from(span.output_frames()).map_err(|_| CacheError::Configuration)?;
+        self.check_owner(cache)?;
+        let packets = cache.take_packets(&self.key, frames)?;
+        self.publish(cache, index, frames, Some(span), packets, producer)
     }
 }
 

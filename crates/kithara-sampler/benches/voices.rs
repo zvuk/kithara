@@ -1,22 +1,27 @@
 #[path = "../tests/fixtures/voices.rs"]
 mod voices;
 
-use std::{convert::identity, f32::consts::TAU, hint::black_box, num::NonZeroUsize};
+use std::{
+    convert::identity, f32::consts::TAU, hint::black_box, mem::size_of_val, num::NonZeroUsize,
+};
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, Throughput, measurement::WallTime};
+use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
 use kithara_bufpool::PoolConfig;
 use kithara_dsp as dsp;
+use kithara_dsp::filter::Response;
 use kithara_platform::{
+    CancelScope,
     sync::Arc,
     time::{Duration, Instant},
 };
 use kithara_render::{self as render, mock::PacketRing};
 use kithara_sampler::{
     Adsr, Clip, Command, DfdSlice, Direction, Lfo, LfoWave, ModRoute, ModSource, ModTarget,
-    SampleBacking, Sampler, SamplerConfig, SamplerControl, SamplerRender, SlotId, Start,
-    VoiceFilter, ZeroRateMode,
+    RenderReport, SampleBacking, Sampler, SamplerConfig, SamplerControl, SamplerRender, SlotId,
+    Start, VoiceFilter, ZeroRateMode,
 };
-use kithara_signal::{self as signal, PlanarBuffer, SessionFrame};
+use kithara_signal::{self as signal, OutputContext, PlanarBuffer, SessionFrame};
 use kithara_test_utils::bufpool::{Pools, pools, pools_with};
 use voices::{FRAMES, HEAD, modulated, output, pcm, receiver};
 
@@ -78,11 +83,7 @@ fn adsr_only(start: Start) -> Start {
 }
 
 fn filter_only(start: Start) -> Start {
-    start.with_filter(VoiceFilter::svf(
-        dsp::filter::Response::LowPass,
-        1800.0,
-        0.8,
-    ))
+    start.with_filter(VoiceFilter::svf(Response::LowPass, 1800.0, 0.8))
 }
 
 fn lfo_only(start: Start) -> Start {
@@ -105,6 +106,35 @@ fn render_clip(trigger: Trigger, backing: &SampleBacking, tail: &[f32], pools: &
     out.as_samples().to_vec()
 }
 
+fn baked_slot(dry: &SampleBacking, region: &Pools) -> SampleBacking {
+    let source = render_clip(modulated, dry, &[], region);
+    assert!(source.iter().any(|&sample| sample != 0.0));
+    let scope = CancelScope::new(None);
+    let config = AudioCacheConfig::new(size_of_val(source.as_slice()), 256);
+    let mut cache = AudioCache::try_new::<f32>(config, pools(), &scope.token()).expect("cache");
+    let key = cache
+        .key(TrackScope::new(1), dry.spec())
+        .expect("stereo key");
+    let audio = cache
+        .materialize(&key, FRAMES, &mut |frame: usize, channel: usize| {
+            Ok(source[channel * FRAMES + frame])
+        })
+        .expect("baked pages");
+    let mut slot = pcm(FRAMES);
+    for channel in 0..2 {
+        let plane = slot.channel_mut(channel).expect("stereo");
+        let read = audio
+            .reader()
+            .read_rt(channel, 0, plane)
+            .expect("page read");
+        assert_eq!(read.frames, FRAMES);
+        assert!(read.miss.is_none());
+    }
+    let backing = resident(slot);
+    assert_eq!(render_clip(identity, &backing, &[], region), source);
+    backing
+}
+
 fn drone_pools() -> Pools {
     let bytes = PoolConfig::builder().max_buffers(128).build();
     let samples = PoolConfig::builder().max_buffers(8192).build();
@@ -123,20 +153,44 @@ struct BenchCase<'input> {
     pools: &'input Pools,
 }
 
-fn bench_mode(
-    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
-    case: &BenchCase<'_>,
-) {
+impl BenchCase<'_> {
+    fn start(
+        &self,
+        out: &mut PlanarBuffer,
+        warm: &OutputContext,
+    ) -> (SamplerControl, SamplerRender, Vec<PacketRing>) {
+        let (control, mut engine, rings) = prepare(
+            self.trigger,
+            self.backing,
+            self.voices,
+            self.drones,
+            self.tail,
+            self.pools,
+        );
+        let span = self.frames.max(self.warm_frames);
+        let (left, right) = out.as_samples_mut().split_at_mut(span);
+        let mut planes = [
+            &mut left[..self.warm_frames],
+            &mut right[..self.warm_frames],
+        ];
+        engine.render(warm, &mut planes).expect("start");
+        (control, engine, rings)
+    }
+}
+
+fn check_mix(report: RenderReport, voices: usize) {
+    assert_eq!(report.active_voices(), voices);
+    assert_eq!(report.tail_underruns(), 0);
+    assert_eq!(report.tail_failures(), 0);
+}
+
+fn bench_mode(group: &mut criterion::BenchmarkGroup<'_, WallTime>, case: &BenchCase<'_>) {
     let BenchCase {
         name,
-        backing,
-        trigger,
         voices,
         frames,
-        drones,
         warm_frames,
-        tail,
-        pools,
+        ..
     } = *case;
     let id = BenchmarkId::new(format!("{name}/{voices}v"), frames);
     let work = u64::try_from(voices * frames).expect("work");
@@ -150,27 +204,21 @@ fn bench_mode(
         b.iter_custom(|iters| {
             let mut elapsed = Duration::ZERO;
             for _ in 0..iters {
-                let (_control, mut engine, _rings) =
-                    prepare(trigger, backing, voices, drones, tail, pools);
-                let (left, right) = out.as_samples_mut().split_at_mut(span);
-                let mut planes = [&mut left[..warm_frames], &mut right[..warm_frames]];
-                engine.render(&warm, &mut planes).expect("start");
+                let (_control, mut engine, _rings) = case.start(&mut out, &warm);
                 let (left, right) = out.as_samples_mut().split_at_mut(span);
                 let mut planes = [&mut left[..frames], &mut right[..frames]];
                 let start = Instant::now();
                 let report = engine.render(&block, &mut planes).expect("mix");
                 elapsed += start.elapsed();
                 black_box(planes);
-                assert_eq!(report.active_voices(), voices);
-                assert_eq!(report.tail_underruns(), 0);
-                assert_eq!(report.tail_failures(), 0);
+                check_mix(report, voices);
             }
             elapsed
         });
     });
 }
 
-fn bench_sampler_voices(c: &mut Criterion) {
+fn for_each_case<F: FnMut(&BenchCase<'_>)>(mut visit: F) {
     let mut source = pcm(FRAMES);
     for (channel, phase) in [(0, 0.0_f32), (1, 0.37)] {
         let mut t = phase;
@@ -199,26 +247,18 @@ fn bench_sampler_voices(c: &mut Criterion) {
         .into();
     let dry = resident(source);
     let region = pools();
-    let mut baked = pcm(FRAMES);
-    let (l, r) = baked.as_samples_mut().split_at_mut(FRAMES);
-    let (_control, mut engine, _rings) = prepare(modulated, &dry, 1, 0, &[], &region);
-    engine
-        .render(&output(SessionFrame::new(0), FRAMES), &mut [l, r])
-        .expect("bake");
-    assert!(baked.as_samples().iter().any(|&s| s != 0.0));
-    let baked = resident(baked);
+    let baked = baked_slot(&dry, &region);
     assert_eq!(
         render_clip(identity, &dry, &[], &region),
         render_clip(identity, &streamed, &tail, &region)
     );
 
-    let mut group = c.benchmark_group("sampler_voices");
     let modes: [(&str, &SampleBacking, Trigger); 10] = [
         ("resident", &dry, identity),
         ("pitched", &dry, |s| s.with_rate(1.37)),
         ("looped", &dry, |s| s.with_loop(16..96)),
         ("reversed", &dry, |s| s.with_direction(Direction::Reverse)),
-        ("bare_baked", &baked, identity),
+        ("materialized_baked_slot", &baked, identity),
         ("dsp_full", &dry, modulated),
         ("adsr", &dry, adsr_only),
         ("filter", &dry, filter_only),
@@ -228,43 +268,223 @@ fn bench_sampler_voices(c: &mut Criterion) {
     for (name, backing, trigger) in modes {
         for voices in [1, 8, 16, 32, 64] {
             for frames in [128, 256, 512] {
-                bench_mode(
-                    &mut group,
-                    &BenchCase {
-                        name,
-                        backing,
-                        trigger,
-                        voices,
-                        frames,
-                        drones: 0,
-                        warm_frames: 1,
-                        tail: &tail,
-                        pools: &region,
-                    },
-                );
+                visit(&BenchCase {
+                    name,
+                    backing,
+                    trigger,
+                    voices,
+                    frames,
+                    drones: 0,
+                    warm_frames: 1,
+                    tail: &tail,
+                    pools: &region,
+                });
             }
         }
     }
     let spectral = drone_pools();
     for voices in [1, 8, 16, 32, 64] {
         for frames in [128, 256, 512] {
-            bench_mode(
-                &mut group,
-                &BenchCase {
-                    name: "spectral",
-                    backing: &dry,
-                    trigger: drone_pad,
-                    voices,
-                    frames,
-                    drones: voices,
-                    warm_frames: 256,
-                    tail: &[],
-                    pools: &spectral,
-                },
-            );
+            visit(&BenchCase {
+                name: "spectral",
+                backing: &dry,
+                trigger: drone_pad,
+                voices,
+                frames,
+                drones: voices,
+                warm_frames: 256,
+                tail: &[],
+                pools: &spectral,
+            });
         }
     }
 }
 
-criterion_group!(benches, bench_sampler_voices);
-criterion_main!(benches);
+struct Prepared {
+    _control: SamplerControl,
+    engine: SamplerRender,
+    _rings: Vec<PacketRing>,
+    voices: usize,
+    frames: usize,
+    span: usize,
+    block: OutputContext,
+    out: PlanarBuffer,
+}
+
+impl Prepared {
+    fn new(name: &str, voices: usize, frames: usize) -> Self {
+        let mut prepared = None;
+        for_each_case(|case| {
+            if (case.name, case.voices, case.frames) != (name, voices, frames) {
+                return;
+            }
+            let span = frames.max(case.warm_frames);
+            let mut out = pcm(span);
+            let warm = output(SessionFrame::new(0), case.warm_frames);
+            let warm_at = i64::try_from(case.warm_frames).expect("warm");
+            let (control, engine, rings) = case.start(&mut out, &warm);
+            prepared = Some(Self {
+                _control: control,
+                engine,
+                _rings: rings,
+                voices,
+                frames,
+                span,
+                block: output(SessionFrame::new(warm_at), frames),
+                out,
+            });
+        });
+        prepared.expect("registered sampler case")
+    }
+
+    fn mix(mut self) -> (Self, RenderReport) {
+        let (left, right) = self.out.as_samples_mut().split_at_mut(self.span);
+        let mut planes = [&mut left[..self.frames], &mut right[..self.frames]];
+        let report = self.engine.render(&self.block, &mut planes).expect("mix");
+        black_box(planes);
+        (self, report)
+    }
+}
+
+fn check_probe((prepared, report): (Prepared, RenderReport)) {
+    check_mix(report, prepared.voices);
+    drop(prepared);
+}
+
+fn bench_sampler_voices(c: &mut Criterion) {
+    let mut registered = PROBES.iter();
+    let mut group = c.benchmark_group("sampler_voices");
+    for_each_case(|case| {
+        let id = registered.next().expect("registered sampler case");
+        let name = case.name;
+        let voices = case.voices;
+        let frames = case.frames;
+        assert_eq!(
+            id.to_string(),
+            format!("sampler_voices/{name}/{voices}v/{frames}")
+        );
+        bench_mode(&mut group, case);
+    });
+    assert!(registered.next().is_none());
+    group.finish();
+}
+
+macro_rules! voice_probe {
+    ($id:ident $run:ident, $mode:ident, $voices:tt, $frames:tt) => {
+        impl Prepared {
+            fn $run() -> Self {
+                let frames = $id.benchmark_name().parse().expect("frames");
+                Self::new(stringify!($mode), $voices, frames)
+            }
+        }
+
+        #[metabench::benchmark($id, concat!("sampler_voices/", stringify!($mode), "/", stringify!($voices), "v"), $frames, gungraun_setup = Prepared::$run, gungraun_teardown = check_probe)]
+        fn $run(prepared: Prepared) -> (Prepared, RenderReport) {
+            prepared.mix()
+        }
+    };
+}
+
+macro_rules! voice_matrix {
+    ($($mode:ident {
+        $($voices:tt =>
+            $id128:ident $run128:ident,
+            $id256:ident $run256:ident,
+            $id512:ident $run512:ident;
+        )+
+    })+) => {
+        $($(
+            voice_probe!($id128 $run128, $mode, $voices, "128");
+            voice_probe!($id256 $run256, $mode, $voices, "256");
+            voice_probe!($id512 $run512, $mode, $voices, "512");
+        )+)+
+
+        const PROBES: &[metabench::BenchmarkIdentity] = &[$($($id128, $id256, $id512,)+)+];
+
+        metabench::main!(
+            criterion = bench_sampler_voices,
+            benchmarks = [$($($id128, $id256, $id512,)+)+],
+            allocator = std::alloc::System,
+        );
+    };
+}
+
+voice_matrix! {
+    resident {
+        1 => RESIDENT_1_128 resident_1_128, RESIDENT_1_256 resident_1_256, RESIDENT_1_512 resident_1_512;
+        8 => RESIDENT_8_128 resident_8_128, RESIDENT_8_256 resident_8_256, RESIDENT_8_512 resident_8_512;
+        16 => RESIDENT_16_128 resident_16_128, RESIDENT_16_256 resident_16_256, RESIDENT_16_512 resident_16_512;
+        32 => RESIDENT_32_128 resident_32_128, RESIDENT_32_256 resident_32_256, RESIDENT_32_512 resident_32_512;
+        64 => RESIDENT_64_128 resident_64_128, RESIDENT_64_256 resident_64_256, RESIDENT_64_512 resident_64_512;
+    }
+    pitched {
+        1 => PITCH_1_128 pitch_1_128, PITCH_1_256 pitch_1_256, PITCH_1_512 pitch_1_512;
+        8 => PITCH_8_128 pitch_8_128, PITCH_8_256 pitch_8_256, PITCH_8_512 pitch_8_512;
+        16 => PITCH_16_128 pitch_16_128, PITCH_16_256 pitch_16_256, PITCH_16_512 pitch_16_512;
+        32 => PITCH_32_128 pitch_32_128, PITCH_32_256 pitch_32_256, PITCH_32_512 pitch_32_512;
+        64 => PITCH_64_128 pitch_64_128, PITCH_64_256 pitch_64_256, PITCH_64_512 pitch_64_512;
+    }
+    looped {
+        1 => LOOP_1_128 loop_1_128, LOOP_1_256 loop_1_256, LOOP_1_512 loop_1_512;
+        8 => LOOP_8_128 loop_8_128, LOOP_8_256 loop_8_256, LOOP_8_512 loop_8_512;
+        16 => LOOP_16_128 loop_16_128, LOOP_16_256 loop_16_256, LOOP_16_512 loop_16_512;
+        32 => LOOP_32_128 loop_32_128, LOOP_32_256 loop_32_256, LOOP_32_512 loop_32_512;
+        64 => LOOP_64_128 loop_64_128, LOOP_64_256 loop_64_256, LOOP_64_512 loop_64_512;
+    }
+    reversed {
+        1 => REVERSE_1_128 reverse_1_128, REVERSE_1_256 reverse_1_256, REVERSE_1_512 reverse_1_512;
+        8 => REVERSE_8_128 reverse_8_128, REVERSE_8_256 reverse_8_256, REVERSE_8_512 reverse_8_512;
+        16 => REVERSE_16_128 reverse_16_128, REVERSE_16_256 reverse_16_256, REVERSE_16_512 reverse_16_512;
+        32 => REVERSE_32_128 reverse_32_128, REVERSE_32_256 reverse_32_256, REVERSE_32_512 reverse_32_512;
+        64 => REVERSE_64_128 reverse_64_128, REVERSE_64_256 reverse_64_256, REVERSE_64_512 reverse_64_512;
+    }
+    materialized_baked_slot {
+        1 => BAKED_1_128 baked_1_128, BAKED_1_256 baked_1_256, BAKED_1_512 baked_1_512;
+        8 => BAKED_8_128 baked_8_128, BAKED_8_256 baked_8_256, BAKED_8_512 baked_8_512;
+        16 => BAKED_16_128 baked_16_128, BAKED_16_256 baked_16_256, BAKED_16_512 baked_16_512;
+        32 => BAKED_32_128 baked_32_128, BAKED_32_256 baked_32_256, BAKED_32_512 baked_32_512;
+        64 => BAKED_64_128 baked_64_128, BAKED_64_256 baked_64_256, BAKED_64_512 baked_64_512;
+    }
+    dsp_full {
+        1 => DSP_1_128 dsp_1_128, DSP_1_256 dsp_1_256, DSP_1_512 dsp_1_512;
+        8 => DSP_8_128 dsp_8_128, DSP_8_256 dsp_8_256, DSP_8_512 dsp_8_512;
+        16 => DSP_16_128 dsp_16_128, DSP_16_256 dsp_16_256, DSP_16_512 dsp_16_512;
+        32 => DSP_32_128 dsp_32_128, DSP_32_256 dsp_32_256, DSP_32_512 dsp_32_512;
+        64 => DSP_64_128 dsp_64_128, DSP_64_256 dsp_64_256, DSP_64_512 dsp_64_512;
+    }
+    adsr {
+        1 => ADSR_1_128 adsr_1_128, ADSR_1_256 adsr_1_256, ADSR_1_512 adsr_1_512;
+        8 => ADSR_8_128 adsr_8_128, ADSR_8_256 adsr_8_256, ADSR_8_512 adsr_8_512;
+        16 => ADSR_16_128 adsr_16_128, ADSR_16_256 adsr_16_256, ADSR_16_512 adsr_16_512;
+        32 => ADSR_32_128 adsr_32_128, ADSR_32_256 adsr_32_256, ADSR_32_512 adsr_32_512;
+        64 => ADSR_64_128 adsr_64_128, ADSR_64_256 adsr_64_256, ADSR_64_512 adsr_64_512;
+    }
+    filter {
+        1 => FILTER_1_128 filter_1_128, FILTER_1_256 filter_1_256, FILTER_1_512 filter_1_512;
+        8 => FILTER_8_128 filter_8_128, FILTER_8_256 filter_8_256, FILTER_8_512 filter_8_512;
+        16 => FILTER_16_128 filter_16_128, FILTER_16_256 filter_16_256, FILTER_16_512 filter_16_512;
+        32 => FILTER_32_128 filter_32_128, FILTER_32_256 filter_32_256, FILTER_32_512 filter_32_512;
+        64 => FILTER_64_128 filter_64_128, FILTER_64_256 filter_64_256, FILTER_64_512 filter_64_512;
+    }
+    lfo {
+        1 => LFO_1_128 lfo_1_128, LFO_1_256 lfo_1_256, LFO_1_512 lfo_1_512;
+        8 => LFO_8_128 lfo_8_128, LFO_8_256 lfo_8_256, LFO_8_512 lfo_8_512;
+        16 => LFO_16_128 lfo_16_128, LFO_16_256 lfo_16_256, LFO_16_512 lfo_16_512;
+        32 => LFO_32_128 lfo_32_128, LFO_32_256 lfo_32_256, LFO_32_512 lfo_32_512;
+        64 => LFO_64_128 lfo_64_128, LFO_64_256 lfo_64_256, LFO_64_512 lfo_64_512;
+    }
+    dfd_handoff {
+        1 => DFD_1_128 dfd_1_128, DFD_1_256 dfd_1_256, DFD_1_512 dfd_1_512;
+        8 => DFD_8_128 dfd_8_128, DFD_8_256 dfd_8_256, DFD_8_512 dfd_8_512;
+        16 => DFD_16_128 dfd_16_128, DFD_16_256 dfd_16_256, DFD_16_512 dfd_16_512;
+        32 => DFD_32_128 dfd_32_128, DFD_32_256 dfd_32_256, DFD_32_512 dfd_32_512;
+        64 => DFD_64_128 dfd_64_128, DFD_64_256 dfd_64_256, DFD_64_512 dfd_64_512;
+    }
+    spectral {
+        1 => SPECTRAL_1_128 spectral_1_128, SPECTRAL_1_256 spectral_1_256, SPECTRAL_1_512 spectral_1_512;
+        8 => SPECTRAL_8_128 spectral_8_128, SPECTRAL_8_256 spectral_8_256, SPECTRAL_8_512 spectral_8_512;
+        16 => SPECTRAL_16_128 spectral_16_128, SPECTRAL_16_256 spectral_16_256, SPECTRAL_16_512 spectral_16_512;
+        32 => SPECTRAL_32_128 spectral_32_128, SPECTRAL_32_256 spectral_32_256, SPECTRAL_32_512 spectral_32_512;
+        64 => SPECTRAL_64_128 spectral_64_128, SPECTRAL_64_256 spectral_64_256, SPECTRAL_64_512 spectral_64_512;
+    }
+}

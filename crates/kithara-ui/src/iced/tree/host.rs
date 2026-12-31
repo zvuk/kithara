@@ -1,7 +1,7 @@
 use std::any::Any;
 
 use iced::{
-    Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+    Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Renderer as _, Shell, Widget as IcedWidget,
         layout::{self, Layout},
@@ -19,19 +19,23 @@ use kithara_platform::time::Instant;
 
 use super::geometry::HostedLayout;
 use crate::{
-    engine::{Engine, Presses, Target},
+    backends::rect_rectangle,
+    consts,
+    engine::{Engine, Target},
     expand::ExpandedNode,
     iced::{
-        controls::sync_tree_scroll,
-        immediate::Pressed,
+        controls::{blur_artwork, snapped, sync_tree_scroll},
+        immediate::{Pressed, blur_custom, blur_window, clipped},
         picker::{hosted_picker_overlay, sync_picker},
+        skin::IcedSkin,
         table::sync_table_scroll,
-        text_input::sync_text_input,
-        tree::engine as engine_event,
+        text_input::{blur_field, sync_text_input},
+        tree::{engine as engine_event, measure},
     },
-    interact::{Input, PointerPhase, iced as iced_interact},
+    interact::{Hit, Input, PointerPhase, iced as iced_interact},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
+    skin::ColorRole,
 };
 
 #[derive(Clone, Copy)]
@@ -51,18 +55,62 @@ pub(super) fn module_host<'a>(
         child,
         layout: HostedLayout::module(spec),
         outline: spec.drop.unwrap_or_default(),
+        focus: Border::default(),
         os_hovered: spec.os_hovered,
     })
 }
 
-pub(super) fn pressable<'a>(
+pub(super) fn blur_tree(tree: &mut Tree) {
+    blur(tree, None);
+}
+
+pub(in crate::iced) fn blur_skipped(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
+    blur(tree, Some(shell));
+}
+
+fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
+    if tree.tag == Tag::of::<State>() {
+        let engine = &mut tree.state.downcast_mut::<State>().engine;
+        if let Some(shell) = skipped.as_deref_mut() {
+            if engine.focused_path().is_some() {
+                engine.router.clear_focus(&mut engine.components);
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+        } else {
+            engine.retain_visible_input(&[]);
+        }
+    } else if tree.tag == Tag::of::<measure::State>()
+        && let Some((_, surface)) = &mut tree.state.downcast_mut::<measure::State>().surface
+    {
+        surface.close();
+    } else {
+        blur_artwork(tree);
+        if let Some(shell) = skipped.as_deref_mut() {
+            blur_custom(tree);
+            blur_window(tree);
+            blur_field(tree, shell);
+        }
+    }
+    for child in &mut tree.children {
+        blur(child, skipped.as_deref_mut());
+    }
+}
+
+pub(super) fn hosted<'a>(
     child: Element<'a, Published>,
-    path: &str,
-    presses: Presses,
+    layout: HostedLayout,
+    skin: &Skin,
 ) -> Element<'a, Published> {
+    let focus = Border {
+        color: skin.color(ColorRole::AccentStrong),
+        width: consts::FOCUS_WIDTH,
+        ..Border::default()
+    };
     Element::new(Host {
         child,
-        layout: HostedLayout::pressable(path, presses),
+        layout,
+        focus,
         outline: Border::default(),
         os_hovered: false,
     })
@@ -74,18 +122,14 @@ pub(super) fn host<'a>(
     ctx: Ctx<'_, '_>,
     skin: &Skin,
 ) -> Element<'a, Published> {
-    Element::new(Host {
-        child,
-        layout: HostedLayout::new(root, ctx, skin),
-        outline: Border::default(),
-        os_hovered: false,
-    })
+    hosted(child, HostedLayout::new(root, ctx, skin), skin)
 }
 
 struct Host<'a> {
     child: Element<'a, Published>,
     layout: HostedLayout,
     outline: Border,
+    focus: Border,
     os_hovered: bool,
 }
 
@@ -147,21 +191,66 @@ impl Zone {
 }
 
 impl Host<'_> {
+    fn child_first(
+        &self,
+        input: Option<Input<'_>>,
+        targets: &[Target<'_>],
+        engine: &Engine,
+        menu_open: bool,
+    ) -> bool {
+        matches!(self.layout, HostedLayout::Pressable { child: None, .. })
+            || ((pointer_down(input) || matches!(input, Some(Input::Wheel(_))))
+                && !engine.captures_pointer()
+                && !menu_open
+                && engine
+                    .active_hit(targets)
+                    .is_some_and(|target| target.native))
+    }
+
+    /// Return the focus bounds only for a fully visible control.
+    fn focused_bounds(
+        &self,
+        engine: &Engine,
+        layout: Layout<'_>,
+        viewport: Rectangle,
+    ) -> Option<Rectangle> {
+        let path = engine.outlined_path()?;
+        let hit = |cursor| {
+            self.layout
+                .targets_with_engine(layout, cursor, Some(engine))
+                .into_iter()
+                .find(|target| target.path == path)
+                .map(|target| target.hit)
+        };
+        let bounds = rect_rectangle(hit(Cursor::Unavailable)?.area());
+        let inner = bounds.shrink(consts::FOCUS_WIDTH / 2.0);
+        [
+            inner.position(),
+            Point::new(inner.x + inner.width, inner.y + inner.height),
+        ]
+        .into_iter()
+        .all(|corner| hit(clipped(Cursor::Available(corner), viewport)).is_some_and(Hit::over))
+        .then(|| snapped(bounds))
+    }
+
     fn route_input(
         &self,
         engine: &mut Engine,
         input: Option<Input<'_>>,
-        layout: Layout<'_>,
-        cursor: Cursor,
+        targets: &[Target<'_>],
         shell: &mut Shell<'_, Published>,
+        child_first: bool,
     ) -> Captured {
         let Some(input) = input else {
             return Captured::default();
         };
-        let targets = self
-            .layout
-            .targets_with_engine(layout, cursor, Some(engine));
-        let Some(emission) = engine.handle(input, &targets, Instant::now()) else {
+        if child_first && shell.is_event_captured() {
+            if pointer_down(Some(input)) {
+                engine.router.clear_focus(&mut engine.components);
+            }
+            return Captured::default();
+        }
+        let Some(emission) = engine.handle(input, targets, Instant::now()) else {
             return Captured::default();
         };
         let event = emission.outcome.is_captured();
@@ -169,7 +258,19 @@ impl Host<'_> {
         let scroll = event
             && (matches!(input, Input::Wheel(_)) || thumb_moved)
             && engine.scroll_offset(&emission.path).is_some();
-        let pointer = control_pointer_answered(engine, input, &emission.path, event);
+        let pointer = control_pointer_answered(engine, input, &emission.path, event)
+            || (event
+                && matches!(
+                    self.layout,
+                    HostedLayout::SelfMeasuredControl(_)
+                        | HostedLayout::Stage { .. }
+                        | HostedLayout::Group {
+                            surfaced: Some(_),
+                            ..
+                        }
+                        | HostedLayout::Pressable { child: None, .. }
+                )
+                && pointer_down(Some(input)));
         let captured = Captured {
             event,
             pointer,
@@ -261,7 +362,6 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
 
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
-        state.engine.reconcile(self.layout.descriptors());
         state.zone.follow(self.layout.drop_zone());
         tree.diff_children(std::slice::from_ref(&self.child));
     }
@@ -285,7 +385,18 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<State>().zone.hovered || self.os_hovered {
+        let state = tree.state.downcast_ref::<State>();
+        if let Some(bounds) = self.focused_bounds(&state.engine, layout, *viewport) {
+            renderer.fill_quad(
+                Quad {
+                    bounds: bounds.expand(consts::FOCUS_REACH),
+                    border: self.focus,
+                    ..Quad::default()
+                },
+                Color::TRANSPARENT,
+            );
+        }
+        if state.zone.hovered || self.os_hovered {
             renderer.fill_quad(
                 Quad {
                     bounds: layout.bounds(),
@@ -309,10 +420,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .layout(&mut tree.children[0], renderer, limits);
         let child_layout = Layout::new(&node);
         let state = tree.state.downcast_mut::<State>();
-        let targets =
-            self.layout
-                .targets_with_engine(child_layout, Cursor::Unavailable, Some(&state.engine));
-        state.engine.reconcile(self.layout.descriptors());
+        let targets = self.layout.reconcile(child_layout, &mut state.engine);
         for target in &targets {
             state
                 .engine
@@ -445,11 +553,23 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let event = pasted.as_ref().unwrap_or(event);
         let input = iced_interact::input_at(event, cursor);
         let focus_before = state.engine.focused_path().map(ToOwned::to_owned);
+        let outlined_before = state.engine.outlined_path().map(ToOwned::to_owned);
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
         let text_before = state.engine.text_input_snapshots();
-        let child_first = matches!(self.layout, HostedLayout::Pressable { child: None, .. });
+        let targets = input.map_or_else(Vec::new, |_| {
+            self.layout
+                .targets_with_engine(layout, cursor, Some(&state.engine))
+        });
+        let child_first = self.child_first(
+            input,
+            &targets,
+            &state.engine,
+            picker_before.iter().any(|(_, snapshot)| snapshot.open),
+        );
         if child_first {
+            let mut messages = Vec::new();
+            let mut child = Shell::new(&mut messages);
             self.child.as_widget_mut().update(
                 &mut tree.children[0],
                 event,
@@ -457,16 +577,13 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 cursor,
                 renderer,
                 clipboard,
-                shell,
+                &mut child,
                 viewport,
             );
+            merge_child(shell, child, pointer_down(input));
         }
         let state = tree.state.downcast_mut::<State>();
-        let captured = if child_first && shell.is_event_captured() {
-            Captured::default()
-        } else {
-            self.route_input(&mut state.engine, input, layout, cursor, shell)
-        };
+        let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
         if state.engine.focused_path().is_some()
             && focus_before.as_deref() != state.engine.focused_path()
         {
@@ -477,6 +594,10 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 renderer,
                 &mut unfocus,
             );
+        }
+        if captured.event && pointer_down(input) {
+            blur_tree(&mut tree.children[0]);
+            shell.request_redraw();
         }
         if captured.event
             && let Some(mut pressed) = Pressed::of(input, cursor)
@@ -499,6 +620,9 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 shell,
                 viewport,
             );
+        }
+        if outlined_before.as_deref() != state.engine.outlined_path() {
+            shell.request_redraw();
         }
         let item_projection_changed = item_was_pressed || state.engine.has_pressed_item();
         let picker_after = self.layout.picker_snapshots(&state.engine);
@@ -692,7 +816,18 @@ fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answe
         && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
 }
 
-pub(super) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
+fn pointer_down(input: Option<Input<'_>>) -> bool {
+    matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
+}
+
+fn merge_child<M>(shell: &mut Shell<'_, M>, mut child: Shell<'_, M>, down: bool) {
+    if down && !child.is_empty() {
+        child.capture_event();
+    }
+    shell.merge(child, std::convert::identity);
+}
+
+pub(crate) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
     if local.is_event_captured() {
         into.capture_event();
     }
@@ -774,7 +909,7 @@ mod tests {
         builtin,
         compile::{Address, CompiledNode, CompiledUi, compile},
         draw::{DrawList, Pt, Rect},
-        engine::{Descriptor, PickerSnapshot, ScrollConfig},
+        engine::{Descriptor, PickerSnapshot, Presses, ScrollConfig},
         expand::{ControlSpec, ExpandedNode, header_path},
         hosts::{
             drop_fixture,
@@ -787,7 +922,7 @@ mod tests {
             layer::window_layer,
             testing::headless_renderer,
             text_input::ClipboardText,
-            tree::{Widget, control::HostedControl},
+            tree::control::HostedControl,
         },
         ids::EndpointId,
         interact::{CursorShape, Key, Modifiers, ScrollAxis, mouse as mouse_input},
@@ -982,7 +1117,7 @@ mod tests {
         }
     }
 
-    impl crate::iced::layer::IcedWindowLayerProgram for OverlapWindowProgram {
+    impl crate::hosts::layer::WindowLayerView for OverlapWindowProgram {
         fn resources(&self) -> Option<&TextResources> {
             None
         }
@@ -2118,6 +2253,7 @@ mod tests {
             child,
             layout: HostedLayout::Control(None),
             outline: Border::default(),
+            focus: Border::default(),
             os_hovered: false,
         });
         let renderer = headless_renderer();
@@ -2191,11 +2327,19 @@ mod tests {
 
     #[kithara::test]
     fn unanswered_wheel_reaches_the_still_iced_tempo_surface_once() {
-        let child = WheelSurface::builder().path("deck-a/tempo").build().view();
+        let mut flex = measure::Flex::row([])
+            .width(Length::Fill)
+            .height(Length::Fill);
+        flex.wheel = Some(WheelSurface {
+            path: "deck-a/tempo".into(),
+            entry: None,
+        });
+        let child = flex.into();
         let mut element = Element::new(Host {
             child,
             layout: HostedLayout::Control(None),
             outline: Border::default(),
+            focus: Border::default(),
             os_hovered: false,
         });
         let renderer = headless_renderer();
@@ -2513,6 +2657,7 @@ mod tests {
                 child,
                 layout,
                 outline: Border::default(),
+                focus: Border::default(),
                 os_hovered: false,
             });
             let (tree, node) = layout_tree(&mut element, &renderer, viewport);
@@ -2531,7 +2676,7 @@ mod tests {
     }
 
     #[kithara::test]
-    fn the_meter_publishes_the_seeked_value_under_its_own_path() {
+    fn the_meter_publishes_the_seek_target_under_its_own_path() {
         let path = "mixer/deck-a/volume";
         let bounds = Rectangle::new(Point::new(0.0, 10.0), Size::new(12.0, 40.0));
         let cursor = Cursor::Available(Point::new(6.0, 30.0));
@@ -4798,6 +4943,7 @@ mod tests {
             child,
             layout: HostedLayout::new(root, ctx(&ui, &reads), builtin::skin()),
             outline: Border::default(),
+            focus: Border::default(),
             os_hovered: false,
         });
         let renderer = headless_renderer();
@@ -4993,7 +5139,7 @@ mod tests {
             Point::new(area.x + area.w / 2.0, area.y + area.h / 2.0)
         };
         let start = center(high_a);
-        let over_b = center(high_b);
+        let over_b = center(high_b) - Vector::new(0.0, 7.0);
         let mut clipboard = clipboard::Null;
         let mut messages = Vec::new();
         let mut shell = Shell::new(&mut messages);
@@ -5068,7 +5214,10 @@ mod tests {
             panic!("the captured strip A knob must publish a control event");
         };
         assert_eq!(path, "mixer/a/high");
-        assert_eq!(action, &ControlAction::SetScalar(0.5));
+        assert_eq!(
+            action,
+            &ControlAction::SetScalar(f64::from(0.5_f32 + 7.0 / 140.0))
+        );
     }
 
     #[kithara::test]
@@ -5195,7 +5344,13 @@ mod tests {
         }
 
         impl Window {
-            fn event(&mut self, ui: &CompiledUi, reads: &DropReads, event: &Event, at: Point) {
+            pub(super) fn event(
+                &mut self,
+                ui: &CompiledUi,
+                reads: &DropReads,
+                event: &Event,
+                at: Point,
+            ) {
                 let mut element: Element<'_, Published> =
                     render(&ui.root, super::ctx(ui, reads), builtin::skin());
                 let tree = self
@@ -5529,6 +5684,60 @@ mod tests {
     }
 
     #[kithara::test]
+    fn unfocused_cancels_table_drag_without_a_drop() {
+        let ui = drop_fixture::compiled();
+        let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
+        let mut window = dropping::Window::open();
+        let ghost = dropping::ghost_alone(drop_fixture::DRAGGED_TITLE);
+        let at = drop_fixture::OVER_THE_DECK;
+
+        window.pick_up_and_carry(&ui, &reads);
+        assert_eq!(window.lit(&ui, &reads), [drop_fixture::ZONE]);
+        assert!(ghost.shown_in(&window.photo(&ui, &reads, at)));
+        window.event(
+            &ui,
+            &reads,
+            &Event::Window(window::Event::Unfocused),
+            Point::new(at.0, at.1),
+        );
+        assert_eq!(window.session().label(), None);
+        assert_eq!(window.session().hovered(), None);
+        assert!(window.lit(&ui, &reads).is_empty());
+        assert!(!ghost.shown_in(&window.photo(&ui, &reads, at)));
+        assert!(drop_fixture::DropHost::let_go(&mut window, &ui, &reads, at).is_empty());
+    }
+
+    #[kithara::test]
+    fn modal_takeover_cancels_a_carried_table_row() {
+        let ui = drop_fixture::compiled_with_modal();
+        let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
+        let mut window = dropping::Window::open();
+        let ghost = dropping::ghost_alone(drop_fixture::DRAGGED_TITLE);
+        let at = drop_fixture::OVER_THE_DECK;
+
+        window.pick_up_and_carry(&ui, &reads);
+        assert_eq!(window.lit(&ui, &reads), [drop_fixture::ZONE]);
+        assert!(ghost.shown_in(&window.photo(&ui, &reads, at)));
+        for open in [true, false] {
+            reads.modal.set(open);
+            window.to(&ui, &reads, at);
+            assert_eq!(window.session().label(), None);
+            assert_eq!(window.session().hovered(), None);
+            assert!(window.lit(&ui, &reads).is_empty());
+            assert!(!ghost.shown_in(&window.photo(&ui, &reads, at)));
+        }
+        assert!(!window.host_saw_a_carry());
+        assert!(
+            drop_fixture::DropHost::let_go(&mut window, &ui, &reads, drop_fixture::FROM).is_empty()
+        );
+        window.pick_up_and_carry(&ui, &reads);
+        assert_eq!(
+            window.let_go(&ui, &reads),
+            [drop_fixture::load(drop_fixture::DRAGGED)]
+        );
+    }
+
+    #[kithara::test]
     fn a_zone_is_hovered_only_while_a_carried_row_is_over_it() {
         let ui = drop_fixture::compiled();
         let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
@@ -5587,5 +5796,225 @@ mod tests {
             [true, false],
             "the window draws the ghost with the dragged row's title while the row is carried"
         );
+    }
+
+    mod two_axis {
+        use iced::widget::{Row, button, row};
+
+        use super::*;
+        use crate::{
+            iced::{
+                immediate::{Anchored, Custom, Modal, Placement, Viewport},
+                testing::{pair_kinds, pair_write, snap, touch},
+                tree::{drag::drag_root, measure::width_switch},
+            },
+            interact::PointerPhase::{Down, Move, Up},
+            module::{PopoverAlign, PopoverAt},
+            render::{UiEvent, custom::CustomKinds},
+        };
+
+        fn pad(kinds: &CustomKinds) -> Element<'_, Published> {
+            container(Custom::new("pair", Some(kinds), builtin::skin()))
+                .width(100)
+                .height(100)
+                .into()
+        }
+
+        fn frames() -> impl FnMut(Element<'_, Published>, Size, &[Event], Point) -> Vec<Published> {
+            let renderer = headless_renderer();
+            let mut tree = Tree::empty();
+            move |mut root, size, events, at| {
+                tree.diff(root.as_widget());
+                let limits = Limits::new(Size::ZERO, size);
+                let node = root.as_widget_mut().layout(&mut tree, &renderer, &limits);
+                let mut trace = Vec::new();
+                for event in events {
+                    let out = dispatch(&mut root, &mut tree, &node, &renderer, size, event, at);
+                    trace.extend(out.0);
+                }
+                trace
+            }
+        }
+
+        #[kithara::test]
+        fn modal_takeover_cancels_the_popover_edit_once() {
+            let kinds = pair_kinds();
+            let skin = builtin::skin();
+            let x = 50.0 + skin.pop.frame.border_width;
+            let at = Point::new(x, x + skin.pop.cap_height);
+            let place = Placement {
+                at: PopoverAt::Anchor,
+                align: PopoverAlign::Start,
+            };
+            let mut frame = frames();
+            let mut send = |open, event, point| {
+                let close = Published::window(WindowCommand::Close);
+                let anchor = Space::new().into();
+                let pop = Anchored::new(anchor, pad(&kinds), true, place, close.clone(), skin);
+                let modal = Modal::new(Space::new().into(), open, close, skin);
+                let root = drag_root(row![pop, modal].into(), skin);
+                frame(root, Size::new(240.0, 240.0), &[Event::Mouse(event)], point)
+            };
+            let down = mouse::Event::ButtonPressed(Button::Left);
+            let up = mouse::Event::ButtonReleased(Button::Left);
+            assert_eq!(send(false, down, at), [pair_write("preview", 0.5, 0.5)]);
+            let released = send(true, up, Point::new(220.0, 220.0));
+            assert_eq!(released, [pair_write("cancel", 0.5, 0.5)]);
+            let moved = mouse::Event::CursorMoved { position: at };
+            assert!(send(false, moved, at).is_empty());
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Mount {
+            Modal,
+            Offset(u32),
+            Adaptive,
+        }
+
+        #[kithara::test]
+        #[case::modal_moved(Mount::Modal, 1, "cancel")]
+        #[case::modal_unchanged(Mount::Modal, 2, "commit")]
+        #[case::offset_moved(Mount::Offset(100), 1, "cancel")]
+        #[case::offset_unchanged(Mount::Offset(100), 2, "commit")]
+        #[case::parent_moved(Mount::Offset(80), 2, "cancel")]
+        #[case::hidden(Mount::Adaptive, 2, "cancel")]
+        fn measured_page_release(#[case] mount: Mount, #[case] page: u64, #[case] end: &str) {
+            let kinds = pair_kinds();
+            let skin = builtin::skin();
+            let adaptive = matches!(mount, Mount::Adaptive);
+            let view = |selected, mount| {
+                let mut pages = snap(vec![1, 2]);
+                pages.selected = Some(selected);
+                let mut cells = [Space::new().width(100).into(), pad(&kinds)];
+                if adaptive {
+                    cells.reverse();
+                }
+                let row = Row::with_children(cells);
+                let edge = Length::Fixed(100.0);
+                let scroll =
+                    Viewport::new(row.into(), edge, edge, skin).bind("pages", Some(&pages));
+                let content = match mount {
+                    Mount::Offset(x) => {
+                        let root = drag_root(scroll.into(), skin);
+                        return row![Space::new().width(x), root].into();
+                    }
+                    Mount::Modal => scroll.into(),
+                    Mount::Adaptive => {
+                        let branches = [Space::new().into(), scroll.into()];
+                        width_switch(branches, 150.0, Length::Shrink)
+                    }
+                };
+                let close = Published::window(WindowCommand::Close);
+                drag_root(Modal::new(content, true, close, skin).into(), skin)
+            };
+            let mut frame = frames();
+            let mut size = Size::new(240.0, 240.0);
+            let (initial, at) = match mount {
+                Mount::Offset(_) => (Mount::Offset(100), Point::new(150.0, 50.0)),
+                _ => (mount, Point::new(120.0, 120.0)),
+            };
+            let root = view(if adaptive { 1 } else { 2 }, initial);
+            let start = frame(root, size, &[touch(1, Down, at)], at);
+            assert_eq!(start, [pair_write("preview", 0.5, 0.5)]);
+            if adaptive {
+                size.width = 160.0;
+            }
+            let finish = frame(view(page, mount), size, &[touch(1, Up, at)], at);
+            assert_eq!(finish, [pair_write(end, 0.5, 0.5)]);
+        }
+
+        #[kithara::test(timeout(Long))]
+        #[case::escape(Some(key_event(Named::Escape, Code::Escape)))]
+        #[case::blur(Some(Event::Window(window::Event::Unfocused)))]
+        #[case::modal(None)]
+        fn cancellation_releases_the_lead_once(#[case] interrupt: Option<Event>) {
+            let kinds = pair_kinds();
+            let skin = builtin::skin();
+            let view = |open| {
+                let close = Published::window(WindowCommand::Close);
+                let veil = Modal::new(pad(&kinds), open, close, skin);
+                drag_root(row![pad(&kinds), veil].into(), skin)
+            };
+            let mut frame = frames();
+            let size = Size::new(100.0, 100.0);
+            let at = Point::new(50.0, 50.0);
+            let modal = interrupt.is_none();
+            let mut events = vec![touch(1, Down, at)];
+            let mut trace = Vec::new();
+            if let Some(event) = interrupt {
+                events.push(event);
+            } else {
+                trace = frame(view(false), size, &events, at);
+                events.clear();
+            }
+            events.extend([touch(2, Down, at), touch(2, Up, at), touch(1, Up, at)]);
+            trace.extend(frame(view(modal), size, &events, at));
+            let keys = ["preview", "cancel", "preview", "commit"];
+            assert_eq!(trace, keys.map(|key| pair_write(key, 0.5, 0.5)));
+        }
+
+        #[kithara::test]
+        fn clipped_touch_cannot_start_but_can_finish_a_drag() {
+            let kinds = pair_kinds();
+            let skin = builtin::skin();
+            let scroll =
+                Viewport::new(pad(&kinds), Length::Fixed(100.0), Length::Fixed(60.0), skin);
+            let mut root = drag_root(scroll.into(), skin);
+            let renderer = headless_renderer();
+            let size = Size::new(100.0, 100.0);
+            let (mut tree, node) = layout_tree(&mut root, &renderer, size);
+            let mut send = |phase, point| {
+                let event = touch(1, phase, point);
+                dispatch(&mut root, &mut tree, &node, &renderer, size, &event, point)
+            };
+            let hidden = Point::new(50.0, 80.0);
+            let visible = Point::new(50.0, 40.0);
+            assert_eq!(send(Down, hidden), (vec![], false));
+            send(Up, hidden);
+            for (phase, at, expected) in [
+                (Down, visible, "preview"),
+                (Move, hidden, "preview"),
+                (Up, hidden, "commit"),
+            ] {
+                let (messages, captured) = send(phase, at);
+                assert!(captured);
+                assert!(
+                    matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)
+                );
+            }
+        }
+
+        #[kithara::test]
+        fn only_the_pressed_pad_keeps_keys_until_a_button_takes_focus() {
+            let kinds = pair_kinds();
+            let skin = builtin::skin();
+            let snap = snap(vec![1, 2]);
+            let edge = Length::Fixed(100.0);
+            let scroll = Viewport::new(pad(&kinds), edge, edge, skin).bind("pages", Some(&snap));
+            let row = row![Space::new().width(100), scroll, pad(&kinds)];
+            let action = || Published::window(WindowCommand::Minimize);
+            let top = button(Space::new()).width(80).height(80).on_press(action());
+            let mut root = drag_root(Stack::new().push(row).push(top).into(), skin);
+            let renderer = headless_renderer();
+            let size = Size::new(300.0, 100.0);
+            let (mut tree, node) = layout_tree(&mut root, &renderer, size);
+            for x in [150.0, 250.0, 50.0] {
+                let at = Point::new(x, 50.0);
+                let mut send =
+                    |event| dispatch(&mut root, &mut tree, &node, &renderer, size, &event, at);
+                send(Event::Mouse(mouse::Event::ButtonPressed(Button::Left)));
+                let released = send(Event::Mouse(mouse::Event::ButtonReleased(Button::Left)));
+                let space = send(key_event(Named::Space, Code::Space));
+                let arrow = send(key_event(Named::ArrowDown, Code::ArrowDown));
+                if x == 50.0 {
+                    assert_eq!(released.0, [action()]);
+                    assert_eq!(space, (vec![], false));
+                    assert_eq!(arrow, (vec![], false));
+                } else {
+                    assert_eq!(space, (vec![], true));
+                    assert_eq!(arrow.0, [pair_write("commit", 0.5, 0.75)]);
+                }
+            }
+        }
     }
 }

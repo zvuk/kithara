@@ -2,7 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
-    accesskit::{Node as AccessNode, Role},
+    accesskit::{Node as AccessNode, Role, Toggled},
+    app::RenderRoot,
     core::{
         AccessCtx, BoxConstraints, ChildrenIds, CursorIcon, EventCtx, LayoutCtx, PaintCtx,
         PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, UpdateCtx, Widget,
@@ -15,8 +16,13 @@ use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
 
 use super::{
-    MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer, custom::HostAction,
-    mount::NodeLayout, shader::ShaderLeaf, vis::VisLeaf,
+    MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer,
+    custom::HostAction,
+    mount::NodeLayout,
+    node::{ButtonAccess, Node, own_box},
+    picker::SharedPointer,
+    shader::ShaderLeaf,
+    vis::VisLeaf,
 };
 use crate::{
     backends::{VelloBackend, VelloImageBackend},
@@ -35,8 +41,10 @@ use crate::{
         widgets::{draw_rect, empty_layer_widget},
     },
     module::TextAlign,
+    mount::label::text::host::text_x,
     render::{
-        CustomSkin, Published, ReadValue, WindowCommand, custom::CustomWidget, document::Ctx,
+        ArtFrame, CustomSkin, Published, ReadValue, WindowCommand, custom::CustomWidget,
+        document::Ctx,
     },
     shaping::TextContext,
     skin::{ColorRole, TextRoleSkin},
@@ -99,6 +107,99 @@ impl<Action> MasonryNode<Action> {
     }
 }
 
+impl NodeLayout {
+    pub(super) fn artwork(&self) -> Option<&ArtFrame> {
+        let Self::Leaf(Leaf::Control(control)) = self else {
+            return None;
+        };
+        control.artwork()
+    }
+
+    pub(super) fn clear_control_focus(&mut self) {
+        if let Self::Leaf(Leaf::Control(control)) = self {
+            control.clear_focus();
+        }
+    }
+}
+
+impl Node {
+    pub(super) fn cancel_leaf(&mut self, ctx: &mut UpdateCtx<'_>) {
+        if self.leaf_holds.take().is_some()
+            && let Some(leaf) = self.layout.leaf()
+            && let Some(action) = leaf
+                .input(
+                    Input::Pointer(PointerInput::cancel_every()),
+                    Hit::new(None, own_box(ctx.size())),
+                )
+                .value()
+        {
+            ctx.submit_action::<HostAction>(action);
+        }
+    }
+
+    pub(super) fn leaf_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
+        let Some(leaf) = self.layout.leaf() else {
+            return false;
+        };
+        let size = ctx.size();
+        let outcome = leaf.input(input, Hit::new(None, own_box(size)));
+        if !matches!(leaf.repaint(), Repaint::None) {
+            ctx.request_anim_frame();
+            ctx.request_render();
+        }
+        if outcome.ownership() == PointerOwnership::Release {
+            self.release_leaf(ctx);
+        }
+        let captured = outcome.is_captured();
+        if let Some(action) = outcome.value() {
+            ctx.request_paint_only();
+            ctx.request_accessibility_update();
+            ctx.submit_action::<HostAction>(action);
+        }
+        if captured {
+            ctx.request_accessibility_update();
+            ctx.set_handled();
+        }
+        captured
+    }
+
+    /// Filter foreign terminal events before Masonry releases native capture.
+    pub(crate) fn rejects_pointer(root: &RenderRoot, event: &PointerEvent) -> bool {
+        let input = match event {
+            PointerEvent::Down(button) | PointerEvent::Up(button) => PointerInput::new(
+                portable_pointer_id(event),
+                button.button.map(pointer_button),
+                if matches!(event, PointerEvent::Down(_)) {
+                    PointerPhase::Down
+                } else {
+                    PointerPhase::Up
+                },
+                None,
+                button.state.count,
+            ),
+            PointerEvent::Cancel(_) => PointerInput::new(
+                portable_pointer_id(event),
+                None,
+                PointerPhase::Cancel,
+                None,
+                0,
+            ),
+            _ => return false,
+        };
+        root.pointer_capture_target()
+            .and_then(|id| root.get_widget(id))
+            .and_then(|widget| widget.downcast::<Self>())
+            .and_then(|node| node.leaf_holds)
+            .is_some_and(|press| !press.owns(input))
+    }
+
+    pub(super) fn release_leaf(&mut self, ctx: &mut EventCtx<'_>) {
+        if self.leaf_holds.take().is_some() {
+            ctx.release_pointer();
+        }
+    }
+}
+
 impl Leaf {
     pub(crate) fn accepts_input(&self) -> bool {
         if let Self::Control(control) = self {
@@ -119,7 +220,7 @@ impl Leaf {
 
     pub(crate) fn animate(&self, ctx: &mut UpdateCtx<'_>, repaint: Repaint) {
         if repaint != Repaint::None {
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         if self.repaint() == Repaint::Continuous {
             ctx.request_anim_frame();
@@ -134,6 +235,12 @@ impl Leaf {
             | Self::Custom { .. }
             | Self::Shader(_)
             | Self::Vis(_) => CursorShape::None,
+        }
+    }
+
+    pub(crate) fn describe(&self, node: &mut AccessNode) {
+        if let Self::Control(control) = self {
+            control.describe(node);
         }
     }
 
@@ -411,31 +518,18 @@ pub(crate) struct TextFaces {
     pub(crate) lit: TextFace,
 }
 
-fn text_x(align: TextAlign, bounds: Rect, width: f32, padding_x: f32) -> f32 {
-    let free = (bounds.w - padding_x * 2.0 - width).max(0.0);
-    bounds.x
-        + padding_x
-        + match align {
-            TextAlign::Start => 0.0,
-            TextAlign::Center => free / 2.0,
-            TextAlign::End => free,
-        }
-}
-
 pub(super) fn replay_and_append(
     scratch: &mut Scene,
     scene: &mut Scene,
     list: &DrawList,
     bounds: Rect,
+    map: Affine,
 ) {
     scratch.reset();
     replay(list, &mut VelloBackend::new(scratch));
     scene.append(
         scratch,
-        Some(Affine::translate((
-            f64::from(bounds.x),
-            f64::from(bounds.y),
-        ))),
+        Some(map * Affine::translate((f64::from(bounds.x), f64::from(bounds.y)))),
     );
 }
 
@@ -444,9 +538,10 @@ where
     Program: WindowLayerProgram,
 {
     program: Program,
+    owner: WidgetId,
     geometry: Rc<Cell<MasonryRect>>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
-    pointer: Rc<Cell<Option<Pt>>>,
+    pointer: SharedPointer,
     /// Encoding buffer the paint pass refills instead of allocating a new one
     /// per frame. `Scene::reset` keeps the capacity the widget has already
     /// grown into, so a steady interface stops asking the heap for anything.
@@ -460,12 +555,14 @@ where
 {
     pub(crate) fn new(
         program: Program,
+        owner: WidgetId,
         geometry: Rc<Cell<MasonryRect>>,
-        pointer: Rc<Cell<Option<Pt>>>,
+        pointer: SharedPointer,
         map_event: Rc<dyn Fn(Published) -> HostAction>,
     ) -> Self {
         Self {
             geometry,
+            owner,
             map_event,
             pointer,
             program,
@@ -527,10 +624,14 @@ where
             return HostLayer::new(bounds, DrawList::default(), Vec::new());
         }
         if paint {
-            self.program.layer(&self.state, bounds, self.pointer.get())
+            self.program.layer(&self.state, bounds, self.location())
         } else {
             self.program.hit_layer(&self.state, bounds)
         }
+    }
+
+    fn location(&self) -> Option<Pt> {
+        self.pointer.get()?.over(self.owner)
     }
 }
 
@@ -546,12 +647,12 @@ where
         pos: Point,
     ) -> Option<WidgetRef<'ctx, dyn Widget>> {
         self.layer(false)
-            .action_at(self.pointer.get())
+            .action_at(self.location())
             .and_then(|_| find_widget_under_pointer(self, ctx, pos))
     }
 
     fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> CursorIcon {
-        cursor_icon(self.layer(false).cursor_at(self.pointer.get()))
+        cursor_icon(self.layer(false).cursor_at(self.location()))
     }
 
     fn make_trace_span(&self, id: WidgetId) -> Span {
@@ -569,11 +670,13 @@ where
         };
         let retained = ctx.is_pointer_capture_target();
         let layer = self.layer(false);
-        let (outcome, redraw) =
-            self.program
-                .update(&mut self.state, input, &layer, self.pointer.get());
+        let point = match input {
+            Input::Pointer(pointer) if retained => pointer.at,
+            _ => self.location(),
+        };
+        let (outcome, redraw) = self.program.update(&mut self.state, input, &layer, point);
         if redraw {
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         match outcome.ownership() {
             PointerOwnership::Claim if matches!(event, PointerEvent::Down(_)) => {
@@ -596,7 +699,13 @@ where
             return;
         }
         let bounds = layer.bounds();
-        replay_and_append(&mut self.scratch, scene, layer.draw(), bounds);
+        replay_and_append(
+            &mut self.scratch,
+            scene,
+            layer.draw(),
+            bounds,
+            Affine::IDENTITY,
+        );
     }
 
     empty_layer_widget!(Role::GenericContainer);
@@ -620,6 +729,46 @@ impl WindowLayerProgram for DragProgram {
     }
 }
 
+pub(super) fn describe(
+    node: &mut AccessNode,
+    layout: &NodeLayout,
+    button: Option<&ButtonAccess>,
+    hint: Option<&str>,
+    focused: bool,
+) {
+    if let NodeLayout::Leaf(leaf) = layout {
+        leaf.describe(node);
+    }
+    if let NodeLayout::Leaf(Leaf::Control(control)) = layout
+        && let Some(frame) = control.artwork()
+    {
+        let focus = if focused {
+            control.focused_item()
+        } else {
+            None
+        };
+        if let Some(label) = frame.label(focus.or(frame.active).unwrap_or(0)) {
+            node.set_label(label);
+        }
+        if frame.disabled {
+            node.set_disabled();
+        }
+    }
+    if let Some(button) = button {
+        node.set_role(Role::Button);
+        node.set_label(button.name.as_str());
+        if let Some(pressed) = button.pressed {
+            node.set_toggled(Toggled::from(pressed));
+        }
+    }
+    if let Some(hint) = hint {
+        if node.role() == Role::Slider && node.label().is_none() {
+            node.set_label(hint);
+        }
+        node.set_tooltip(hint);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
@@ -631,7 +780,7 @@ mod tests {
         draw::{DrawBuffers, Rect},
         hosts::solve::{Limits, Size},
         masonry::retained::Painted,
-        module::TextAlign,
+        module::{TabSide, TextAlign},
     };
 
     #[kithara::test]
@@ -656,7 +805,7 @@ mod tests {
     fn a_mounted_tab_measures_its_own_word() {
         let skin = builtin::skin();
         let mut leaf = Leaf::Control(Box::new(Painted::pooled(
-            TabLarge::new(skin),
+            TabLarge::new(TabSide::Top, skin),
             Labelled {
                 active: true,
                 label: "DECK MICRO".to_owned(),

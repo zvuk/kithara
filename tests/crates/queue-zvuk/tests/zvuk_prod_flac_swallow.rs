@@ -30,10 +30,7 @@ use kithara_integration_tests::{
 use kithara_test_utils::TestTempDir;
 use tracing::info;
 
-/// Production zvuk DRM track with a FLAC lossless top variant (a zvuk
-/// "master"). Same server/provider as `zvuk_prod_drm_e2e` so the baked
-/// `app.yaml` `zvuk-prod` DRM provider resolves the keyserver.
-const PROD_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
+use super::prod_network::PROD_DRM_TRACK;
 
 const OUT_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
@@ -41,23 +38,7 @@ const BLOCK_FRAMES: usize = 512;
 /// A larger single forward step is the swallow bug (`app.log` saw +10.4 s).
 const MAX_COMMITTED_STEP_SECS: f64 = 1.5;
 
-/// Production FLAC "swallow" guard. Pins Lossless FLAC on a DRM master and
-/// plays through `PlayerProcessor` offline with real-time pacing.
-///
-/// Every ~30 s, `committed_position` jumped ahead without a seek (+10.4 s in
-/// `app.log`). Fails if `PlayheadWrite::advance` USDT jumps past
-/// [`MAX_COMMITTED_STEP_SECS`]; served frames hide this jump.
-///
-/// Large ~1 MB FLAC segments trigger `wait_range` timeouts without injected
-/// delay. Needs `KITHARA_DRM_PROD_AUTH_TOKEN`, VPN, and `usdt-probes`:
-///
-/// ```text
-/// KITHARA_DRM_PROD_KEY=... KITHARA_DRM_PROD_AUTH_TOKEN=... \
-/// KITHARA_DRM_PROD_SP_ZV_TOKEN=... \
-///     cargo nextest run -E 'test(zvuk_prod_flac_no_swallow)' --run-ignored=only
-/// ```
-// flash(false): real-time paced on purpose (see doc) - sleep paces render at 1x wall clock vs prod CDN.
-#[kithara::test(tokio, timeout(Network))]
+#[kithara::test(tokio, flash(false), timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn zvuk_prod_flac_no_swallow(#[case] backend: DecoderBackend) {
@@ -104,14 +85,14 @@ async fn zvuk_prod_flac_no_swallow(#[case] backend: DecoderBackend) {
         .store(store)
         .build();
     let TrackSource::Config(cfg) = app_track_source(
-        PROD_TRACK,
+        PROD_DRM_TRACK,
         &config,
         disk_asset_store(temp.path().join("playback")),
         backend,
         AbrMode::Auto(None),
         Some("t0"),
     ) else {
-        panic!("expected an HLS config source for {PROD_TRACK}");
+        panic!("expected an HLS config source for {PROD_DRM_TRACK}");
     };
 
     let trace = usdt_trace::scope();

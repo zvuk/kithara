@@ -1,5 +1,3 @@
-//! Native projections consume a resolved plan without selecting coverage again.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
@@ -76,9 +74,16 @@ pub(super) fn verify_projection(resolved: &Value, supplied: &Value) -> Result<()
     Ok(())
 }
 
-pub(super) fn verify_gitlab_env(resolved: &Value) -> Result<()> {
+pub(super) fn verify_gitlab_env(resolved: &Value, plan: &Plan, catalog: &Catalog) -> Result<()> {
     let vars: BTreeMap<String, String> = std::env::vars().collect();
-    verify_gitlab_vars(resolved, &vars)
+    verify_gitlab_vars(resolved, &vars)?;
+    crate::ci::bridge::verify_placement_env(
+        &catalog.root,
+        &plan.request,
+        &plan.generation,
+        super::bridge::required_reports(plan).as_deref(),
+        &vars,
+    )
 }
 
 pub(super) fn verify_gitlab_vars(resolved: &Value, vars: &BTreeMap<String, String>) -> Result<()> {

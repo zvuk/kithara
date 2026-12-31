@@ -71,11 +71,13 @@ where
             .ok_or(PlayError::Full("tempo participants"))?;
         let (mut decision, mut participants) = Publication::new(count);
         let root = participants.swap_remove(0).without_notifications();
-        if request.reserved.is_none() {
-            return Err(PlayError::NotReady);
-        }
+        let (root_seq, _) = request.reserved.as_ref().ok_or(PlayError::NotReady)?;
         let mut error = None;
         let mut proposal = TempoProposal {
+            revision: self
+                .session
+                .timeline
+                .proposed_revision(request.caller, epoch, *root_seq),
             trajectory: &trajectory,
             at,
             participants: &mut participants,
@@ -88,7 +90,7 @@ where
         if error.is_some() || !participants.is_empty() {
             return Err(error.unwrap_or(PlayError::NotReady));
         }
-        let reserved = request.reserved.take().ok_or(PlayError::NotReady)?;
+        let (_, reserved) = request.reserved.take().ok_or(PlayError::NotReady)?;
         let seq = self
             .session
             .channel

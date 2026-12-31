@@ -9,6 +9,7 @@ use crate::{
     RequestId, RequestMethod,
     cmd::FetchCmd,
     logging::{RedactedNetError, RedactedUrl},
+    peer::ResponseTarget,
     response::{BodyStream, FetchResponse},
 };
 
@@ -36,7 +37,11 @@ impl<'a> RequestContext<'a> {
 
     /// Establish an HTTP connection and return a [`FetchResponse`].
     #[kithara::probe(request_id = self.request_id)]
-    pub(crate) async fn establish(self, cmd: FetchCmd) -> Result<FetchResponse, NetError> {
+    pub(crate) async fn establish(
+        self,
+        cmd: FetchCmd,
+        target: &ResponseTarget,
+    ) -> Result<FetchResponse, NetError> {
         let Self {
             client,
             cancel,
@@ -86,6 +91,8 @@ impl<'a> RequestContext<'a> {
             });
         }
 
+        let needs_interval = !matches!(target, ResponseTarget::Streaming)
+            && range.as_ref().is_some_and(|range| range.start > 0);
         let fetch_url = url.clone();
         let fetch = async {
             match range {
@@ -97,6 +104,12 @@ impl<'a> RequestContext<'a> {
             () = cancel.cancelled() => return Err(NetError::Cancelled),
             r = fetch => r?,
         };
+
+        if needs_interval && byte_stream.headers.get("content-range").is_none() {
+            return Err(NetError::Decode(
+                "cannot return a suffix with full response headers".to_owned(),
+            ));
+        }
 
         if let Some(validate) = validator
             && let Err(e) = validate(&byte_stream.headers)

@@ -1,4 +1,7 @@
-use std::{borrow::Borrow, collections::BTreeSet};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use derive_more::Display;
 use serde::{Deserialize, Serialize};
@@ -69,12 +72,17 @@ struct Span {
 pub struct StrArena {
     bytes: String,
     spans: Vec<Span>,
+    routes: BTreeMap<InternId, InternId>,
 }
 
 impl StrArena {
     /// Resolves an interned string. Unknown IDs and invalid spans resolve to `""`.
     #[must_use]
     pub fn resolve(&self, id: InternId) -> &str {
+        self.route(self.routes.get(&id).copied().unwrap_or(id))
+    }
+
+    pub(crate) fn route(&self, id: InternId) -> &str {
         let Some(span) = usize::try_from(id.0)
             .ok()
             .and_then(|index| self.spans.get(index))
@@ -114,26 +122,7 @@ impl Interner {
         }
     }
 
-    pub(crate) fn finish(self) -> StrArena {
-        self.arena
-    }
-
-    pub(crate) fn intern(
-        &mut self,
-        value: &str,
-        origin: &SourceUri,
-    ) -> Result<InternId, UiDocError> {
-        for index in 0..self.arena.spans.len() {
-            let raw = u32::try_from(index).map_err(|_| UiDocError::ArenaFull {
-                origin: origin.clone(),
-                max: self.max_bytes,
-            })?;
-            let id = InternId(raw);
-            if self.resolve(id) == value {
-                return Ok(id);
-            }
-        }
-
+    fn append(&mut self, value: &str, origin: &SourceUri) -> Result<InternId, UiDocError> {
         let end = self
             .arena
             .bytes
@@ -176,6 +165,44 @@ impl Interner {
         Ok(id)
     }
 
+    pub(crate) fn control_path(
+        &mut self,
+        path: &str,
+        occurrence: Option<usize>,
+        origin: &SourceUri,
+    ) -> Result<InternId, UiDocError> {
+        let id = self.intern(path, origin)?;
+        if let Some(index) = occurrence.filter(|index| *index > 0) {
+            let route = self.append(&control_route(path, index), origin)?;
+            self.arena.routes.insert(route, id);
+            return Ok(route);
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn finish(self) -> StrArena {
+        self.arena
+    }
+
+    pub(crate) fn intern(
+        &mut self,
+        value: &str,
+        origin: &SourceUri,
+    ) -> Result<InternId, UiDocError> {
+        for index in 0..self.arena.spans.len() {
+            let raw = u32::try_from(index).map_err(|_| UiDocError::ArenaFull {
+                origin: origin.clone(),
+                max: self.max_bytes,
+            })?;
+            let id = InternId(raw);
+            if self.resolve(id) == value {
+                return Ok(id);
+            }
+        }
+
+        self.append(value, origin)
+    }
+
     /// Notes one binding key on its way into the arena.
     ///
     /// Every document binding passes its key here, keeping the answer below
@@ -197,6 +224,14 @@ impl Interner {
 
     pub(crate) fn resolve(&self, id: InternId) -> &str {
         self.arena.resolve(id)
+    }
+}
+
+pub(crate) fn control_route(path: &str, occurrence: usize) -> String {
+    if occurrence == 0 {
+        path.to_owned()
+    } else {
+        format!("{path}//{occurrence}")
     }
 }
 

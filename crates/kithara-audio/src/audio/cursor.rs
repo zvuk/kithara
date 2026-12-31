@@ -1,13 +1,10 @@
 use std::ops::Range;
 
-use kithara_dsp::deinterleave_channels_into_at;
 use kithara_platform::time::Duration;
-use kithara_signal::{
-    AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, InterleavedView, SignalError,
-};
+use kithara_signal::{AudioChunkInfo, AudioSpec, SignalError};
 use kithara_stream::PlayheadWrite;
 
-use super::chunk_position;
+use super::{ReadChunk, chunk_position};
 use crate::{DecodeError, SourceSpan};
 
 #[derive(fieldwork::Fieldwork)]
@@ -26,8 +23,8 @@ impl ChunkCursor {
         }
     }
 
-    pub(super) const fn begin_chunk(&mut self, chunk: &AudioChunk) {
-        self.spec = chunk.spec();
+    pub(super) fn begin_chunk<C: ReadChunk>(&mut self, chunk: &C) {
+        self.spec = chunk.info().spec;
         self.current_chunk_consumed_frames = 0;
     }
 
@@ -35,16 +32,17 @@ impl ChunkCursor {
         self.current_chunk_consumed_frames = 0;
     }
 
-    pub(super) fn copy_into(
+    pub(super) fn copy_into<C: ReadChunk>(
         &mut self,
-        chunk: &AudioChunk,
+        chunk: &C,
         source_span: Option<SourceSpan>,
-        output: &mut ReadBuffer<'_, '_>,
+        output: &mut ReadBuffer<'_, '_, C::Element>,
         written: usize,
         playhead: &dyn PlayheadWrite,
     ) -> Result<CopyOutcome, DecodeError> {
-        let channels = u64::from(chunk.meta.spec.channels().max(1));
-        let total_frames = u64::from(chunk.meta.frames);
+        let meta = chunk.info();
+        let channels = u64::try_from(meta.spec.channel_count()?.get())?;
+        let total_frames = u64::from(meta.frames);
         let consumed = self.current_chunk_consumed_frames;
         if consumed >= total_frames {
             return Ok(CopyOutcome {
@@ -73,30 +71,26 @@ impl ChunkCursor {
             });
         }
 
-        let start_sample = frames_to_samples(consumed, channels)?;
-        let samples = frames_to_samples(take_frames, channels)?;
-        let view = InterleavedView::new(
-            &chunk.samples[start_sample..start_sample + samples],
-            chunk.spec(),
-            FrameCount::new(usize::try_from(take_frames).map_err(|_| {
-                DecodeError::SampleCountOverflow {
-                    channels,
-                    frames: take_frames,
-                }
-            })?),
-        )?;
-        let count = output.copy_from(view, written)?;
+        let frames = consumed..consumed + take_frames;
+        let count = match output {
+            ReadBuffer::Interleaved(output) => {
+                copy_interleaved(chunk, &mut output[written..], frames, channels)?
+            }
+            ReadBuffer::Planar(output) => copy_planar(chunk, output, written, frames)?,
+        };
         let consumed_total = consumed + take_frames;
         self.current_chunk_consumed_frames = consumed_total;
         let finished = take_frames == remaining_frames;
         let source_span = source_span
             .and_then(|span| source_subspan(span, consumed, consumed_total, total_frames));
         if finished {
-            playhead.advance(&chunk_position(&chunk.meta));
+            playhead.advance(&chunk_position(&meta));
         } else {
             playhead.advance_partial(
-                interpolated_position(chunk.meta, consumed_total),
-                chunk.meta.visible_origin,
+                source_span
+                    .and_then(|span| span.position_at(span.output_frames()))
+                    .unwrap_or_else(|| interpolated_position(meta, consumed_total)),
+                meta.visible_origin,
             );
         }
         Ok(CopyOutcome {
@@ -119,13 +113,15 @@ impl ChunkCursor {
     }
 }
 
-pub(super) enum ReadBuffer<'a, 'b> {
-    Interleaved(&'a mut [f32]),
-    Planar(&'a mut [&'b mut [f32]]),
+/// Destination for decoded interleaved samples or equal-length planes.
+#[non_exhaustive]
+pub enum ReadBuffer<'buffer, 'plane, E = f32> {
+    Interleaved(&'buffer mut [E]),
+    Planar(&'buffer mut [&'plane mut [E]]),
 }
 
-impl ReadBuffer<'_, '_> {
-    pub(super) fn capacity(&self) -> Result<usize, DecodeError> {
+impl<E> ReadBuffer<'_, '_, E> {
+    pub(crate) fn capacity(&self) -> Result<usize, DecodeError> {
         match self {
             Self::Interleaved(output) => Ok(output.len()),
             Self::Planar(output) => {
@@ -141,29 +137,6 @@ impl ReadBuffer<'_, '_> {
                     }
                 }
                 Ok(frames)
-            }
-        }
-    }
-
-    fn copy_from(
-        &mut self,
-        source: InterleavedView<'_>,
-        written: usize,
-    ) -> Result<usize, DecodeError> {
-        match self {
-            Self::Interleaved(output) => {
-                let samples = source.samples();
-                output[written..written + samples.len()].copy_from_slice(samples);
-                Ok(samples.len())
-            }
-            Self::Planar(output) => {
-                let channels = source.spec().channel_count()?.get();
-                let planes = output.len();
-                let (filled, unfilled) = output.split_at_mut(channels.min(planes));
-                let range = written..written + source.frames().get();
-                deinterleave_channels_into_at(source, filled, written)?;
-                spread_leading_channel(filled, unfilled, range);
-                Ok(source.frames().get())
             }
         }
     }
@@ -218,7 +191,11 @@ fn source_subspan(
 
 /// Copy the leading source channel into the output planes the stream leaves
 /// untouched, so a mono stream reaches every plane of a stereo device.
-fn spread_leading_channel(filled: &[&mut [f32]], unfilled: &mut [&mut [f32]], range: Range<usize>) {
+fn spread_leading_channel<E: Copy>(
+    filled: &[&mut [E]],
+    unfilled: &mut [&mut [E]],
+    range: Range<usize>,
+) {
     let Some(leading) = filled.first() else {
         return;
     };
@@ -226,6 +203,39 @@ fn spread_leading_channel(filled: &[&mut [f32]], unfilled: &mut [&mut [f32]], ra
     for plane in unfilled {
         plane[range.clone()].copy_from_slice(leading);
     }
+}
+
+fn copy_interleaved<C: ReadChunk>(
+    chunk: &C,
+    output: &mut [C::Element],
+    frames: Range<u64>,
+    channels: u64,
+) -> Result<usize, DecodeError> {
+    let start = frames_to_samples(frames.start, channels)?;
+    let len = frames_to_samples(frames.end - frames.start, channels)?;
+    let end = frames_to_samples(frames.end, channels)?;
+    let samples = chunk.interleaved()?;
+    let src = samples.get(start..end).ok_or(SignalError::Shape {
+        expected_samples: end,
+        actual_samples: samples.len(),
+    })?;
+    output[..len].copy_from_slice(src);
+    Ok(len)
+}
+
+fn copy_planar<C: ReadChunk>(
+    chunk: &C,
+    output: &mut [&mut [C::Element]],
+    written: usize,
+    frames: Range<u64>,
+) -> Result<usize, DecodeError> {
+    let start = usize::try_from(frames.start)?;
+    let len = usize::try_from(frames.end - frames.start)?;
+    let planes = output.len().min(chunk.info().spec.channel_count()?.get());
+    let (filled, unfilled) = output.split_at_mut(planes);
+    chunk.planar(start..start + len, filled, written)?;
+    spread_leading_channel(filled, unfilled, written..written + len);
+    Ok(len)
 }
 
 fn frames_to_samples(frames: u64, channels: u64) -> Result<usize, DecodeError> {
@@ -249,7 +259,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use kithara_platform::time::Duration;
-    use kithara_signal::{AudioChunkInfo, AudioSpec, ChannelLayout};
+    use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
     use kithara_stream::{PlayheadRead, PlayheadState};
     use kithara_test_fixtures::unit_fixtures::cursor_half;
     use kithara_test_utils::kithara;

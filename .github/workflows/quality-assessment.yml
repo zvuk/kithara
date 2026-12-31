@@ -1,0 +1,197 @@
+name: Quality assessment
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: quality-assessment-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  assess:
+    # A repository without runner labels runs nothing: a GitHub-hosted start there fails on a
+    # locked billing account. A fork pull request is untrusted input and never reaches self-hosted runners.
+    if: >-
+      vars.KITHARA_RUNNER_LABELS != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    runs-on: ${{ fromJSON(vars.KITHARA_RUNNER_LABELS) }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        working-directory: candidate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Find the latest successful main assessment
+        id: main
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, urllib.error, urllib.request
+          repo = os.environ["GITHUB_REPOSITORY"]
+          url = f"{os.environ['GITHUB_API_URL']}/repos/{repo}/actions"
+
+          def get(path):
+              request = urllib.request.Request(
+                  f"{url}/{path}", headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]},
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          try:
+              runs = get("workflows/quality-assessment.yml/runs?branch=main&status=success&per_page=100")["workflow_runs"]
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              runs = []
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              for run in runs:
+                  if (run["event"] in ("push", "schedule", "workflow_dispatch")
+                          and run["head_branch"] == "main" and run["head_repository"]["full_name"] == repo):
+                      name = f"quality-assessment-{run['id']}-{run['run_attempt']}"
+                      artifacts = get(f"runs/{run['id']}/artifacts?name={name}")["artifacts"]
+                      if not any(a["name"] == name and not a["expired"] for a in artifacts):
+                          continue
+                      print(f"run={run['id']}", file=output)
+                      print(f"sha={run['head_sha']}", file=output)
+                      print(f"name={name}", file=output)
+                      break
+          PY
+
+      - name: Download the main baseline
+        if: steps.main.outputs.run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.main.outputs.run }}
+          name: ${{ steps.main.outputs.name }}
+          path: ${{ runner.temp }}/baseline
+
+      - name: Check out the PR base if main has no assessment
+        if: github.event_name == 'pull_request' && steps.main.outputs.run == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Assess workspace
+        id: assess
+        env:
+          BASE_RUN: ${{ steps.main.outputs.run }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          command=(just ci cache-exec quality-assess cargo run --locked --manifest-path "$PWD/Cargo.toml" -p xtask --bin xtask -- quality assess)
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            baseline="$RUNNER_TEMP/baseline/assessment.json"
+            if [[ -z "$BASE_RUN" ]]; then
+              (
+                cd "$GITHUB_WORKSPACE/base"
+                test "$(git rev-parse HEAD)" = "$PR_BASE"
+                "${command[@]}"
+                mkdir -p "$RUNNER_TEMP/baseline"
+                cp "target/quality-assessment/${PR_BASE:0:12}/product-standard/assessment.json" "$baseline"
+              )
+            fi
+            args+=(--baseline "$baseline")
+          fi
+          "${command[@]}" "${args[@]}"
+
+      - name: Collect reports for the checked-out revision
+        if: always() && (steps.assess.outcome == 'success' || steps.assess.outcome == 'failure')
+        shell: bash
+        run: |
+          revision="${GITHUB_SHA:0:12}"
+          mkdir "$RUNNER_TEMP/reports"
+          cp "target/quality-assessment/$revision/product-standard/"assessment.{json,md} "$RUNNER_TEMP/reports/"
+          cp "target/architecture/$revision/"{architecture.md,architecture.mmd,metrics.json} "$RUNNER_TEMP/reports/"
+
+      - name: Publish assessment and architecture
+        if: always() && (steps.assess.outcome == 'success' || steps.assess.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: quality-assessment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check evidence and reject regressions
+        env:
+          BASE_SHA: ${{ steps.main.outputs.sha || github.event.pull_request.base.sha }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+
+          def read(directory, sha):
+              report = json.loads((root / directory / "assessment.json").read_text())
+              identity = report["source_identity"]
+              if (identity["provenance"] != "git_clean" or identity["git_head"] != sha
+                      or report["status"] != "complete" or report["scope"]["kind"] != "workspace"
+                      or report["profile"] != "product" or report["depth"] != "standard"):
+                  raise SystemExit(f"Invalid {directory} assessment for {sha}")
+              coverage = {item["tool"]: item["status"] for item in report["tool_coverage"]}
+              for tool, status in (("architecture", "executed"),
+                                   ("cargo-depgraph", "covered-by"),
+                                   ("cargo-modules-structure", "covered-by")):
+                  if coverage.get(tool) != status:
+                      raise SystemExit(f"Missing {directory} evidence for {tool}: expected {status}")
+              return report
+
+          def metrics(report):
+              values = {s["category"]: s["value"] for s in report["signals"]
+                        if s["tool"] == "architecture" and s["scope"] == report["scope"]["name"]}
+              return {
+                  "Debt": report["summary"]["debt_units"],
+                  "ACI": values["architecture_complexity_index"],
+                  "Cyclic nodes": values["cyclic_nodes"],
+                  "Multi-owner resources": values["multi_owner_resources"],
+                  "Types with LCOM4 > 1": sum(t["lcom4"] > 1 for t in report["lcom4"]["types"]),
+              }
+
+          def violations(report):
+              return {f["id"] for f in report["findings"] if f["category"] == "hard-invariant"}
+
+          current = read("reports", os.environ["GITHUB_SHA"])
+          after = metrics(current)
+          if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+              raise SystemExit(0)
+          base = read("baseline", os.environ["BASE_SHA"])
+          before = metrics(base)
+          delta = current["comparison"]["debt_delta"]
+          if delta != after["Debt"] - before["Debt"]:
+              raise SystemExit("::error::Inconsistent debt comparison")
+          candidate = sorted(violations(current))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"## Quality delta against main `{base['revision']}`\n", file=summary)
+              print("| Metric | Main | PR | Delta |\n| --- | ---: | ---: | ---: |", file=summary)
+              for name, value in after.items():
+                  print(f"| {name} | {before[name]} | {value} | {value - before[name]:+.5f} |", file=summary)
+          if delta > 0:
+              print(f"::error::Debt delta {delta:+d}")
+          if candidate:
+              print("::error::Candidate hard invariant failures lack per-failure identity, so a new "
+                    "failure inside an already failing stage is indistinguishable: "
+                    + ", ".join(candidate))
+          if delta > 0 or candidate:
+              raise SystemExit(1)
+          PY

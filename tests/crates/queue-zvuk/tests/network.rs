@@ -12,6 +12,5 @@ use kithara_test_dylib as _;
 mod catalogue_network;
 mod prod_network;
 mod zvuk_prod_aac_to_flac_switch;
-mod zvuk_prod_drm_e2e;
+mod zvuk_prod_chain;
 mod zvuk_prod_flac_swallow;
-mod zvuk_stage_seed_brute_force;

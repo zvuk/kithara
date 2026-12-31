@@ -183,45 +183,6 @@ impl Wave {
     }
 }
 
-impl Drawn {
-    /// What a reading shows when there is nothing to show.
-    pub(crate) const EM_DASH: &str = "\u{2014}";
-
-    /// Reads deck wave state: shape from its endpoint, playhead, and on hero
-    /// waves, adjacent words from scope siblings.
-    pub(crate) fn read(
-        style: WaveStyle,
-        zoom: impl Into<Zoom>,
-        value: Option<&ReadValue<'_>>,
-        reads: &dyn Reads,
-        scope: &str,
-    ) -> Self {
-        let waveform = match value {
-            Some(ReadValue::Waveform(waveform)) => Some(*waveform),
-            _ => None,
-        };
-        let progress = match reads.get(&derived("deck.playback.position_normalized", scope)) {
-            Some(ReadValue::Scalar(value)) => {
-                let value: f32 = value.as_();
-                if value.is_finite() { value } else { 0.0 }
-            }
-            _ => 0.0,
-        };
-        Self {
-            cached: cached_extent(reads, scope, progress),
-            overlay: (style == WaveStyle::Hero).then(|| {
-                let bpm = waveform
-                    .and_then(|view| view.bpm)
-                    .map_or_else(|| Self::EM_DASH.to_owned(), |value| format!("{value:.2}"));
-                OverlayData::read(reads, scope, bpm)
-            }),
-            progress,
-            waveform: waveform.map(WaveformData::from),
-            zoom: zoom.into(),
-        }
-    }
-}
-
 impl OverlayData {
     pub(crate) fn read(reads: &dyn Reads, scope: &str, bpm: String) -> Self {
         Self {

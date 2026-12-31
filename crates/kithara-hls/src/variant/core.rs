@@ -125,9 +125,6 @@ where
     /// `segment_handle` and `init_handle` vend handles carrying produce-core reads and the `WS5d` lease.
     pub(super) scope: kithara_assets::AssetScope<S>,
     held: HeldReaders<S>,
-    /// Store opens the read path ran.
-    #[cfg(test)]
-    pub(super) opens: std::sync::atomic::AtomicUsize,
     /// Init slot: `Some(Segment::Init)` for a variant that advertises a
     /// separately fetched `#EXT-X-MAP` init, `None` otherwise. Its existence
     /// is keyed on the playlist `#EXT-X-MAP` URL, never on the known byte size
@@ -147,8 +144,6 @@ where
                 init: Mutex::default(),
                 media: Mutex::default(),
             },
-            #[cfg(test)]
-            opens: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -213,8 +208,6 @@ where
         }
         *held = None;
 
-        #[cfg(test)]
-        self.opens.fetch_add(1, Ordering::Relaxed);
         let Some(reader) = seg.resource(&self.scope).open()? else {
             return Ok(None);
         };

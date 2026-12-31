@@ -9,7 +9,7 @@ use tracing::debug;
 use super::{
     WaveformAnalyzer,
     power::PowerSink,
-    waveform::{Partial, body},
+    waveform::{Partial, body, window_index},
 };
 use crate::{AnalyzerError, consts, resume::ReducedWindow};
 
@@ -26,6 +26,25 @@ impl WaveformAnalyzer {
             .checked_add(1)
             .and_then(|count| count.checked_mul(consts::COLUMNS as u64))
             .ok_or_else(|| FilterError::Shape.into())
+    }
+
+    pub(super) fn covered_prefix(
+        &self,
+        index: u64,
+        extent: u64,
+    ) -> Result<Option<usize>, AnalyzerError> {
+        let Some(held) = self.partial.get(&index) else {
+            return Ok(None);
+        };
+        let start = index.saturating_mul(self.hop());
+        if extent <= start
+            || extent > start.saturating_add(self.size())
+            || !held.written.covers(&(start..extent))
+        {
+            return Ok(None);
+        }
+        let frames = usize::try_from(extent - start).map_err(|_| FilterError::Shape)?;
+        Ok(Some(frames))
     }
 
     pub(super) fn evict_overflow(&mut self) {
@@ -70,14 +89,11 @@ impl WaveformAnalyzer {
     ) -> Result<(), AnalyzerError> {
         let start = index.saturating_mul(self.hop());
         let end = start.saturating_add(self.size());
-        if !self
+        let Some(held) = self
             .partial
             .get(&index)
-            .is_some_and(|held| held.written.covers(&(start..end)))
-        {
-            return Ok(());
-        }
-        let Some(held) = self.partial.remove(&index) else {
+            .filter(|held| held.written.covers(&(start..end)))
+        else {
             return Ok(());
         };
         let (columns, power) = self.envelope.reduce(
@@ -87,6 +103,9 @@ impl WaveformAnalyzer {
             self.capture_peaks,
             sink.is_some(),
         )?;
+        if let Some(rows) = &mut self.rows {
+            rows.capture(index, &held.samples)?;
+        }
         if let Some(sink) = sink {
             let start = body(index)
                 .checked_mul(self.body_frames())
@@ -96,6 +115,7 @@ impl WaveformAnalyzer {
                 .ok_or(FilterError::Shape)?;
             sink(start..end, power);
         }
+        self.partial.remove(&index);
         self.columns.insert(index, columns);
         Ok(())
     }
@@ -157,19 +177,10 @@ impl WaveformAnalyzer {
         extent: Option<u64>,
         sink: &mut PowerSink<'_>,
     ) -> Result<Option<ReducedWindow>, AnalyzerError> {
-        let Some(extent) = extent.filter(|extent| *extent > 0) else {
+        let Some((index, frames)) = self.tail_span(extent)? else {
             return Ok(None);
         };
-        let body = (extent - 1) / (self.hop() * 3);
-        let index = if body == 0 { 0 } else { body * 3 - 1 };
-        let Some(held) = self.partial.get(&index) else {
-            return Ok(None);
-        };
-        let start = index.saturating_mul(self.hop());
-        if !held.written.covers(&(start..extent)) {
-            return Ok(None);
-        }
-        let frames = usize::try_from(extent - start).map_err(|_| FilterError::Shape)?;
+        let held = self.partial.get(&index).ok_or(FilterError::Shape)?;
         let (columns, power) = self.envelope.reduce(
             &held.samples,
             index == 0,
@@ -178,7 +189,7 @@ impl WaveformAnalyzer {
             sink.is_some(),
         )?;
         if let Some(sink) = sink {
-            let start = super::waveform::body(index)
+            let start = body(index)
                 .checked_mul(self.body_frames())
                 .ok_or(FilterError::Shape)?;
             let end = start
@@ -187,6 +198,20 @@ impl WaveformAnalyzer {
             sink(start..end, power);
         }
         Ok(Some((index, columns)))
+    }
+
+    pub(super) fn tail_span(
+        &self,
+        extent: Option<u64>,
+    ) -> Result<Option<(u64, usize)>, AnalyzerError> {
+        let Some(extent) = extent.filter(|extent| *extent > 0) else {
+            return Ok(None);
+        };
+        let body = (extent - 1) / (self.hop() * 3);
+        let index = window_index(body);
+        Ok(self
+            .covered_prefix(index, extent)?
+            .map(|frames| (index, frames)))
     }
 
     pub(super) fn window_covered(

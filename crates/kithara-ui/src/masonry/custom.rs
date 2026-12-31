@@ -5,7 +5,7 @@ use crate::{
     interact::{Hit, Input, Outcome},
     masonry::external::ExternalImageDeclaration,
     render::{
-        custom::{CustomWidget, Repaint, Size2, SizeLimits, TextMeasurer},
+        custom::{Axis, AxisValue, CustomWidget, Repaint, Size2, SizeLimits, TextMeasurer},
         skin::CustomSkin,
     },
 };
@@ -39,6 +39,10 @@ where
     delegate::delegate! {
         to self.inner {
             fn accepts_text_input(&self) -> bool;
+            fn axes(&self) -> Option<[AxisValue; 2]>;
+            fn focus_axis(&mut self, axis: Axis);
+            fn restore_axes(&mut self, axes: [AxisValue; 2]);
+            fn hit_test(&self, hit: Hit) -> bool;
             fn external_image(&self, id: &ImageId) -> Option<&ExternalImageDeclaration>;
             fn measure(&mut self, text: &mut TextMeasurer<'_>, limits: SizeLimits) -> Size2;
             #[expr($.map(&self.map))]

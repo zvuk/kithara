@@ -1,7 +1,7 @@
 use iced::{
     Alignment, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
-        Clipboard, Shell, Widget as IcedWidget,
+        Clipboard, Renderer as _, Shell, Widget as IcedWidget,
         layout::{self, Layout, Node as LayoutNode},
         mouse,
         mouse::Interaction,
@@ -12,8 +12,17 @@ use iced::{
     },
 };
 
+use super::blur_skipped;
 use crate::{
-    hosts::solve::{self, Distribution, Input, Item, Measure},
+    hosts::{
+        scroll::Window,
+        solve::{self, Distribution, Input, Item, Measure},
+        surface::SteppingSurface,
+    },
+    iced::immediate::{
+        self, Retired, WheelSurface, cancel_captures, draw_viewport, input_viewport, overflows,
+    },
+    interact::{Input as ControlInput, PointerPhase, iced as iced_interact},
     layout::Axis,
     module::MeasureAxis,
     render::{
@@ -23,6 +32,7 @@ use crate::{
 };
 
 pub(super) struct Flex<'a> {
+    pub(super) wheel: Option<WheelSurface<'a>>,
     align: Alignment,
     axis: Axis,
     height: Length,
@@ -49,7 +59,10 @@ struct ChildLayout {
 /// last time the room was measured, and which slots the solver was given. Both
 /// refill in place on each resizing frame when widgets rebuild.
 #[derive(Default)]
-struct State {
+pub(super) struct State {
+    pub(super) surface: Option<(String, Box<SteppingSurface>)>,
+    container: Size,
+    retired: Retired,
     shown: Vec<bool>,
     slots: Vec<usize>,
 }
@@ -120,9 +133,9 @@ impl<'a> Flex<'a> {
         if !size_hint.is_void() {
             self.width = self.width.enclose(size_hint.width);
             self.height = self.height.enclose(size_hint.height);
-            self.children.push(child);
-            self.child_layouts.push(layout);
         }
+        self.children.push(child);
+        self.child_layouts.push(layout);
 
         self
     }
@@ -179,6 +192,7 @@ impl<'a> Flex<'a> {
         let capacity = iterator.size_hint().0;
         let mut flex = Self {
             axis,
+            wheel: None,
             measure: None,
             spacing: 0.0,
             padding: Padding::ZERO,
@@ -198,8 +212,20 @@ impl<'a> Flex<'a> {
 }
 
 impl<'a> Flex<'a> {
-    fn record(&self, limits: &layout::Limits, state: &mut State) {
-        self.stand(limits, &mut state.shown);
+    fn record(&self, limits: &layout::Limits, state: &mut State, trees: &mut [Tree]) {
+        state.shown.resize(self.children.len(), true);
+        let room = self.measure.map(|axis| match axis {
+            MeasureAxis::Width => limits.max().width,
+            MeasureAxis::Height => limits.max().height,
+        });
+        for (index, shown) in state.shown.iter_mut().enumerate() {
+            let visible = room.is_none_or(|room| self.child_layouts[index].band.stands(room));
+            if *shown && !visible {
+                cancel_captures(&mut trees[index], &mut state.retired);
+                trees[index] = Tree::new(&self.children[index]);
+            }
+            *shown = visible;
+        }
         state.slots.clear();
         state.slots.extend(
             state
@@ -231,7 +257,8 @@ impl<'a> Flex<'a> {
         &'t mut self,
         tree: &'t mut Tree,
         layout: Layout<'t>,
-    ) -> impl Iterator<Item = (&'t mut Element<'a, Published>, &'t mut Tree, Layout<'t>)> {
+    ) -> impl DoubleEndedIterator<Item = (&'t mut Element<'a, Published>, &'t mut Tree, Layout<'t>)>
+    {
         let Tree {
             state, children, ..
         } = tree;
@@ -245,23 +272,6 @@ impl<'a> Flex<'a> {
                 standing(stood, index).then_some((child, state, bounds))
             })
     }
-
-    fn stand(&self, limits: &layout::Limits, into: &mut Vec<bool>) {
-        into.clear();
-        let Some(axis) = self.measure else {
-            into.resize(self.children.len(), true);
-            return;
-        };
-        let room = match axis {
-            MeasureAxis::Width => limits.max().width,
-            MeasureAxis::Height => limits.max().height,
-        };
-        into.extend(
-            self.child_layouts
-                .iter()
-                .map(|child| child.band.stands(room)),
-        );
-    }
 }
 
 fn fitted_padding(padding: Padding, room: Size) -> Padding {
@@ -272,6 +282,45 @@ fn fitted_padding(padding: Padding, room: Size) -> Padding {
         right: padding.right.min(room.width - left),
         bottom: padding.bottom.min(room.height - top),
         left,
+    }
+}
+
+pub(in crate::iced) fn visible_children<'a>(
+    tag: Tag,
+    state: &'a widget::tree::State,
+    children: &'a mut [Tree],
+) -> impl Iterator<Item = &'a mut Tree> {
+    let drawn = (tag == Tag::of::<Drawn>()).then(|| state.downcast_ref::<Drawn>().drawn);
+    let shown = (tag == Tag::of::<State>())
+        .then(|| stood(state, children.len()))
+        .flatten();
+    children
+        .iter_mut()
+        .enumerate()
+        .filter_map(move |(index, child)| {
+            (drawn.is_none_or(|active| active == index) && standing(shown, index)).then_some(child)
+        })
+}
+
+pub(super) fn opened(tree: &mut Tree) -> bool {
+    let mut changed = immediate::opened(tree);
+    for child in visible_children(tree.tag, &tree.state, &mut tree.children) {
+        changed |= opened(child);
+    }
+    changed
+}
+
+pub(super) fn retired(tree: &mut Tree, pending: &mut Retired) {
+    if tree.tag == Tag::of::<State>() {
+        pending.append(&mut tree.state.downcast_mut::<State>().retired);
+    } else if tree.tag == Tag::of::<Drawn>() {
+        pending.append(&mut tree.state.downcast_mut::<Drawn>().retired);
+    }
+    if immediate::viewport_window(tree).is_some_and(Window::empty) {
+        cancel_captures(tree, pending);
+    }
+    for child in &mut tree.children {
+        retired(child, pending);
     }
 }
 
@@ -305,14 +354,22 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if layout.bounds().intersection(viewport).is_some() {
-            for (child, tree, layout) in self
-                .shown(tree, layout)
-                .filter(|(_, _, layout)| layout.bounds().intersects(viewport))
-            {
-                child
-                    .as_widget()
-                    .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        let Some(traversal) = draw_viewport(tree, layout.bounds(), viewport) else {
+            return;
+        };
+        let mut layered = false;
+        for (child, tree, layout) in self.shown(tree, layout) {
+            if let Some(area) = draw_viewport(tree, layout.bounds(), &traversal) {
+                let widget = child.as_widget();
+                let draw = |renderer: &mut Renderer| {
+                    widget.draw(tree, renderer, theme, style, layout, cursor, &area);
+                };
+                layered = layered || overflows(tree, None);
+                if layered {
+                    renderer.with_layer(*viewport, draw);
+                } else {
+                    draw(renderer);
+                }
             }
         }
     }
@@ -333,8 +390,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             ..
         } = tree;
         let state = state.downcast_mut::<State>();
-        self.record(&limits, state);
-        let State { shown, slots } = &*state;
+        let path = self.wheel.as_ref().map(|wheel| &wheel.path);
+        if state.surface.as_ref().map(|(id, _)| id) != path {
+            state.surface = path.map(|id| (id.clone(), Box::default()));
+        }
+        self.record(&limits, state, trees);
+        let State { shown, slots, .. } = &*state;
         let padding = fitted_padding(self.padding, limits.max());
         let solver_limits = limits.into();
         let items = slots
@@ -380,7 +441,9 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             nodes[*slot].move_to_mut(placement.offset);
         }
 
-        layout::Node::with_children(size.into(), nodes)
+        let size = size.into();
+        state.container = limits.resolve(Length::Fill, Length::Fill, size);
+        layout::Node::with_children(size, nodes)
     }
 
     fn mouse_interaction(
@@ -391,6 +454,7 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> Interaction {
+        let state = tree.state.downcast_ref::<State>();
         self.shown(tree, layout)
             .map(|(child, tree, layout)| {
                 child
@@ -398,6 +462,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
                     .mouse_interaction(tree, layout, cursor, viewport, renderer)
             })
             .max()
+            .filter(|hand| *hand != Interaction::None)
+            .or_else(|| {
+                let (_, surface) = state.surface.as_ref()?;
+                let hit = crate::interact::iced::hit(layout.bounds(), cursor);
+                Some(surface.cursor(&hit).into())
+            })
             .unwrap_or_default()
     }
 
@@ -408,6 +478,8 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let retired = &mut tree.state.downcast_mut::<State>().retired;
+        operation.custom(None, layout.bounds(), retired);
         operation.container(None, layout.bounds());
         operation.traverse(&mut |operation| {
             for (child, state, layout) in self.shown_mut(tree, layout) {
@@ -426,6 +498,15 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
+        let state = tree.state.downcast_ref::<State>();
+        if state.surface.as_ref().is_some_and(|(_, s)| s.editing()) {
+            let surface = &mut tree.state.downcast_mut::<State>().surface.as_mut()?.1;
+            return Some(self.wheel.as_ref()?.editor(
+                surface,
+                layout.bounds() + translation,
+                *viewport + translation,
+            ));
+        }
         let floating: Vec<_> = self
             .shown_mut(tree, layout)
             .filter_map(|(child, tree, layout)| {
@@ -464,10 +545,40 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
-        for (child, tree, layout) in self.shown_mut(tree, layout) {
-            child.as_widget_mut().update(
-                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
-            );
+        let input = iced_interact::input_at(event, cursor);
+        let press = matches!(input, Some(ControlInput::Pointer(pointer)) if pointer.phase == PointerPhase::Down);
+        let container = tree.state.downcast_ref::<State>().container;
+        let keys = matches!(
+            input,
+            Some(ControlInput::KeyPressed { .. } | ControlInput::KeyReleased { .. })
+        );
+        if (press || keys) && !Rectangle::new(layout.position(), container).intersects(viewport) {
+            blur_skipped(tree, shell);
+            return;
+        }
+        let traversal = input_viewport(tree, layout.bounds(), *viewport, input);
+        let children = self.shown_mut(tree, layout);
+        let deliver =
+            |(child, tree, layout): (&mut Element<'_, Published>, &mut Tree, Layout<'_>)| {
+                if press && shell.is_event_captured() {
+                    blur_skipped(tree, shell);
+                    return;
+                }
+                let area = input_viewport(tree, layout.bounds(), traversal, input);
+                child.as_widget_mut().update(
+                    tree, event, layout, cursor, renderer, clipboard, shell, &area,
+                );
+            };
+        if press {
+            children.rev().for_each(deliver);
+        } else {
+            children.for_each(deliver);
+        }
+        if !shell.is_event_captured()
+            && let Some(wheel) = &self.wheel
+            && let Some((_, surface)) = &mut tree.state.downcast_mut::<State>().surface
+        {
+            wheel.dispatch(surface, event, layout.bounds(), cursor, shell);
         }
     }
 }
@@ -573,6 +684,7 @@ pub(super) struct Measured<'a> {
 #[derive(Default)]
 struct Drawn {
     drawn: usize,
+    retired: Retired,
 }
 
 impl<'a> Measured<'a> {
@@ -648,7 +760,13 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
     ) -> layout::Node {
         let limits = limits.width(self.size.width).height(self.size.height);
         let drawn = self.pick(limits.max());
-        tree.state.downcast_mut::<Drawn>().drawn = drawn;
+        let previous = self.drawn(tree);
+        if previous != drawn {
+            let state = tree.state.downcast_mut::<Drawn>();
+            cancel_captures(&mut tree.children[previous], &mut state.retired);
+            tree.children[previous] = Tree::new(&self.branches[previous]);
+            state.drawn = drawn;
+        }
 
         let mut nodes = vec![LayoutNode::default(); self.branches.len()];
         let node = self.branches[drawn].as_widget_mut().layout(
@@ -682,6 +800,25 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
                     renderer,
                 )
             })
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let retired = &mut tree.state.downcast_mut::<Drawn>().retired;
+        operation.custom(None, layout.bounds(), retired);
+        let drawn = self.drawn(tree);
+        let Some(bounds) = layout.children().nth(drawn) else {
+            return;
+        };
+        operation.container(None, layout.bounds());
+        let child = self.branches[drawn].as_widget_mut();
+        let state = &mut tree.children[drawn];
+        operation.traverse(&mut |op| child.operate(state, bounds, renderer, op));
     }
 
     fn overlay<'b>(
@@ -747,6 +884,20 @@ impl<'a> From<Measured<'a>> for Element<'a, Published> {
     fn from(measured: Measured<'a>) -> Self {
         Self::new(measured)
     }
+}
+
+#[cfg(test)]
+pub(super) fn width_switch(
+    branches: [Element<'_, Published>; 2],
+    threshold: f32,
+    edge: Length,
+) -> Element<'_, Published> {
+    let plan = Plan {
+        axis: MeasureAxis::Width,
+        size: crate::size::SizeSpec::FILL,
+        steps: vec![threshold],
+    };
+    Measured::new(branches.into(), plan, Size::new(edge, edge)).into()
 }
 
 #[cfg(test)]

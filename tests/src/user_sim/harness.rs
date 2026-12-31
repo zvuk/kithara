@@ -1,20 +1,21 @@
 use std::{
     collections::BTreeMap,
     env,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
 use ::kithara::{
     abr::{AbrHandle, AbrMode},
-    assets::AssetEvent,
+    assets::{AssetEvent, AssetStore, StorageBackend},
     audio::{AudioEvent, DecoderEvent, SeekLifecycleStage},
     bufpool::HasPool,
     decode::DecoderBackend,
-    download::DownloaderEvent,
-    events::{BusEvent, Envelope, EventReceiver, EventSet, TrackId},
+    download::{Downloader, DownloaderEvent},
+    events::{BusEvent, Envelope, EventBus, EventReceiver, EventSet, TrackId},
     file::FileReaderEvent,
     hls::{DrmEvent, HlsEvent},
-    host::Tap,
+    host::{HostConfig, Tap},
     platform::{
         time::{Duration, sleep, timeout},
         tokio::{
@@ -25,8 +26,10 @@ use ::kithara::{
             },
         },
     },
-    play::{ResourceConfig, ResourceSrc},
-    queue::{QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
+    play::{
+        PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc, SourceProtocol,
+    },
+    queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
     render::bridge::{DeckEvent, RtMetricsSnapshot},
     signal::AudioSpec,
 };
@@ -36,9 +39,10 @@ use url::Url;
 
 use crate::{
     audio_artifact::{AudioArtifactSet, artifact_label, audio_artifact_path},
-    bufpool_ext::TestPools,
+    bufpool_ext::{TestPools, pools},
     event::TestEvent,
-    offline::{DiskQueue, RenderPacing, TapProbe},
+    hls_fixture::create_test_downloader,
+    offline::{OfflineQueue, QueueTicker, TapProbe},
     usdt_trace,
     user_sim::actions::Action,
 };
@@ -64,12 +68,12 @@ const ACTION_TURNS: u32 = 50;
 /// window allowed at the paced cadence: the detector is tighter, not looser.
 const STAGNATION_TURNS: u32 = 16;
 
-/// `SimHarness` is the integration-test entry point for the user
-/// simulation scenarios. It owns a `Queue + Player + Downloader` triple and
-/// a tokio tick task. Callers pass `Action`s to assert plan invariants.
 pub struct SimHarness {
-    queue: QueueControl<TestPools>,
-    rig: DiskQueue,
+    queue: OfflineQueue<TestPools>,
+    downloader: Downloader,
+    store: AssetStore<TestPools>,
+    ticker: QueueTicker,
+    memory_release: Option<EventReceiver<BusEvent>>,
     track_ids: Vec<TrackId>,
     /// Captured codec of the playing variant. Updated by
     /// `enter_track` and on each successful quality switch; the
@@ -164,6 +168,9 @@ impl SimCapture {
                         !matches!(event.event, TestEvent::Bus(BusEvent::Overflow { .. })),
                         "source event bus overflow"
                     );
+                    if matches!(event.event, TestEvent::Drm(_)) {
+                        continue;
+                    }
                     self.source_events.push(format!("{event:?}"));
                 }
                 Err(TryRecvError::Empty) => break,
@@ -311,35 +318,73 @@ impl TrackSpec {
     }
 }
 
+fn scenario_store(
+    cache_path: &Path,
+    specs: &[TrackSpec],
+) -> (AssetStore<TestPools>, Option<EventReceiver<BusEvent>>) {
+    let builder = AssetStore::builder(pools());
+    if !specs.is_empty()
+        && specs.iter().all(|track| {
+            SourceProtocol::initial(&ResourceSrc::Url(track.url.clone()))
+                == Some(SourceProtocol::Hls)
+        })
+    {
+        let events = EventBus::new(1);
+        let released = events.subscribe::<BusEvent>();
+        let capacity = 128usize.saturating_mul(specs.len());
+        let store = builder
+            .backend(StorageBackend::Memory)
+            .cache_capacity(NonZeroUsize::new(capacity).expect("nonzero HLS cache capacity"))
+            .event_bus(events)
+            .build();
+        (store, Some(released))
+    } else {
+        let store = builder
+            .backend(StorageBackend::Disk {
+                root: cache_path.to_path_buf(),
+            })
+            .segment_reservation(0)
+            .build();
+        (store, None)
+    }
+}
+
 impl SimHarness {
-    /// Build a fresh `Queue + Player` against `cache_path` and append
-    /// every track in `specs`. Does **not** call `select` - that is left
-    /// to the scenario through `enter_track`.
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     pub async fn new(cache_path: &Path, specs: &[TrackSpec]) -> Self {
-        let rig = DiskQueue::builder(cache_path)
-            .pacing(RenderPacing::Unpaced)
+        let (store, memory_release) = scenario_store(cache_path, specs);
+        let downloader = create_test_downloader();
+        let pools = pools();
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(
+                PlayWorkerConfig::builder(pools.clone()).build(),
+            ))
             .block_on_underrun(true)
-            .segment_reservation(0)
-            .open()
-            .await;
-        let queue = rig.queue.control();
+            .build();
+        let config = QueueConfig::builder()
+            .prep(prep)
+            .store(store.clone())
+            .downloader(downloader.clone())
+            .build();
+        let queue = OfflineQueue::new(HostConfig::offline(pools).build(), Queue::new(config))
+            .await
+            .expect("create offline queue");
+        let ticker = QueueTicker::spawn(queue.control(), Duration::from_millis(50));
         let capture = if let Some(root) = env::var_os("KITHARA_AUDIO_ARTIFACT_DIR") {
             let root = PathBuf::from(root);
             assert!(
                 root.is_absolute(),
                 "audio artifact directory must be absolute"
             );
-            let spec = rig.queue.host().spec().await;
+            let spec = queue.host().spec().await;
             let batch = usize::try_from(
-                u64::from(rig.queue.host().max_block_frames().get()) * RENDER_BATCH_BLOCKS,
+                u64::from(queue.host().max_block_frames().get()) * RENDER_BATCH_BLOCKS,
             )
             .expect("render batch frames fit usize");
             let capacity = batch
                 .checked_mul(usize::from(spec.channels()))
                 .expect("tap capacity");
-            let tap = rig
-                .queue
+            let tap = queue
                 .host()
                 .attach_tap(Tap::Output, capacity)
                 .await
@@ -349,7 +394,7 @@ impl SimHarness {
                 label: artifact_label(),
                 spec,
                 tap,
-                underruns: rig.queue.subscribe_underruns(),
+                underruns: queue.subscribe_underruns(),
                 events: queue.subscribe(),
                 source_topics: queue.subscribe(),
                 pcm: Vec::new(),
@@ -357,7 +402,7 @@ impl SimHarness {
                 markers: Vec::new(),
                 underrun_edges: Vec::new(),
                 source_events: Vec::new(),
-                metrics_start: rig.queue.metrics(),
+                metrics_start: queue.metrics(),
                 delivered: 0,
             })
         } else {
@@ -371,8 +416,8 @@ impl SimHarness {
             let cfg = ResourceConfig::for_src(
                 ResourceSrc::parse(spec.url.as_str()).expect("valid track URL"),
             )
-            .downloader(rig.downloader.clone())
-            .store(rig.store.clone())
+            .downloader(downloader.clone())
+            .store(store.clone())
             .decoder(
                 ::kithara::audio::AudioDecoderConfig::builder()
                     .backend(spec.backend)
@@ -380,12 +425,10 @@ impl SimHarness {
             )
             .initial_abr_mode(spec.abr_mode)
             .build();
-            let control = queue.clone();
             let id = {
                 let _real_io = ::kithara::platform::flash::real_io();
-                rig.queue
-                    .host()
-                    .run(move || control.append(TrackSource::Config(Box::new(cfg))))
+                queue
+                    .run(move |control| control.append(TrackSource::Config(Box::new(cfg))))
                     .await
                     .expect("queue is open while the harness is being built")
             };
@@ -395,7 +438,10 @@ impl SimHarness {
 
         Self {
             queue,
-            rig,
+            downloader,
+            store,
+            ticker,
+            memory_release,
             track_ids,
             last_known_codec: None,
             capture,
@@ -442,29 +488,31 @@ impl SimHarness {
     /// step in scripted scenarios.
     pub async fn close(mut self) {
         self.mark_capture("render observation ended; original teardown begins");
-        let metrics_end = self.rig.queue.metrics();
-        let cursor = self.rig.queue.host().position();
+        let metrics_end = self.queue.metrics();
+        let cursor = self.queue.host().position();
         let Self {
             queue,
-            rig:
-                DiskQueue {
-                    queue: queue_owner,
-                    downloader,
-                    store,
-                    mut ticker,
-                },
+            downloader,
+            store,
+            mut ticker,
+            memory_release,
             mut capture,
             _capture_trace: capture_trace,
             ..
         } = self;
         ticker.stop().await;
-        drop(queue);
-        queue_owner.close().await;
+        queue.close().await;
         drop(downloader);
         let mut released = tokio::task::spawn_sync(move || store.close())
             .await
             .expect("cache close task");
         assert!(released.changed().await.is_err(), "cache backend release");
+        if let Some(mut events) = memory_release {
+            assert!(
+                matches!(events.recv().await, Err(RecvError::Closed)),
+                "memory cache release"
+            );
+        }
         if let Some(mut capture) = capture.take() {
             capture.drain(0, cursor, metrics_end, true);
             let (probes, truncated) = usdt_trace::recorded();
@@ -488,7 +536,7 @@ impl SimHarness {
     }
 
     async fn do_pause(&mut self) {
-        self.run(QueueControl::pause).await;
+        self.queue.run(QueueControl::pause).await;
     }
 
     async fn do_quality_auto(&mut self) {
@@ -518,7 +566,6 @@ impl SimHarness {
 
         let target = at_least.as_secs_f64();
         let budget = self
-            .rig
             .queue
             .host()
             .spec()
@@ -622,7 +669,7 @@ impl SimHarness {
     }
 
     async fn do_resume(&mut self) {
-        self.run(QueueControl::play).await;
+        self.queue.run(QueueControl::play).await;
     }
 
     async fn do_seek(&mut self, ratio: f64, near_end: bool) {
@@ -640,7 +687,8 @@ impl SimHarness {
         let pre_track = self.current_track_id();
         let pre_pos = self.position();
 
-        self.run(move |queue| queue.seek(target))
+        self.queue
+            .run(move |queue| queue.seek(target))
             .await
             .unwrap_or_else(|e| panic!("[{action_label}] queue.seek returned Err: {e}"));
 
@@ -721,12 +769,20 @@ impl SimHarness {
     async fn do_select_at(&mut self, idx: usize) {
         let bounded = idx % self.track_ids.len();
         let id = self.track_ids[bounded];
-        self.run(move |queue| queue.select(id, Transition::None))
+        let mut rx = self.queue.subscribe();
+        self.queue
+            .run(move |queue| queue.select(id, Transition::None))
             .await
             .unwrap_or_else(|e| panic!("[SelectAt({bounded})] select failed: {e}"));
-        wait_for_loaded(&self.queue, id, Duration::from_secs(20))
-            .await
-            .unwrap_or_else(|e| panic!("[SelectAt({bounded})] load: {e}"));
+        wait_for_loaded_from(
+            &self.queue,
+            id,
+            Duration::from_secs(20),
+            Duration::from_secs(1),
+            &mut rx,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("[SelectAt({bounded})] load: {e}"));
         // Drive turns until the player becomes this track - the
         // engine handover happens after `Loaded` and reaches the queue cursor
         // on a later tick. Without this step `do_render_for` captures
@@ -880,13 +936,21 @@ impl SimHarness {
             "enter_track({idx}) before select; warmup={warmup:?}"
         ));
         let id = self.track_ids[idx];
-        self.run(move |queue| queue.select(id, Transition::None))
+        let mut rx = self.queue.subscribe();
+        self.queue
+            .run(move |queue| queue.select(id, Transition::None))
             .await
             .unwrap_or_else(|e| panic!("select track {idx}: {e}"));
 
-        wait_for_loaded(&self.queue, id, Duration::from_secs(30))
-            .await
-            .unwrap_or_else(|e| panic!("enter_track[{idx}] load: {e}"));
+        wait_for_loaded_from(
+            &self.queue,
+            id,
+            Duration::from_secs(30),
+            Duration::from_secs(1),
+            &mut rx,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("enter_track[{idx}] load: {e}"));
 
         let warmup_secs = warmup.as_secs_f64();
         let warmed = self
@@ -907,14 +971,14 @@ impl SimHarness {
         if let Some(capture) = self.capture.as_mut() {
             capture.markers.push(json!({
                 "label": label, "frame": capture.delivered,
-                "session_cursor": self.rig.queue.host().position(),
+                "session_cursor": self.queue.host().position(),
                 "track": self.queue.current().map(|track| u64::from(track.id)),
                 "position_seconds": self.queue.position_seconds(),
             }));
         }
     }
 
-    pub const fn queue(&self) -> &QueueControl<TestPools> {
+    pub fn queue(&self) -> &QueueControl<TestPools> {
         &self.queue
     }
 
@@ -924,7 +988,7 @@ impl SimHarness {
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     async fn render_step(&mut self) -> u64 {
-        let batch = u64::from(self.rig.queue.host().max_block_frames().get())
+        let batch = u64::from(self.queue.host().max_block_frames().get())
             .saturating_mul(RENDER_BATCH_BLOCKS);
         if let Some(capture) = self.capture.as_mut() {
             let samples = usize::try_from(batch)
@@ -934,20 +998,20 @@ impl SimHarness {
             capture.pcm.reserve(samples);
         }
         let mut rx = self.queue.subscribe();
-        let mut observed_frames = self.rig.queue.host().rendered_frames();
+        let mut observed_frames = self.queue.host().rendered_frames();
         let rendered = {
             let step = async {
                 tracing::debug!(
                     batch,
-                    cursor = self.rig.queue.host().position(),
+                    cursor = self.queue.host().position(),
                     "user simulation render batch submitted"
                 );
-                let rendered = self.rig.queue.host().render_forward(batch).await;
+                let rendered = self.queue.host().render_forward(batch).await;
                 tracing::debug!(
                     rendered,
                     "user simulation render batch complete; queue tick submitted"
                 );
-                let _ = self.run(QueueControl::tick).await;
+                let _ = self.queue.run(QueueControl::tick).await;
                 tracing::debug!("user simulation queue tick complete");
                 rendered
             };
@@ -963,7 +1027,7 @@ impl SimHarness {
                         break rendered;
                     }
                     () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {
-                        let rendered_frames = self.rig.queue.host().rendered_frames();
+                        let rendered_frames = self.queue.host().rendered_frames();
                         if rendered_frames > observed_frames {
                             observed_frames = rendered_frames;
                             hang_reset!();
@@ -997,8 +1061,8 @@ impl SimHarness {
         if let Some(capture) = self.capture.as_mut() {
             capture.drain(
                 rendered,
-                self.rig.queue.host().position(),
-                self.rig.queue.metrics(),
+                self.queue.host().position(),
+                self.queue.metrics(),
                 false,
             );
         }
@@ -1025,15 +1089,6 @@ impl SimHarness {
             }
         }
         done(self)
-    }
-
-    /// Issues a control call from the host owner thread, as the app would.
-    async fn run<R>(&self, f: impl FnOnce(&QueueControl<TestPools>) -> R + Send + 'static) -> R
-    where
-        R: Send + 'static,
-    {
-        let queue = self.queue.clone();
-        self.rig.queue.host().run(move || f(&queue)).await
     }
 
     pub fn track_id(&self, idx: usize) -> TrackId {
@@ -1163,13 +1218,27 @@ where
 
 /// [`wait_for_loaded`] with an explicit idle budget: the longest the awaited
 /// track can go without a status change or source-loading progress.
-#[kithara::flash(io)]
-#[kithara_test_utils::kithara::hang_watchdog(timeout = idle, ctx = String)]
 pub async fn wait_for_loaded_within_idle<S>(
     queue: &QueueControl<S>,
     id: TrackId,
     deadline: Duration,
     idle: Duration,
+) -> Result<(), String>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    let mut rx = queue.subscribe();
+    wait_for_loaded_from(queue, id, deadline, idle, &mut rx).await
+}
+
+#[kithara::flash(io)]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = idle, ctx = String)]
+async fn wait_for_loaded_from<S>(
+    queue: &QueueControl<S>,
+    id: TrackId,
+    deadline: Duration,
+    idle: Duration,
+    rx: &mut EventReceiver<TestEvent>,
 ) -> Result<(), String>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -1184,7 +1253,6 @@ where
             | TrackStatus::Cancelled => {}
         }
     }
-    let mut rx = queue.subscribe();
     let mut previous = queue.track(id).map(|entry| entry.status);
     let wait = async {
         loop {
@@ -1281,6 +1349,7 @@ pub fn is_track_source_progress(event: &Envelope<TestEvent>, id: TrackId) -> boo
                     AudioEvent::FormatDetected { .. }
                         | AudioEvent::PlaybackResamplerConfigured { .. }
                 )
+                | TestEvent::Drm(DrmEvent::KeyAcquired { .. })
         )
 }
 
@@ -1309,14 +1378,64 @@ mod capture_tests {
     use std::num::NonZeroU64;
 
     use ::kithara::{
+        assets::{AssetResource, AssetSource},
         download::{CancelReason, RequestId},
-        events::{EventBus, ScopeLabel},
-        hls::KeySource,
+        events::ScopeLabel,
+        hls::{DrmEvent, Hls, KeyFailureStage, KeySource},
         net::NetError,
     };
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test(native)]
+    fn single_hls_cache_release_waits_for_the_last_resource() {
+        let temp = kithara_test_utils::temp_dir();
+        let url = Url::parse("https://fixture.test/master.m3u8").expect("fixture URL");
+        let track = TrackSpec::new(url.clone(), DecoderBackend::default());
+        let (store, release) = scenario_store(temp.path(), &[track]);
+        let mut release = release.expect("single HLS fixture tracks cache release");
+        assert!(store.ephemeral_cache_capacity().is_some());
+        let key = store
+            .scope::<Hls<TestPools>>(&AssetSource::Remote {
+                url: url.clone(),
+                discriminator: None,
+            })
+            .expect("fixture scope")
+            .key(&AssetResource::Url(url))
+            .expect("playlist key");
+        let resource = store.acquire_resource(&key, None).expect("playlist lease");
+        drop(store.close());
+        assert!(matches!(release.try_recv(), Err(TryRecvError::Empty)));
+        drop(resource);
+        assert!(matches!(release.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    #[kithara::test(native)]
+    fn all_hls_scenarios_use_memory_store_and_mixed_scenarios_keep_disk() {
+        let temp = kithara_test_utils::temp_dir();
+        let hls = TrackSpec::new(
+            Url::parse("https://fixture.test/master.m3u8").expect("fixture URL"),
+            DecoderBackend::default(),
+        );
+        let file = TrackSpec::new(
+            Url::parse("https://fixture.test/track.mp3").expect("fixture URL"),
+            DecoderBackend::default(),
+        );
+        let (multi, release) = scenario_store(temp.path(), &[hls.clone(), hls.clone()]);
+        let release = release.expect("all-HLS fixture tracks cache release");
+        assert_eq!(
+            multi.ephemeral_cache_capacity().map(NonZeroUsize::get),
+            Some(256)
+        );
+        drop(release);
+        let (mixed, release) = scenario_store(temp.path(), &[hls, file]);
+        assert!(release.is_none());
+        assert!(mixed.ephemeral_cache_capacity().is_none());
+        let (empty, release) = scenario_store(temp.path(), &[]);
+        assert!(release.is_none());
+        assert!(empty.ephemeral_cache_capacity().is_none());
+    }
 
     #[kithara::test(native)]
     fn source_progress_requires_nonempty_completion_for_awaited_track() {
@@ -1425,6 +1544,18 @@ mod capture_tests {
                 expected,
                 "track={track:?}"
             );
+            bus.publish(DrmEvent::KeyAcquired {
+                key_host: None,
+                source: KeySource::Network,
+                bytes: 16,
+                latency_ms: Some(1),
+            });
+            let envelope = receiver.try_recv().expect("source envelope");
+            assert_eq!(
+                is_track_source_progress(&envelope, id),
+                expected,
+                "track={track:?}"
+            );
         }
     }
 
@@ -1470,12 +1601,20 @@ mod capture_tests {
             let envelope = receiver.try_recv().expect("source envelope");
             assert!(!is_track_source_progress(&envelope, id), "{envelope:?}");
         }
+        bus.publish(DrmEvent::KeyFetchFailed {
+            key_host: None,
+            stage: KeyFailureStage::Network,
+            detail: "key fetch failed".to_owned(),
+        });
+        let envelope = receiver.try_recv().expect("source envelope");
+        assert!(!is_track_source_progress(&envelope, id), "{envelope:?}");
     }
 
     #[kithara::test(native)]
     fn source_capture_subscribes_to_drm_and_reader_topics_with_envelopes() {
         let bus = EventBus::new(4);
         let mut receiver = bus.subscribe::<CaptureSourceEvent>();
+        let mut test_events = bus.subscribe::<TestEvent>();
         bus.publish(DrmEvent::KeyAcquired {
             key_host: Some("fixture.test".to_owned()),
             source: KeySource::MemCache,
@@ -1486,6 +1625,12 @@ mod capture_tests {
             from_offset: 7,
             to_offset: 11,
         });
+        let drm = test_events.try_recv().expect("drm test event");
+        assert!(matches!(
+            drm.event,
+            TestEvent::Drm(DrmEvent::KeyAcquired { .. })
+        ));
+        assert!(matches!(test_events.try_recv(), Err(TryRecvError::Empty)));
         let mut envelopes = Vec::new();
         drain_source_topics(&mut receiver, &mut envelopes, false).expect("complete source topics");
         assert_eq!(
@@ -1509,6 +1654,11 @@ mod capture_tests {
                 .all(|event| event.contains(&format!("origin: {}", bus.id()))
                     && event.contains("ts_micros:"))
         );
+        let captured = envelopes
+            .iter()
+            .filter(|event| event.contains("Drm(KeyAcquired"))
+            .count();
+        assert_eq!(captured, 1);
     }
 
     #[kithara::test(native)]

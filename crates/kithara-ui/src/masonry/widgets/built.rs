@@ -13,25 +13,35 @@ use masonry::{
 };
 
 use super::{mount::NodeLayout, spot::Spot};
+pub(crate) use crate::masonry::root::boxes::NodeBox;
 use crate::{
     backends::affine,
-    draw::{Pt, Rgba, Transform},
-    expand::{Binding, ColorSpec},
-    hosts::{hosted::HostedControlPlan, solve},
+    draw::{Rgba, Transform},
+    expand::{Binding, ButtonSpec, ColorSpec, HintSpec},
+    hosts::{
+        hosted::HostedControlPlan::{self, Activation, Crossing, Knob, Native},
+        scroll::Window,
+        solve,
+    },
     ids::InternId,
-    layout::{FrameCorners, FrameSides},
+    layout::{FrameCorners, FrameSides, GeometryError},
     masonry::{
         hosted::MasonryHostedState,
         retained::{
+            MasonryState,
             custom::HostAction,
             menu::PickerLayer,
-            node::{Detent, Face, Faces, Node},
-            picker::{EngineTarget, HostedEngine},
-            popover::{PopoverState, SurfaceKind},
+            node::{ButtonAccess, Detent, Face, Faces, Node},
+            picker::{EngineTarget, HostedEngine, SharedPointer},
+            popover::PopoverState,
         },
+        root::boxes::SharedRect,
+        scroll::AlignedWindow,
     },
+    module::HitRegion,
     render::{Published, Skin, document::Ctx, theme::RenderPalette},
     size::SizeSpec,
+    skin::ColorRole,
 };
 
 /// Whether the document hides one block right now.
@@ -144,6 +154,7 @@ impl<T> From<T> for Within<T> {
 /// What the root reads again on every refresh, registered as the tree is built.
 #[derive(Default)]
 pub(crate) struct Registrations {
+    pub(crate) invalid: Option<GeometryError>,
     pub(crate) watched: Vec<Within<Watched>>,
     pub(crate) blocks: Vec<Within<BlockRegistration>>,
     pub(crate) popovers: Vec<Within<PopoverRegistration>>,
@@ -151,16 +162,21 @@ pub(crate) struct Registrations {
     pub(crate) engine_targets: Vec<Within<EngineTarget>>,
     /// Every rack. A rack inside another one stands before it.
     pub(crate) racks: Vec<Rc<NodeBox>>,
+    pub(crate) vis: Vec<Rc<NodeBox>>,
+    pub(in crate::masonry) aligned: Vec<AlignedWindow>,
 }
 
 impl Registrations {
     pub(crate) fn extend(&mut self, other: Self) {
+        self.invalid = self.invalid.or(other.invalid);
         self.watched.extend(other.watched);
         self.blocks.extend(other.blocks);
         self.popovers.extend(other.popovers);
         self.engines.extend(other.engines);
         self.engine_targets.extend(other.engine_targets);
         self.racks.extend(other.racks);
+        self.vis.extend(other.vis);
+        self.aligned.extend(other.aligned);
     }
 
     fn hides(&mut self, flow: WidgetId, blocks: Vec<(Binding, Rc<BlockState>)>) {
@@ -170,6 +186,7 @@ impl Registrations {
                     hidden,
                     state,
                     flow,
+                    requires_bool: false,
                 }
                 .into()
             }));
@@ -199,6 +216,7 @@ impl Registrations {
 }
 
 pub(crate) struct BlockRegistration {
+    pub(crate) requires_bool: bool,
     pub(crate) hidden: Binding,
     pub(crate) state: Rc<BlockState>,
     /// The flow that hides it, which is the node whose layout has to run again
@@ -216,13 +234,7 @@ pub(crate) struct PopoverRegistration {
     pub(crate) flag: Binding,
     pub(crate) dismiss: Rc<dyn Fn() -> HostAction>,
     pub(crate) state: Rc<PopoverState>,
-    /// The engine-driven controls the open surface answers for: the anchor it
-    /// opens from, and everything the surface itself holds.
-    ///
-    /// Engines hit-test their own box without seeing overlapping surfaces
-    /// laid over siblings. The surface lists the controls it covers. That
-    /// includes its anchor, because a wide surface can cover the control
-    /// that closes it.
+    /// Only engines in the surface content receive hits inside its bounds.
     pub(crate) controls: Vec<WidgetId>,
     pub(crate) anchor: WidgetId,
     pub(crate) layer: WidgetId,
@@ -234,11 +246,20 @@ impl PopoverRegistration {
         root.get_widget(self.layer)
             .is_some_and(|layer| layer.find_widget_by_id(node).is_some())
     }
+
+    pub(crate) fn owns_press(&self, root: &RenderRoot, point: Point, anchor: MasonryRect) -> bool {
+        self.state.surface().contains(point)
+            && (!anchor.contains(point)
+                || root
+                    .get_widget(self.layer)
+                    .and_then(|layer| layer.find_widget_under_pointer(point))
+                    .is_some_and(|hit| hit.id() != self.layer))
+    }
 }
 
 pub(crate) struct WindowTracker {
     pub(crate) layer: Option<WidgetId>,
-    pub(crate) pointer: Rc<Cell<Option<Pt>>>,
+    pub(crate) pointer: SharedPointer,
     /// Whether the last reading found anything, which is when the layer has to
     /// be painted again as the pointer moves.
     pub(crate) carrying: bool,
@@ -284,11 +305,20 @@ pub(crate) enum Watched {
     Snapshot {
         id: WidgetId,
     },
+    About {
+        id: WidgetId,
+        hint: Option<HintSpec>,
+        pressed: Option<Binding>,
+    },
     /// A leaf some object places. Its pose comes from the document walk rather
     /// than from an endpoint of its own, so it is re-read by path.
     Placed {
         id: WidgetId,
         path: InternId,
+    },
+    Mask {
+        path: InternId,
+        frame: Rc<Cell<Transform>>,
     },
     /// A placement of a stage whose point an endpoint answers. The point moves
     /// the box the child stands in, so the answer is a layout rather than a
@@ -297,9 +327,7 @@ pub(crate) enum Watched {
         id: WidgetId,
         binding: Binding,
     },
-    /// A flow or a run of text that shows another face while the flag it names
-    /// reads true. What a flag lights is a value, so the face is swapped into
-    /// the node standing rather than settled where the tree is built.
+    /// Update the face when the flag changes.
     Lit {
         id: WidgetId,
         flag: Binding,
@@ -345,7 +373,18 @@ impl Watched {
             Self::Color { id, appearance } => {
                 show_node(root, *id, |node| (appearance.apply(ctx, node), false))
             }
-            Self::Custom { .. } | Self::Placed { .. } | Self::Zone { .. } => false,
+            Self::About { id, hint, pressed } => show_node(root, *id, |node| {
+                let hinted = hint
+                    .as_ref()
+                    .is_some_and(|hint| node.set_hint(ctx.hint(Some(hint)).map(str::to_owned)));
+                let turned = pressed
+                    .as_ref()
+                    .is_some_and(|flag| node.set_pressed(ctx.flag(Some(flag))));
+                (hinted || turned, false)
+            }),
+            Self::Custom { .. } | Self::Placed { .. } | Self::Mask { .. } | Self::Zone { .. } => {
+                false
+            }
         }
     }
 }
@@ -362,51 +401,13 @@ fn show_node(
         if shown && relayout {
             node.ctx.request_layout();
         } else if shown {
-            node.ctx.request_paint_only();
+            node.ctx.request_render();
+        }
+        if shown {
+            node.ctx.request_accessibility_update();
         }
         shown
     })
-}
-
-/// Where one node stands, as the root reads it out of the tree.
-///
-/// Engine controls and window layers need their node's box, which can
-/// move without notice. Masonry shifts scrolled subtrees with no widget
-/// callback. Each node carries a cell that the root fills.
-pub(crate) struct NodeBox {
-    pub(crate) area: Rc<Cell<MasonryRect>>,
-    pub(crate) node: WidgetId,
-    /// Whether the node stands in a surface, above every viewport of the page.
-    floats: Cell<bool>,
-    /// The viewports the node stands in, each with the width of its rails. A
-    /// viewport hides what is outside its box and under its rails.
-    viewports: RefCell<Vec<(Rc<Cell<MasonryRect>>, f64)>>,
-}
-
-impl NodeBox {
-    fn new(node: WidgetId) -> Self {
-        Self {
-            node,
-            area: Rc::default(),
-            floats: Cell::default(),
-            viewports: RefCell::default(),
-        }
-    }
-
-    /// The part of the box that the viewports around it leave visible.
-    pub(crate) fn shown(&self) -> MasonryRect {
-        self.viewports
-            .borrow()
-            .iter()
-            .fold(self.area.get(), |shown, (viewport, rail)| {
-                shown.intersect(viewport.get().inset((-rail, 0.0)))
-            })
-    }
-
-    /// Whether the node is visible at this point.
-    pub(crate) fn shows(&self, at: Pt) -> bool {
-        self.shown().contains(Point::new(at.x.into(), at.y.into()))
-    }
 }
 
 pub(crate) type LayerParts = (
@@ -419,7 +420,7 @@ pub(crate) type LayerParts = (
     Option<WindowTracker>,
 );
 pub(crate) type RootParts = (
-    NewWidget<dyn Widget>,
+    NewWidget<Node>,
     Vec<NewWidget<dyn Widget>>,
     Registrations,
     Vec<Rc<NodeBox>>,
@@ -438,9 +439,7 @@ pub struct MasonryNode<Action> {
     layers: Vec<NewWidget<dyn Widget>>,
     registrations: Registrations,
     block: Option<(Binding, Rc<BlockState>)>,
-    /// The cell holding this node's box, allocated on first ask. Only
-    /// interactive nodes need one. One node can back many surfaces, so they
-    /// share the cell once created.
+    /// Interactive surfaces on the same node share this box.
     geometry: Option<Rc<NodeBox>>,
     boxes: Vec<Rc<NodeBox>>,
     native: Vec<WidgetId>,
@@ -448,17 +447,36 @@ pub struct MasonryNode<Action> {
 }
 
 impl<Action> MasonryNode<Action> {
+    pub(crate) fn add_active_background(&mut self, shown: bool) {
+        let gate = Rc::new(BlockState::default());
+        gate.latch(!shown);
+        self.widget.widget.background_gate = Some(Rc::clone(&gate));
+        let within = self.add_engine_control(HostedControlPlan::native(""), true);
+        within.0.push(gate);
+    }
+
     pub(crate) fn add_engine_control(
         &mut self,
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
-    ) {
-        let Some(target) = EngineTarget::new(self.node_box(), plan) else {
-            return;
+    ) -> &mut Enclosing {
+        self.widget.widget.pointer_target |= match &plan {
+            Native { path } => path.is_empty(),
+            Crossing { .. } => false,
+            _ => true,
         };
+        let target = EngineTarget::new(self.node_box(), plan);
         let targets = &mut self.registrations.engine_targets;
+        if let Activation { path, .. } = &target.plan {
+            for child in targets.iter_mut() {
+                if matches!(child.item.plan, Native { .. } | Knob(_)) {
+                    child.item.parent.get_or_insert_with(|| path.clone());
+                }
+            }
+        }
         let index = if prepend { 0 } else { targets.len() };
         targets.insert(index, target.into());
+        &mut targets[index].within
     }
 
     pub(crate) fn add_popover(
@@ -467,15 +485,8 @@ impl<Action> MasonryNode<Action> {
         flag: &Binding,
         state: Rc<PopoverState>,
         dismiss: Rc<dyn Fn() -> HostAction>,
-        held: Vec<WidgetId>,
+        controls: Vec<WidgetId>,
     ) {
-        let mut controls: Vec<WidgetId> = self
-            .registrations
-            .engines
-            .iter()
-            .map(|engine| engine.item.owner())
-            .collect();
-        controls.extend(held);
         self.registrations.popovers.push(
             PopoverRegistration {
                 layer,
@@ -537,10 +548,7 @@ impl<Action> MasonryNode<Action> {
         }
     }
 
-    /// The module shell's own bars, and whatever they hold.
-    ///
-    /// Chrome holds shell furniture and names no document path. Neither
-    /// chrome nor its descendants are announced as document nodes.
+    /// Shell chrome and its children have no document path.
     pub(crate) fn chrome(
         layout: NodeLayout,
         declared: solve::Size<solve::Length>,
@@ -551,15 +559,57 @@ impl<Action> MasonryNode<Action> {
         Self::assemble(layout, declared.into(), children, background, frame)
     }
 
+    pub(crate) fn constrain_input(
+        &mut self,
+        region: Option<&HitRegion>,
+        decorative: bool,
+        transform: Transform,
+        driven: Option<InternId>,
+    ) {
+        let mask = region.map(|region| {
+            let frame = Rc::new(Cell::new(transform));
+            if let Some(path) = driven {
+                self.registrations.watch(Watched::Mask {
+                    path,
+                    frame: Rc::clone(&frame),
+                });
+            }
+            (region.clone(), frame)
+        });
+        self.widget.widget.constrain_input(mask, decorative);
+    }
+
     pub(crate) fn declared(&self) -> solve::Size<solve::Length> {
         self.natural.now()
     }
 
-    /// A node standing for one node of the document.
-    ///
-    /// Announced at build time with whether its children are document
-    /// nodes. Wrappers that only place, press, or scroll a child speak for
-    /// their whole subtree.
+    pub(crate) fn describe(
+        &mut self,
+        ctx: Ctx<'_, '_>,
+        hint: Option<&HintSpec>,
+        button: Option<&ButtonSpec>,
+    ) {
+        let node = &mut self.widget.widget;
+        node.pointer_target |= hint.is_some();
+        node.set_hint(ctx.hint(hint).map(str::to_owned));
+        let pressed = button.and_then(|button| button.active.as_ref());
+        if let Some(button) = button {
+            node.button = Some(ButtonAccess {
+                name: ctx.ui.resolve(button.name).to_owned(),
+                pressed: pressed.map(|flag| ctx.flag(Some(flag))),
+            });
+        }
+        let hint = hint.filter(|hint| matches!(hint, HintSpec::Read(_)));
+        if hint.is_some() || pressed.is_some() {
+            self.registrations.watch(Watched::About {
+                hint: hint.cloned(),
+                id: self.widget.id(),
+                pressed: pressed.cloned(),
+            });
+        }
+    }
+
+    /// Announce document nodes and distinguish their transparent wrappers.
     pub(crate) fn document(
         layout: NodeLayout,
         natural: impl Into<Natural>,
@@ -568,7 +618,10 @@ impl<Action> MasonryNode<Action> {
         background: Option<Rgba>,
         frame: Option<(FrameSides, Rgba, f32)>,
     ) -> Self {
-        let node = Self::assemble(layout, natural.into(), children, background, frame);
+        let mut node = Self::assemble(layout, natural.into(), children, background, frame);
+        if node.widget.widget.axes().is_some() {
+            node.node_box();
+        }
         kithara::probe_event!(
             masonry_document_node,
             exposes_children,
@@ -586,19 +639,7 @@ impl<Action> MasonryNode<Action> {
         declared: solve::Size<solve::Length>,
         background: Option<Rgba>,
     ) -> Self {
-        let widget = NewWidget::new(Node::new(layout, declared, Vec::new(), background, None));
-        Self {
-            widget,
-            natural: Natural::Fixed(declared),
-            action: PhantomData,
-            layers: Vec::new(),
-            registrations: Registrations::default(),
-            block: None,
-            geometry: None,
-            boxes: Vec::new(),
-            native: Vec::new(),
-            window: None,
-        }
+        Self::chrome(layout, declared, Vec::new(), background, None)
     }
 
     pub(crate) fn hidden_by(&mut self, hidden: Binding, state: &Rc<BlockState>) {
@@ -618,13 +659,20 @@ impl<Action> MasonryNode<Action> {
         let raises_menu = targets
             .iter()
             .any(|target| matches!(target.item.plan, HostedControlPlan::Picker { .. }));
-        let engine = HostedEngine::new(self.widget.id(), targets, map_event);
+        let engine = HostedEngine::new(
+            self.widget.id(),
+            targets,
+            map_event,
+            skin.rgba(ColorRole::AccentStrong),
+        );
         if raises_menu {
             let layer = NewWidget::new(PickerLayer::new(Rc::clone(&engine), skin));
             engine.set_menu_layer(layer.id());
             self.layers.push(layer.erased());
         }
-        self.registrations.engines.push(Rc::clone(&engine).into());
+        self.registrations
+            .engines
+            .insert(0, Rc::clone(&engine).into());
         self.widget.widget.set_engine(engine);
     }
 
@@ -636,24 +684,13 @@ impl<Action> MasonryNode<Action> {
         self.registrations.watch(Watched::Lit { flag, id });
     }
 
-    /// Places the mounted leaf in every enclosing object's pose. The pose
-    /// sets the Masonry transform, moving paint and hit-test regions
-    /// together. Presses invert that transform into leaf space.
-    /// Non-invertible poses are reported; they still paint but reject
-    /// pointers.
-    pub(crate) fn place(&mut self, path: &str, transform: Transform) {
-        if !transform.is_invertible() {
-            tracing::warn!(%path, "`{path}` will not take the pointer: its pose has no inverse");
-        }
+    /// Apply the pose to paint and hit testing.
+    pub(crate) fn place(&mut self, transform: Transform) {
         self.widget.options.transform = affine(transform);
         self.widget.widget.place(transform);
     }
 
-    /// Rounds the corners of this node's own box that the layout says are the
-    /// window's own.
-    ///
-    /// The shape belongs to the painting node. It is set after build
-    /// instead of threading through constructors that never round corners.
+    /// Round the corners that touch the window.
     pub(crate) fn rounded(mut self, round: FrameCorners, radius: f32) -> Self {
         self.widget.widget.set_round(round, radius);
         self
@@ -661,7 +698,7 @@ impl<Action> MasonryNode<Action> {
 
     pub(crate) fn set_window_layer(
         &mut self,
-        pointer: Rc<Cell<Option<Pt>>>,
+        pointer: SharedPointer,
         layer: WidgetId,
         drops: bool,
     ) {
@@ -673,7 +710,8 @@ impl<Action> MasonryNode<Action> {
         });
     }
 
-    pub(crate) fn set_window_pointer(&mut self, pointer: Rc<Cell<Option<Pt>>>) {
+    pub(crate) fn set_window_pointer(&mut self, pointer: SharedPointer) {
+        self.widget.widget.mark_pointer_target();
         match &mut self.window {
             Some(window) => window.pointer = pointer,
             None => {
@@ -711,7 +749,7 @@ impl<Action> MasonryNode<Action> {
         &mut self,
         path: String,
         frame: (FrameSides, Rgba, f32),
-        pointer: Rc<Cell<Option<Pt>>>,
+        pointer: SharedPointer,
     ) {
         let node = &mut self.widget.widget;
         let idle = node.face();
@@ -784,13 +822,18 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn widget_id(&self) -> WidgetId {
         self.widget.id()
     }
+}
+
+impl<Action> MasonryNode<Action> {
+    pub(crate) fn reject_geometry(&mut self, error: GeometryError) {
+        self.registrations.invalid = Some(error);
+    }
 
     delegate::delegate! {
         to self.widget.widget {
             pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
             pub(crate) fn set_detent(&mut self, detent: Detent);
             pub(crate) fn set_faces(&mut self, faces: Faces);
-            pub(crate) fn set_hint(&mut self, hint: String);
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }
         to self.layers {
@@ -808,10 +851,24 @@ impl<Action> MasonryNode<Action> {
             pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
         }
     }
-}
 
-/// Where the node stands, and what hides it there.
-impl<Action> MasonryNode<Action> {
+    pub(crate) fn align_scroll(
+        &mut self,
+        path: &str,
+        state: MasonryState,
+        view: Rc<RefCell<Window>>,
+        map: Rc<dyn Fn(Published) -> HostAction>,
+    ) {
+        let target = self.node_box();
+        self.registrations.aligned.push(AlignedWindow {
+            state,
+            path: path.to_owned(),
+            target,
+            view,
+            map,
+        });
+    }
+
     /// Takes over the boxes of a surface that hangs on this node.
     pub(crate) fn append_floating(&mut self, boxes: Vec<Rc<NodeBox>>) {
         for stood in &boxes {
@@ -821,27 +878,17 @@ impl<Action> MasonryNode<Action> {
     }
 
     /// The cell the root fills with the box this node stands in.
-    pub(crate) fn geometry(&mut self) -> Rc<Cell<MasonryRect>> {
+    pub(crate) fn geometry(&mut self) -> SharedRect {
         Rc::clone(&self.node_box().area)
-    }
-
-    fn node_box(&mut self) -> Rc<NodeBox> {
-        if let Some(stood) = &self.geometry {
-            return Rc::clone(stood);
-        }
-        let stood = Rc::new(NodeBox::new(self.widget.id()));
-        self.geometry = Some(Rc::clone(&stood));
-        self.boxes.push(Rc::clone(&stood));
-        stood
     }
 
     /// Makes this node a viewport with rails this wide: what stands in it is
     /// hidden outside its box and under the rails. A surface that hangs on a
     /// node inside stands above it.
     pub(crate) fn hide_overflow(&mut self, rail: f32) {
-        let viewport = self.geometry();
+        let viewport = self.node_box();
         for stood in &self.boxes {
-            if !Rc::ptr_eq(&stood.area, &viewport) && !stood.floats.get() {
+            if !Rc::ptr_eq(stood, &viewport) && !stood.floats.get() {
                 stood
                     .viewports
                     .borrow_mut()
@@ -854,6 +901,37 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn hold_keys(&mut self) {
         let rack = self.node_box();
         self.registrations.racks.push(rack);
+    }
+
+    fn node_box(&mut self) -> Rc<NodeBox> {
+        if let Some(stood) = &self.geometry {
+            return Rc::clone(stood);
+        }
+        let stood = Rc::new(NodeBox::new(self.widget.id()));
+        self.geometry = Some(Rc::clone(&stood));
+        self.boxes.push(Rc::clone(&stood));
+        stood
+    }
+
+    pub(crate) fn require_bool(&mut self, binding: &Binding, missing: bool) {
+        let state = Rc::new(BlockState::default());
+        state.latch(missing);
+        self.registrations.stands_in(&state);
+        self.widget.widget.availability = Some(Rc::clone(&state));
+        self.registrations.blocks.push(
+            BlockRegistration {
+                hidden: binding.clone(),
+                state,
+                flow: self.widget.id(),
+                requires_bool: true,
+            }
+            .into(),
+        );
+    }
+
+    pub(crate) fn register_vis(&mut self) {
+        let geometry = self.node_box();
+        self.registrations.vis.push(geometry);
     }
 }
 
@@ -874,7 +952,7 @@ impl<Action> From<MasonryNode<Action>> for LayerParts {
 impl<Action> From<MasonryNode<Action>> for RootParts {
     fn from(node: MasonryNode<Action>) -> Self {
         (
-            node.widget.erased(),
+            node.widget,
             node.layers,
             node.registrations,
             node.boxes,
@@ -898,27 +976,6 @@ fn merge_window(
         (Some(window), None) | (None, Some(window)) => Some(window),
         (None, None) => None,
     }
-}
-
-/// Stacks every modal above other surfaces and under the window layer,
-/// regardless of document order. Layer order controls paint order;
-/// surface order controls input routing.
-pub(crate) fn stack_modals_on_top(
-    layers: &mut [NewWidget<dyn Widget>],
-    popovers: &mut [Within<PopoverRegistration>],
-    window: Option<&WindowTracker>,
-) {
-    popovers.sort_by_key(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal));
-    let modals: Vec<WidgetId> = popovers
-        .iter()
-        .filter(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal))
-        .map(|popover| popover.item.layer)
-        .collect();
-    let edges = window.and_then(|window| window.layer);
-    layers.sort_by_key(|layer| {
-        let id = layer.id();
-        (Some(id) == edges, modals.contains(&id))
-    });
 }
 
 /// The widgets the application installed its own content in at `path`; the

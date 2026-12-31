@@ -703,7 +703,7 @@ fn named_press_drag_and_wheel_publish_events_and_leave_a_picture() {
             value: WriteValue::Trigger,
         }]
     );
-    photograph_scenario(&mut scenario, capture.as_mut(), "01-press", SIZE);
+    photograph_scenario(&mut scenario, &mut capture, "01-press", SIZE);
     let mark = scenario.published().len();
     scenario.release("demo/fire");
     assert_eq!(scenario.published().len(), mark);
@@ -731,7 +731,7 @@ fn named_press_drag_and_wheel_publish_events_and_leave_a_picture() {
         values.windows(2).all(|pair| pair[1] > pair[0]),
         "the named upward drag published {values:?}"
     );
-    photograph_scenario(&mut scenario, capture.as_mut(), "02-drag", SIZE);
+    photograph_scenario(&mut scenario, &mut capture, "02-drag", SIZE);
 
     let before = scenario.app().value;
     let mark = scenario.published().len();
@@ -748,7 +748,7 @@ fn named_press_drag_and_wheel_publish_events_and_leave_a_picture() {
     assert_eq!(key, "fixture.dial");
     assert_ne!(*value, before, "the named wheel must move the dial");
     assert_eq!(scenario.app().value, *value);
-    photograph_scenario(&mut scenario, capture.as_mut(), "03-wheel", SIZE);
+    photograph_scenario(&mut scenario, &mut capture, "03-wheel", SIZE);
 }
 
 #[kithara::test]
@@ -1041,7 +1041,7 @@ fn scenario_capture_dir() -> Option<PathBuf> {
 
 fn photograph_scenario(
     scenario: &mut Scenario<'_, InteractionBoard>,
-    capture: Option<&mut (PathBuf, Offscreen)>,
+    capture: &mut Option<(PathBuf, Offscreen)>,
     name: &str,
     size: (u32, u32),
 ) {

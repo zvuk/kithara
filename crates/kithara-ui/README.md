@@ -14,49 +14,42 @@
 
 # kithara-ui
 
-Serializable modular UI model for kithara: skin, layout, and module documents, registries, and a
-compiler producing a normalized UI tree for renderers.
+Typed RON documents compile to a shared UI tree.
 
-- Documents are RON with a `schema`/`version` envelope. `*.klayout.ron`
-  defines a layout preset (split tree of modules). `*.kmodule.ron` defines a
-  reusable control module with includes, slots, and bindings. `*.kskin.ron`
-  defines palette, typography, geometry, and control metrics.
-- Controls deserialize as typed `ControlNode` variants with typed style and format fields;
-  bindings reference namespaced engine endpoints resolved through a typed registry at load time.
+- RON documents carry a schema and version. `*.klayout.ron` defines a module
+  tree, `*.kmodule.ron` defines controls, includes, slots and bindings, and
+  `*.kskin.ron` defines palette, typography, geometry and control metrics.
+- Typed `ControlNode` variants specify style and format. The registry resolves
+  namespaced engine bindings at load time.
 - `compile` takes the skin document, resolves includes with cycle detection and
   limits, and substitutes `$parameters`. It validates the graph and returns
   `CompiledUi`, or a typed error with the document path.
-- The default crate is GUI-toolkit independent and wasm-compatible; renderers consume
-  `CompiledUi`. The optional `render` feature converts the skin to iced-facing colors and adds
-  shared fonts, icons, events, and read-model contracts. Built-in presets and the complete
-  default skin live in `assets/`.
+- The toolkit-independent default supports wasm. `render` adds iced colors,
+  shared fonts, icons, events and read models. `assets/` holds presets and the default skin.
 - A skin can register its own TrueType/OpenType faces with
   `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
   the declaring skin; a variable font can supply all weights in one file. The
   declared families use these bytes for both measurement and painting without
   replacing another skin's embedded fonts.
-- A `Scroll` node is one bounded viewport, and the skin selects its look.
-  `scroll.style: Plain` draws one thumb that fades. `Rack` draws a fixed column
-  of ticks over each side edge and lights the ticks that show the position. An
-  override at the path of the node dresses one viewport:
+- A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
+  Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
-- Either rail, the wheel, or a finger on free content moves a rack. After a
-  press in it, so do the arrow, page, Home and End keys. A rack keeps the
-  vertical wheel at its limits, but a plain viewport passes it to its parent.
-  The content under a rail gets no press and no wheel.
-- `render::document` is the toolkit-neutral document fold. The iced render tree
-  implements it for the existing app. The optional `masonry` feature mounts the
-  same document and neutral solver into retained Masonry widgets. It adds a
-  custom-content seam, typed actions, portable pointer capture, and native
-  popover/window layers.
-- Custom content installed with `MasonryHost::with_custom` receives each pointer
-  with its id, button, and click count. Hit testing uses local paint space under
-  any invertible object pose. Non-invertible poses are refused, and held
-  gestures are cancelled. `MasonryRoot::invalidate(path)` schedules one redraw
-  for app state, and `CustomWidget::repaint` runs only while requested. Windows
-  drive `MasonryRoot::needs_frame` and `complete_frame` like the window runner.
-  Masonry holds one capture at a time, so releasing a second pointer ends the
-  first; widgets track pointers by id.
+  A rack moves by rail, wheel or finger on free content. Press it to use
+  arrows, page keys, Home and End. Rails block child input. Only plain
+  viewports pass the vertical wheel to a parent at the limit.
+- Return a `render::ScrollSnap` from `Reads::scroll` at mount for the full
+  node path. Set `axis`, ordered `keys` and `SnapMode::Item` or `Page`.
+  Apply `UiEvent::Scroll` selections only on `Release` or `Rest` with
+  `changed: true`. Each aligned viewport can own one contact.
+- Iced and the optional `masonry` host share `render::document` and layout.
+  Masonry adds retained widgets, custom content, typed actions, pointer
+  capture and native popover and window layers.
+- `MasonryHost::with_custom` supplies pointer id, button and click count.
+  Hit tests use local paint space. A singular pose cancels capture.
+  Ordinary Masonry input has one capture.
+- `MasonryRoot::invalidate(path)` requests one redraw. Drive
+  `needs_frame` and `complete_frame` from the window. `CustomWidget::repaint`
+  runs only on request.
 
 ## Usage
 
@@ -114,17 +107,36 @@ A skin supplies caller-owned Lottie JSON through its ordinary resolver:
  artworks: {"caller": "art/picture.json"})
 ```
 
-`parse_skin_over`/`load_skin` retain the declaring origin through inheritance and
-overlays. `Skin::resolve_with_font_policy` loads and admits each declared artwork
-once; cloned skins share it. With `render` enabled, `compile` checks required
-`Lottie.artwork` and present `active_artwork` names after parameter substitution,
-returning `UiDocError::UnknownArtwork` with the declaring document and control
-path. An absent optional active artwork remains absent, and direct optional
-`Skin::artwork` lookup retains its `Option` contract. The resolved resource is
-replayed by both hosts without source reads or JSON parsing during frames.
+Overlays keep asset origins. Pass `skin.document()` to `compile` to reuse
+decoded sheets and animations. `Skin::artwork` returns an `Option`.
+With `render`, unknown Lottie names give `UiDocError::UnknownArtwork`.
 
-The Iced drawing adapter preserves linear interpolation, coincident stops and
-premultiplied opacity with native vertex-colour meshes. Geometry is prepared
-before caching, so unchanged controls reuse it without retessellation.
+Use `Skin::resolve_for_layout` to validate the first layout and skin together.
+It reports the control path, state and backend for invalid control images.
+Standalone `Skin::resolve` checks all declarations without layout context.
+
+Set `UiConfig.art_backend` before compilation. Iced's `tree::try_render`
+returns `Unsupported` before mount for incompatible images.
+Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
+Priority is disabled, pressed, active, normal. `Segmented` writes keys
+for images and indices for strings.
+
+Iced uses native vertex-colour meshes for linear interpolation, coincident
+stops and premultiplied opacity. It caches prepared geometry to avoid
+retessellation.
+
+Use `region::Editor::bind` to switch sources and `replace` for updates.
+
+Linked width error is <= 2 * ulp(original width).
+At step 0.1, [0.0, 0.1] can move to [0.2, 0.3].
+An exact shift can snap one ULP to a bound at the same tick count.
+
+Forward slot input and share the editor frame with `region::Wave`.
+Nested lists use `list.child()` to reuse a supplied draw pool.
+Custom hosts can start with an unpooled list.
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui).
+
+Register `render::custom::TwoAxis` with `CustomKinds::with`. Map `PairAction`
+to host events for a rectangle or semicircle. Drag to preview, release to
+commit. Escape or capture loss cancels. Space switches axes. Arrows step.

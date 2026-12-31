@@ -41,6 +41,7 @@ resample-glide = ["kithara-decode/resample-glide", "kithara-resampler/resample-g
 resample-rubato = ["kithara-resampler/resample-rubato"]
 [dependencies]
 kithara-abr = { workspace = true, default-features = false }
+kithara-audio-cache = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-config = { workspace = true }
 kithara-decode = { workspace = true, default-features = false }
@@ -89,7 +90,7 @@ wasm-bindgen-test = { workspace = true }
 kithara-assets = { workspace = true }
 kithara-file = { workspace = true }
 kithara-hls = { workspace = true }
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["hls"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["hls", "signal"] }
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 kithara-audio = { path = ".", default-features = false, features = ["symphonia"] }

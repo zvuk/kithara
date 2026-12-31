@@ -20,10 +20,9 @@ use crate::interact::{
 #[derive(Default)]
 pub(super) struct Pointers {
     lead: LeadPointer,
-    /// The buttons that the lead holds down.
-    buttons: PointerButtons,
     /// Where the mouse stands. The wheel acts there.
     mouse: PhysicalPosition<f64>,
+    touch: PhysicalPosition<f64>,
 }
 
 impl Pointers {
@@ -32,54 +31,71 @@ impl Pointers {
     /// The pointer leaving the window ends every hover beneath it; without this the control it left
     /// would keep drawing itself lit.
     pub(super) fn event(&mut self, input: PointerInput, scale: f64) -> Option<PointerEvent> {
-        if !self.lead.admits(input) {
+        if matches!(input.button, Some(PointerButton::Other(_)))
+            && matches!(
+                input.phase,
+                PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+            )
+        {
             return None;
         }
-        let at = input.at.map_or(self.mouse, |at| {
-            PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale)
-        });
-        if input.id == MOUSE {
-            self.mouse = at;
+        if input.id != MOUSE && input.phase == PointerPhase::Down && input.at.is_none() {
+            return None;
         }
+        if !self.lead.routes(input) {
+            return None;
+        }
+        let at = self.locate(input, scale);
         let pointer = pointer_info(masonry_pointer_id(input.id));
         let button = pointer_button(input.button);
-        let state = |buttons| pointer_state(at, buttons, scale, input.clicks);
+        let buttons = self
+            .lead
+            .held()
+            .iter()
+            .filter_map(|held| pointer_button(Some(*held)))
+            .fold(PointerButtons::new(), |buttons, native| buttons | native);
+        let state = || pointer_state(at, buttons, scale, input.clicks);
         match input.phase {
-            PointerPhase::Down => {
-                if let Some(button) = button {
-                    self.buttons.insert(button);
-                }
-                Some(PointerEvent::Down(PointerButtonEvent {
-                    button,
-                    pointer,
-                    state: state(self.buttons),
-                }))
-            }
+            PointerPhase::Down => Some(PointerEvent::Down(PointerButtonEvent {
+                button,
+                pointer,
+                state: state(),
+            })),
             PointerPhase::Up | PointerPhase::DoubleClick => {
-                if let Some(button) = button {
-                    self.buttons.remove(button);
-                }
                 Some(PointerEvent::Up(PointerButtonEvent {
                     button,
                     pointer,
-                    state: state(self.buttons),
+                    state: state(),
                 }))
             }
             PointerPhase::Move | PointerPhase::MoveLongPress => {
                 Some(PointerEvent::Move(PointerUpdate {
                     pointer,
-                    current: state(self.buttons),
+                    current: state(),
                     coalesced: Vec::new(),
                     predicted: Vec::new(),
                 }))
             }
             PointerPhase::Leave => Some(PointerEvent::Leave(pointer)),
-            PointerPhase::Cancel => {
-                self.buttons = PointerButtons::new();
-                Some(PointerEvent::Cancel(pointer))
-            }
+            PointerPhase::Cancel => Some(PointerEvent::Cancel(pointer)),
             PointerPhase::LongPress => None,
         }
+    }
+
+    pub(super) fn locate(&mut self, input: PointerInput, scale: f64) -> PhysicalPosition<f64> {
+        let last = if input.id == MOUSE {
+            &mut self.mouse
+        } else {
+            &mut self.touch
+        };
+        if let Some(at) = input.at {
+            *last = PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale);
+        }
+        *last
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.lead = LeadPointer::default();
     }
 
     /// The wheel, turned where the mouse stands.
@@ -105,7 +121,7 @@ fn pointer_info(id: Option<MasonryPointerId>) -> PointerInfo {
     PointerInfo {
         pointer_id: id,
         persistent_device_id: None,
-        pointer_type: if id.is_some_and(|id| id.is_primary_pointer()) {
+        pointer_type: if id.is_some_and(MasonryPointerId::is_primary_pointer) {
             PointerType::Mouse
         } else {
             PointerType::Unknown
@@ -136,5 +152,33 @@ fn pointer_state(
         count: clicks.max(1),
         scale_factor: scale,
         ..PointerState::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn native_events_report_the_remaining_buttons() {
+        let mut pointers = Pointers::default();
+        let primary = PointerButtons::from(MasonryPointerButton::Primary);
+        let both = primary | MasonryPointerButton::Secondary;
+        for (phase, button, expected) in [
+            (PointerPhase::Down, None, primary),
+            (PointerPhase::Down, Some(PointerButton::Secondary), both),
+            (PointerPhase::Up, Some(PointerButton::Secondary), primary),
+            (PointerPhase::DoubleClick, None, PointerButtons::new()),
+        ] {
+            let input = PointerInput::new(MOUSE, button, phase, None, 1);
+            let Some(PointerEvent::Down(event) | PointerEvent::Up(event)) =
+                pointers.event(input, 1.0)
+            else {
+                panic!("a mouse button change must reach the document")
+            };
+            assert_eq!(event.state.buttons, expected);
+        }
     }
 }

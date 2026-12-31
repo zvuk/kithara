@@ -1,6 +1,6 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
-use kithara_bufpool::HasPool;
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{Live, ScopeId, ScopedReceipt, When};
 use kithara_effects::LimiterConfig;
 use kithara_events::EventBus;
@@ -14,7 +14,7 @@ use super::super::{
     graph::{drop_idle_context, idle, install_deck, remove_deck},
     protocol::SessionError,
     queue::{place_moved, settle_receipt},
-    state::{DeckNode, HostRoot, RootView, SessionState, SessionStream},
+    state::{DeckNode, HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream},
     transport::observe_commits,
 };
 use crate::{
@@ -166,16 +166,35 @@ impl<T> GraphSession<T> {
         self.state.root_view.clone()
     }
 
-    pub(crate) fn with_sample_rate<F>(rate: NonZeroU32, mut start: F) -> Self
+    pub(crate) fn with_options<F>(
+        rate: NonZeroU32,
+        limiter: LimiterConfig,
+        region: PoolRegion<TestPools>,
+        max_decks: NonZeroU16,
+        mut start: F,
+    ) -> Self
     where
         F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<T, String> + Send + 'static,
     {
         Self {
-            state: state_for(rate, move |ctx, rate, decks| {
+            state: state_for_options(rate, limiter, region, max_decks, move |ctx, rate, decks| {
                 start(ctx, rate, decks).map(|backend| SessionStream::Realtime { _backend: backend })
             }),
             scopes: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_sample_rate<F>(rate: NonZeroU32, start: F) -> Self
+    where
+        F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<T, String> + Send + 'static,
+    {
+        Self::with_options(
+            rate,
+            LimiterConfig::default(),
+            pools(),
+            crate::consts::MAX_DECKS,
+            start,
+        )
     }
 }
 
@@ -188,6 +207,27 @@ where
 
 pub(crate) fn state_for<T, F>(
     sample_rate: NonZeroU32,
+    start_stream_fn: F,
+) -> SessionState<T, TestPools>
+where
+    F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<SessionStream<T>, String>
+        + Send
+        + 'static,
+{
+    state_for_options(
+        sample_rate,
+        LimiterConfig::default(),
+        pools(),
+        crate::consts::MAX_DECKS,
+        start_stream_fn,
+    )
+}
+
+fn state_for_options<T, F>(
+    sample_rate: NonZeroU32,
+    limiter: LimiterConfig,
+    region: PoolRegion<TestPools>,
+    max_decks: NonZeroU16,
     mut start_stream_fn: F,
 ) -> SessionState<T, TestPools>
 where
@@ -196,22 +236,27 @@ where
         + 'static,
 {
     let (root, root_view) = empty_root(sample_rate);
-    let settings = HostSettings::builder().sample_rate(sample_rate).build();
+    let settings = HostSettings::builder()
+        .sample_rate(sample_rate)
+        .build()
+        .started(limiter);
     SessionState::new(
         root,
         root_view,
-        super::super::state::SessionBufferConfig::default(),
+        SessionBufferConfig::default(),
         SessionOutput::new(
-            LimiterConfig::default(),
+            limiter,
             Vec::new(),
             Vec::new(),
             crate::consts::DEFAULT_MAX_SAMPLE_RATE,
             sample_rate,
-            pools(),
+            region.clone(),
         )
         .expect("fixture output"),
         Live::new(settings).expect("fixture settings"),
-        crate::HostConfig::builder(pools())
+        crate::HostConfig::builder(region)
+            .max_decks(max_decks)
+            .limiter(limiter)
             .settings(settings)
             .build()
             .channel_config(),

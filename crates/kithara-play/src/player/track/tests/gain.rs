@@ -65,12 +65,12 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
     let mut mixer = mock::MixerRig::new(config, shape, &pools()).expect("real processor");
     let (mut dispatcher, _dispatch_inbox) = channel(ChannelConfig::builder().build());
     let (first, first_lane) = prepared_track();
-    let (mut second, second_lane) = prepared_track();
-    second.seat = seated(B);
+    let (second, second_lane) = prepared_track();
     let mut tracks = [first, second];
     let mut sample_buffers = [0; 2];
     let spec = AudioSpec::stereo(mock::SAMPLE_RATE);
-    for (index, ((track, slot), sample)) in tracks.iter().zip([A, B]).zip([0.5, -0.25]).enumerate()
+    for (index, ((track, slot), sample)) in
+        tracks.iter_mut().zip([A, B]).zip([0.5, -0.25]).enumerate()
     {
         let mut ring = PacketRing::new(spec, Duration::from_secs(1), 2);
         let source = chunk(spec, SegmentId::FIRST, 0, 0, &[sample; 512]);
@@ -80,7 +80,7 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
         let mut end = chunk(spec, SegmentId::FIRST, 256, 256, &[]);
         end.meta.end_of_track = true;
         ring.push(PcmPacket::Chunk(Box::new(end)));
-        mixer
+        let seq = mixer
             .send(
                 When::At(frame(ORIGIN)),
                 DeckPart::Attach {
@@ -91,6 +91,12 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
                 },
             )
             .expect("prepared source attachment");
+        track.seat = Seat::Attached {
+            slot,
+            seq,
+            at: frame(ORIGIN),
+            releasing: false,
+        };
     }
     mixer
         .block_frames(frame(ORIGIN), [&mut [0.0; 1], &mut [0.0; 1]])

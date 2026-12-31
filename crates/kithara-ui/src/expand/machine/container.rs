@@ -68,6 +68,7 @@ fn intern_surface(
     interner: &mut Interner,
     origin: &SourceUri,
     path: &str,
+    occurrence: Option<usize>,
     write: Option<&BindingRef>,
     entry: Option<&BindingRef>,
 ) -> Result<Option<SurfaceSpec>, UiDocError> {
@@ -75,7 +76,7 @@ fn intern_surface(
         return Ok(None);
     };
     Ok(Some(SurfaceSpec {
-        path: interner.intern(path, origin)?,
+        path: interner.control_path(path, occurrence, origin)?,
         write: intern_binding(interner, write, origin)?,
         entry: intern_optional_binding(interner, entry, origin)?,
     }))
@@ -112,7 +113,7 @@ fn container_bindings(
         });
     }
     let sub = declared.substitute(context, path, active_background)?;
-    machine.visit(
+    let (occurrence, _) = machine.visit(
         ControlSite {
             write: sub.write.as_ref(),
             read: sub.entry.as_ref(),
@@ -134,6 +135,7 @@ fn container_bindings(
             machine.interner,
             &context.origin,
             path,
+            occurrence,
             sub.write.as_ref(),
             sub.entry.as_ref(),
         )?,

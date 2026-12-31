@@ -1,13 +1,13 @@
 use iced::{
-    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme,
+    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Shell, Widget as IcedWidget,
         layout::{Layout, Limits, Node},
         mouse,
         mouse::Interaction,
-        renderer,
+        overlay, renderer,
         widget::{
-            Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
@@ -16,7 +16,8 @@ use iced::{
 use crate::{
     draw::Pt,
     hosts::event::control_event,
-    interact::{Propagation, iced as iced_interact, recognizers::Carry},
+    iced::tree::blur_skipped,
+    interact::{Input, PointerPhase, Propagation, iced as iced_interact, recognizers::Carry},
     render::{ControlAction, Published, Snap},
 };
 
@@ -56,6 +57,10 @@ impl Placed<'_> {
             .map_or_else(|| layout.bounds(), |child| child.bounds())
     }
 
+    fn culled(layout: Layout<'_>, viewport: &Rectangle) -> bool {
+        !Self::child_bounds(layout).intersects(viewport)
+    }
+
     /// Where a corner in the window lands in the stage that holds it.
     fn in_stage(corner: Pt, layout: Layout<'_>) -> Pt {
         let origin = layout.bounds();
@@ -88,6 +93,9 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
         let Some(child) = layout.children().next() else {
             return;
         };
+        if Self::culled(layout, viewport) {
+            return;
+        }
         self.child.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -122,6 +130,9 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
         renderer: &Renderer,
     ) -> Interaction {
         let carry = tree.state.downcast_ref::<Carry>();
+        if Self::culled(layout, viewport) && !carry.is_carried() {
+            return Interaction::None;
+        }
         if self.carried && (carry.is_carried() || cursor.is_over(Self::child_bounds(layout))) {
             return carry.cursor().into();
         }
@@ -134,6 +145,42 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
             cursor,
             viewport,
             renderer,
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.child.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.child(0),
+                renderer,
+                operation,
+            );
+        });
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        tree: &'a mut Tree,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
+        overlay::from_children(
+            std::slice::from_mut(&mut self.child),
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
         )
     }
 
@@ -162,6 +209,17 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
+        let input = iced_interact::input(event);
+        if Self::culled(layout, viewport) {
+            match input {
+                Some(Input::Pointer(p)) if p.phase == PointerPhase::Down => return,
+                Some(Input::KeyPressed { .. } | Input::KeyReleased { .. }) => {
+                    blur_skipped(&mut tree.children[0], shell);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Some(child) = layout.children().next() {
             self.child.as_widget_mut().update(
                 &mut tree.children[0],
@@ -177,7 +235,7 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
         if !self.carried || shell.is_event_captured() {
             return;
         }
-        let Some(input) = iced_interact::input(event) else {
+        let Some(input) = input else {
             return;
         };
         let hit = iced_interact::hit(Self::child_bounds(layout), cursor);

@@ -380,7 +380,7 @@ mod process_config {
     }
 
     #[kithara::test(native)]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --flash=off --net-backend=none --features all '--narrow=binary_id(=kithara-test-fixtures::store_contract) & test(=process_config::runtime_override_relocates_bytes_and_paths_together)'"]
     fn runtime_store_child() {
         use kithara_test_fixtures::asset::AssetError;
 

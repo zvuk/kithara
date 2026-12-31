@@ -11,7 +11,7 @@
         child: Row(
             id: "chip",
             size: (w: Fixed(56.0), h: Fill),
-            gap: 3.0,
+            gap: 1.0,
             active: Telemetry(id: "deck.key.locked", with: { "deck": "$deck" }),
             active_background: FromRead(
                 read: Telemetry(id: "deck.key.color", with: { "deck": "$deck" }),
@@ -30,32 +30,30 @@
                     active_color: Bg,
                     active: Telemetry(id: "deck.key.locked", with: { "deck": "$deck" }),
                 ),
-                Optional(
-                    id: "key-visible",
-                    hidden: Telemetry(id: "deck.key.sounding_hidden", with: { "deck": "$deck" }),
-                    child: Text(
-                        id: "key",
-                        read: Telemetry(id: "deck.key.sounding", with: { "deck": "$deck" }),
-                        style: PivotSmall,
-                        color: FromRead(
-                            read: Telemetry(id: "deck.key.color", with: { "deck": "$deck" }),
-                            base: Accent,
-                        ),
-                        active_color: Bg,
-                        active: Telemetry(id: "deck.key.locked", with: { "deck": "$deck" }),
+                Text(
+                    id: "key",
+                    size: (w: Fixed(18.0), h: Fill),
+                    align: Center,
+                    elide: End,
+                    read: Telemetry(id: "deck.key.sounding", with: { "deck": "$deck" }),
+                    style: PivotSmall,
+                    color: FromRead(
+                        read: Telemetry(id: "deck.key.color", with: { "deck": "$deck" }),
+                        base: Accent,
                     ),
+                    active_color: Bg,
+                    active: Telemetry(id: "deck.key.locked", with: { "deck": "$deck" }),
                 ),
-                Optional(
-                    id: "readout-visible",
-                    hidden: Telemetry(id: "deck.key.transpose_hidden", with: { "deck": "$deck" }),
-                    child: Text(
-                        id: "readout",
-                        read: Telemetry(id: "deck.key.transpose", with: { "deck": "$deck" }),
-                        style: MicroLabel,
-                        color: Accent,
-                        active_color: Bg,
-                        active: Telemetry(id: "deck.key.locked", with: { "deck": "$deck" }),
-                    ),
+                Text(
+                    id: "readout",
+                    size: (w: Fixed(18.0), h: Fill),
+                    align: Center,
+                    elide: End,
+                    read: Telemetry(id: "deck.key.transpose", with: { "deck": "$deck" }),
+                    style: MicroLabel,
+                    color: Accent,
+                    active_color: Bg,
+                    active: Telemetry(id: "deck.key.locked", with: { "deck": "$deck" }),
                 ),
                 Row(id: "trailing", size: (w: Fill, h: Fill), children: []),
             ],

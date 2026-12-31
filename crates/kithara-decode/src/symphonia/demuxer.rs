@@ -47,7 +47,7 @@ pub(crate) struct SymphoniaDemuxer {
     /// the [`super::super::symphonia::adapter::ReadSeekAdapter`] when
     /// the demuxer is built through that path; absent for synthetic
     /// readers in unit tests.
-    byte_pos_handle: Option<Arc<AtomicU64>>,
+    byte_pos_handle: Option<Arc<super::adapter::ParserCursor>>,
     pending_seek: Option<CodecPriming>,
     time_base: TimeBase,
     timestamp_origin: Timestamp,
@@ -107,7 +107,7 @@ impl SymphoniaDemuxer {
     /// track parameters (sample rate, channel count) are missing.
     pub(crate) fn from_reader_with_layout(
         format_reader: Box<dyn FormatReader>,
-        byte_pos_handle: Option<Arc<AtomicU64>>,
+        byte_pos_handle: Option<Arc<super::adapter::ParserCursor>>,
         byte_map: Option<Arc<dyn kithara_stream::ByteMap>>,
         wav_block_align: Option<NonZeroU16>,
         control: ReaderControl,
@@ -700,7 +700,8 @@ mod tests {
             publication.store(publishing, super::Ordering::Release);
             let mut demuxer = SymphoniaDemuxer::from_reader_with_layout(
                 Box::new(reader()),
-                position.map(|pos| super::Arc::new(super::AtomicU64::new(pos))),
+                position
+                    .map(|pos| super::Arc::new(crate::symphonia::adapter::ParserCursor::new(pos))),
                 Some(super::Arc::new(aac_one.1)),
                 None,
                 kithara_stream::ReaderControl::new(None),

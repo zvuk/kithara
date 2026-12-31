@@ -23,7 +23,7 @@ use iced_runtime::{
 use kithara_ui::{
     app::App,
     compile::CompiledUi,
-    draw::Pt,
+    draw::{Pt, Unsupported},
     interact::PointerPhase,
     render::{Clock, Ctx, Published, Skin, fonts::load_once, tree},
     view::ViewState,
@@ -35,6 +35,7 @@ use crate::shared::renderer;
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Immediate<'a, A> {
+    #[field(get(copy), vis = "pub(crate)")]
     ui: &'a CompiledUi,
     skin: &'a Skin,
     #[field(get, vis = "pub(crate)")]
@@ -65,10 +66,19 @@ impl<'a, A: App> Immediate<'a, A> {
             Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
         ]
         .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
+        .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
     fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
+        self.deliver_with(cursor, events, None)
+    }
+
+    fn deliver_with(
+        &mut self,
+        cursor: Point,
+        events: &[Event],
+        semantics: Option<&mut tree::Semantics>,
+    ) -> (Vec<Published>, bool) {
         let Self {
             app,
             cache,
@@ -110,6 +120,9 @@ impl<'a, A: App> Immediate<'a, A> {
         {
             *hand = *mouse_interaction;
         }
+        if let Some(operation) = semantics {
+            interface.operate(renderer, operation);
+        }
         *state = settled;
         *cache = interface.into_cache();
         let captured = statuses
@@ -147,7 +160,7 @@ impl<'a, A: App> Immediate<'a, A> {
         (published, captured)
     }
 
-    pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
+    pub(crate) fn draw(&mut self) -> &mut iced_tiny_skia::Renderer {
         let Self {
             app,
             cache,
@@ -193,6 +206,10 @@ impl<'a, A: App> Immediate<'a, A> {
             panic!("the parity harness draws through the software renderer");
         };
         software
+    }
+
+    pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
+        self.draw()
             .layers()
             .iter()
             .flat_map(|layer| {
@@ -204,6 +221,14 @@ impl<'a, A: App> Immediate<'a, A> {
             .collect()
     }
 
+    pub(crate) fn semantics(&mut self) -> tree::Semantics {
+        let mut result = tree::Semantics::default();
+        self.deliver_with(Point::ORIGIN, &[], Some(&mut result));
+        result
+    }
+}
+
+impl<'a, A: App> Immediate<'a, A> {
     pub(crate) fn hover_at(&mut self, at: Pt) -> bool {
         let cursor = Point::new(at.x, at.y);
         let moved = Event::Mouse(mouse::Event::CursorMoved { position: cursor });
@@ -211,6 +236,14 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     pub(crate) fn key_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
+        self.key_events(at, key, code, true)
+    }
+
+    pub(crate) fn key_down_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
+        self.key_events(at, key, code, false)
+    }
+
+    fn key_events(&mut self, at: Pt, key: keyboard::Key, code: Code, release: bool) -> bool {
         let cursor = Point::new(at.x, at.y);
         let text = match &key {
             keyboard::Key::Character(character) => Some(character.clone()),
@@ -235,7 +268,8 @@ impl<'a, A: App> Immediate<'a, A> {
             }),
         ]
         .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
+        .take(if release { 2 } else { 1 })
+        .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
     pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
@@ -243,28 +277,13 @@ impl<'a, A: App> Immediate<'a, A> {
         let changed = Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
         self.play(cursor, &changed)
     }
+}
 
+impl<'a, A: App> Immediate<'a, A> {
     pub(crate) fn commit_at(&mut self, at: Pt, text: &str) -> bool {
         let cursor = Point::new(at.x, at.y);
         let commit = Event::InputMethod(input_method::Event::Commit(text.to_owned()));
         self.play(cursor, &commit)
-    }
-
-    pub(crate) fn touch_at(&mut self, at: Pt) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let finger = touch::Finger(0);
-        [
-            Event::Touch(touch::Event::FingerPressed {
-                id: finger,
-                position: cursor,
-            }),
-            Event::Touch(touch::Event::FingerLifted {
-                id: finger,
-                position: cursor,
-            }),
-        ]
-        .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
     /// One event of a finger.
@@ -279,12 +298,34 @@ impl<'a, A: App> Immediate<'a, A> {
         self.play(position, &Event::Touch(event))
     }
 
+    pub(crate) fn fingers_pressed(&mut self, first: (u64, Pt), second: (u64, Pt)) -> bool {
+        let press = |(finger, at): (u64, Pt)| {
+            Event::Touch(touch::Event::FingerPressed {
+                id: touch::Finger(finger),
+                position: Point::new(at.x, at.y),
+            })
+        };
+        let cursor = Point::new(second.1.x, second.1.y);
+        let (published, captured) = self.deliver(cursor, &[press(first), press(second)]);
+        for event in published {
+            self.settle(event);
+        }
+        captured
+    }
+
+    pub(crate) fn touch_at(&mut self, at: Pt) -> bool {
+        self.finger_at(0, PointerPhase::Down, at) | self.finger_at(0, PointerPhase::Up, at)
+    }
+
     /// One event of the window itself, the pointer resting at one point.
     pub(crate) fn window_at(&mut self, at: Pt, event: window::Event) -> bool {
         self.play(Point::new(at.x, at.y), &Event::Window(event))
     }
+}
 
+impl<'a, A: App> Immediate<'a, A> {
     pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
+        tree::admit(ui).expect("the initial fixture fits Iced");
         load_once().expect("load toolkit fonts");
         Self {
             app,
@@ -306,12 +347,20 @@ impl<'a, A: App> Immediate<'a, A> {
         self.deliver(Point::ORIGIN, &[]);
     }
 
+    pub(crate) fn show(&mut self, ui: &'a CompiledUi) -> Result<(), Unsupported> {
+        tree::admit(ui)?;
+        self.ui = ui;
+        Ok(())
+    }
+
     /// The document is drawn in another skin from now on.
     pub(crate) fn wear(&mut self, skin: &'a Skin) {
         self.skin = skin;
     }
+}
 
-    fn play(&mut self, cursor: Point, event: &Event) -> bool {
+impl<'a, A: App> Immediate<'a, A> {
+    pub(super) fn play(&mut self, cursor: Point, event: &Event) -> bool {
         let (published, captured) = self.dispatch(cursor, event);
         for event in published {
             self.settle(event);
@@ -329,7 +378,7 @@ impl<'a, A: App> Immediate<'a, A> {
             Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
         ]
         .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
+        .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
     pub(crate) fn release_at(&mut self, at: Pt) -> bool {

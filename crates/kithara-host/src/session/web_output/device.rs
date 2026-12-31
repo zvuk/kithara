@@ -2,11 +2,13 @@ use std::num::NonZeroU32;
 
 use bevy_platform::time::Instant;
 use firewheel::ActivateInfo;
+use kithara_platform::sync::Arc;
 use num_traits::ToPrimitive;
+use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
 use super::{
-    clock::WebClock,
+    clock::{WebClock, WebReadiness},
     worklet::{ClockStamp, HostOutput},
 };
 use crate::session::{
@@ -45,6 +47,8 @@ extern "C" {
     fn fail(this: &OutputLease, error: &str);
     #[wasm_bindgen(method)]
     fn close(this: &OutputLease);
+    #[wasm_bindgen(method)]
+    fn observe(this: &OutputLease, notify: &Closure<dyn Fn(bool)>);
 }
 
 #[wasm_bindgen]
@@ -58,6 +62,7 @@ extern "C" {
 
 pub(crate) struct WebOutput {
     lease: OutputLease,
+    _observer: Closure<dyn Fn(bool)>,
     clock: Option<triple_buffer::Output<ClockStamp>>,
     info: Option<ActivateInfo>,
     requested: u32,
@@ -75,8 +80,14 @@ impl WebOutput {
             2,
         )
         .map_err(|error| format!("audio acquisition failed: {error:?}"))?;
+        let source = Arc::new(SendWrapper::new(lease.clone()));
+        let readiness = Arc::new(WebReadiness::new(&source));
+        let signal = Arc::clone(&readiness);
+        let observer = Closure::new(move |running: bool| signal.update(running));
+        lease.observe(&observer);
         let mut acquired = Self {
             lease,
+            _observer: observer,
             clock: None,
             info: None,
             requested,
@@ -104,13 +115,16 @@ impl WebOutput {
         });
         acquired.clock = Some(output);
         acquired.info = Some(info);
-        graph.install_web_clock(WebClock {
-            lease: acquired.lease.clone(),
-            input,
-            requested,
-            info,
-            initial: graph.initial_output(),
-        });
+        graph.install_web_clock(
+            WebClock {
+                lease: source,
+                input,
+                requested,
+                info,
+                initial: graph.initial_output(),
+            },
+            Arc::new(move || readiness.ready()),
+        );
         Ok(acquired)
     }
 
@@ -126,7 +140,7 @@ impl WebOutput {
         graph.cycle_detected().map_err(|error| error.to_string())?;
         for deck in decks
             .iter()
-            .filter(|deck| graph.node_info(deck.node).is_some())
+            .filter(|deck| deck.sampler.is_none() && graph.node_info(deck.node).is_some())
         {
             kithara_render::PlayerNode::<S, TransportState>::prepare_if_initial(
                 graph, deck.node, shape,
@@ -196,13 +210,23 @@ impl crate::session::activity::StreamControl for WebOutput {}
 #[cfg(test)]
 mod tests {
     use firewheel::FirewheelConfig;
-    use kithara_platform::time::Duration;
-    use kithara_test_utils::{bufpool::TestPools, test::OutputStartupProbe, wait_until};
+    use kithara_command::{Refused, When};
+    use kithara_platform::time::{Duration, Instant};
+    use kithara_sampler::{Sampler, SamplerConfig};
+    use kithara_test_utils::{
+        bufpool::{TestPools, pools},
+        test::OutputStartupProbe,
+        wait_until,
+    };
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     use super::*;
+    use crate::{
+        Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, PlayError, SamplerError,
+        api::Tempo,
+    };
 
     #[wasm_bindgen_test]
     fn cancellation_before_bootstrap_does_not_activate_the_framework_or_advance_its_clock() {
@@ -265,11 +289,138 @@ mod tests {
         )
         .await
         .expect("processor installed");
+        graph.acknowledge_output();
+        let ready = graph.readiness.as_ref().expect("installed clock");
+        assert!(ready());
         invoke_context(&context, "suspend").await?;
         assert!(!graph.output_ready().expect("suspended output status"));
+        assert!(!ready());
+        assert!(graph.has_session_clock());
         invoke_context(&context, "resume").await?;
         assert!(graph.output_ready().expect("resumed output status"));
+        assert!(ready());
         drop(output);
+        Ok(())
+    }
+
+    #[kithara_test_utils::kithara::test(wasm)]
+    async fn suspended_output_closes_sampler_admission_and_preserves_elapsed_beats()
+    -> Result<(), JsValue> {
+        const INITIAL_BPM: f64 = 120.0;
+        const NEXT_BPM: f64 = 180.0;
+        const BUDGET: Duration = Duration::from_secs(5);
+        let settings = HostSettings::builder()
+            .tempo(Tempo::new(INITIAL_BPM).expect("tempo"))
+            .build();
+        let mut host =
+            Host::<TestPools>::new(HostConfig::builder(pools()).settings(settings).build())
+                .expect("browser host");
+        let (_, owner) = host.browser_channel().expect("local owner");
+        let context = {
+            let state = owner.state.lock();
+            let Some(SessionStream::Realtime { _backend: output }) =
+                state.as_ref().expect("owner").session.stream.as_ref()
+            else {
+                panic!("browser output");
+            };
+            js_sys::Reflect::get(output.lease.as_ref(), &JsValue::from_str("context"))?
+        };
+        invoke_context(&context, "resume").await?;
+        let sampler = Sampler::new(SamplerConfig::builder().build()).expect("resident bank");
+        let (mut control, ticket) = host.post_sampler(sampler).expect("registration");
+        assert!(matches!(
+            ticket.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Ok(()))
+        ));
+        wait_until(BUDGET, "applied output", || control.snapshot().is_ok())
+            .await
+            .expect("clock");
+        let before = control.snapshot().expect("before suspension");
+        invoke_context(&context, "suspend").await?;
+        assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+        assert!(matches!(
+            control.batch().submit_next(),
+            Err(SamplerError::Unavailable)
+        ));
+        assert!(matches!(control.resume(), Err(SamplerError::Unavailable)));
+        let tempo = Tempo::new(NEXT_BPM).expect("new tempo");
+        let ticket = host
+            .send(HostCommand::Configure(
+                HostSettingsChange::Tempo(tempo),
+                When::Next,
+            ))
+            .expect("tempo");
+        assert!(matches!(
+            ticket.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Ok(()))
+        ));
+        assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+        invoke_context(&context, "resume").await?;
+        wait_until(BUDGET, "new tempo", || {
+            control.snapshot().is_ok_and(|plan| {
+                let at = plan.applied().output_frames().end;
+                plan.trajectory().anchor_at(at).target_beats_per_second()
+                    == tempo.beats_per_second()
+            })
+        })
+        .await
+        .expect("tempo reached");
+        let after = control.snapshot().expect("recovered");
+        let boundary = after
+            .trajectory()
+            .anchor_at(after.applied().output_frames().end)
+            .frame();
+        assert!(boundary >= before.applied().output_frames().end);
+        assert_eq!(
+            before.trajectory().beat_at(boundary),
+            after.trajectory().beat_at(boundary)
+        );
+        Ok(())
+    }
+
+    #[kithara_test_utils::kithara::test(wasm)]
+    async fn a_release_while_suspended_is_refused_and_settles_after_resume() -> Result<(), JsValue>
+    {
+        const BUDGET: Duration = Duration::from_secs(5);
+        let mut host =
+            Host::<TestPools>::new(HostConfig::builder(pools()).build()).expect("browser host");
+        let (_, owner) = host.browser_channel().expect("local owner");
+        let context = {
+            let state = owner.state.lock();
+            let Some(SessionStream::Realtime { _backend: output }) =
+                state.as_ref().expect("owner").session.stream.as_ref()
+            else {
+                panic!("browser output");
+            };
+            js_sys::Reflect::get(output.lease.as_ref(), &JsValue::from_str("context"))?
+        };
+        invoke_context(&context, "resume").await?;
+        let sampler = Sampler::new(SamplerConfig::builder().build()).expect("resident bank");
+        let (mut control, ticket) = host.post_sampler(sampler).expect("registration");
+        assert!(matches!(
+            ticket.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Ok(()))
+        ));
+        wait_until(BUDGET, "applied output", || control.snapshot().is_ok())
+            .await
+            .expect("clock");
+        invoke_context(&context, "suspend").await?;
+        let refused = host.remove_sampler(&control).expect("post release");
+        assert!(matches!(
+            refused.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Err(Refused::Owner(PlayError::NotReady)))
+        ));
+        assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+        invoke_context(&context, "resume").await?;
+        wait_until(BUDGET, "recovered output", || control.snapshot().is_ok())
+            .await
+            .expect("clock");
+        let closing = host.remove_sampler(&control).expect("post release");
+        assert!(matches!(
+            closing.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Ok(()))
+        ));
+        assert!(matches!(control.snapshot(), Err(SamplerError::Retired)));
         Ok(())
     }
 }

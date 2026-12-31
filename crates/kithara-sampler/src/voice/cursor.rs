@@ -72,6 +72,7 @@ pub(crate) struct Voice {
     pub(crate) drone: Option<usize>,
     pub(crate) span: Option<Span>,
     pub(crate) slot: SlotId,
+    pub(crate) bus: usize,
     pub(crate) filter: VoiceFilter,
     pub(crate) id: VoiceId,
     pub(crate) zero_rate: ZeroRateMode,
@@ -90,6 +91,7 @@ impl Voice {
         rate: NonZeroU32,
         dfd: Option<usize>,
         drone: Option<usize>,
+        bus: usize,
     ) -> Self {
         Self {
             envelope: EnvelopeState::start(start.adsr, rate),
@@ -98,6 +100,7 @@ impl Voice {
             drone,
             span,
             slot: start.slot,
+            bus,
             filter: start.filter,
             id: start.voice,
             zero_rate: start.zero_rate,

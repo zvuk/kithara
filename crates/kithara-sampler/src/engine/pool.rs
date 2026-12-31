@@ -4,6 +4,28 @@ use crate::{Command, DfdSlice, consts, voice::StepOutcome};
 
 type Frame = [f32; consts::MAX_CHANNELS];
 
+/// Retirement intake of one channel.
+pub(crate) trait RetirementOps {
+    fn drain(&mut self);
+    fn collect(&mut self, commands: &mut [Command]);
+    fn protect(&self, commands: &mut [Command]);
+}
+
+/// Resident DFD tails of one channel.
+pub(crate) trait DfdPoolOps {
+    fn attach(&mut self, state: &crate::engine::state::State, commands: &mut [Command]);
+    fn admits(&self, commands: &[Command]) -> bool;
+    fn retire_slot(&mut self, index: usize);
+
+    fn read_tail(
+        &mut self,
+        index: Option<usize>,
+        dfd: &DfdSlice,
+        frame: usize,
+        status: &mut StepOutcome,
+    ) -> Option<Frame>;
+}
+
 #[cfg(feature = "dfd")]
 mod inner {
     use kithara_platform::sync::mpsc;
@@ -14,7 +36,7 @@ mod inner {
         traits::{Consumer, Observer, Producer, Split},
     };
 
-    use super::{Command, DfdSlice, Frame, StepOutcome, consts};
+    use super::{Command, DfdPoolOps, DfdSlice, Frame, RetirementOps, StepOutcome, consts};
     use crate::{DfdTail, engine::state::State};
 
     type Retired = (DfdTail, Option<PcmPacket>);
@@ -26,14 +48,14 @@ mod inner {
         abandoned: mpsc::Receiver<LaneId>,
     }
 
-    impl RetirementRx {
-        pub(crate) fn drain(&mut self) {
+    impl RetirementOps for RetirementRx {
+        fn drain(&mut self) {
             while let Some((tail, _)) = self.cons.try_pop() {
                 self.lanes.extend(tail.lane);
             }
         }
 
-        pub(crate) fn collect(&mut self, commands: &mut [Command]) {
+        fn collect(&mut self, commands: &mut [Command]) {
             self.lanes
                 .extend(commands.iter_mut().filter_map(|command| match command {
                     Command::AttachTail { tail, .. } if tail.as_ref()?.lane.is_some() => {
@@ -44,7 +66,7 @@ mod inner {
                 }));
         }
 
-        pub(crate) fn protect(&self, commands: &mut [Command]) {
+        fn protect(&self, commands: &mut [Command]) {
             let tails = commands.iter_mut().filter_map(|command| match command {
                 Command::AttachTail {
                     tail: Some(tail), ..
@@ -55,7 +77,9 @@ mod inner {
                 tail.on_abandon.get_or_insert_with(|| self.returns.clone());
             }
         }
+    }
 
+    impl RetirementRx {
         pub(crate) fn take_lanes(&mut self) -> Vec<LaneId> {
             self.drain();
             self.lanes.extend(self.abandoned.try_iter());
@@ -90,8 +114,8 @@ mod inner {
         failed: bool,
     }
 
-    impl DfdPool {
-        pub(crate) fn admits(&self, commands: &[Command]) -> bool {
+    impl DfdPoolOps for DfdPool {
+        fn admits(&self, commands: &[Command]) -> bool {
             let incoming = commands
                 .iter()
                 .filter(|cmd| matches!(cmd, Command::AttachTail { tail: Some(_), .. }))
@@ -99,7 +123,7 @@ mod inner {
             self.slots.iter().flatten().count() + incoming <= self.retire.vacant_len()
         }
 
-        pub(in crate::engine) fn attach(&mut self, state: &State, commands: &mut [Command]) {
+        fn attach(&mut self, state: &State, commands: &mut [Command]) {
             for command in commands {
                 let Command::AttachTail { voice, tail } = command else {
                     continue;
@@ -115,17 +139,7 @@ mod inner {
             }
         }
 
-        fn install(&mut self, index: usize, tail: DfdTail) {
-            self.retire_slot(index);
-            self.slots[index] = Some(StreamSlot {
-                tail,
-                packet: None,
-                history: [None; consts::DFD_HISTORY],
-                failed: false,
-            });
-        }
-
-        pub(crate) fn retire_slot(&mut self, index: usize) {
+        fn retire_slot(&mut self, index: usize) {
             if let Some(mut slot) = self.slots[index].take() {
                 slot.tail.receiver.set_playing(false);
                 self.retire
@@ -134,7 +148,7 @@ mod inner {
             }
         }
 
-        pub(super) fn read_tail(
+        fn read_tail(
             &mut self,
             index: Option<usize>,
             dfd: &DfdSlice,
@@ -153,6 +167,18 @@ mod inner {
             }
             status.underruns += 1;
             None
+        }
+    }
+
+    impl DfdPool {
+        fn install(&mut self, index: usize, tail: DfdTail) {
+            self.retire_slot(index);
+            self.slots[index] = Some(StreamSlot {
+                tail,
+                packet: None,
+                history: [None; consts::DFD_HISTORY],
+                failed: false,
+            });
         }
     }
 
@@ -217,10 +243,10 @@ mod inner {
 
     pub(crate) struct RetirementRx;
 
-    impl RetirementRx {
-        pub(crate) const fn drain(&mut self) {}
-        pub(crate) const fn collect(&mut self, _: &mut [Command]) {}
-        pub(crate) const fn protect(&self, _: &mut [Command]) {}
+    impl super::RetirementOps for RetirementRx {
+        fn drain(&mut self) {}
+        fn collect(&mut self, _: &mut [Command]) {}
+        fn protect(&self, _: &mut [Command]) {}
     }
 
     pub(crate) const fn dfd_channel(_: usize, _: usize) -> (DfdPool, RetirementRx) {
@@ -229,21 +255,16 @@ mod inner {
 
     pub(crate) struct DfdPool;
 
-    impl DfdPool {
-        pub(in crate::engine) const fn attach(
-            &mut self,
-            _: &crate::engine::state::State,
-            _: &mut [Command],
-        ) {
-        }
+    impl super::DfdPoolOps for DfdPool {
+        fn attach(&mut self, _: &crate::engine::state::State, _: &mut [Command]) {}
 
-        pub(crate) const fn admits(&self, _: &[Command]) -> bool {
+        fn admits(&self, _: &[Command]) -> bool {
             true
         }
 
-        pub(crate) const fn retire_slot(&mut self, _: usize) {}
+        fn retire_slot(&mut self, _: usize) {}
 
-        pub(super) fn read_tail(
+        fn read_tail(
             &mut self,
             _: Option<usize>,
             _: &DfdSlice,

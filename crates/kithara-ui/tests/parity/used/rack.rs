@@ -10,7 +10,7 @@ use kithara_ui::{
     builtin,
     draw::{Pt, Rect},
     ids::SourceUri,
-    interact::Key,
+    interact::{Input, Key, MOUSE, PointerButton, PointerInput, PointerPhase},
     render::{Skin, UiEvent, WriteValue},
     skin::parse_skin_over,
     source::MemResolver,
@@ -201,6 +201,11 @@ fn both_hosts_move_the_rack_alike_and_keep_its_siblings_fixed() {
             vec![Step::Click(top), Step::Click(header), END, Step::Click(top)],
             vec![trigger("fixture.shut")],
             "End after a press outside the rack",
+        ),
+        (
+            vec![Step::Click(top), Step::Click(below), END, Step::Click(top)],
+            vec![trigger("fixture.page")],
+            "End after a press below the rack",
         ),
         (
             vec![rail(list.x + list.w - 2.0), Step::Click(top)],
@@ -439,8 +444,43 @@ fn an_open_menu_is_drawn_where_its_rack_moved_it() {
     assert_eq!(moved, opened);
 }
 
-/// A modal whose window holds an engine-driven button `{inside}` down.
-const BURIED: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
+#[kithara::test]
+fn a_menu_item_drag_over_a_knob_writes_only_the_scope() {
+    const OVERLAID: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    ContextBar(id: "bar", read: Model(id: "fixture.query"), scope_items: ["ALL", "MINE"],
+        scope: Model(id: "fixture.dial"), write: Command(id: "fixture.scope")),
+    Knob(id: "dial", size: (w: Fill, h: Fixed(49.0)),
+        read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
+])"#;
+
+    let picked = [super::dial::write("fixture.scope", WriteValue::Index(1))];
+    for module in super::dial::MODULES {
+        let resolver = page(module, OVERLAID, false);
+        let (bar, face) = picker(&resolver);
+        let item = pt(face.x, bar.y + bar.h + 27.0);
+        let moved = pt(item.x, item.y + 3.0);
+        let dial = with_retained(&resolver, Page::default(), |ui| laid(ui, "demo/dial"));
+        assert!(dial.contains(item) && dial.contains(moved));
+        with_retained(&resolver, Page::default(), |ui| {
+            play_retained(ui, &[Step::Click(face)]);
+            let button = Some(PointerButton::Secondary);
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                let click = PointerInput::new(MOUSE, button, phase, Some(item), 1);
+                ui.input(Input::Pointer(click));
+            }
+            play_retained(ui, &[END, Step::Click(item)]);
+            assert_eq!(ui.app().published, picked, "{module}");
+        });
+        let drag = [Step::Click(face), Step::Drag(item, moved)];
+        assert_both(&resolver, &drag, &picked, module);
+    }
+}
+
+#[kithara::test]
+#[case::shown("4.0", "fixture.save")]
+#[case::hidden("40.0", "fixture.pick")]
+fn a_button_that_its_window_hides_takes_no_press(#[case] inside: &str, #[case] expected: &str) {
+    const BURIED: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
     close: Command(id: "fixture.close"),
     content: Column(id: "surface", size: (w: Fixed(200.0), h: Fixed(100.0)), gap: 0.0, pad: 0.0,
         children: [
@@ -455,12 +495,6 @@ const BURIED: &str = r#"Modal(id: "settings", open: Model(id: "fixture.open"),
                 child: Spacer(id: "pick-face", size: Some((w: Fill, h: Fixed(60.0))))),
         ])),"#;
 
-/// A button takes a press where its window shows it, and not where the window
-/// hides it.
-#[kithara::test]
-#[case::shown("4.0", "fixture.save")]
-#[case::hidden("40.0", "fixture.pick")]
-fn a_button_that_its_window_hides_takes_no_press(#[case] inside: &str, #[case] expected: &str) {
     let modal = BURIED.replace("{inside}", inside);
     let resolver = page("app-bar", &RACK.replace("{modal}", &modal), false);
     let save = with_retained(&resolver, opened(), |ui| centre(laid(ui, "demo/save")));
@@ -543,28 +577,44 @@ fn a_menu_follows_its_anchor_through_the_rack() {
     });
 }
 
-/// A window over a text field, between a knob and a page that stay fixed.
-const FIELDED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+fn fielded(clipped: bool) -> (MemResolver, [Pt; 3]) {
+    const SEARCH: &str = r#"Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
+        read: Model(id: "fixture.query"), write: Command(id: "fixture.query"))"#;
+    const FIELDED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)),
         read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
     Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
         child: Column(gap: 0.0, pad: 0.0, children: [
-            Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
-                read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+            {field},
             Spacer(id: "tail", size: Some((w: Fill, h: Fixed(200.0)))),
         ])),
     Pressable(id: "page", press: Command(id: "fixture.page"),
         child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
 ])"#;
 
-/// A press outside a window takes the keys from a field inside it, also when
-/// a control before the window took that press.
-#[kithara::test]
-fn a_press_outside_a_window_blurs_the_field_inside_it() {
-    let resolver = page("page", FIELDED, false);
-    let [field, dial, below] = with_retained(&resolver, Page::default(), |ui| {
+    let field = if clipped {
+        format!("Row(size:(w:Fill,h:Fixed(26.0)),gap:0.0,pad:0.0,children:[{SEARCH}])")
+    } else {
+        SEARCH.to_owned()
+    };
+    let resolver = page("page", &FIELDED.replace("{field}", &field), false);
+    let points = with_retained(&resolver, Page::default(), |ui| {
         ["demo/query", "demo/dial", "demo/page-face"].map(|path| centre(laid(ui, path)))
     });
+    (resolver, points)
+}
+
+#[kithara::test]
+fn a_page_press_takes_the_keys_from_the_dial() {
+    let (resolver, [_, dial, below]) = fielded(false);
+    let steps = [Step::Click(dial), Step::Click(below), END];
+    let expected = [trigger("fixture.page")];
+    assert_both_from(Page::default, &resolver, &steps, &expected, "dial");
+}
+
+#[kithara::test]
+fn a_press_outside_a_window_blurs_the_field_inside_it() {
+    let (resolver, [field, dial, below]) = fielded(false);
     for (outside, pressed) in [(dial, None), (below, Some(trigger("fixture.page")))] {
         let expected: Vec<UiEvent> = std::iter::once(query("a")).chain(pressed).collect();
         assert_both_from(
@@ -580,6 +630,20 @@ fn a_press_outside_a_window_blurs_the_field_inside_it() {
             "a field after a press outside its window",
         );
     }
+}
+
+#[kithara::test]
+fn a_press_above_the_window_blurs_a_scrolled_away_field() {
+    let (resolver, [field, dial, _]) = fielded(true);
+    let steps = [
+        Step::Click(field),
+        Step::Type("a", Code::KeyA),
+        Step::Wheel(field, -1.0),
+        Step::Click(dial),
+        Step::Type("b", Code::KeyB),
+    ];
+    let expected = [query("a")];
+    assert_both_from(Page::default, &resolver, &steps, &expected, "clipped");
 }
 
 /// A rack takes no keys after a press on a control that stands over its

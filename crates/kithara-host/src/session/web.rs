@@ -8,7 +8,7 @@ use kithara_command::{Live, ScopedConfig, Ticket, mailbox};
 use kithara_platform::{
     maybe_send::MaybeSend,
     sync::{Arc, Mutex, Notify},
-    thread::assert_main_thread,
+    thread::{assert_main_thread, is_main_thread},
     time::sleep,
     tokio::{select, task::spawn as spawn_task},
 };
@@ -36,7 +36,7 @@ pub(crate) type WebSessionState<O> = Arc<Mutex<Option<O>>>;
 pub(crate) struct HostRoute<C> {
     pub(crate) postbox: HostPostbox<C>,
     mailbox: Mutex<Option<HostMailbox<C>>>,
-    posts: Mutex<OwnerPosts>,
+    posts: Mutex<OwnerPosts<C>>,
     pub(crate) wake: Arc<HostWake>,
 }
 
@@ -151,6 +151,10 @@ pub(crate) struct SessionClient<S, O: HostOwner<S>> {
 }
 
 impl<S, O: HostOwner<S>> HostDispatcher<O::Command> for SessionClient<S, O> {
+    fn can_wait_for_owner(&self) -> bool {
+        !is_main_thread()
+    }
+
     fn dispatch(&self, command: O::Command) -> Result<Ticket<PlayError>, HostDispatchError> {
         let ticket = self.postbox.post(command).map_err(not_taken)?;
         if let SessionHost::Local { state, route } = &self.host {

@@ -1,15 +1,15 @@
-use std::{fmt::Write as _, path::Path};
+use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use kithara_devtools::common::tools::ToolsConfig;
 
 use super::{
     artifact::sha256,
-    changelog,
+    changelog, coherence,
     git::{Remote, command, committer, git, output, token},
     github, gitlab,
 };
-use crate::config::ReleaseConfig;
+use crate::{ci::process::Process, config::ReleaseConfig, digest::is_sha256_hex};
 
 pub(super) fn tag_of(version: &str) -> String {
     format!("v{version}")
@@ -36,9 +36,17 @@ pub(super) fn ensure(
     artifacts: &Path,
     registered: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<String> {
-    validate_version(version)?;
+    let original =
+        coherence::check_manifests(cfg, version, |path| read_source(root, source, path))?;
+    coherence::check_archives(
+        &Process::new(root, BTreeMap::new()),
+        tools.program("unzip"),
+        artifacts,
+        version,
+    )?;
     let tag = tag_of(version);
     let checksum = sha256(&artifacts.join(&cfg.core_asset))?;
+    let stamped = stamp_manifest(&original, version, &checksum)?;
     let remotes = [
         Remote::github(&cfg.github_repo, Some(&token("GH_TOKEN")?))?,
         Remote::gitlab(
@@ -63,7 +71,9 @@ pub(super) fn ensure(
         found.push(tag_commit(&listing, &tag));
     }
 
-    let existing = match agreed(&tag, &remotes, &found)? {
+    let prepare =
+        |superseded: Option<&str>| stamp(cfg, tools, root, source, version, &stamped, superseded);
+    let commit = match agreed(&tag, &remotes, &found)? {
         Some(commit) => {
             for (remote, at) in remotes.iter().zip(&found) {
                 if at.is_some() && !present(root, &commit) {
@@ -79,24 +89,24 @@ pub(super) fn ensure(
                 }
             }
             let parents = git(root, &["rev-list", "--parents", "-n", "1", &commit])?;
-            let manifest = read_manifest(root, &commit, &cfg.manifest)?;
+            let manifest = read_source(root, &commit, &cfg.manifest)?;
             let matched = stamp_matches(&parents, &manifest, source, version, &checksum);
             match existing_tag(&tag, matched, registered)? {
                 Existing::Reuse => {
-                    println!("[tag] {tag} already stamps {source}");
-                    Some(commit)
+                    coherence::check_manifests(cfg, version, |path| {
+                        read_source(root, &commit, path)
+                    })?;
+                    tracing::info!(tag, source, "reusing release tag");
+                    commit
                 }
                 Existing::Replace => {
+                    let replacement = prepare(Some(&tag))?;
                     retract(cfg, root, &remotes, &mut found, &tag)?;
-                    None
+                    replacement
                 }
             }
         }
-        None => None,
-    };
-    let commit = match existing {
-        Some(commit) => commit,
-        None => stamp(cfg, tools, root, source, version, &checksum)?,
+        None => prepare(None)?,
     };
 
     for (remote, at) in remotes.iter().zip(&found) {
@@ -161,11 +171,12 @@ fn retract(
     git(root, &["update-ref", "-d", &format!("refs/tags/{tag}")]).map(drop)
 }
 
-fn read_manifest(root: &Path, revision: &str, path: &str) -> Result<String> {
+fn read_source(root: &Path, revision: &str, path: &str) -> Result<String> {
     output(
         command(root)?.args(["show", &format!("{revision}:{path}")]),
         None,
     )
+    .with_context(|| format!("reading {revision}:{path}"))
 }
 
 /// Builds the tagged commit from git objects so the shared checkout stays intact.
@@ -175,11 +186,18 @@ fn stamp(
     root: &Path,
     source: &str,
     version: &str,
-    checksum: &str,
+    manifest: &str,
+    superseded: Option<&str>,
 ) -> Result<String> {
-    let manifest = read_manifest(root, source, &cfg.manifest)?;
-    let manifest = stamp_manifest(&manifest, version, checksum)?;
-    let changelog = changelog::render(root, &cfg.changelog, tools, source, Some(version))?;
+    let changelog = changelog::render(
+        root,
+        &cfg.changelog,
+        tools,
+        source,
+        Some(version),
+        superseded,
+    )?;
+    coherence::check_changelog(&changelog, version)?;
 
     let index = tempfile::tempdir().context("creating a scratch index directory")?;
     let index = index.path().join("index");
@@ -192,8 +210,8 @@ fn stamp(
     };
     indexed(&["read-tree", source])?;
     for (path, text) in [
-        (&cfg.manifest, &manifest),
-        (&cfg.changelog.output, &changelog),
+        (&cfg.manifest, manifest),
+        (&cfg.changelog.output, changelog.as_str()),
     ] {
         let blob = output(
             command(root)?.args(["hash-object", "-w", "--stdin"]),
@@ -219,7 +237,7 @@ fn stamp(
         None,
     )?;
     let commit = commit.trim().to_string();
-    println!("[tag] stamped {version} with checksum {checksum} as {commit}");
+    tracing::info!(version, commit, "stamped release manifest and changelog");
     Ok(commit)
 }
 
@@ -271,8 +289,11 @@ fn stamp_matches(
     if parents != [source] {
         bail!("its commit has parents {parents:?}, the release built {source}");
     }
-    for (key, expected) in [("version", version), ("checksum", checksum)] {
-        let found = manifest_field(manifest, key)?;
+    let (found_version, found_checksum) = manifest_stamp(manifest)?;
+    for (key, found, expected) in [
+        ("version", found_version, version),
+        ("checksum", found_checksum, checksum),
+    ] {
         if found != expected {
             bail!("its manifest has {key} {found}, the release has {expected}");
         }
@@ -281,34 +302,55 @@ fn stamp_matches(
 }
 
 fn stamp_manifest(manifest: &str, version: &str, checksum: &str) -> Result<String> {
+    manifest_field(manifest, "version")?;
+    manifest_field(manifest, "checksum")?;
+    validate_checksum(checksum)?;
     let mut out = String::with_capacity(manifest.len());
-    let mut seen_version = false;
-    let mut seen_checksum = false;
     for line in manifest.split_inclusive('\n') {
         if line.starts_with("let version = ") {
-            let _ = writeln!(out, "let version = \"{version}\"");
-            seen_version = true;
+            writeln!(out, "let version = \"{version}\"")?;
         } else if line.starts_with("let checksum = ") {
-            let _ = writeln!(out, "let checksum = \"{checksum}\"");
-            seen_checksum = true;
+            writeln!(out, "let checksum = \"{checksum}\"")?;
         } else {
             out.push_str(line);
         }
     }
-    if !seen_version || !seen_checksum {
-        bail!("release manifest is missing the `let version` / `let checksum` lines");
-    }
     Ok(out)
 }
 
-fn manifest_field(manifest: &str, key: &str) -> Result<String> {
-    let prefix = format!("let {key} = \"");
-    manifest
-        .lines()
-        .find_map(|line| line.strip_prefix(&prefix))
-        .and_then(|rest| rest.strip_suffix('"'))
-        .map(str::to_string)
-        .with_context(|| format!("`let {key} = \"...\"` not found in release manifest"))
+pub(super) fn manifest_stamp(manifest: &str) -> Result<(&str, &str)> {
+    let version = manifest_field(manifest, "version")?;
+    let checksum = manifest_field(manifest, "checksum")?;
+    validate_checksum(checksum)?;
+    Ok((version, checksum))
+}
+
+fn validate_checksum(checksum: &str) -> Result<()> {
+    ensure!(
+        is_sha256_hex(checksum),
+        "invalid Package.swift SHA-256 checksum"
+    );
+    Ok(())
+}
+
+fn manifest_field<'a>(manifest: &'a str, key: &str) -> Result<&'a str> {
+    let declaration = format!("let {key}");
+    let mut fields = manifest.lines().filter(|line| {
+        line.trim_start()
+            .split_once('=')
+            .is_some_and(|(name, _)| name.trim_end() == declaration)
+    });
+    let line = fields
+        .next()
+        .with_context(|| format!("Package.swift is missing `{declaration}`"))?;
+    ensure!(
+        fields.next().is_none(),
+        "duplicate `{declaration}` in Package.swift"
+    );
+    line.strip_prefix(&format!("{declaration} = \""))
+        .and_then(|value| value.strip_suffix('"'))
+        .filter(|value| !value.is_empty() && !value.contains('"'))
+        .with_context(|| format!("invalid `{declaration}` in Package.swift"))
 }
 
 #[cfg(test)]
@@ -329,11 +371,25 @@ mod tests {
 
     #[test]
     fn stamp_replaces_version_and_checksum() {
-        let out = stamp_manifest(consts::MANIFEST_SAMPLE, "0.0.2", "deadbeef").unwrap();
-        assert!(out.contains("let version = \"0.0.2\"\n"));
-        assert!(out.contains("let checksum = \"deadbeef\"\n"));
+        let checksum = "ab".repeat(32);
+        let out = stamp_manifest(consts::MANIFEST_SAMPLE, "0.0.2", &checksum).expect("stamp");
+        stamp_matches("tag src", &out, "src", "0.0.2", &checksum).expect("matching stamp");
         assert!(out.contains("// header\n"));
         assert!(out.contains("let other = 1\n"));
+    }
+
+    #[test]
+    fn stamp_rejects_ambiguous_fields_and_invalid_checksums() {
+        let sample = consts::MANIFEST_SAMPLE;
+        let checksum = "ab".repeat(32);
+        for field in ["let version = \"0.0.3\"", " let checksum = \"another\""] {
+            let duplicate = format!("{sample}{field}\n");
+            assert!(stamp_manifest(&duplicate, "0.0.2", &checksum).is_err());
+        }
+        let computed = sample.replace("\"abc\"", "getChecksum()");
+        assert!(stamp_manifest(&computed, "0.0.2", &checksum).is_err());
+        assert!(stamp_manifest(sample, "0.0.2", "deadbeef").is_err());
+        assert!(stamp_manifest(sample, "0.0.2", &"xx".repeat(32)).is_err());
     }
 
     #[test]
@@ -429,13 +485,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_stamps_only_the_build_it_was_made_for() {
-        let manifest = "let version = \"0.0.2\"\nlet checksum = \"abc\"\n";
-
-        assert!(stamp_matches("tag src\n", manifest, "src", "0.0.2", "abc").is_ok());
-        assert!(stamp_matches("tag other\n", manifest, "src", "0.0.2", "abc").is_err());
-        assert!(stamp_matches("tag src extra\n", manifest, "src", "0.0.2", "abc").is_err());
-        let error = stamp_matches("tag src\n", manifest, "src", "0.0.2", "def").unwrap_err();
-        assert!(error.to_string().contains("checksum abc"), "{error}");
+    fn a_tag_stamps_only_the_build_it_was_made_for() -> Result<()> {
+        let checksum = "ab".repeat(32);
+        let manifest = stamp_manifest(consts::MANIFEST_SAMPLE, "0.0.2", &checksum)?;
+        stamp_matches("tag src\n", &manifest, "src", "0.0.2", &checksum)?;
+        for parents in ["tag other\n", "tag src extra\n"] {
+            assert!(stamp_matches(parents, &manifest, "src", "0.0.2", &checksum).is_err());
+        }
+        assert!(stamp_matches("tag src", &manifest, "src", "0.0.3", &checksum).is_err());
+        let error = stamp_matches("tag src", &manifest, "src", "0.0.2", &"cd".repeat(32))
+            .expect_err("wrong archive");
+        assert!(error.to_string().contains(&checksum), "{error}");
+        Ok(())
     }
 }

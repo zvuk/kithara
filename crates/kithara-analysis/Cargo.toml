@@ -114,6 +114,7 @@ kithara-resampler = { workspace = true, features = ["resample-rubato"] }
 kithara-stream = { workspace = true, default-features = false }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "subscriber"] }
+kithara-waveform = { workspace = true, features = ["dsp"] }
 
 anyhow = { workspace = true }
 sha2 = { workspace = true }

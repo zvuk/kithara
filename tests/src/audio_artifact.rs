@@ -236,6 +236,34 @@ impl AudioArtifactTap {
         }
     }
 
+    pub fn finish(mut self) -> io::Result<()> {
+        self.publish(true)
+    }
+
+    fn finish_output(
+        recording: RecordingCore<StreamingFileSink>,
+        strict: bool,
+    ) -> io::Result<Option<PathBuf>> {
+        let result = recording
+            .finish()
+            .map_err(io::Error::other)
+            .and_then(|path| {
+                if path.is_file() {
+                    Ok(path)
+                } else {
+                    Err(io::Error::other("missing audio artifact after WAV commit"))
+                }
+            });
+        match result {
+            Ok(path) => Ok(Some(path)),
+            Err(error) if strict => Err(error),
+            Err(error) => {
+                eprintln!("KITHARA_AUDIO_ARTIFACT output not published: {error}");
+                Ok(None)
+            }
+        }
+    }
+
     pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
         let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
             return Ok(None);
@@ -263,6 +291,61 @@ impl AudioArtifactTap {
         });
         self.timeline
             .point("control", self.frames, "command", label);
+    }
+
+    fn publish(&mut self, strict: bool) -> io::Result<()> {
+        let recording = self
+            .recording
+            .take()
+            .ok_or_else(|| io::Error::other("audio artifact already finalized"))?;
+        let output = Self::finish_output(recording, strict)?;
+        let (probes, probes_truncated) = usdt_trace::recorded();
+        let underruns = UnderrunLedger::from_probes(&probes);
+        self.timeline.record_probes(&probes);
+        self.timeline.record_underruns(&underruns);
+        for (&track, grid) in &self.source_grids {
+            self.timeline.record_source_grid(track, grid);
+        }
+        let timeline = if self.timeline.is_empty() {
+            None
+        } else {
+            let path = self.dir.join("timeline.svg");
+            match fs::write(&path, self.timeline.svg().as_bytes()) {
+                Ok(()) => Some(path),
+                Err(error) if strict => return Err(error),
+                Err(error) => {
+                    eprintln!("KITHARA_AUDIO_ARTIFACT timeline not published: {error}");
+                    None
+                }
+            }
+        };
+        let manifest_path = self.dir.join("manifest.json");
+        let bytes = self.serialize_manifest(
+            output.as_deref(),
+            timeline.as_deref(),
+            &underruns,
+            probes_truncated,
+        )?;
+        fs::write(&manifest_path, bytes)?;
+        if let Err(error) = append_index_entry(
+            &self.root,
+            &self.case,
+            self.sample_rate,
+            self.channels,
+            &manifest_path,
+            output.as_deref(),
+            timeline.as_deref(),
+        ) {
+            if strict {
+                return Err(error);
+            }
+            eprintln!("KITHARA_AUDIO_ARTIFACT index not extended: {error}");
+        }
+        eprintln!(
+            "KITHARA_AUDIO_ARTIFACT manifest: {}",
+            manifest_path.display()
+        );
+        Ok(())
     }
 
     pub fn push(&mut self, pcm: &[f32]) {
@@ -359,63 +442,10 @@ impl AudioArtifactTap {
 
 impl Drop for AudioArtifactTap {
     fn drop(&mut self) {
-        let Some(recording) = self.recording.take() else {
-            return;
-        };
-        let output = match recording.finish() {
-            Ok(path) => Some(path),
-            Err(error) => {
-                eprintln!("KITHARA_AUDIO_ARTIFACT output not published: {error}");
-                None
-            }
-        };
-        let (probes, probes_truncated) = usdt_trace::recorded();
-        let underruns = UnderrunLedger::from_probes(&probes);
-        self.timeline.record_probes(&probes);
-        self.timeline.record_underruns(&underruns);
-        for (&track, grid) in &self.source_grids {
-            self.timeline.record_source_grid(track, grid);
-        }
-        let timeline = if self.timeline.is_empty() {
-            None
-        } else {
-            let path = self.dir.join("timeline.svg");
-            match fs::write(&path, self.timeline.svg().as_bytes()) {
-                Ok(()) => Some(path),
-                Err(error) => {
-                    eprintln!("KITHARA_AUDIO_ARTIFACT timeline not published: {error}");
-                    None
-                }
-            }
-        };
-        let manifest_path = self.dir.join("manifest.json");
-        let published = self
-            .serialize_manifest(
-                output.as_deref(),
-                timeline.as_deref(),
-                &underruns,
-                probes_truncated,
-            )
-            .and_then(|bytes| fs::write(&manifest_path, &bytes));
-        match published {
-            Ok(()) => {
-                if let Err(error) = append_index_entry(
-                    &self.root,
-                    &self.case,
-                    self.sample_rate,
-                    self.channels,
-                    &manifest_path,
-                    output.as_deref(),
-                    timeline.as_deref(),
-                ) {
-                    eprintln!("KITHARA_AUDIO_ARTIFACT index not extended: {error}");
-                }
-                eprintln!(
-                    "KITHARA_AUDIO_ARTIFACT manifest: {}",
-                    manifest_path.display()
-                );
-            }
-            Err(error) => eprintln!("KITHARA_AUDIO_ARTIFACT manifest not published: {error}"),
+        if self.recording.is_some()
+            && let Err(error) = self.publish(false)
+        {
+            eprintln!("KITHARA_AUDIO_ARTIFACT manifest not published: {error}");
         }
     }
 }
@@ -655,6 +685,67 @@ fn validate_artifact_name(name: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[crate::kithara::test(native)]
+    fn real_music_phase_finish_publishes_evidence_once() {
+        let root = tempfile::tempdir().expect("artifact root");
+        let mut tap = AudioArtifactTap::create_in(root.path(), "phase", 48_000, 2).expect("tap");
+        let dir = tap.dir.clone();
+        tap.push(&[0.25, 0.25]);
+        let checks = serde_json::json!({"percussion_phase": {"annotations_present": true}});
+        tap.evidence("queue321_final_checks", checks.clone());
+        tap.finish().expect("publish WAV and phase report");
+        let bytes = fs::read(dir.join("manifest.json")).expect("manifest");
+        let manifest: Value = serde_json::from_slice(&bytes).expect("valid manifest");
+        assert_eq!(manifest["evidence"]["queue321_final_checks"], checks);
+        assert!(fs::metadata(dir.join("output.wav")).expect("WAV").len() > 0);
+        let index = fs::read_to_string(root.path().join("index.jsonl")).expect("index");
+        assert_eq!(index.lines().count(), 1);
+    }
+
+    #[crate::kithara::test(native)]
+    fn real_music_phase_manifest_write_failure_blocks_publication() {
+        let root = tempfile::tempdir().expect("artifact root");
+        let mut tap = AudioArtifactTap::create_in(root.path(), "phase", 48_000, 2).expect("tap");
+        tap.push(&[0.25, 0.25]);
+        fs::create_dir(tap.dir.join("manifest.json")).expect("block manifest file");
+        assert!(tap.finish().is_err());
+    }
+
+    #[crate::kithara::test(native)]
+    fn real_music_phase_wav_finish_failure_blocks_publication() {
+        let root = tempfile::tempdir().expect("artifact root");
+        let mut tap = AudioArtifactTap::create_in(root.path(), "phase", 48_000, 2).expect("tap");
+        let recording = tap.recording.as_mut().expect("active recording");
+        assert!(recording.push(&[0.25]).is_err());
+        assert!(tap.finish().is_err());
+        assert!(!root.path().join("index.jsonl").exists());
+    }
+
+    #[crate::kithara::test(native)]
+    fn drop_preserves_manifest_when_wav_and_timeline_fail() {
+        let root = tempfile::tempdir().expect("artifact root");
+        let dir = {
+            let mut tap =
+                AudioArtifactTap::create_in(root.path(), "drop_recover", 48_000, 2).expect("tap");
+            tap.mark("start");
+            tap.evidence("diag", serde_json::json!({"kept": true}));
+            let recording = tap.recording.as_mut().expect("active recording");
+            assert!(recording.push(&[0.25]).is_err());
+            fs::create_dir(tap.dir.join("timeline.svg")).expect("block timeline file");
+            tap.dir.clone()
+        };
+        let bytes = fs::read(dir.join("manifest.json")).expect("manifest preserved on drop");
+        let manifest: Value = serde_json::from_slice(&bytes).expect("valid manifest");
+        assert!(manifest["output"].is_null());
+        assert!(manifest["timeline"].is_null());
+        assert_eq!(
+            manifest["evidence"]["diag"],
+            serde_json::json!({"kept": true})
+        );
+        let index = fs::read_to_string(root.path().join("index.jsonl")).expect("index");
+        assert_eq!(index.lines().count(), 1);
+    }
 
     #[derive(Serialize)]
     struct TypedEvidence<'a> {

@@ -3,7 +3,8 @@ use std::rc::Rc;
 use iced::advanced::{layout::Layout, mouse};
 
 use super::{
-    geometry::{Rendered, tree_input_layouts},
+    geometry::{HostedLayout, Rendered, tree_input_layouts},
+    host,
     mount::{Cx, ViewControl, painted},
     table::TableHost,
 };
@@ -28,6 +29,7 @@ use crate::{
 /// every enclosing object folded into its box.
 #[derive(Clone, Copy)]
 pub(super) struct Placed {
+    pub(super) stretch: bool,
     pub(super) owner: InputOwner,
     pub(super) transform: Transform,
 }
@@ -41,22 +43,33 @@ pub(super) fn render_control<'a>(
     placed: Placed,
 ) -> Rendered<'a> {
     let value = read.and_then(|binding| ctx.read(binding));
+    let route = ctx.ui.route(path);
     let path = ctx.ui.resolve(path);
     let cx = Cx {
+        stretch: placed.stretch
+            && matches!(spec, ControlSpec::Text { .. } | ControlSpec::Scalar { .. }),
         owner: placed.owner,
+        takes_focus: spec.takes_focus(),
         transform: placed.transform,
-        path,
+        path: route,
+        slot_path: path,
         ctx,
         scope: ctx.scope(read),
         skin: skin.at(path),
         value: value.as_ref(),
     };
     let rendered = mount::controls!(host: spec, Mount { cx: &cx });
-    if let ControlSpec::NavItem {
-        hint: Some(hint), ..
-    } = spec
-    {
-        return rendered.with_hint(ctx.ui.resolve(*hint), skin);
+    if placed.owner == InputOwner::Leaf && spec.takes_focus() {
+        let control = HostedControl::new(
+            path,
+            spec,
+            value,
+            read,
+            ctx.scope(read),
+            Resolving { skin, ctx },
+        );
+        let layout = HostedLayout::SelfMeasuredControl(control);
+        return rendered.map(|element| host::hosted(element, layout, skin));
     }
     rendered
 }
@@ -173,12 +186,6 @@ impl HostedControl {
             _ => None,
         }
     }
-
-    delegate::delegate! {
-        to self.plan {
-            fn path(&self) -> &str;
-        }
-    }
 }
 
 pub(super) fn append_control_targets<'a>(
@@ -221,13 +228,9 @@ pub(super) fn append_control_targets<'a>(
         };
         table.append_targets(layout, cursor, engine, plan, targets);
     } else {
-        targets.push(Target::new(
-            control.path(),
-            Hit::new(
-                cursor.position().map(Into::into),
-                control.input_bounds(layout.bounds().into()),
-            ),
-        ));
+        let bounds = control.input_bounds(layout.bounds().into());
+        let hit = Hit::new(cursor.position().map(Into::into), bounds);
+        targets.push(control.plan.target(hit));
     }
 }
 

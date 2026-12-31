@@ -2,17 +2,19 @@ use std::num::NonZeroU32;
 
 use kithara_command::{Seq, When};
 use kithara_render::{LaneFrame, bridge::DeckPart};
-use kithara_signal::SessionFrame;
+use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::SpeedCurve;
 
 use super::{
     Player, PlayerConfig, PlayerImpl, Position, SeekBatch, Settled, TrackCommand, TrackSettings,
-    TrackSettingsChange, TrackSnapshot,
+    TrackSettingsChange, TrackSnapshot, TrackStatus,
 };
 use crate::PlayError;
 
 /// A player of one track: what a queue drives and builds the next track from.
-pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> {
+pub trait Track:
+    Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot> + AsMut<TrackSnapshot>>
+{
     /// Receives the Host trajectory after a tempo publication decision.
     fn accept_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}
 
@@ -56,6 +58,13 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
 
     /// Binds a staged attachment to its shared batch or restores returned parts.
     fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);
+
+    /// Whether the admitted fade starts playback. A staged batch has no sequence yet.
+    fn fade_starts_playback(&self, _seq: Option<Seq>) -> bool {
+        let snapshot = self.snapshot();
+        let track = snapshot.as_ref();
+        !matches!(track.status, TrackStatus::Playing { .. }) || track.pending_playing == Some(true)
+    }
 
     /// Whether the host's tempo, rather than this track's settings, drives its speed.
     fn follows_host(&self) -> bool {
@@ -169,9 +178,15 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         Ok(sent.map(batch))
     }
 
-    /// The seek's result while its lane effect is live; an unanswered batch
-    /// returns None and a retired request returns false.
+    /// A jump waits for consumption past its declick. Other lane seeks wait
+    /// for their receipt. A retired request returns false.
     fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
+
+    /// A seek can wait for a grid before it has a sequence number.
+    /// A loading cue or replacement deck batch waits for PCM in the current epoch.
+    fn has_pending_seek(&mut self, caller: Option<Seq>, _epoch: Option<SessionEpoch>) -> bool {
+        caller.is_some_and(|seq| self.seek_applied(seq).is_none())
+    }
 
     /// The source scope has completed retirement and its final intake.
     fn source_closed(&self) -> bool;
@@ -191,6 +206,11 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
 /// How a queue builds the track that plays one item.
 pub trait TrackFactory {
     type Track: Track;
+
+    /// SYNC intent for the next track. Ordinary tracks have no SYNC mode.
+    fn sync_default(&self) -> Option<bool> {
+        None
+    }
 
     /// Observes only the Host's accepted trajectory for subsequently built tracks.
     fn observe_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}

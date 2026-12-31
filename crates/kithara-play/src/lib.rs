@@ -81,9 +81,9 @@ pub use offline::{
 };
 pub use player::{
     Bound, DeckControl, DeckPass, HostedDeck, Outbox, Player, PlayerConfig, PlayerFactory,
-    PlayerImpl, Position, SeekBatch, Settled, TempoBounds, TempoProposal, Track, TrackCommand,
-    TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange, TrackSettingsPatch,
-    TrackSettingsPatchError, TrackSnapshot, TrackStatus,
+    PlayerImpl, Position, SeekBatch, Settled, SyncObservation, SyncStatus, TempoBounds,
+    TempoProposal, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
+    TrackSettingsChange, TrackSettingsPatch, TrackSettingsPatchError, TrackSnapshot, TrackStatus,
 };
 #[cfg(feature = "sources")]
 pub use resource::{

@@ -31,7 +31,10 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     CustomWidget, MasonryHost, MasonryNode, MasonryRoot, MasonryState, Repaint, Size2, SizeLimits,
-    TextMeasurer, built::RootParts, leaf::DragProgram,
+    TextMeasurer,
+    built::RootParts,
+    leaf::DragProgram,
+    node::{Node, mounted_text},
 };
 use crate::{
     atoms::bar::context::Context,
@@ -44,15 +47,17 @@ use crate::{
         vis::VisFrame,
     },
     ids::{EndpointId, SourceUri},
-    interact::{Hit, Input, Key as NeutralKey, Outcome, PointerOwnership, PointerPhase, Scroll},
+    interact::{
+        Hit, Input, Key as NeutralKey, Outcome, PointerOwnership, PointerPhase, Scroll, ScrollAxis,
+    },
     masonry::vis::VisDeclaration,
     module::IconName,
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
         Carry, ControlAction, CustomSkin, PortalMapView, PortalTarget, Published, ReadValue, Reads,
-        ScalarRange, Skin, StereoLevels, TableCell, TableRow, TreeRow, UiEvent, WaveBands,
-        WaveBucket, WaveformView, WindowCommand, WindowEdge,
-        custom::CustomKinds,
+        ScalarRange, ScrollSnap, Skin, SnapMode, StereoLevels, TableCell, TableRow, TreeRow,
+        UiEvent, WaveBands, WaveBucket, WaveformView, WindowCommand, WindowEdge,
+        custom::{CustomKinds, PairAction, Surface, TwoAxis},
         document::{self, Clock, Ctx},
     },
     shaping::{FontPolicy, TextContext},
@@ -807,11 +812,11 @@ fn a_cell_comes_back_when_the_room_grows_to_reach_it() {
     );
 }
 
-const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
+fn stashed_branches(width: u32) -> Vec<bool> {
+    const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
     base: Spacer(id: "narrow", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
     steps: [(from: 200.0, node: Spacer(id: "wide", size: Some((w: Fixed(40.0), h: Fixed(20.0)))))])"#;
 
-fn stashed_branches(width: u32) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("adaptive-block", ADAPTIVE_BLOCK, &registry);
@@ -868,11 +873,6 @@ fn a_rebuilt_host_keeps_only_the_current_trees_paths() {
     }
 }
 
-const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
-    gap: 0.0, pad: 0.0, children: [
-        Reveal(from: 200.0, child: WindowControls(id: "controls")),
-    ])"#;
-
 fn composes_a_picture<Action>(root: &mut MasonryRoot<Action>) -> bool
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -885,6 +885,11 @@ where
 }
 
 fn controls_draw(width: u32, resizes: &[u32]) -> Vec<bool> {
+    const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
+    gap: 0.0, pad: 0.0, children: [
+        Reveal(from: 200.0, child: WindowControls(id: "controls")),
+    ])"#;
+
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-controls", REVEALING_CONTROLS, &registry);
@@ -1021,15 +1026,13 @@ fn wheel_actions_round_trip_through_the_public_custom_contract() {
 }
 
 #[kithara::test]
-fn a_press_reaches_the_extension_the_document_named_by_kind() {
-    let registry = fixture_registry();
-    let ui = fixture_ui(
-        "custom-kind-fixture",
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
-            Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0)))),
-        ])"#,
-        &registry,
-    );
+#[case::row(r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0))))])"#, false)]
+#[case::stage(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [Button(id: "back", label: "Back", size: Some((w: Fixed(40.0), h: Fixed(40.0))), write: Command(id: "fixture.show1")), Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0)))), Placed(id: "a", at: (64.0,12.0), child: Knob(id: "first", style: Small, read: Model(id: "deck.view.zoom"))), Placed(id: "b", at: (120.0,12.0), child: Knob(id: "other", style: Small, read: Model(id: "deck.view.zoom"))), Placed(id: "c", at: (120.0,12.0), child: Custom(id: "cover", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0)))))])"#, true)]
+fn registered_custom_owns_the_press(#[case] root: &str, #[case] capture: bool) {
+    let mut registry = fixture_registry();
+    let trigger = EndpointDesc::new(ValueKind::Trigger);
+    registry.insert(EndpointCategory::Command, "fixture.show1", trigger);
+    let ui = fixture_ui("page", root, &registry);
     let reads = FixtureReads;
     let kinds = press_kinds();
     let frame = ctx(&ui, &reads).with_kinds(&kinds);
@@ -1037,11 +1040,23 @@ fn a_press_reaches_the_extension_the_document_named_by_kind() {
     let output = document::render(&ui.root, frame, host);
     let mut root = masonry_root(output, 200, 120);
 
-    root.handle_pointer_event(pointer_down(10.0, 50.0))
-        .unwrap_or_else(|error| {
-            panic!("a press on a registered extension must remain typed: {error}")
-        });
-
+    if capture {
+        hand(&mut root, pointer_down(77.0, 25.0));
+        hand(&mut root, pointer_move(133.0, 25.0));
+        let secondary = PointerButtonEvent {
+            state: pointer_state(133.0, 25.0, true),
+            button: Some(MasonryPointerButton::Secondary),
+            pointer: pointer_info(),
+        };
+        hand(&mut root, PointerEvent::Down(secondary.clone()));
+        hand(&mut root, PointerEvent::Up(secondary));
+        hand(&mut root, pointer_up(133.0, 25.0));
+        root.handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)))
+            .expect("End");
+        assert!(root.take_actions().is_empty());
+    }
+    let y = if capture { 10.0 } else { 50.0 };
+    hand(&mut root, pointer_down(10.0, y));
     assert_eq!(
         root.take_actions(),
         [TestAction::Document(Published::window(
@@ -1202,6 +1217,10 @@ fn custom_pointer_capture_keeps_moves_after_the_pointer_leaves() {
             .all(|signal| !matches!(signal, RenderRootSignal::StartIme)),
         "a pointer-only custom component must not start a platform IME session"
     );
+    let mut foreign = pointer_info();
+    foreign.pointer_id = PointerId::new(2);
+    root.handle_pointer_event(PointerEvent::Cancel(foreign))
+        .expect("foreign cancellation is ignored");
     assert_eq!(
         root.handle_pointer_event(pointer_move(150.0, 50.0))
             .unwrap_or_else(|error| panic!("captured move must remain typed: {error}")),
@@ -1948,7 +1967,7 @@ fn leaf_owned_knob_uses_scalar_drag_wheel_reset_and_cursor() {
     assert_scalar_value(
         &root.take_actions(),
         "demo/volume",
-        0.5 + (50.0 - 43.0) / builtin::skin().knob.drag_range,
+        0.8 + (50.0 - 43.0) / builtin::skin().knob.drag_range,
     );
     assert_eq!(
         root.handle_pointer_event(pointer_up(150.0, 43.0))
@@ -4885,7 +4904,7 @@ fn dropping_root(ui: &CompiledUi, reads: &drop_fixture::DropReads) -> MasonryRoo
     root
 }
 
-fn hand(root: &mut MasonryRoot<TestAction>, event: PointerEvent) {
+fn hand<A: std::fmt::Debug + Send + 'static>(root: &mut MasonryRoot<A>, event: PointerEvent) {
     root.handle_pointer_event(event)
         .unwrap_or_else(|error| panic!("the hand must route: {error}"));
 }
@@ -4935,7 +4954,7 @@ impl drop_fixture::DropHost for MasonryRoot<TestAction> {
     }
 
     fn refresh(&mut self, ui: &CompiledUi, reads: &drop_fixture::DropReads) {
-        MasonryRoot::refresh(self, ctx(ui, reads));
+        Self::refresh(self, ctx(ui, reads));
     }
 }
 
@@ -4988,6 +5007,48 @@ fn a_table_with_write_width_resizes_the_column_dragged_by_its_border() {
         ),
         "the border drag must publish the column's width: {published:?}"
     );
+}
+
+#[kithara::test(timeout(Long))]
+fn cancel_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, _, _| hand(root, PointerEvent::Cancel(pointer_info())));
+}
+
+#[kithara::test(timeout(Long))]
+fn blur_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, _, _| {
+        root.handle_text_event(TextEvent::WindowFocusChange(false))
+            .unwrap_or_else(|error| panic!("focus loss must route: {error}"));
+    });
+}
+
+#[kithara::test(timeout(Long))]
+fn modal_clears_table_drag_and_zone_before_release() {
+    check_drag_cancel(|root, ui, reads| {
+        for open in [true, false] {
+            reads.modal.set(open);
+            root.refresh(ctx(ui, reads));
+        }
+    });
+}
+
+fn check_drag_cancel(
+    cancel: impl FnOnce(&mut MasonryRoot<TestAction>, &CompiledUi, &drop_fixture::DropReads),
+) {
+    let ui = drop_fixture::compiled_with_modal();
+    let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);
+    let mut root = dropping_root(&ui, &reads);
+    let skin = builtin::skin();
+    let accent = skin.rgba(skin.chrome.drop_zone_color);
+    let idle = painted_in(&mut root, accent);
+    pick_up_and_carry(&mut root);
+    assert!(painted_in(&mut root, accent) > idle);
+    drop(document_actions(&mut root));
+    cancel(&mut root, &ui, &reads);
+    assert_eq!(painted_in(&mut root, accent), idle);
+    let released =
+        drop_fixture::DropHost::let_go(&mut root, &ui, &reads, drop_fixture::OVER_THE_DECK);
+    assert!(released.is_empty(), "{released:?}");
 }
 
 #[kithara::test(timeout(Long))]
@@ -5130,4 +5191,395 @@ fn shrink_live_text_grows_and_shrinks_between_nonempty_values() {
     let _ = root.complete_frame();
     root.refresh(ctx(&ui, &reads));
     assert!(!root.complete_frame());
+}
+
+#[derive(Default)]
+struct LimiterReads {
+    protected: bool,
+    missing: bool,
+}
+
+impl Reads for LimiterReads {
+    fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        match endpoint {
+            "limiter.ceiling" => Some(ReadValue::Scalar(if self.protected { 0.5 } else { 0.975 })),
+            "limiter.on" if self.missing => None,
+            "limiter.on" | "limiter.inert" => Some(ReadValue::Bool(self.protected)),
+            "limiter.title" if self.protected => Some(ReadValue::Text("protected")),
+            "limiter.title" => Some(ReadValue::Text("not protected")),
+            _ => None,
+        }
+    }
+}
+
+fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
+    let nodes = root.redraw().expect("frame").1.expect("access tree").nodes;
+    let focused = nodes.iter().find_map(|(_, node)| node.active_descendant());
+    nodes
+        .iter()
+        .filter_map(|(id, node)| {
+            let name = node.label()?;
+            let state = [
+                node.numeric_value().map(|value| format!("{value}%")),
+                node.is_selected().map(|on| format!("selected {on}")),
+                node.toggled().map(|on| format!("pressed {on:?}")),
+                node.is_disabled().then(|| "disabled".to_owned()),
+                (focused == Some(*id)).then(|| "focused".to_owned()),
+                node.tooltip().map(|tip| format!("({tip})")),
+            ];
+            let state: Vec<String> = state.into_iter().flatten().collect();
+            Some(format!("{:?} {name}: {}", node.role(), state.join(" ")))
+        })
+        .collect()
+}
+
+#[kithara::test]
+fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
+    use EndpointCategory::{Command, Model};
+    let mut registry = FixtureRegistry::default();
+    for (category, id, kind) in [
+        (Model, "limiter.ceiling", ValueKind::Scalar),
+        (Model, "limiter.on", ValueKind::Bool),
+        (Model, "limiter.inert", ValueKind::Bool),
+        (Model, "limiter.title", ValueKind::Text),
+        (Command, "limiter.turn", ValueKind::Trigger),
+    ] {
+        registry.insert(category, id, EndpointDesc::new(kind));
+    }
+    let ui = fixture_ui(
+        "gallery-knobs",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "limiter.on"), write: Command(id: "limiter.turn")), Knob(id: "ceiling", style: Small, hint: "Ceiling", read: Model(id: "limiter.ceiling"), disabled: Model(id: "limiter.inert")), Knob(id: "drive", label: "DRIVE", hint: Model(id: "limiter.title"), read: Model(id: "limiter.ceiling")), Pressable(id: "switch", press: Command(id: "limiter.turn"), button: (name: "Limiter on", active: Model(id: "limiter.on")), hint: Model(id: "limiter.title"), child: Spacer(id: "face", size: Some((w: Fixed(20.0), h: Fixed(18.0))))), ])"#,
+        &registry,
+    );
+    let mut reads = LimiterReads::default();
+    let mut root = fixture_root(&ui, &reads, (240, 120));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .unwrap_or_else(|error| panic!("the accessibility tree must start: {error}"));
+
+    assert_eq!(
+        spoken(&mut root),
+        [
+            "Tab MASTER: selected false",
+            "Slider Ceiling: 98% (Ceiling)",
+            "Slider DRIVE: 98% (not protected)",
+            "Button Limiter on: pressed False (not protected)",
+        ]
+    );
+
+    hand(&mut root, pointer_down(60.0, 60.0));
+    reads.protected = true;
+    root.refresh(ctx(&ui, &reads));
+
+    assert_eq!(
+        spoken(&mut root),
+        [
+            "Tab MASTER: selected true",
+            "Slider Ceiling: 50% disabled (Ceiling)",
+            "Slider DRIVE: 50% focused (protected)",
+            "Button Limiter on: pressed True (protected)",
+        ]
+    );
+    reads.missing = true;
+    root.refresh(ctx(&ui, &reads));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .expect("access event");
+    let names = spoken(&mut root);
+    assert!(!names.iter().any(|line| line.starts_with("Tab ")));
+    hand(&mut root, pointer_down(10.0, 60.0));
+    assert!(root.take_actions().is_empty());
+}
+
+#[kithara::test]
+fn a_leaf_engine_has_no_active_descendant_of_its_own() {
+    let ui = fixture_ui(
+        "page",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Knob(id: "volume", label: "DRIVE", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume")), Text(id: "caption", style: MicroLabel, label: "Gain", hint: "Caption"), ])"#,
+        &fixture_registry(),
+    );
+    let mut root = fixture_root(&ui, &FixtureReads, (200, 120));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .unwrap_or_else(|error| panic!("{error}"));
+    hand(&mut root, pointer_down(15.0, 60.0));
+    root.refresh(ctx(&ui, &FixtureReads));
+    let nodes = root.redraw().expect("frame").1.expect("access tree").nodes;
+    let caption = nodes
+        .iter()
+        .find(|(_, n)| n.tooltip() == Some("Caption"))
+        .expect("caption");
+    assert!(!caption.1.supports_action(masonry::accesskit::Action::Focus));
+    let named = nodes.iter().any(|(_, node)| node.label() == Some("DRIVE"));
+    assert!(named, "{nodes:?}");
+    for (id, node) in nodes {
+        assert_ne!(node.active_descendant(), Some(id));
+    }
+}
+
+struct SnapReads(ScrollSnap);
+
+impl Reads for SnapReads {
+    fn get(&self, _: &str) -> Option<ReadValue<'_>> {
+        None
+    }
+
+    fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
+        Some(&self.0)
+    }
+}
+
+#[kithara::test]
+fn page_contacts_and_retired_edits_stay_in_their_column() {
+    let ui = fixture_ui(
+        "columns",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Scroll(id: "left", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "pair", size: (w: Fixed(100.0), h: Fill))),
+            Scroll(id: "right", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "blank", size: (w: Fixed(200.0), h: Fill))),
+        ])"#,
+        &fixture_registry(),
+    );
+    let mut reads = SnapReads(
+        ScrollSnap::builder()
+            .axis(ScrollAxis::Horizontal)
+            .snap(SnapMode::Page)
+            .keys(vec![1, 2])
+            .slots([("demo/pair".into(), 1)].into())
+            .build(),
+    );
+    let area = Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
+        .expect("area");
+    let pair = TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair");
+    let cx = ctx(&ui, &reads);
+    let host = MasonryHost::map_actions(cx, builtin::skin(), |_| None);
+    let host = host.with_custom("demo/pair", pair, Some);
+    let mut root = masonry_root(document::render(&ui.root, cx, host), 200, 100);
+    root.redraw().expect("layout");
+    let finger = |mut event: PointerEvent| {
+        let pointer = match &mut event {
+            PointerEvent::Down(button) => &mut button.pointer,
+            PointerEvent::Move(update) => &mut update.pointer,
+            _ => panic!("finger event"),
+        };
+        pointer.pointer_id = PointerId::new(2);
+        event
+    };
+    hand(&mut root, pointer_down(95.0, 50.0));
+    hand(&mut root, finger(pointer_down(50.0, 50.0)));
+    assert!(root.take_actions().is_empty());
+    hand(&mut root, pointer_move(75.0, 50.0));
+    let left = root.scroll_position("demo/left").expect("left");
+    assert_eq!(left.offset, 20.0);
+    hand(&mut root, PointerEvent::Cancel(pointer_info()));
+    assert_eq!(root.take_actions(), [None]);
+    hand(&mut root, pointer_down(50.0, 50.0));
+    let preview = PairAction::Preview(7, [0.5; 2]);
+    assert_eq!(root.take_actions(), [Some(preview)]);
+    hand(&mut root, finger(pointer_down(180.0, 50.0)));
+    reads.0.slots.insert("demo/pair".into(), 2);
+    root.refresh(ctx(&ui, &reads));
+    assert_eq!(root.take_actions(), [Some(PairAction::Cancel(7, [0.5; 2]))]);
+    assert!(root.take_pointer_reset());
+    hand(&mut root, finger(pointer_move(150.0, 50.0)));
+    let right = root.scroll_position("demo/right").expect("right");
+    assert_eq!(right.offset, 30.0);
+    reads.0.slots.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_down(50.0, 50.0));
+    assert!(root.root().pointer_capture_target().is_some());
+    reads.0.keys.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_move(60.0, 50.0));
+    assert!(root.take_pointer_reset());
+    assert!(root.root().pointer_capture_target().is_none());
+}
+
+#[kithara::test]
+fn scroll_pan_is_cancelled_on_window_focus_loss() {
+    let ui = fixture_ui(
+        "scroll-focus",
+        r#"Scroll(id: "strip", size: (w: Fill, h: Fill),
+        child: Spacer(id: "rows", size: (w: Fill, h: Fixed(400.0))))"#,
+        &fixture_registry(),
+    );
+    let reads = SnapReads(
+        ScrollSnap::builder()
+            .axis(ScrollAxis::Vertical)
+            .snap(SnapMode::Page)
+            .keys(vec![1, 2])
+            .build(),
+    );
+    let mut root = fixture_root(&ui, &reads, (200, 120));
+    root.redraw().expect("initial layout");
+    root.handle_pointer_event(pointer_down(80.0, 90.0))
+        .expect("press");
+    root.handle_pointer_event(pointer_move(80.0, 30.0))
+        .expect("pan");
+    assert_eq!(
+        root.scroll_position("demo/strip").map(|p| p.offset),
+        Some(60.0)
+    );
+    root.handle_text_event(TextEvent::WindowFocusChange(false))
+        .expect("blur");
+    assert_eq!(
+        root.scroll_position("demo/strip").map(|p| p.offset),
+        Some(0.0)
+    );
+}
+
+struct SettingsRows {
+    list: &'static str,
+    path: &'static str,
+    pending: bool,
+    refusal: &'static str,
+}
+
+impl Reads for SettingsRows {
+    fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        match endpoint.split('@').next()? {
+            "settings.text.sample.list" => Some(ReadValue::Text(self.list)),
+            "settings.text.sample.path" | "settings.value.sample.path" => {
+                Some(ReadValue::Text(self.path))
+            }
+            "settings.restart_pending_hidden" => Some(ReadValue::Bool(!self.pending)),
+            "settings.refusal" => Some(ReadValue::Text(self.refusal)),
+            _ => None,
+        }
+    }
+}
+
+fn settings_rows_ui() -> CompiledUi {
+    let mut registry = FixtureRegistry::default();
+    for (category, id, kind) in [
+        (
+            EndpointCategory::Telemetry,
+            "settings.text.sample.list",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Telemetry,
+            "settings.text.sample.path",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Command,
+            "settings.set.sample.list",
+            ValueKind::Index,
+        ),
+        (
+            EndpointCategory::Command,
+            "settings.set.sample.path",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Model,
+            "settings.value.sample.path",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Model,
+            "settings.restart_pending_hidden",
+            ValueKind::Bool,
+        ),
+        (EndpointCategory::Model, "settings.refusal", ValueKind::Text),
+    ] {
+        registry.insert(category, id, EndpointDesc::new(kind).with_scope("key"));
+    }
+    let mut resolver = builtin::resolver();
+    resolver.insert("rows.klayout.ron", r#"(schema: "kithara.layout", version: 1, id: "rows",
+        root: Module(instance: "rows", source: "modules/rows.kmodule.ron", size: (w: Fill, h: Fill)))"#);
+    resolver.insert(
+        "modules/rows.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "rows", chrome: Plain,
+        root: Column(size: (w: Fill, h: Fill), children: [
+            Include(id: "list", source: "settings/list.kmodule.ron", with: {
+                "key": "sample.list", "label": "List", "options": "[\"A\", \"B\"]" }),
+            Include(id: "path", source: "settings/path.kmodule.ron", with: {
+                "key": "sample.path", "label": "Path" }),
+        ]))"#,
+    );
+    compile(
+        "rows.klayout.ron",
+        &resolver,
+        &registry,
+        builtin::skin_doc(),
+        builtin::text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )
+    .expect("settings rows compile")
+}
+
+#[kithara::test(timeout(Long))]
+fn settings_list_and_path_keep_mounted_text_and_geometry_in_sync() {
+    let clear = SettingsRows {
+        list: "A",
+        path: "/a",
+        pending: false,
+        refusal: "",
+    };
+    let pending = SettingsRows {
+        list: "A long list item that exceeds the available value column",
+        path: "/Music/Live recordings/Long session name that exceeds the available value column/Take 001.wav",
+        pending: true,
+        refusal: "",
+    };
+    let denied = SettingsRows {
+        refusal: "DENIED",
+        ..clear
+    };
+    let refused = SettingsRows {
+        pending: false,
+        refusal: "VALUE REFUSED BECAUSE THE DESTINATION IS NOT AVAILABLE",
+        ..pending
+    };
+    let ui = settings_rows_ui();
+    let state = MasonryState::default();
+    let output = document::render(
+        &ui.root,
+        ctx(&ui, &clear),
+        MasonryHost::new(ctx(&ui, &clear), builtin::skin()).with_state(state.clone()),
+    );
+    let mut root = masonry_root(output, 720, 120);
+    let mut baseline = BTreeMap::new();
+    for reads in [&clear, &pending, &clear, &denied, &refused] {
+        root.refresh(ctx(&ui, reads));
+        root.redraw().expect("settings frame renders");
+        for (row, value) in [("list", reads.list), ("path", reads.path)] {
+            for slot in ["label", "value", "reason", "notice-text", "control", "icon"] {
+                if slot == "icon" && row == "list" {
+                    continue;
+                }
+                let path = format!("rows/{row}/{slot}");
+                let id = state
+                    .widget_id(&path)
+                    .unwrap_or_else(|| panic!("missing {path}"));
+                let widget = root
+                    .root()
+                    .get_widget(id)
+                    .expect("mounted row widget")
+                    .downcast::<Node>()
+                    .expect("retained node");
+                let bounds = widget
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(widget.ctx().size().to_rect());
+                assert!(bounds.width() > 0.0 && bounds.height() > 0.0, "{path}");
+                assert_eq!(
+                    *baseline.entry(path.clone()).or_insert(bounds),
+                    bounds,
+                    "{path}"
+                );
+                match slot {
+                    "value" => assert_eq!(mounted_text(widget.inner()), value, "{path}"),
+                    "reason" => assert_eq!(mounted_text(widget.inner()), reads.refusal, "{path}"),
+                    "notice-text" => assert_eq!(
+                        widget.inner().ink().expect("notice ink").a > 0.0,
+                        reads.pending,
+                        "{path}"
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
 }

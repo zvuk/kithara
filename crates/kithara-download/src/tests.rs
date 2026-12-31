@@ -7,11 +7,12 @@ use std::{
 use axum::{
     Router,
     body::Body,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
+    response::Response,
     routing::{get, head},
 };
 use bytes::Bytes;
-use futures::StreamExt;
+use futures::{StreamExt, stream};
 use kithara_abr::{
     Abr, AbrEvent, AbrMode, AbrReason, AbrSettings, AbrState, VariantDuration, VariantIndex,
     VariantInfo,
@@ -19,7 +20,9 @@ use kithara_abr::{
 #[cfg(target_os = "android")]
 use kithara_android as _;
 use kithara_events::{Envelope, EventBus, EventReceiver};
-use kithara_net::{Headers as ResponseHeaders, HttpClient, NetError as FetchError, NetOptions};
+use kithara_net::{
+    Headers as ResponseHeaders, HttpClient, NetError as FetchError, NetOptions, RangeSpec,
+};
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Condvar, CondvarGate, Mutex, Notify, WaitGate},
@@ -1937,7 +1940,7 @@ async fn spawn_slow_body_server(delay_ms: u64) -> TestHttpServer {
     let app = Router::new().route(
         "/data",
         get(move || async move {
-            Body::from_stream(futures::stream::once(async move {
+            Body::from_stream(stream::once(async move {
                 time::sleep(Duration::from_millis(delay_ms)).await;
                 Ok::<_, Infallible>(Bytes::from_static(b"ok"))
             }))
@@ -2071,17 +2074,57 @@ async fn spawn_flaky_retry_server() -> TestHttpServer {
     TestHttpServer::new(app).await
 }
 
-async fn spawn_stalled_body_server() -> TestHttpServer {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResumeScenario {
+    NeverCompletes,
+    HonouredThenIgnored,
+    IgnoredThenHonoured,
+    BeforeFirstByte,
+}
+
+fn stalled_response(scenario: ResumeScenario, headers: &HeaderMap) -> Response {
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let response = Response::builder().header(header::CONTENT_TYPE, "application/octet-stream");
+    let held = |prefix: &'static [u8]| {
+        let first = stream::iter([Ok::<_, Infallible>(Bytes::from_static(prefix))]);
+        Body::from_stream(first.chain(stream::pending()))
+    };
+    match (scenario, range) {
+        (ResumeScenario::NeverCompletes, _) => response.body(held(b"xx")),
+        (ResumeScenario::HonouredThenIgnored, Some("bytes=0-5")) => response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, "bytes 0-5/12")
+            .header(header::CONTENT_LENGTH, 6)
+            .body(held(b"abc")),
+        (ResumeScenario::HonouredThenIgnored, Some("bytes=3-5")) => {
+            response.body(Body::from("abcdefghijkl"))
+        }
+        (ResumeScenario::IgnoredThenHonoured, None) => response
+            .header(header::CONTENT_LENGTH, 6)
+            .body(held(b"abc")),
+        (ResumeScenario::IgnoredThenHonoured, Some("bytes=3-")) => response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, "bytes 3-5/6")
+            .body(Body::from("def")),
+        (ResumeScenario::BeforeFirstByte, None) => {
+            response
+                .header(header::CONTENT_LENGTH, 6)
+                .body(Body::from_stream(stream::pending::<
+                    Result<Bytes, Infallible>,
+                >()))
+        }
+        (ResumeScenario::BeforeFirstByte, Some("bytes=0-")) => response.body(Body::from("abcdef")),
+        _ => response.status(StatusCode::BAD_REQUEST).body(Body::empty()),
+    }
+    .expect("stalled response fixture")
+}
+
+async fn spawn_stalled_body_server(scenario: ResumeScenario) -> TestHttpServer {
     let app = Router::new().route(
         "/data",
-        get(|| async {
-            let first = futures::stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"xx"))]);
-            // NSURLSession can buffer a tiny untyped prefix while sniffing its MIME type.
-            (
-                [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
-                Body::from_stream(first.chain(futures::stream::pending())),
-            )
-        }),
+        get(move |headers: HeaderMap| async move { stalled_response(scenario, &headers) }),
     );
     TestHttpServer::new(app).await
 }
@@ -2148,11 +2191,21 @@ async fn retry_and_first_byte_publish_on_peer_bus() {
     assert!(saw_first_byte, "peer bus must receive FirstByte");
 }
 
-/// flash(false): the stalled-body fixture is a real loopback socket that must
-/// deliver headers before body inactivity is measured.
 #[kithara::test(tokio, flash(false), timeout(Long))]
-async fn stalled_body_publishes_resume_and_exhaustion_events() {
-    let server = spawn_stalled_body_server().await;
+#[case::never_completes(ResumeScenario::NeverCompletes, &[false, false, false], &[false, false])]
+#[case::honoured_then_ignored(ResumeScenario::HonouredThenIgnored, &[true, false], &[false])]
+#[case::ignored_then_honoured(ResumeScenario::IgnoredThenHonoured, &[false, true], &[true])]
+#[case::resumed_in_full_before_its_first_byte(
+    ResumeScenario::BeforeFirstByte,
+    &[false, false],
+    &[false]
+)]
+async fn a_stalled_body_publishes_its_resume_events(
+    #[case] scenario: ResumeScenario,
+    #[case] partial: &[bool],
+    #[case] honoured: &[bool],
+) {
+    let server = spawn_stalled_body_server(scenario).await;
     let url = server.url("/data");
     let net = NetOptions::builder()
         .inactivity_timeout(Duration::from_millis(120))
@@ -2174,43 +2227,119 @@ async fn stalled_body_publishes_resume_and_exhaustion_events() {
     let mut rx = scoped.subscribe();
     let handle = dl.register(Arc::new(MockPeer::new()), Some(scoped));
 
-    // dl `execute` drives the whole fetch through the peer writer, so a
-    // permanently stalled body surfaces as the terminal establish error.
-    let error = handle
-        .execute(FetchCmd::get(url).build())
-        .await
-        .expect_err("stalled body must exhaust resume retries");
-    assert!(
-        matches!(error, kithara_net::NetError::RetryExhausted { .. }),
-        "expected RetryExhausted, got {error:?}"
-    );
+    let range =
+        (scenario == ResumeScenario::HonouredThenIgnored).then_some(RangeSpec::new(0, Some(5)));
+    let result = handle
+        .execute(FetchCmd::get(url).maybe_range(range).build())
+        .await;
+    if scenario == ResumeScenario::NeverCompletes {
+        let error = result.expect_err("stalled body must exhaust resume retries");
+        assert!(
+            matches!(error, FetchError::RetryExhausted { .. }),
+            "expected RetryExhausted, got {error:?}"
+        );
+    } else {
+        let body = result
+            .expect("resumed response")
+            .body
+            .collect()
+            .await
+            .expect("body");
+        assert_eq!(body.as_ref(), b"abcdef");
+    }
 
+    let mut first_bytes = Vec::new();
+    let mut resumes = Vec::new();
     let mut saw_stalled = false;
-    let mut saw_resumed = false;
     let mut saw_exhausted = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && !(saw_stalled && saw_resumed && saw_exhausted) {
-        match time::timeout(Duration::from_millis(100), rx.recv()).await {
-            Ok(Ok(Envelope {
-                event: TestEvent::Downloader(DownloaderEvent::BodyStalled { consumed, .. }),
+    while let Ok(event) = time::timeout(Duration::from_millis(50), rx.recv()).await {
+        let TestEvent::Downloader(event) = event.expect("peer bus stays open").event else {
+            continue;
+        };
+        match event {
+            DownloaderEvent::FirstByte { partial, .. } => first_bytes.push(partial),
+            DownloaderEvent::BodyStalled { consumed, .. } => saw_stalled |= consumed >= 2,
+            DownloaderEvent::BodyResumed {
+                resume_number,
+                honoured_range,
                 ..
-            })) => saw_stalled = consumed >= 2,
-            Ok(Ok(Envelope {
-                event: TestEvent::Downloader(DownloaderEvent::BodyResumed { resume_number, .. }),
-                ..
-            })) => saw_resumed = resume_number >= 1,
-            Ok(Ok(Envelope {
-                event: TestEvent::Downloader(DownloaderEvent::RetryExhausted { consumed, .. }),
-                ..
-            })) => saw_exhausted = consumed >= 2,
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => break,
+            } => {
+                assert!(resume_number >= 1);
+                resumes.push(honoured_range);
+            }
+            DownloaderEvent::RetryExhausted { consumed, .. } => saw_exhausted |= consumed >= 2,
+            _ => {}
         }
     }
 
-    assert!(saw_stalled, "peer bus must receive BodyStalled");
-    assert!(saw_resumed, "peer bus must receive BodyResumed");
-    assert!(saw_exhausted, "peer bus must receive RetryExhausted");
+    assert_eq!(first_bytes, partial);
+    assert_eq!(resumes, honoured);
+    if scenario == ResumeScenario::NeverCompletes {
+        assert!(saw_stalled, "peer bus must receive BodyStalled");
+        assert!(saw_exhausted, "peer bus must receive RetryExhausted");
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RangeReply {
+    Full,
+    Chunked,
+    Partial,
+}
+
+#[kithara::test(tokio, timeout(Long))]
+#[case::ignored(RangeSpec::new(3, Some(4)), RangeReply::Full, None)]
+#[case::ignored_chunked(RangeSpec::new(3, None), RangeReply::Chunked, None)]
+#[case::from_zero(RangeSpec::new(0, Some(4)), RangeReply::Full, Some("abcdef"))]
+#[case::chunked_from_zero(RangeSpec::new(0, None), RangeReply::Chunked, Some("abcdef"))]
+#[case::honoured(RangeSpec::new(3, Some(4)), RangeReply::Partial, Some("de"))]
+async fn open_and_collected_ranges_must_match_their_response_headers(
+    #[case] range: RangeSpec,
+    #[case] reply: RangeReply,
+    #[case] expected: Option<&str>,
+) {
+    let app = Router::new().route(
+        "/file",
+        get(move || async move {
+            match reply {
+                RangeReply::Full => Response::new(Body::from("abcdef")),
+                RangeReply::Chunked => {
+                    let chunks = stream::iter([Ok::<_, Infallible>(Bytes::from("abcdef"))]);
+                    Response::new(Body::from_stream(chunks))
+                }
+                RangeReply::Partial => Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_RANGE, "bytes 3-4/6")
+                    .body(Body::from("de"))
+                    .expect("partial response"),
+            }
+        }),
+    );
+    let server = TestHttpServer::new(app).await;
+    let dl = Downloader::new(test_config());
+    let handle = dl.register(Arc::new(MockPeer::new()), None);
+    let url = server.url("/file");
+    let collected = handle
+        .execute(FetchCmd::get(url.clone()).range(range.clone()).build())
+        .await;
+    let opened = handle.open(FetchCmd::get(url).range(range).build()).await;
+    let Some(expected) = expected else {
+        assert!(matches!(collected, Err(FetchError::Decode(_))));
+        assert!(matches!(opened, Err(FetchError::Decode(_))));
+        return;
+    };
+    let collected = collected.expect("collected response");
+    let mut opened = opened.expect("live response");
+    let length = (reply != RangeReply::Chunked).then(|| expected.len().to_string());
+    assert_eq!(collected.headers.get("content-length"), length.as_deref());
+    assert_eq!(opened.headers.get("content-length"), length.as_deref());
+    let body = collected.body.collect().await.expect("collected body");
+    assert_eq!(body.as_ref(), expected.as_bytes());
+    let mut live = Vec::new();
+    while let Some(chunk) = opened.next().await {
+        live.extend_from_slice(&chunk.expect("live body"));
+    }
+    assert_eq!(live, expected.as_bytes());
 }
 
 /// Active peer (PLAYING=true from the start) must finish its batch
@@ -2697,7 +2826,7 @@ async fn a_body_past_the_request_limit_ends_the_download(#[case] path: &str) {
             .route(
                 "/endless",
                 get(|| async {
-                    Body::from_stream(futures::stream::repeat_with(|| {
+                    Body::from_stream(stream::repeat_with(|| {
                         Ok::<_, Infallible>(vec![0_u8; CHUNK])
                     }))
                 }),

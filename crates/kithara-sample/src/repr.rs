@@ -1,3 +1,5 @@
+use core::fmt::Debug;
+
 use ordered_float::NotNan;
 
 use crate::{
@@ -22,15 +24,19 @@ pub enum SampleDomain {
 /// custom formats (such as `I20`, `f16`, or packed `[u8; 3]`) into [`crate::Sample`]
 /// and [`crate::SampleSlice`].
 pub trait SampleRepr: Sized + Copy + 'static {
-    type Raw: Copy + core::fmt::Debug;
-    type Storage: Copy;
     type DefaultPolicy: SamplePolicy<Self>;
-    const DOMAIN: SampleDomain;
-    const BIT_DEPTH: u16;
-    /// Physical silence value (midpoint for unsigned PCM, zero for signed/float).
-    const EQUILIBRIUM: Self::Storage;
+    type Raw: Copy + Debug;
+    type Storage: Copy;
     /// `true` iff every bit pattern of `Raw` satisfies `DefaultPolicy`.
     const ALL_RAW_VALID: bool;
+    const BIT_DEPTH: u16;
+    const DOMAIN: SampleDomain;
+    /// Physical silence value (midpoint for unsigned PCM, zero for signed/float).
+    const EQUILIBRIUM: Self::Storage;
+
+    fn sanitize_raw(raw: Self::Raw) -> Self::Storage;
+
+    fn to_raw(storage: Self::Storage) -> Self::Raw;
 
     /// Validate `raw` and convert it into the representation's storage carrier.
     ///
@@ -39,10 +45,6 @@ pub trait SampleRepr: Sized + Copy + 'static {
     /// Returns [`SampleError::NonFinite`] for non-finite floats or
     /// [`SampleError::InvalidRawCarrier`] for invalid raw carriers.
     fn try_from_raw(raw: Self::Raw) -> Result<Self::Storage, SampleError>;
-
-    fn to_raw(storage: Self::Storage) -> Self::Raw;
-
-    fn sanitize_raw(raw: Self::Raw) -> Self::Storage;
 }
 
 #[must_use]

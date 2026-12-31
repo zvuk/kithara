@@ -217,6 +217,55 @@ fn an_inactive_package_does_not_invent_a_reference_root() {
 }
 
 #[test]
+fn native_parity_excludes_only_standard_library_units_in_each_configuration() {
+    let mut standard = unit("shared", &[]);
+    standard["mode"] = json!("build");
+    standard["is_std"] = json!(true);
+    let mut dependency = standard.clone();
+    dependency["is_std"] = json!(false);
+    let artifact = |features: &[&str]| {
+        json!({
+            "reason": "compiler-artifact", "package_id": "shared",
+            "target": dependency["target"], "profile": {"test": false}, "features": features,
+        })
+        .to_string()
+    };
+    let root = unit("subject", &[1, 2]);
+    let subject = json!({
+        "reason": "compiler-artifact", "package_id": "subject",
+        "target": root["target"], "profile": {"test": true}, "features": [],
+    });
+    let standard_artifact = artifact(&[]);
+    let without_local = format!("{subject}\n{standard_artifact}");
+    for (feature, other) in [("read", "write"), ("write", "read")] {
+        let mut local = dependency.clone();
+        local["features"] = json!([feature]);
+        let graph = parsed(&json!({
+            "version": 1, "units": [root, standard, local], "roots": [0],
+        }));
+        let output = format!("{subject}\n{}", artifact(&[feature]));
+        graph.verify_artifacts(output.as_bytes()).unwrap();
+        let complete = format!("{output}\n{standard_artifact}");
+        graph.verify_artifacts(complete.as_bytes()).unwrap();
+        let swapped = format!("{subject}\n{}", artifact(&[other]));
+        let error = graph.verify_artifacts(swapped.as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("1 missing, 1 unexpected"));
+        let error = graph
+            .verify_artifacts(without_local.as_bytes())
+            .unwrap_err();
+        assert!(error.to_string().contains("1 missing, 0 unexpected"));
+    }
+    let overlap = parsed(&json!({
+        "version": 1, "units": [root, standard, dependency], "roots": [0],
+    }));
+    overlap.verify_artifacts(without_local.as_bytes()).unwrap();
+    let error = overlap
+        .verify_artifacts(subject.to_string().as_bytes())
+        .unwrap_err();
+    assert!(error.to_string().contains("1 missing, 0 unexpected"));
+}
+
+#[test]
 fn native_artifacts_must_cover_the_graph_and_keep_its_feature_sets() {
     let value = graph();
     let graph = parsed(&value);

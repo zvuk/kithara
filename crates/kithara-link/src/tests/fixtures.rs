@@ -24,13 +24,14 @@ use kithara_render::{
     bridge::{DeckPart, DeckProtocol, DeckSnapshot, Slot, SlotMark},
     rt::DeckMixerConfig,
 };
-use kithara_signal::{FrameCount, SegmentId, SessionFrame};
+use kithara_signal::{FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_sync::{Meter, SessionBeat, SpeedCurve};
 use kithara_test_utils::bufpool::{TestPools, pools};
 use num_traits::AsPrimitive;
 
 use crate::{
-    GridAnswer, LinkConfig, Linked, LinkedConfig, LinkedPlayer, TempoStep, TempoTrajectory,
+    GridAnswer, LinkConfig, Linked, LinkedConfig, LinkedPlayer, SyncStatus, TempoStep,
+    TempoTrajectory,
 };
 
 pub(super) type Deck = Linked<ScriptedTrack>;
@@ -127,6 +128,7 @@ pub(super) struct Script {
     pub clock_refusal: Option<PlayError>,
     pending: Vec<(Seq, Vec<Command>, bool, SlotMark)>,
     pub(super) speeds: VecDeque<Settled<LaneFrame>>,
+    pub(super) on_seek_poll: Option<Settled<LaneFrame>>,
     verdicts: Vec<(Seq, bool)>,
 }
 
@@ -153,6 +155,11 @@ pub(super) struct Sequence {
 }
 
 impl Sequence {
+    pub(super) fn revisions() -> [(SessionEpoch, Seq); 2] {
+        let mut roots = Self::new();
+        std::array::from_fn(|_| (SessionEpoch::new(1), roots.next()))
+    }
+
     pub(super) fn new() -> Self {
         let (sender, inbox) = channel(ChannelConfig::builder().build());
         Self { sender, inbox }
@@ -248,7 +255,7 @@ impl Player for ScriptedTrack {
     fn apply(
         &mut self,
         command: Self::Command,
-        _out: &mut Outbox<'_>,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         let held_speed = match &command {
             TrackCommand::Seek { .. }
@@ -267,11 +274,40 @@ impl Player for ScriptedTrack {
             }
             TrackCommand::Load { position, .. } => Command::Load(position),
             TrackCommand::Play { at } => Command::Play(at),
+            TrackCommand::PlayAfter { .. } => Command::Play(When::Deferred),
             TrackCommand::Pause { at } => Command::Pause(at),
+            TrackCommand::Fade { at, dir, .. }
+                if dir == kithara_play::FadeDir::In
+                    && self.snapshot().pending_playing == Some(false) =>
+            {
+                Command::Play(at)
+            }
             TrackCommand::Fade { at, .. } => Command::Fade(at),
             TrackCommand::Seek { to } => Command::Seek(to),
             TrackCommand::Jump { to, at } => Command::Jump(to, at),
             TrackCommand::SetSpeed { speed, at } => Command::Speed(speed, at),
+            TrackCommand::ProposeSpeed {
+                speed,
+                at,
+                participant,
+            } => {
+                let Sequence { sender, inbox } = &mut self.sequence;
+                let batch = Batch {
+                    basis: Vec::new(),
+                    commands: Vec::new(),
+                };
+                let seq = sender
+                    .propose(at, batch, participant)
+                    .expect("tempo proposal");
+                assert!(inbox.prepare_timed(SessionFrame::new(0), |_| Ok(())));
+                let command = Command::Speed(speed, When::At(at));
+                self.control.edit(|script| {
+                    let mark = script.snapshot.mark.expect("sounding mark");
+                    script.sent.push((seq, command.clone()));
+                    script.pending.push((seq, vec![command], true, mark));
+                });
+                return Ok(Some(seq));
+            }
             TrackCommand::Configure(TrackSettingsChange::Speed(speed), at) => {
                 Command::ConfigureSpeed(speed, at)
             }
@@ -291,15 +327,16 @@ impl Player for ScriptedTrack {
             }
             TrackCommand::Supersede
             | TrackCommand::AdmitSpeed { .. }
-            | TrackCommand::ProposeSpeed { .. }
             | TrackCommand::GainProgram(_)
-            | TrackCommand::PlayAfter { .. }
             | TrackCommand::Seat { .. } => {
                 panic!("unexpected command in synchronization fixture")
             }
         };
         let load = matches!(command, Command::Load(_));
         let sent = self.send(vec![command.clone()])?;
+        if out.is_grouped() && matches!(command, Command::Fade(_) | Command::Play(_)) {
+            return Ok(None);
+        }
         if load {
             self.control.edit(|script| {
                 script.pending.retain(|(seq, _, _, _)| Some(*seq) == sent);
@@ -456,7 +493,20 @@ impl Player for ScriptedTrack {
     }
 
     fn snapshot(&self) -> Self::Snapshot {
-        self.control.edit(|script| script.snapshot.clone())
+        self.control.edit(|script| {
+            let mut snapshot = script.snapshot.clone();
+            snapshot.pending_playing = script
+                .pending
+                .iter()
+                .rev()
+                .filter(|(_, _, current, _)| *current)
+                .find_map(|(_, commands, _, _)| match commands.as_slice() {
+                    [Command::Play(_)] => Some(true),
+                    [Command::Pause(_)] => Some(false),
+                    _ => None,
+                });
+            snapshot
+        })
     }
 
     fn tick(&mut self, _now: SessionFrame, _out: &mut Outbox<'_>) {}
@@ -565,6 +615,7 @@ impl Track for ScriptedTrack {
 
     fn seek_applied(&mut self, seq: Seq) -> Option<bool> {
         self.control.edit(|script| {
+            script.speeds.extend(script.on_seek_poll.take());
             if script
                 .pending
                 .iter()
@@ -639,6 +690,7 @@ pub(super) struct Rig {
     pub deck_delivery: Option<FrameCount>,
     /// The accepted tempo map a pass lends the deck.
     pub planned: TempoTrajectory,
+    pub revision: Option<(SessionEpoch, Seq)>,
     output: OutputSnapshot,
     pub(super) observation: DeckSnapshot,
 }
@@ -650,9 +702,13 @@ impl Rig {
             now: SessionFrame::new(now),
             delivery: FrameCount::new(128),
             deck_delivery: None,
+            revision: None,
             planned: kithara_play::mock::planned_tempo(),
             output: kithara_play::mock::output(None).get(),
-            observation: DeckSnapshot::default(),
+            observation: DeckSnapshot {
+                epoch: Some(SessionEpoch::new(1)),
+                ..DeckSnapshot::default()
+            },
         }
     }
 
@@ -688,6 +744,7 @@ impl Rig {
             deck_delivery: self.deck_delivery.unwrap_or(self.delivery),
             output: &self.output,
             deck: &self.observation,
+            tempo_revision: self.revision,
             planned_tempo: &self.planned,
         };
         run(
@@ -733,6 +790,9 @@ impl Rig {
 pub(super) fn ordinary() -> (ScriptedTrack, Control) {
     let control = Control(Arc::new(Mutex::new(Script {
         snapshot: TrackSnapshot {
+            sync: None,
+            consumed_epoch: Some(SessionEpoch::new(1)),
+            segment: SegmentId::FIRST,
             controls: WarpControls::default(),
             output: kithara_play::SlotOutputSnapshot::default(),
             item: TrackId::allocate(),
@@ -759,6 +819,7 @@ pub(super) fn ordinary() -> (ScriptedTrack, Control) {
         clock_refusal: None,
         pending: Vec::new(),
         speeds: VecDeque::new(),
+        on_seek_poll: None,
         verdicts: Vec::new(),
     })));
     (
@@ -797,6 +858,19 @@ pub(super) fn load(deck: &mut Deck, rig: &mut Rig, cue: u32) -> Seq {
     })
     .expect("load accepted")
     .expect("load sequence")
+}
+
+pub(super) fn observation(deck: &Deck) -> kithara_play::SyncObservation {
+    let snapshot = deck.snapshot();
+    let sync = snapshot.as_ref().sync.expect("linked observation");
+    assert_eq!(sync.status, snapshot.sync);
+    sync
+}
+
+pub(super) fn assert_scheduled(deck: &Deck, at: SessionFrame) {
+    let sync = observation(deck);
+    assert_eq!(sync.status, SyncStatus::Scheduled { at });
+    assert_eq!(sync.accepted, None);
 }
 
 pub(super) fn answer(deck: &mut Deck, rig: &mut Rig, model: BeatGridModel) {
@@ -894,6 +968,15 @@ pub(super) fn consume(control: &Control, frame: u32) {
         mark.session = SessionFrame::new(i64::from(frame));
         mark.lane.frame = u64::from(frame);
         mark.position = position(frame);
+    });
+}
+
+pub(super) fn consume_next(control: &Control) {
+    control.edit(|script| {
+        let mark = script.snapshot.mark.as_mut().expect("playback cursor");
+        mark.session = mark.session + FrameCount::new(1);
+        mark.lane.frame += 1;
+        mark.position += position(1);
     });
 }
 

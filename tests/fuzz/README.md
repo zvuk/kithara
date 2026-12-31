@@ -42,7 +42,7 @@ just test fuzz 120 encoded_media_decode
 
 - `aes_decrypt` - AES-128-CBC decryption invariants.
 - `assets_key` - `AssetStore` key parsing.
-- `encoded_media_decode` - Bounded encoded-media open and decode with `kithara_decode::DecoderFactory` using `DecoderBackend::Symphonia` on the host architecture under `address` sanitizer instrumentation. Does not establish Apple AudioToolbox, Android MediaCodec, WebCodecs, RTSan, or Miri coverage.
+- `encoded_media_decode` - Bounded encoded-media open and decode with `kithara::decode::DecoderFactory` using `DecoderBackend::Symphonia` on the host architecture under `address` sanitizer instrumentation. Does not establish Apple AudioToolbox, Android MediaCodec, WebCodecs, RTSan, or Miri coverage.
 - `file_config` - file-source config parsing.
 - `hls_internal_parsing` - HLS playlist and tag parsing.
 - `invocation_control` - Deliberate non-campaign fixture checking `-timeout` stalled-open watchdog, `-rss_limit_mb` growth failure, and `-max_len` delivery.

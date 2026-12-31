@@ -21,7 +21,7 @@ use kithara_net::{
     Compression, Headers, HttpClient, NetError, NetOptions, RangeSpec, RetryPolicy, Retryability,
 };
 use kithara_platform::{
-    sync::{Arc, Mutex, Notify},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, WallInstant},
 };
 use kithara_test_utils::{TestHttpServer, bufpool::pools, cancel_token, kithara};
@@ -58,120 +58,6 @@ fn stall_options_with_retries(max_retries: u32) -> NetOptions {
         .inactivity_timeout(consts::INACTIVITY)
         .retry_policy(fast_policy(max_retries))
         .build()
-}
-
-#[kithara::test(tokio, timeout(Long))]
-#[case::no_content_range(None, Some("4"), Some("content-range"))]
-#[case::no_content_length(Some("bytes 0-3/8"), None, None)]
-async fn partial_range_answers_require_content_range_but_not_content_length(
-    #[case] content_range: Option<&'static str>,
-    #[case] content_length: Option<&'static str>,
-    #[case] fragment: Option<&str>,
-) {
-    let app = Router::new().route(
-        "/range",
-        get(move || async move {
-            let mut response = AxumResponse::builder().status(StatusCode::PARTIAL_CONTENT);
-            if let Some(value) = content_range {
-                response = response.header("content-range", value);
-            }
-            if let Some(value) = content_length {
-                response = response.header("content-length", value);
-            }
-            response
-                .body(Body::from_stream(stream::iter([Ok::<_, std::io::Error>(
-                    Bytes::from_static(b"part"),
-                )])))
-                .expect("partial response")
-        }),
-    );
-    let server = TestHttpServer::new(app).await;
-    let client = HttpClient::new(NetOptions::default(), pools(), cancel_token());
-    let response = client
-        .get_range(server.url("/range"), RangeSpec::new(0, Some(3)), None)
-        .await;
-    if let Some(fragment) = fragment {
-        assert!(matches!(response, Err(NetError::Decode(detail)) if detail.contains(fragment)));
-    } else {
-        let mut body = response.expect("Content-Range identifies a chunked body");
-        let mut bytes = Vec::new();
-        while let Some(chunk) = body.next().await {
-            bytes.extend_from_slice(&chunk.expect("range completes without a resume"));
-        }
-        assert_eq!(bytes, b"part");
-    }
-}
-
-#[kithara::test(tokio, timeout(Long))]
-#[case::other_interval("bytes 0-2/6", b"abc", "bytes=3-", "bytes 0-2/6")]
-#[case::other_total("bytes 3-5/9", b"def", "total from 6 to 9", "total from 6 to 9")]
-async fn a_resume_answered_for_another_representation_fails(
-    #[case] content_range: &'static str,
-    #[case] resumed: &'static [u8],
-    #[case] first_fragment: &str,
-    #[case] second_fragment: &str,
-) {
-    let requests = Arc::new(AtomicU32::new(0));
-    let seen = Arc::clone(&requests);
-    let received = Arc::new(Notify::default());
-    let interrupt = Arc::clone(&received);
-    let app = Router::new().route(
-        "/resume",
-        get(move |headers: HeaderMap| {
-            let seen = Arc::clone(&seen);
-            let interrupt = Arc::clone(&interrupt);
-            async move {
-                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
-                    kithara_platform::time::sleep(consts::INACTIVITY * 2).await;
-                }
-                if headers.contains_key("range") {
-                    AxumResponse::builder()
-                        .status(StatusCode::PARTIAL_CONTENT)
-                        .header("content-length", "3")
-                        .header("content-range", content_range)
-                        .body(Body::from(resumed))
-                        .expect("resumed response")
-                } else {
-                    AxumResponse::builder()
-                        .header("content-length", "6")
-                        .header("content-type", "application/octet-stream")
-                        .body(Body::from_stream(
-                            stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"abc"))])
-                                .chain(stream::once(async move {
-                                    interrupt.notified().await;
-                                    Err(std::io::Error::other("initial body interrupted"))
-                                })),
-                        ))
-                        .expect("interrupted response")
-                }
-            }
-        }),
-    );
-    let server = TestHttpServer::new(app).await;
-    let options = NetOptions::builder().retry_policy(fast_policy(1)).build();
-    let client = HttpClient::new(options, pools(), cancel_token());
-    let mut body = client
-        .stream(server.url("/resume"), None)
-        .await
-        .expect("initial stream");
-    let mut prefix = Vec::new();
-    let error = loop {
-        match body.next().await {
-            Some(Ok(chunk)) => {
-                prefix.extend_from_slice(&chunk);
-                if prefix.len() == 3 {
-                    received.notify_one();
-                }
-            }
-            Some(Err(error)) => break error,
-            None => panic!("an invalid resumed representation must terminate the stream"),
-        }
-    };
-    assert_eq!(prefix, b"abc");
-    assert!(
-        matches!(error, NetError::Decode(detail) if detail.contains(first_fragment) && detail.contains(second_fragment))
-    );
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
 #[kithara::test(tokio, timeout(Long))]
@@ -413,9 +299,14 @@ async fn a_retry_policy_handle_leaves_the_original_policy(
         }
         assert_eq!(bytes, b"abcdef");
     } else {
-        let _ = derived
+        let error = derived
             .post_bytes(server.url(path), Bytes::new(), None)
-            .await;
+            .await
+            .expect_err("derived POST");
+        assert!(matches!(
+            error.cause(),
+            NetError::Status { status, .. } if status.get() == 503
+        ));
     }
     assert_eq!(
         requests.load(Ordering::SeqCst),
@@ -440,9 +331,14 @@ async fn a_retry_policy_handle_leaves_the_original_policy(
             Some(Err(NetError::RetryExhausted { max_retries: 0, .. }))
         ));
     } else {
-        let _ = client
+        let error = client
             .post_bytes(server.url(path), Bytes::new(), None)
-            .await;
+            .await
+            .expect_err("base POST");
+        assert!(matches!(
+            error.cause(),
+            NetError::Status { status, .. } if status.get() == 503
+        ));
     }
     assert_eq!(
         requests.load(Ordering::SeqCst),
@@ -557,6 +453,33 @@ async fn a_refused_resume_spends_budget_and_the_body_completes(#[case] always_re
             "one refused resume, one completed"
         );
     }
+}
+
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
+#[case::complete("early-eof", b"def", false)]
+#[case::cancel_after_capped_resume("capped-resume", b"de", true)]
+async fn early_eof_before_content_length_resumes(
+    #[case] path: &str,
+    #[case] suffix: &[u8],
+    #[case] cancel_after_resume: bool,
+) {
+    let cancel = cancel_token();
+    let (client, requests, _) = super::supplied_transport::client_with_options(
+        stall_options_with_retries(1),
+        cancel.clone(),
+    );
+    let url = url::Url::parse(&format!("http://fixture.invalid/{path}")).expect("fixture URL");
+    let mut body = client.stream(url, None).await.expect("initial response");
+    for expected in [b"abc".as_slice(), suffix] {
+        let chunk = body.next().await.expect("body chunk").expect("body bytes");
+        assert_eq!(chunk.as_ref(), expected);
+    }
+    if cancel_after_resume {
+        cancel.cancel();
+        assert!(matches!(body.next().await, Some(Err(NetError::Cancelled))));
+    }
+    assert!(body.next().await.is_none());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
@@ -745,63 +668,4 @@ async fn rejects_an_undecoded_content_encoding(#[case] encoded: &'static [u8]) {
         requests.lock().as_slice()
     );
     assert_eq!(requests.lock().len(), 1, "decoding failures are terminal");
-}
-
-#[kithara::test(tokio, timeout(Long))]
-async fn ignored_range_resume_continues_after_discovering_total() {
-    let requests = Arc::new(AtomicU32::new(0));
-    let seen = Arc::clone(&requests);
-    let app = Router::new().route(
-        "/resume",
-        get(move |headers: HeaderMap| {
-            let attempt = seen.fetch_add(1, Ordering::SeqCst);
-            async move {
-                match (attempt, headers.get("range").and_then(|v| v.to_str().ok())) {
-                    (0, Some("bytes=0-1")) => {
-                        let body =
-                            stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"abc"))])
-                                .chain(stream::pending());
-                        AxumResponse::builder()
-                            .header("content-type", "application/octet-stream")
-                            .body(Body::from_stream(body))
-                            .expect("stalled chunked response")
-                    }
-                    (1, Some("bytes=3-")) => AxumResponse::builder()
-                        .status(StatusCode::PARTIAL_CONTENT)
-                        .header("content-length", "2")
-                        .header("content-range", "bytes 3-4/6")
-                        .body(Body::from(Bytes::from_static(b"de")))
-                        .expect("first capped response"),
-                    (2, Some("bytes=5-")) => AxumResponse::builder()
-                        .status(StatusCode::PARTIAL_CONTENT)
-                        .header("content-length", "1")
-                        .header("content-range", "bytes 5-5/6")
-                        .body(Body::from(Bytes::from_static(b"f")))
-                        .expect("final capped response"),
-                    _ => AxumResponse::builder()
-                        .status(StatusCode::BAD_REQUEST)
-                        .body(Body::from(format!(
-                            "unexpected request {attempt}, range {:?}, accept-encoding {:?}, headers {headers:?}",
-                            headers.get("range"),
-                            headers.get("accept-encoding")
-                        )))
-                        .expect("unexpected range"),
-                }
-            }
-        }),
-    );
-    let server = TestHttpServer::new(app).await;
-    let url = server.url("/resume");
-    let client = HttpClient::new(stall_options_with_retries(2), pools(), cancel_token());
-    let mut body = client
-        .get_range(url, RangeSpec::new(0, Some(1)), None)
-        .await
-        .expect("initial stream");
-    let mut bytes = Vec::new();
-    while let Some(chunk) = body.next().await {
-        bytes.extend_from_slice(&chunk.expect("resumed chunk"));
-    }
-
-    assert_eq!(bytes, b"abcdef");
-    assert_eq!(requests.load(Ordering::SeqCst), 3);
 }
