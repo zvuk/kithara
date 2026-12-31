@@ -31,17 +31,15 @@ fn native_input_preserves_coast_time(#[case] delay: u64) {
     let finger = PointerId::finger(1);
     mount(builtin::skin(), root, column(), |ui| {
         let end = if delay == 0 { 40. } else { 80. };
-        for (phase, y) in [(P::Down, 140.), (P::Move, end), (P::Up, end)] {
-            if phase == P::Move {
-                ui.frame(ms(200));
-            } else if phase == P::Up {
-                ui.advance_input(ms(delay));
-            }
+        let touch = |phase, y| {
             let at = Some(Pt { y, x: 90. });
-            ui.input(Input::Pointer(PointerInput::new(
-                finger, None, phase, at, 1,
-            )));
-        }
+            Input::Pointer(PointerInput::new(finger, None, phase, at, 1))
+        };
+        ui.input(touch(P::Down, 140.));
+        ui.frame(ms(200));
+        ui.input(touch(P::Move, end));
+        ui.advance_input(ms(delay));
+        ui.input(touch(P::Up, end));
         assert!(matches!(last(ui.app()), Some(Release { .. })));
         if delay > 0 {
             ui.frame(ms(1));
@@ -55,10 +53,7 @@ fn native_input_preserves_coast_time(#[case] delay: u64) {
             ui.frame(ms(1));
             assert_eq!(ui.clock().elapsed, ms(200 + step * 16));
         }
-        assert!(
-            matches!(last(ui.app()), Some(Rest { .. })),
-            "{:?}",
-            ui.app().events
-        );
+        let phase = last(ui.app());
+        assert!(matches!(phase, Some(Rest { .. })), "{phase:?}");
     });
 }

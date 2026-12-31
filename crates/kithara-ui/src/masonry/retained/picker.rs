@@ -15,6 +15,7 @@ use num_traits::cast::AsPrimitive;
 use super::{
     built::{NodeBox, Within},
     custom::HostAction,
+    node::Node,
 };
 use crate::{
     atoms::{bar::context::Context, table::face::Drawn},
@@ -88,20 +89,6 @@ impl EngineTarget {
             .picker_snapshot(path)
             .filter(|snapshot| snapshot.open)
     }
-}
-
-pub(crate) struct OpenPicker {
-    pub(crate) highlighted: Option<usize>,
-    pub(crate) anchor: Rect,
-    pub(crate) map: Affine,
-    pub(crate) items: Vec<String>,
-}
-
-pub(crate) struct Routed {
-    pub(crate) outcome: Outcome<HostAction>,
-    pub(crate) drag: Option<Published>,
-    pub(crate) repaint: Vec<WidgetId>,
-    pub(crate) focused: bool,
 }
 
 /// The face one control an engine drives shows right now.
@@ -321,6 +308,28 @@ impl HostedEngine {
             .map(|target| target.stood.node)
             .filter(|id| *id != self.owner)
     }
+}
+
+pub(crate) struct OpenPicker {
+    pub(crate) highlighted: Option<usize>,
+    pub(crate) anchor: Rect,
+    pub(crate) map: Affine,
+    pub(crate) items: Vec<String>,
+}
+
+impl HostedEngine {
+    pub(crate) fn focus_choices(&self, root: &RenderRoot, count: usize) -> bool {
+        self.standing().any(|target| {
+            root.get_widget(target.stood.node)
+                .and_then(|widget| widget.downcast::<Node>())
+                .and_then(|node| node.inner().button.as_ref()?.pressed)
+                == Some(true)
+                && self
+                    .engine
+                    .borrow_mut()
+                    .focus_choices(target.plan.path(), count)
+        })
+    }
 
     pub(crate) fn has_open_picker(&self) -> bool {
         let engine = self.engine.borrow();
@@ -378,7 +387,16 @@ impl HostedEngine {
         let area = stood.area.get();
         (stood.shown() == area).then_some((area, self.focus_color))
     }
+}
 
+pub(crate) struct Routed {
+    pub(crate) outcome: Outcome<HostAction>,
+    pub(crate) drag: Option<Published>,
+    pub(crate) repaint: Vec<WidgetId>,
+    pub(crate) focused: bool,
+}
+
+impl HostedEngine {
     pub(crate) fn pending_press(&self, path: &str) -> bool {
         self.engine.borrow().pending_press() == Some(path)
     }

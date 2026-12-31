@@ -72,6 +72,20 @@ impl Engine {
         }
     }
 
+    pub(crate) fn focus_choices(&mut self, selected: &str, count: usize) -> bool {
+        let rows = &self.components;
+        if rows.len() != count
+            || !rows
+                .iter()
+                .all(|row| row.kind() == Kind::Activation && row.focusable())
+            || !rows.iter().any(|row| row.path() == selected)
+        {
+            return false;
+        }
+        self.router.focus_choices(selected, count);
+        true
+    }
+
     pub(crate) fn handle(
         &mut self,
         input: Input<'_>,

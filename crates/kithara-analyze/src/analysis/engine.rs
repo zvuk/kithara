@@ -1,4 +1,4 @@
-use std::num::NonZeroUsize;
+use std::{io, num::NonZeroUsize};
 
 use kithara::{
     analysis::{
@@ -7,7 +7,7 @@ use kithara::{
     },
     assets::{AssetStore, StorageBackend},
     audio::AudioDecoderConfig,
-    decode::GaplessMode,
+    decode::{DecoderBackend, GaplessMode},
     download::{Downloader, DownloaderConfig},
     net::{HttpClient, NetOptions},
     platform::{
@@ -28,6 +28,7 @@ use crate::{
 pub(crate) struct OpenError(String);
 
 pub(crate) struct Engine {
+    backend: DecoderBackend,
     worker: AnalysisWorker,
     store: AssetStore<AnalyzePools>,
     cancel: CancelToken,
@@ -67,6 +68,7 @@ impl Engine {
         let config = ResourceConfig::<AnalyzePools>::for_src(src)
             .decoder(
                 AudioDecoderConfig::builder()
+                    .backend(self.backend)
                     .gapless_mode(GaplessMode::Disabled)
                     .build(),
             )
@@ -117,6 +119,7 @@ impl Engine {
                 .build(),
         );
         Ok(Self {
+            backend: input::decoder_backend(args),
             worker,
             store,
             cancel,
@@ -131,6 +134,6 @@ pub(crate) fn jobs(args: &Args) -> Result<NonZeroUsize, RunError> {
 }
 
 fn available_parallelism() -> Result<NonZeroUsize, RunError> {
-    Ok(thread::available_parallelism()
-        .ok_or_else(|| std::io::Error::other("processor count unavailable"))?)
+    thread::available_parallelism()
+        .ok_or_else(|| io::Error::other("processor count unavailable").into())
 }

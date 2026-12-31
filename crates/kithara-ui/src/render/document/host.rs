@@ -9,6 +9,7 @@ use crate::{
     module::{HitRegion, MeasureAxis},
     render::{ArtFrame, InputOwner},
     size::SizeSpec,
+    skin::ColorRole,
 };
 
 /// The presses a pressable declares besides its primary one.
@@ -26,6 +27,7 @@ pub struct Presses {
 pub struct About<'a> {
     pub(super) button: Option<&'a ButtonSpec>,
     pub(super) hint: Option<HintSpec>,
+    pub(super) hover: Option<ColorRole>,
 }
 
 impl<'a> About<'a> {
@@ -38,6 +40,12 @@ impl<'a> About<'a> {
     #[must_use]
     pub const fn hint(&self) -> Option<&HintSpec> {
         self.hint.as_ref()
+    }
+
+    /// The fill behind the node while the pointer is over it.
+    #[must_use]
+    pub const fn hover(&self) -> Option<ColorRole> {
+        self.hover
     }
 }
 
@@ -57,6 +65,9 @@ pub trait Host {
     /// without a rebuild. Flows mark block children so retained hosts hide
     /// them like out-of-room children.
     const MOUNTS_HIDDEN: bool = false;
+
+    /// A transformed pressable also places its child in retained widget trees.
+    const TRANSFORMS_PRESS_CHILD: bool = false;
 
     /// Mounts one compiled control leaf.
     ///
@@ -93,12 +104,8 @@ pub trait Host {
         _transform: Transform,
         _region: Option<&HitRegion>,
         _decorative: bool,
+        _hosted: Option<&ExpandedNode>,
     ) -> Self::Output {
-        child
-    }
-
-    /// Carries a rejected transform to the host admission boundary.
-    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
         child
     }
 
@@ -115,6 +122,11 @@ pub trait Host {
         _transform: Transform,
     ) -> Option<Self::Output> {
         None
+    }
+
+    /// Carries a rejected transform to the host admission boundary.
+    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
+        child
     }
 
     /// Mounts the branches of a node that draws whichever one fits its room.
@@ -164,6 +176,7 @@ pub trait Host {
         owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
+        transform: Transform,
     ) -> Self::Output;
 
     /// Mounts a bounded viewport over one taller subtree.

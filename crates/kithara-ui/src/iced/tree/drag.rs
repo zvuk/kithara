@@ -93,7 +93,6 @@ pub(super) struct Root {
     last: Option<Instant>,
     /// Iced forwards uncaptured events after the overlay batch.
     forwarded: usize,
-    batch_cursor: Option<(Cursor, Cursor)>,
     bubbling: bool,
     pub(super) session: DragSession,
     ghost: DragGhost,
@@ -103,6 +102,8 @@ pub(super) struct Root {
     routes: Arc<Routes>,
     pending: Vec<Published>,
     modifiers: Modifiers,
+    mouse: Option<Point>,
+    overlay_mouse: Option<Point>,
     text: RefCell<Option<TextContext>>,
 }
 
@@ -141,9 +142,15 @@ impl Root {
             }
             _ => {}
         }
-        let at = self.resolve_cursor(event, cursor);
         let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
-            return Some((at, None));
+            return Some((cursor, None));
+        };
+        let at = if matches!(event, Event::Touch(_)) {
+            pointer
+                .at
+                .map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()))
+        } else {
+            cursor
         };
         if matches!(pointer.button, Some(PointerButton::Other(_)))
             && matches!(
@@ -168,6 +175,28 @@ impl Root {
             shell.request_redraw();
         }
         allowed.then_some((at, before))
+    }
+
+    /// Iced sends the batch to overlays before base widgets. Each pass needs
+    /// the last move before the press, independent of the batch's final cursor.
+    fn event_cursor(last: &mut Option<Point>, event: &Event, cursor: Cursor) -> Cursor {
+        match (event, cursor) {
+            (Event::Mouse(mouse::Event::CursorMoved { position }), Cursor::Available(_)) => {
+                *last = Some(*position);
+                return Cursor::Available(*position);
+            }
+            (Event::Mouse(mouse::Event::ButtonPressed(_)), Cursor::Available(_)) => {
+                return last.map_or(cursor, Cursor::Available);
+            }
+            (Event::Mouse(mouse::Event::CursorLeft | mouse::Event::CursorEntered), _)
+            | (
+                Event::Window(iced::window::Event::Unfocused | iced::window::Event::Resized(_)),
+                _,
+            )
+            | (_, Cursor::Unavailable | Cursor::Levitating(_)) => *last = None,
+            _ => {}
+        }
+        cursor
     }
 
     fn flush(&mut self, shell: &mut Shell<'_, Published>) {
@@ -223,31 +252,6 @@ impl Root {
         }
         self.ghost.carry(self.session.label());
         shell.request_redraw();
-    }
-
-    fn resolve_cursor(&mut self, event: &Event, cursor: Cursor) -> Cursor {
-        let at = match event {
-            Event::Mouse(mouse::Event::CursorMoved { position }) => Cursor::Available(*position),
-            Event::Mouse(mouse::Event::CursorLeft) => Cursor::Unavailable,
-            Event::Touch(_) => {
-                let Some(Input::Pointer(p)) = iced_interact::input(event) else {
-                    return Cursor::Unavailable;
-                };
-                return p
-                    .at
-                    .map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()));
-            }
-            Event::Window(WindowEvent::RedrawRequested(_) | WindowEvent::Unfocused) => {
-                self.batch_cursor = None;
-                return cursor;
-            }
-            _ => {
-                self.batch_cursor = self.batch_cursor.filter(|(base, _)| *base == cursor);
-                return self.batch_cursor.map_or(cursor, |(_, at)| at);
-            }
-        };
-        self.batch_cursor = Some((cursor, at));
-        at
     }
 
     fn retire(&mut self, retired: Retired) {
@@ -360,14 +364,15 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         shell: &mut Shell<'_, Published>,
     ) {
         self.root.flush(shell);
+        let cursor = Root::event_cursor(&mut self.root.overlay_mouse, event, cursor);
         self.root.advance_clock(event, true);
         let overlay = RefCell::new(self.overlay.as_overlay_mut());
         let operate = |operation: &mut dyn Operation| {
             overlay.borrow_mut().operate(layout, renderer, operation);
         };
-        self.root.timers(event, shell, false, &operate);
+        self.root.timers(event, shell, false, operate);
         let Some((cursor, before)) = self.root.dispatch(event, cursor, false, shell) else {
-            self.root.timers(event, shell, true, &operate);
+            self.root.timers(event, shell, true, operate);
             shell.capture_event();
             return;
         };
@@ -383,13 +388,15 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
             },
             operate,
         );
-        self.root.timers(event, shell, true, &operate);
+        self.root.timers(event, shell, true, operate);
         if !shell.is_event_captured() {
             if self.nested {
                 self.root.bubbling = true;
             } else {
                 self.root.forwarded += 1;
             }
+        } else if matches!(event, Event::Mouse(_)) {
+            self.root.mouse = None;
         }
     }
 
@@ -465,7 +472,6 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
 
     fn diff(&self, tree: &mut Tree) {
         let root = tree.state.downcast_mut::<Root>();
-        root.batch_cursor = None;
         root.ghost = DragGhost::new(root.session.label(), self.skin);
         if self.elapsed > root.now {
             let step = self.elapsed.saturating_sub(root.now);
@@ -611,16 +617,21 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         let Tree {
             state, children, ..
         } = tree;
-        let overlay = self.child.as_widget_mut().overlay(
+        let root = state.downcast_mut::<Root>();
+        let Some(overlay) = self.child.as_widget_mut().overlay(
             &mut children[0],
             layout,
             renderer,
             viewport,
             translation,
-        )?;
+        ) else {
+            root.overlay_mouse = None;
+            return None;
+        };
+        root.overlay_mouse = root.overlay_mouse.or(root.mouse);
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
-            root: state.downcast_mut::<Root>(),
+            root,
             nested: false,
         })))
     }
@@ -630,7 +641,6 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             now: self.elapsed,
             last: None,
             forwarded: 0,
-            batch_cursor: None,
             bubbling: false,
             session: DragSession::default(),
             ghost: DragGhost::new(None, self.skin),
@@ -640,6 +650,8 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             routes: Arc::clone(&self.routes),
             pending: Vec::new(),
             modifiers: Modifiers::default(),
+            mouse: None,
+            overlay_mouse: None,
             text: RefCell::new(None),
         })
     }
@@ -673,7 +685,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         root.flush(shell);
         root.advance_clock(event, false);
         root.timers(event, shell, false, |op| {
-            child.operate(&mut children[0], layout, renderer, op)
+            child.operate(&mut children[0], layout, renderer, op);
         });
         let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
             iced_interact::input(event)
@@ -696,6 +708,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         } else {
             (false, None)
         };
+        let cursor = Root::event_cursor(&mut root.mouse, event, cursor);
         let Some((cursor, before)) = root.dispatch(event, cursor, independent, shell) else {
             shell.capture_event();
             return;

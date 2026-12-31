@@ -28,6 +28,6 @@ pub use self::{
     },
 };
 pub(crate) use self::{
-    interaction::{Behavior, BoundPress, merge_interactions},
+    interaction::{Behavior, BoundPress},
     style::text_roles,
 };

@@ -59,6 +59,7 @@ where
             } else {
                 self.route_pointer(event, None)?;
             }
+            self.flush_presses();
         }
         Ok(())
     }

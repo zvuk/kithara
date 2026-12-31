@@ -914,16 +914,23 @@ fn press_south(root: &mut MasonryRoot<Published>) {
 }
 
 #[kithara::test]
-fn direct_root_flushes_cancel_before_the_next_press() {
+#[case::focus(false)]
+#[case::resize(true)]
+fn direct_root_flushes_cancel_before_the_next_press(#[case] resize: bool) {
     use kithara_ui::interact::PressKind::{Cancel, Down};
     let mut f = Fixture::new();
     f.root(r#"Column(gap:0.,pad:0.,children:[Pressable(id:"top",press:Command(id:"switch"),child:Spacer(id:"a",size:Some((w:Fill,h:Fixed(32.))))),Pressable(id:"go",press:Command(id:"switch"),child:Spacer(id:"b",size:Some((w:Fill,h:Fixed(32.))))) ]),interactions:{"go":Press(hold_ms:500,tolerance:8.)}"#);
     let doc = f.compile(ArtBackend::Vello).expect("two press targets");
     let mut root = f.retained(&doc);
     press_south(&mut root);
-    for focused in [false, true] {
-        root.handle_text_event(TextEvent::WindowFocusChange(focused))
-            .expect("window focus");
+    if resize {
+        root.handle_window_event(WindowEvent::Resize(PhysicalSize::new(65, 64)))
+            .expect("resize");
+    } else {
+        for focused in [false, true] {
+            root.handle_text_event(TextEvent::WindowFocusChange(focused))
+                .expect("window focus");
+        }
     }
     let mut top = south_button();
     top.state.position.y = 8.;
@@ -1397,7 +1404,7 @@ fn illustrated_pressable_keyboard_activation(#[case] button: bool) {
                     text: None,
                 })
                 .unwrap();
-                if let masonry::core::TextEvent::Keyboard(event) = &mut event {
+                if let TextEvent::Keyboard(event) = &mut event {
                     event.repeat = repeat;
                 }
                 root.handle_text_event(event).unwrap();

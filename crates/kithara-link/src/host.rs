@@ -125,7 +125,8 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
                 member.retime(pass.planned_tempo, &[pass.now], out);
             }
             member.sync(on, out)
-        })
+        })?;
+        Ok(None)
     }
 }
 

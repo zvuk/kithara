@@ -56,6 +56,16 @@ struct Contact {
     moved: bool,
 }
 
+impl Contact {
+    fn outcome(self) -> Outcome<Published> {
+        if self.child == PressTarget::Child {
+            Outcome::IGNORED
+        } else {
+            Outcome::captured()
+        }
+    }
+}
+
 impl Alignment {
     fn accept(&mut self, next: usize) -> bool {
         let previous = std::mem::replace(&mut self.accepted, next);
@@ -93,6 +103,12 @@ impl Alignment {
             ScrollAxis::Horizontal => point.x,
             ScrollAxis::Vertical => point.y,
         }
+    }
+
+    fn can_resume(&self, binding: &ScrollSnap, accepted: usize) -> bool {
+        self.binding.axis == binding.axis
+            && self.binding.snap == binding.snap
+            && self.accepted == accepted
     }
 
     fn cancel_item(&self, offset: f32) -> Option<Published> {
@@ -205,7 +221,7 @@ impl Alignment {
                 .and_then(|path| self.binding.slots.get(path))
                 .copied();
             self.anchor = slot;
-            self.motion = Motion::Contact(Contact {
+            let contact = Contact {
                 id: pointer.id,
                 start: *offset,
                 origin,
@@ -219,12 +235,9 @@ impl Alignment {
                 },
                 velocity: 0.0,
                 moved: false,
-            });
-            return if watch {
-                Outcome::IGNORED
-            } else {
-                Outcome::captured()
             };
+            self.motion = Motion::Contact(contact);
+            return contact.outcome();
         }
         let Motion::Contact(mut contact) = self.motion else {
             return Outcome::IGNORED;
@@ -232,11 +245,7 @@ impl Alignment {
         if pointer.id != contact.id {
             return Outcome::IGNORED;
         }
-        let ignored = if contact.child == PressTarget::Child {
-            Outcome::IGNORED
-        } else {
-            Outcome::captured()
-        };
+        let ignored = contact.outcome();
         if pointer
             .button
             .is_some_and(|button| button != PointerButton::Primary)
@@ -477,11 +486,7 @@ impl Window {
             && old.binding.slot_key(slot) == binding.slot_key(slot)
         {
             motion = Motion::Idle;
-            if valid
-                && old.binding.axis == binding.axis
-                && old.binding.snap == binding.snap
-                && accepted == old.accepted
-            {
+            if valid && old.can_resume(binding, accepted) {
                 motion = old.motion;
                 anchor = old.anchor.clone();
             }

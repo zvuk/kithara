@@ -451,6 +451,7 @@ fn mount_illustrated<H: Host>(
             art: Some(occurrence),
             button,
             hint,
+            hover_background,
             ..
         } => (
             *path,
@@ -459,6 +460,7 @@ fn mount_illustrated<H: Host>(
             About {
                 button: button.as_ref(),
                 hint: hint.clone(),
+                hover: *hover_background,
             },
         ),
         _ => return None,
@@ -625,6 +627,7 @@ where
         double,
         button,
         hint,
+        hover_background,
         child,
         ..
     } = node
@@ -632,10 +635,13 @@ where
         unreachable!("mount_pressable is called only for a pressable");
     };
     let owner = branch.input_owner;
-    if ctx.ui.interactions.contains_key(ctx.ui.route(*path)) {
-        branch.input_owner = InputOwner::Leaf;
+    let transform = branch.transform;
+    if H::TRANSFORMS_PRESS_CHILD {
+        branch.transform = Transform::IDENTITY;
     }
-    let child = expanded(child, &address.child(0), branch, ctx, host);
+    let mounted = expanded(child, &address.child(0), branch, ctx, host);
+    let timed = ctx.ui.interactions.contains_key(ctx.ui.route(*path));
+    let child = hosted_content(host, child, mounted, timed && owner == InputOwner::Engine);
     let presses = Presses {
         secondary: secondary.is_some(),
         double: double.is_some(),
@@ -647,12 +653,14 @@ where
         owner,
         child,
         effective_size(node, ctx.skin, &ctx),
+        transform,
     );
     host.described(
         output,
         About {
             button: button.as_ref(),
             hint: hint.clone(),
+            hover: *hover_background,
         },
     )
 }
@@ -660,7 +668,7 @@ where
 fn mount_popover<H>(
     node: PopoverNode<'_>,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
 ) -> H::Output
@@ -669,18 +677,22 @@ where
 {
     let anchor = expanded(node.anchor, &address.child(0), branch, ctx, host);
     let content = address.child(1);
-    host.popover(
-        Popover {
-            path: node.path,
-            at: node.at,
-            align: node.align,
-            open: ctx.flag(Some(node.open)),
-            flag: node.open,
-            size: node.size,
-        },
-        anchor,
-        &mut |host| expand_overlay(host, node.content, &content, (branch, ctx)),
-    )
+    let open = ctx.flag(Some(node.open));
+    let popover = Popover {
+        choices: super::popover::Choices::detect(node.content, ctx, open),
+        path: node.path,
+        at: node.at,
+        align: node.align,
+        open,
+        flag: node.open,
+        size: node.size,
+    };
+    if popover.choices.is_some() {
+        branch.input_owner = InputOwner::Engine;
+    }
+    host.popover(popover, anchor, &mut |host| {
+        expand_overlay(host, node.content, &content, (branch, ctx))
+    })
 }
 
 fn expanded_group_children<H>(
@@ -805,9 +817,6 @@ fn mount_object<H: Host>(
     };
     branch.transform = track.resolve(ctx).matrix().then(branch.transform);
     branch.decorative |= *decorative;
-    if *decorative || hit_region.is_some() {
-        branch.input_owner = InputOwner::Leaf;
-    }
     let output = expanded(child, &address.child(0), branch, ctx, host);
     let output = host.hit_region(
         output,
@@ -815,6 +824,7 @@ fn mount_object<H: Host>(
         branch.transform,
         hit_region.as_deref(),
         *decorative,
+        (branch.input_owner == InputOwner::Engine).then_some(child),
     );
     if branch.decorative || branch.transform.is_invertible() {
         output

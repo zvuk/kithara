@@ -458,6 +458,14 @@ where
         }
     }
 
+    fn place(&self, node: &mut MasonryNode<Action>, id: InternId, pose: Transform, path: &str) {
+        node.place(pose);
+        if self.ctx.ui.driven {
+            node.watch_placement(id);
+        }
+        self.state.tag_path(path, node.widget_id());
+    }
+
     pub(crate) fn previous_axes(&self, path: &str) -> Option<[AxisValue; 2]> {
         self.state.axes.borrow().get(path).copied()
     }
@@ -568,6 +576,7 @@ where
 
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
+    const TRANSFORMS_PRESS_CHILD: bool = true;
 
     fn control(
         &mut self,
@@ -615,11 +624,7 @@ where
             || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
-        output.place(transform);
-        if self.ctx.ui.driven {
-            output.watch_placement(path_id);
-        }
-        self.state.tag_path(path, output.widget_id());
+        self.place(&mut output, path_id, transform, path);
         if custom_installed {
             output.add_engine_control(HostedControlPlan::native(path), false);
             return output;
@@ -664,6 +669,9 @@ where
         if hint.is_some() || button.is_some() {
             output.describe(self.ctx, hint, button);
         }
+        if let Some(role) = about.hover() {
+            output.set_hover_fill(self.skin.rgba(role));
+        }
         output
     }
 
@@ -674,6 +682,7 @@ where
         transform: Transform,
         region: Option<&HitRegion>,
         decorative: bool,
+        _hosted: Option<&ExpandedNode>,
     ) -> Self::Output {
         let driven = self.ctx.ui.driven.then_some(path);
         child.constrain_input(region, decorative, transform, driven);
@@ -699,15 +708,9 @@ where
         let declared = painter.length();
         let (grip, event) = Illustrated::input(&frame);
         let route = self.ctx.ui.route(path).to_owned();
-        let plan = self.ctx.ui.press_policy(&route).map(|policy| {
-            HostedControlPlan::illustrated(
-                &route,
-                policy,
-                &frame,
-                &mut painter,
-                Transform::IDENTITY,
-            )
-        });
+        let policy = self.ctx.ui.press_policy(&route);
+        let plan = policy
+            .map(|policy| HostedControlPlan::illustrated(&route, policy, &frame, &mut painter));
         let leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
             .refreshing(refresh::illustrated(name.to_owned()));
         let leaf = if plan.is_some() {
@@ -720,12 +723,8 @@ where
             output.add_engine_control(plan, true);
             output.host_engine(Rc::clone(&self.map_event), skin);
         }
-        output.place(transform);
+        self.place(&mut output, path, transform, name);
         output.watch_snapshot();
-        if self.ctx.ui.driven {
-            output.watch_placement(path);
-        }
-        self.state.tag_path(name, output.widget_id());
         Some(output)
     }
 
@@ -815,7 +814,7 @@ where
         let surface = (
             popover.path(),
             popover.is_open(),
-            SurfaceKind::popover(),
+            SurfaceKind::popover(popover.choices.map(|rows| rows.count)),
             popover.flag(),
         );
         let (at, align, skin) = (popover.at(), popover.align(), self.skin);
@@ -834,21 +833,20 @@ where
         owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
+        transform: Transform,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
-        let path = self.ctx.ui.route(path);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
-        self.state.tag_path(path, output.widget_id());
-        output.add_engine_control(
-            HostedControlPlan::Activation {
-                art: None,
-                policy: self.ctx.ui.press_policy(path),
-                path: path.to_owned(),
-                presses,
-            },
-            true,
-        );
+        let route = self.ctx.ui.route(path);
+        self.place(&mut output, path, transform, route);
+        let plan = HostedControlPlan::Activation {
+            art: None,
+            policy: self.ctx.ui.press_policy(route),
+            path: route.to_owned(),
+            presses,
+        };
+        output.add_engine_control(plan, true);
         if owner == InputOwner::Leaf {
             output.host_engine(Rc::clone(&self.map_event), self.skin);
         }

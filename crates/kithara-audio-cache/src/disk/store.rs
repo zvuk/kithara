@@ -400,7 +400,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             self.quarantined.len(),
         );
         self.quarantined.retain(|r| {
-            !r.asset_root().is_some_and(&evict) || Self::remove_durable(store, &root, r).is_err()
+            !r.asset_root().is_some_and(evict) || Self::remove_durable(store, &root, r).is_err()
         });
         if self.quarantined.len() != n
             && self.state == QuarantineState::Open

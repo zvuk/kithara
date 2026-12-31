@@ -13,6 +13,20 @@ use kithara_ui::{
 };
 use ron::extensions::Extensions;
 
+#[kithara::test]
+#[case::legacy("")]
+#[case::timed(r#"interactions: {"pad": Press(hold_ms: Some(500), tolerance: 4.0)},"#)]
+fn module_round_trip_preserves_press_recognition(#[case] declaration: &str) {
+    let source = format!(
+        r#"(schema: "kithara.module", version: 1, id: "panel", {declaration}
+        root: Pressable(id: "pad", press: Command(id: "play"), child: Spacer(id: "face")))"#
+    );
+    let doc: ModuleDoc = ron::from_str(&source).expect("press document");
+    let encoded = ron::to_string(&doc).expect("serialize module");
+    assert_eq!(encoded.contains("interactions"), !declaration.is_empty());
+    assert_eq!(ron::from_str::<ModuleDoc>(&encoded), Ok(doc));
+}
+
 fn origin() -> SourceUri {
     SourceUri("test.klayout.ron".into())
 }

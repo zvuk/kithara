@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     consts,
+    draw::Transform,
     engine::{Descriptor, Engine, PickerSnapshot, Presses, Target},
     expand::{ExpandedNode, header_path},
     hosts::{
@@ -172,8 +173,9 @@ pub(super) fn apply_box<'a>(
 pub(super) enum HostedLayout {
     Leaf(String),
     Mask(
-        crate::draw::Transform,
+        Transform,
         Option<Box<crate::module::HitRegion>>,
+        Option<Box<Self>>,
     ),
     Chrome {
         drop: Option<HostedControlPlan<()>>,
@@ -211,6 +213,7 @@ pub(super) enum HostedLayout {
     Control(Option<HostedControl>),
     SelfMeasuredControl(Option<HostedControl>),
     Pressable {
+        transform: Transform,
         sized: bool,
         plan: HostedControlPlan<()>,
         child: Option<Box<Self>>,
@@ -331,6 +334,7 @@ impl HostedLayout {
                 child,
                 ..
             } => Self::Pressable {
+                transform: Transform::IDENTITY,
                 sized: effective_size(node, skin, snapshot).is_some(),
                 plan: HostedControlPlan::Activation {
                     path: ctx.ui.route(*path).to_owned(),
@@ -466,7 +470,8 @@ impl HostedLayout {
             Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
                 child.for_each_layout(visit);
             }
-            Self::Pressable {
+            Self::Mask(_, _, Some(child))
+            | Self::Pressable {
                 child: Some(child), ..
             } => child.for_each_layout(visit),
             Self::Chrome { .. }
@@ -517,8 +522,10 @@ impl HostedLayout {
         path: &str,
         presses: Presses,
         policy: Option<crate::module::BoundPress>,
+        transform: Transform,
     ) -> Self {
         Self::Pressable {
+            transform,
             sized: false,
             plan: HostedControlPlan::Activation {
                 path: path.to_owned(),
@@ -684,12 +691,18 @@ fn append_targets<'a>(
             append_control_targets(control, layout, cursor, engine, targets);
             Target::layer(&mut targets[start..]);
         }
-        HostedLayout::Pressable { sized, plan, child } => {
+        HostedLayout::Pressable {
+            sized,
+            plan,
+            child,
+            transform,
+        } => {
             let Some(layout) = sized_child(layout, *sized) else {
                 return;
             };
             let layer = targets.len();
-            targets.push(plan.target(iced_interact::hit(layout.bounds(), cursor)));
+            targets
+                .push(plan.target(iced_interact::hit(layout.bounds(), cursor).unapply(*transform)));
             Target::layer(&mut targets[layer..]);
             if let Some(child) = child {
                 let start = targets.len();
@@ -706,7 +719,14 @@ fn append_targets<'a>(
             target.delegated = cursor.position().is_some();
             targets.push(target);
         }
-        HostedLayout::Mask(..)
+        HostedLayout::Mask(pose, _, Some(child)) => {
+            let at = iced_interact::hit(layout.bounds(), cursor)
+                .unapply(*pose)
+                .at();
+            let local = at.map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()));
+            append_targets(child, layout, local, engine, targets, visit);
+        }
+        HostedLayout::Mask(_, _, None)
         | HostedLayout::Control(None)
         | HostedLayout::SelfMeasuredControl(None) => {}
     }
@@ -887,6 +907,7 @@ mod tests {
             double: None,
             button: None,
             hint: None,
+            hover_background: None,
             child: Box::new(ExpandedNode::Adaptive {
                 measure: MeasureSpec::Read(model(
                     interner.intern("deck.eq.bands", &origin).unwrap(),
@@ -959,6 +980,7 @@ mod tests {
             double: None,
             button: None,
             hint: None,
+            hover_background: None,
             child: Box::new(control(&mut interner, &origin, "cell", content)),
         };
 

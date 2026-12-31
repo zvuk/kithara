@@ -75,8 +75,7 @@ pub struct WheelStep {
 pub struct ScalarState {
     double_click: DoubleClick,
     held: HeldKeys,
-    #[field(get = captures_pointer)]
-    active: bool,
+    owner: Option<PointerInput>,
     fine: bool,
     /// Whether the last input was a reset. The owner of the value reads it when
     /// the owner, and not the recognizer, knows the value to reset to.
@@ -106,8 +105,13 @@ impl ScalarState {
     }
 
     pub fn cancel_pointer(&mut self) {
-        self.active = false;
+        self.owner = None;
         self.double_click = DoubleClick::default();
+    }
+
+    #[must_use]
+    pub const fn captures_pointer(&self) -> bool {
+        self.owner.is_some()
     }
 
     /// Counts the travel from here on at another speed, from the value the
@@ -121,7 +125,7 @@ impl ScalarState {
 
     /// A reset stops the drag until the next press.
     fn reset_to(&mut self, value: f32) -> Outcome {
-        self.active = false;
+        self.owner = None;
         self.reset = true;
         Outcome::set(value)
     }
@@ -145,7 +149,7 @@ impl Scalar {
 
     #[must_use]
     pub fn cursor(&self, state: &ScalarState, hit: &Hit) -> CursorShape {
-        self.hover.cursor(state.active, hit)
+        self.hover.cursor(state.captures_pointer(), hit)
     }
 
     #[must_use]
@@ -159,16 +163,18 @@ impl Scalar {
         }
     }
 
-    pub fn on_input(
+    fn handle_pointer(
         &self,
         state: &mut ScalarState,
-        input: Input<'_>,
+        pointer: PointerInput,
         hit: &Hit,
         now: Instant,
     ) -> Outcome {
-        state.reset = false;
-        match input {
-            Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
+        if state.owner.is_some_and(|down| !down.owns(pointer)) {
+            return Outcome::IGNORED;
+        }
+        match (pointer.phase, pointer.at) {
+            (PointerPhase::Down, _) => {
                 let Some(position) = hit.inside() else {
                     return Outcome::IGNORED;
                 };
@@ -184,7 +190,7 @@ impl Scalar {
                     state.sample = (f64::from(current.clamp(0., 1.)), None);
                 }
                 let travel_position = pointer.at.unwrap_or(position);
-                state.active = self.track.arms();
+                state.owner = self.track.arms().then_some(pointer);
                 match self.track {
                     Track::RelativeVertical { value, .. } => {
                         state.arm(travel_position.y, value);
@@ -213,11 +219,7 @@ impl Scalar {
                     }
                 }
             }
-            Input::Pointer(PointerInput {
-                phase: PointerPhase::Move,
-                at: Some(at),
-                ..
-            }) if state.active => match self.track {
+            (PointerPhase::Move, Some(at)) if state.captures_pointer() => match self.track {
                 Track::RelativeVertical { range, fine, .. } => {
                     let scale = fine.filter(|_| state.fine).unwrap_or(1.0);
                     let travel = (state.start_position - at.y) / range * scale;
@@ -253,14 +255,28 @@ impl Scalar {
                     })
                 }
             },
-            Input::Pointer(pointer) if pointer.phase == PointerPhase::Up && state.active => {
-                state.active = false;
+            (PointerPhase::Up | PointerPhase::DoubleClick, _) if state.captures_pointer() => {
+                state.owner = None;
                 Outcome::captured()
             }
-            Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
+            (PointerPhase::Cancel, _) => {
                 state.cancel_pointer();
                 Outcome::IGNORED
             }
+            _ => Outcome::IGNORED,
+        }
+    }
+
+    pub fn on_input(
+        &self,
+        state: &mut ScalarState,
+        input: Input<'_>,
+        hit: &Hit,
+        now: Instant,
+    ) -> Outcome {
+        state.reset = false;
+        match input {
+            Input::Pointer(p) => self.handle_pointer(state, p, hit, now),
             Input::Wheel(scroll) if hit.over() => {
                 let Some(wheel) = self.wheel else {
                     return Outcome::IGNORED;
@@ -279,10 +295,9 @@ impl Scalar {
                 Outcome::IGNORED
             }
             Input::KeyPressed { .. } | Input::KeyReleased { .. } => self.on_key(state, input),
-            Input::InputMethod(_)
-            | Input::ModifiersChanged(_)
-            | Input::Pointer(_)
-            | Input::Wheel(_) => Outcome::IGNORED,
+            Input::InputMethod(_) | Input::ModifiersChanged(_) | Input::Wheel(_) => {
+                Outcome::IGNORED
+            }
         }
     }
 
@@ -312,7 +327,7 @@ impl Scalar {
             _ => return Outcome::IGNORED,
         };
         let next = next.clamp(0.0, 1.0);
-        if state.active && matches!(self.track, Track::RelativeVertical { .. }) {
+        if state.captures_pointer() && matches!(self.track, Track::RelativeVertical { .. }) {
             state.arm(state.position, next);
         }
         moved(&mut value, next)

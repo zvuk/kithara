@@ -1,0 +1,163 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-master-slot",
+    parameters: ["slot"],
+    root: Column(
+        id: "face",
+        size: (w: Fill, h: Fill),
+        gap: 0.0,
+        children: [
+            Pressable(
+                id: "picker",
+                press: View(id: "/master-slot-$slot"),
+                button: Some((name: "Slot $slot", active: View(id: "/master-slot-$slot"))),
+                hint: Telemetry(id: "master.slot.title", with: { "slot": "$slot" }),
+                hover_background: BgSelect,
+                child: Row(
+                    id: "picker-face",
+                    size: (w: Fill, h: Fixed(20.0)),
+                    gap: 4.0,
+                    pad_x: 6.0,
+                    frame: (top: false, right: false, bottom: true, left: false),
+                    frame_color: LineInner,
+                    children: [
+                        Text(id: "number", style: Picker, label: "$slot", color: Muted),
+                        Text(
+                            id: "name",
+                            size: (w: Fill, h: Shrink),
+                            style: Picker,
+                            elide: End,
+                            read: Telemetry(id: "master.slot.name", with: { "slot": "$slot" }),
+                            active: Telemetry(id: "master.slot.on", with: { "slot": "$slot" }),
+                            active_color: Text,
+                        ),
+                    ],
+                ),
+            ),
+            Stage(
+                id: "knobs",
+                size: (w: Fill, h: Fill),
+                children: [
+                    Optional(
+                        id: "eq",
+                        hidden: Telemetry(id: "master.slot.absent", with: { "slot": "$slot", "choice": "eq" }),
+                        child: Row(
+                            id: "bands",
+                            size: (w: Fill, h: Fill),
+                            gap: 0.0,
+                            children: [
+                                Spacer(id: "before-low", size: Some((w: Fill, h: Fill))),
+                                Include(id: "low", source: "band.kmodule.ron", with: { "slot": "$slot", "band": "low", "param": "0" }),
+                                Spacer(id: "before-mid", size: Some((w: Fill, h: Fill))),
+                                Include(id: "mid", source: "band.kmodule.ron", with: { "slot": "$slot", "band": "mid", "param": "1" }),
+                                Spacer(id: "before-high", size: Some((w: Fill, h: Fill))),
+                                Include(id: "high", source: "band.kmodule.ron", with: { "slot": "$slot", "band": "high", "param": "2" }),
+                                Spacer(id: "after-high", size: Some((w: Fill, h: Fill))),
+                            ],
+                        ),
+                    ),
+                    Optional(
+                        id: "sub-standing",
+                        hidden: Telemetry(id: "master.slot.absent", with: { "slot": "$slot", "choice": "sub" }),
+                        child: Include(id: "sub", source: "knob.kmodule.ron", with: { "slot": "$slot", "choice": "sub", "name": "mono" }),
+                    ),
+                    Optional(
+                        id: "glue-standing",
+                        hidden: Telemetry(id: "master.slot.absent", with: { "slot": "$slot", "choice": "glue" }),
+                        child: Include(id: "glue", source: "knob.kmodule.ron", with: { "slot": "$slot", "choice": "glue", "name": "amount" }),
+                    ),
+                    Optional(
+                        id: "drive-standing",
+                        hidden: Telemetry(id: "master.slot.absent", with: { "slot": "$slot", "choice": "drive" }),
+                        child: Include(id: "drive", source: "knob.kmodule.ron", with: { "slot": "$slot", "choice": "drive", "name": "drive" }),
+                    ),
+                    Optional(
+                        id: "rest",
+                        hidden: Telemetry(id: "master.slot.absent", with: { "slot": "$slot", "choice": "empty" }),
+                        child: Row(
+                            id: "rest-face",
+                            size: (w: Fill, h: Fill),
+                            gap: 0.0,
+                            children: [
+                                Column(
+                                    id: "rest-cell",
+                                    size: (w: Fill, h: Shrink),
+                                    gap: 1.0,
+                                    align: Center,
+                                    children: [
+                                        Knob(
+                                            id: "rest-dial",
+                                            style: Small,
+                                            origin: Start,
+                                            hint: "@master.empty.title",
+                                            read: Parameter(id: "master.slot.control", with: { "slot": "$slot", "choice": "empty", "param": "0" }),
+                                            disabled: Telemetry(id: "master.slot.selected", with: { "slot": "$slot", "choice": "empty" }),
+                                        ),
+                                        Stage(
+                                            id: "rest-caption",
+                                            size: (w: Fill, h: Fixed(7.0)),
+                                            children: [
+                                                Text(id: "dash", size: (w: Fill, h: Fixed(7.0)), style: KnobCaption, align: Center, label: "\u{2014}"),
+                                                Row(id: "dim", size: (w: Fill, h: Fill), background: BgPanel, background_alpha: 0.7, children: []),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ),
+                ],
+            ),
+            Row(
+                id: "switch",
+                size: (w: Fill, h: Fixed(18.0)),
+                gap: 0.0,
+                frame: (top: true, right: false, bottom: false, left: false),
+                frame_color: LineInner,
+                children: [
+                    Optional(
+                        id: "switch-standing",
+                        hidden: Telemetry(id: "master.slot.selected", with: { "slot": "$slot", "choice": "empty" }),
+                        child: Pressable(
+                            id: "on",
+                            press: Command(id: "master.slot.toggle", with: { "slot": "$slot" }),
+                            button: Some((name: "Slot $slot on", active: Telemetry(id: "master.slot.on", with: { "slot": "$slot" }))),
+                            child: Row(
+                                id: "on-face",
+                                size: (w: Fill, h: Fill),
+                                gap: 0.0,
+                                active: Telemetry(id: "master.slot.on", with: { "slot": "$slot" }),
+                                active_background: Accent,
+                                children: [
+                                    Text(
+                                        id: "on-state",
+                                        size: (w: Fill, h: Shrink),
+                                        style: MicroLabel,
+                                        align: Center,
+                                        label: "@master.on",
+                                        color: TextDim,
+                                        active: Telemetry(id: "master.slot.on", with: { "slot": "$slot" }),
+                                        active_color: Bg,
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ),
+                    Optional(
+                        id: "switch-absent",
+                        hidden: Telemetry(id: "master.slot.absent", with: { "slot": "$slot", "choice": "empty" }),
+                        child: Text(
+                            id: "off-state",
+                            size: (w: Fill, h: Shrink),
+                            style: MicroLabel,
+                            align: Center,
+                            label: "@master.on",
+                            color: Disabled,
+                        ),
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

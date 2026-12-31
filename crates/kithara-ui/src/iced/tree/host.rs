@@ -78,6 +78,13 @@ pub(super) fn blur_tree(tree: &mut Tree) {
     blur(tree, None);
 }
 
+pub(in crate::iced) fn focus_choices(tree: &mut Tree, selected: &str, count: usize) {
+    if tree.tag == Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        state.engine.focus_choices(selected, count);
+    }
+}
+
 pub(in crate::iced) fn blur_skipped(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
     blur(tree, Some(shell));
 }
@@ -206,7 +213,7 @@ impl Zone {
 
 impl Host<'_> {
     fn admits(&self, layout: Layout<'_>, cursor: Cursor) -> bool {
-        let HostedLayout::Mask(pose, region) = &self.layout else {
+        let HostedLayout::Mask(pose, region, _) = &self.layout else {
             return true;
         };
         let hit = iced_interact::hit(layout.bounds(), cursor).unapply(*pose);
@@ -221,7 +228,7 @@ impl Host<'_> {
         menu_open: bool,
     ) -> bool {
         matches!(self.layout, HostedLayout::Pressable { child: None, .. })
-            || ((pointer_down(input) || matches!(input, Some(Input::Wheel(_))))
+            || (picks_target(input)
                 && !engine.captures_pointer()
                 && !menu_open
                 && engine
@@ -579,9 +586,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .flatten();
         let event = pasted.as_ref().unwrap_or(event);
         let input = iced_interact::input_at(event, cursor);
-        if (pointer_down(input) || matches!(input, Some(Input::Wheel(_))))
-            && !self.admits(layout, cursor)
-        {
+        if picks_target(input) && !self.admits(layout, cursor) {
             if pointer_down(input) {
                 blur_skipped(&mut tree.children[0], shell);
             }
@@ -631,13 +636,12 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 &mut unfocus,
             );
         }
-        if captured.event && pointer_down(input) {
+        let handled = input.filter(|_| captured.event);
+        if pointer_down(handled) {
             blur_skipped(&mut tree.children[0], shell);
             shell.request_redraw();
         }
-        if captured.event
-            && let Some(mut pressed) = Pressed::of(input, cursor)
-        {
+        if let Some(mut pressed) = Pressed::of(handled, cursor) {
             self.child.as_widget_mut().operate(
                 &mut tree.children[0],
                 layout,
@@ -665,12 +669,11 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let picker_projection_changed = picker_before != picker_after;
         let text_after = state.engine.text_input_snapshots();
         let text_projection_changed = text_before != text_after;
-        let picker_overlay_needs_rebuild = captured.event
-            && matches!(
-                input,
+        let picker_overlay_needs_rebuild =
+            matches!(
+                handled,
                 Some(Input::KeyPressed { .. } | Input::KeyReleased { .. })
-            )
-            && picker_after.iter().any(|(_, snapshot)| snapshot.open);
+            ) && picker_after.iter().any(|(_, snapshot)| snapshot.open);
         self.sync_projections(
             &mut tree.children[0],
             layout,
@@ -850,6 +853,10 @@ fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answe
                 if matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up)
         )
         && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
+}
+
+fn picks_target(input: Option<Input<'_>>) -> bool {
+    pointer_down(input) || matches!(input, Some(Input::Wheel(_)))
 }
 
 fn pointer_down(input: Option<Input<'_>>) -> bool {
@@ -1095,6 +1102,7 @@ mod tests {
                         owner: InputOwner,
                         child: Self::Output,
                         size: Option<SizeSpec>,
+                        transform: Transform,
                     ) -> Self::Output;
                     fn scroll(
                         &mut self,

@@ -120,6 +120,11 @@ impl CompiledUi {
         })
     }
 
+    #[must_use]
+    pub const fn views(&self) -> &ViewWrites {
+        &self.views
+    }
+
     delegate::delegate! {
         to self.arena {
             #[must_use]
@@ -127,11 +132,6 @@ impl CompiledUi {
             #[cfg(feature = "render")]
             pub(crate) fn route(&self, id: InternId) -> &str;
         }
-    }
-
-    #[must_use]
-    pub const fn views(&self) -> &ViewWrites {
-        &self.views
     }
 }
 
@@ -505,7 +505,8 @@ impl Compiler<'_> {
         at: ModuleAt<'_>,
         layout_uri: &SourceUri,
     ) -> Result<CompiledNode, UiDocError> {
-        let args = substitute_map(&BTreeMap::new(), layout_uri, at.with, &at.instance.0)?;
+        let instance = &at.instance.0;
+        let args = substitute_map(&BTreeMap::new(), layout_uri, at.with, instance)?;
         let (module_uri, set) = load_module_graph(
             self.resolver,
             Some(layout_uri),
@@ -530,11 +531,11 @@ impl Compiler<'_> {
                 if let Some(index) = occurrence
                     && !matches!(site.control, ControlNode::Knob { .. })
                 {
-                    states.note_site(site, origin, &control_route(site.path, index))?;
+                    states.note_site(site, instance, origin, &control_route(site.path, index))?;
                     return Ok(Some(index));
                 }
             }
-            states.note_site(site, origin, site.path)?;
+            states.note_site(site, instance, origin, site.path)?;
             Ok(None)
         };
         let document = set.def(&module_uri)?;
@@ -548,9 +549,9 @@ impl Compiler<'_> {
             self.text,
             &mut visitor,
         );
-        let mut expanded = expander.expand_module(&set, &module_uri, &args, &at.instance.0)?;
-        crate::module::merge_interactions(self.interactions, expander.interactions, &module_uri)?;
-        let instance = &at.instance.0;
+        expander.interactions = std::mem::take(self.interactions);
+        let mut expanded = expander.expand_module(&set, &module_uri, &args, instance)?;
+        *self.interactions = expander.interactions;
         let header = document
             .collapse
             .as_ref()
@@ -687,7 +688,9 @@ fn included_module(owner: InternId, include: ExpandedInclude) -> IncludedModule 
 pub(crate) fn compiled_node_size(node: &CompiledNode) -> SizeSpec {
     match node {
         CompiledNode::Optional { child, .. } => compiled_node_size(child),
-        CompiledNode::Split { size, composed, .. } => size.unwrap_or(*composed),
+        CompiledNode::Split { size, composed, .. } => size.map_or(*composed, |size| {
+            SizeSpec::new(size.w.or_content(composed.w), size.h.or_content(composed.h))
+        }),
         CompiledNode::Adaptive { size, .. } | CompiledNode::Module { size, .. } => *size,
     }
 }

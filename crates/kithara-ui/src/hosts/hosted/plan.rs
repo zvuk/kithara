@@ -606,14 +606,9 @@ impl<S: HostedState> HostedControlPlan<S> {
 
     pub(crate) fn target(&self, hit: Hit) -> Target<'_> {
         match self {
-            Self::Activation { art: Some(art), .. } => Target::new(
-                self.path(),
-                if art.inert.get() {
-                    hit.exclude()
-                } else {
-                    hit.unapply(art.transform)
-                },
-            ),
+            Self::Activation { art: Some(art), .. } if art.inert.get() => {
+                Target::new(self.path(), hit.exclude())
+            }
             Self::Fader { current, .. } if current.get().is_none() => {
                 Target::new(self.path(), hit.exclude())
             }

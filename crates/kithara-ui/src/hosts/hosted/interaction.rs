@@ -8,7 +8,6 @@ pub(crate) struct PressArt {
     pub(super) pressed: Rc<Cell<bool>>,
     pub(super) disabled: Option<Binding>,
     pub(super) inert: Cell<bool>,
-    pub(super) transform: crate::draw::Transform,
 }
 
 impl<S: HostedState> HostedControlPlan<S> {
@@ -17,7 +16,6 @@ impl<S: HostedState> HostedControlPlan<S> {
         policy: crate::module::BoundPress,
         frame: &crate::render::ArtFrame,
         painter: &mut crate::atoms::picture::illustrated::Illustrated,
-        transform: crate::draw::Transform,
     ) -> Self {
         let pressed = Rc::new(Cell::new(false));
         painter.pressed = Some(Rc::clone(&pressed));
@@ -29,7 +27,6 @@ impl<S: HostedState> HostedControlPlan<S> {
                 pressed,
                 disabled: frame.control.disabled.clone(),
                 inert: Cell::new(frame.disabled),
-                transform,
             })),
         }
     }

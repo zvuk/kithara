@@ -105,6 +105,9 @@ pub enum WindowEdge {
 pub enum Published {
     /// A hand operated the control at `path`.
     Gesture { path: String, action: ControlAction },
+    /// A tap that expired before its document was replaced.
+    #[cfg(feature = "iced")]
+    Expired(crate::view::BoundActivation),
     /// The toolkit follows a carried row on its own.
     Carry { path: String, step: Carry },
     /// An event that needs no settling: window chrome, or what a widget the

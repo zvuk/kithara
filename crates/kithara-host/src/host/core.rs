@@ -366,14 +366,15 @@ where
     /// the session maximum.
     fn exec_live(&mut self, change: HostSettingsChange, at: Self::At, cx: &mut ()) -> Self::Output {
         if let HostSettingsChange::Tempo(value) = change {
-            self.request_tempo(value, at)
-        } else {
-            self.session.exec(change, at, cx)
+            return self.exec_tempo(value, at, cx);
         }
+        let admitted = self.session.exec(change, at, cx)?;
+        Ok(self.session.admit(admitted))
     }
 
     fn exec_tempo(&mut self, value: crate::api::Tempo, at: Self::At, _cx: &mut ()) -> Self::Output {
-        self.request_tempo(value, at)
+        let admitted = self.request_tempo(value, at)?;
+        Ok(self.session.admit(admitted))
     }
 
     delegate::delegate! {
@@ -411,7 +412,10 @@ where
             }
             HostCommand::Register { id, deck } => self.register(id, deck).map(|()| None),
             HostCommand::Configure(change, at) => self.exec(change, at, &mut ()),
-            HostCommand::Fx { at, changes } => self.session.exec_fx(at, &changes),
+            HostCommand::Fx { at, changes } => {
+                let admitted = self.session.exec_fx(at, &changes)?;
+                Ok(self.session.admit(admitted))
+            }
             HostCommand::Close(id) => self.close(id).map(|()| None),
             HostCommand::Release(id) => self.release(id).map(|()| None),
             HostCommand::AttachOutputs { tap, outputs } => {
@@ -591,8 +595,9 @@ where
         {
             tracing::warn!(%error, "empty stopped host context could not retire");
         }
+        let settled = self.session.take_settled();
         self.publish_root();
-        std::mem::take(&mut self.session.settled)
+        settled
     }
 
     fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>> {

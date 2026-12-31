@@ -19,6 +19,7 @@ use crate::{
     hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
         controls::{Gesture, Paint},
+        hover::hover_filled,
         immediate::{
             Anchored, Modal, ModuleChrome, Placement, Viewport, WheelSurface, drop_outline,
         },
@@ -81,6 +82,10 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     }
 
     fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
+        let output = match about.hover() {
+            Some(role) => hover_filled(output, self.skin.rgba(role).into()),
+            None => output,
+        };
         match about.hint() {
             Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
             None => output,
@@ -148,12 +153,14 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         pose: Transform,
         region: Option<&crate::module::HitRegion>,
         decorative: bool,
+        hosted: Option<&ExpandedNode>,
     ) -> Self::Output {
         if !decorative && region.is_none() {
             return child;
         }
         let mask = region.filter(|_| !decorative).cloned().map(Box::new);
-        host::hosted(child, HostedLayout::Mask(pose, mask), self.skin)
+        let layout = hosted.map(|node| Box::new(HostedLayout::new(node, self.ctx, self.skin)));
+        host::hosted(child, HostedLayout::Mask(pose, mask, layout), self.skin)
     }
 
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
@@ -177,11 +184,11 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 policy,
                 &frame,
                 &mut painter,
-                transform,
             );
             let paint =
                 Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
             let layout = HostedLayout::Pressable {
+                transform,
                 sized: false,
                 plan,
                 child: None,
@@ -294,7 +301,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         } else {
             Space::new().into()
         };
-        let element = Anchored::new(
+        let mut element = Anchored::new(
             anchor,
             content,
             popover.is_open(),
@@ -307,9 +314,11 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 ControlAction::Activate,
             ),
             self.skin,
-        )
-        .into();
-        apply_size(Rendered::leading(element), popover.size())
+        );
+        element.selected = popover
+            .choices
+            .and_then(|rows| rows.selected.map(|id| (self.ctx.ui.route(id), rows.count)));
+        apply_size(Rendered::leading(element.into()), popover.size())
     }
 
     fn pressable(
@@ -319,6 +328,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
+        transform: Transform,
     ) -> Self::Output {
         let route = self.ctx.ui.route(path);
         let policy = self.ctx.ui.press_policy(route);
@@ -327,7 +337,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 .interaction(Interaction::Pointer)
                 .into()
         } else {
-            let layout = HostedLayout::pressable(route, presses, policy);
+            let layout = HostedLayout::pressable(route, presses, policy, transform);
             host::hosted(child, layout, self.skin)
         };
         apply_size(Rendered::leading(element), size)

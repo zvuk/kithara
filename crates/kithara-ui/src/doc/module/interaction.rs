@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_ui_input::{
     Curve, CurvedScalar, Detent,
@@ -150,22 +148,6 @@ impl Interaction {
             }),
         }
     }
-}
-
-pub(crate) fn merge_interactions(
-    all: &mut BTreeMap<String, Behavior>,
-    incoming: BTreeMap<String, Behavior>,
-    origin: &SourceUri,
-) -> Result<(), UiDocError> {
-    for (path, behavior) in incoming {
-        if all.insert(path.clone(), behavior).is_some() {
-            return Err(UiDocError::InteractionTarget {
-                origin: origin.clone(),
-                path,
-            });
-        }
-    }
-    Ok(())
 }
 
 #[cfg(any(feature = "iced", feature = "masonry"))]

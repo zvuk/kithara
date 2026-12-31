@@ -4,8 +4,8 @@ use kithara_ui_draw::{Pt, Rect};
 use kithara_ui_input::{
     CursorShape, Curve, CurveError, CurvedScalar, Detent,
     Direction::{self, Clockwise, Counterclockwise},
-    Hit, Hover, Input,
-    PointerPhase::{Cancel, Down, Move},
+    Hit, Hover, Input, PointerId, PointerInput,
+    PointerPhase::{Cancel, Down, Move, Up},
     Projection::{self, Angular, Vertical},
     mouse,
     recognizers::{Scalar, ScalarState},
@@ -13,10 +13,6 @@ use kithara_ui_input::{
 
 const CENTER: Pt = pt(5., 5.);
 const BAND: Detent = band(4., 5., 6.);
-
-fn invalid<T>(e: CurveError) -> T {
-    panic!("invalid curve fixture: {e:?}")
-}
 
 const fn band(low: f64, value: f64, high: f64) -> Detent {
     Detent { value, low, high }
@@ -30,19 +26,23 @@ fn area(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { x, y, w, h }
 }
 
+fn angular(curve: Curve) -> CurvedScalar {
+    CurvedScalar::new(curve, Angular, 0., 1., [0., 1.], None).expect("unit arc")
+}
+
 fn arc() -> Curve {
-    Curve::new(CENTER, 4., 0., 0.5, Clockwise).unwrap_or_else(invalid)
+    Curve::new(CENTER, 4., 0., 0.5, Clockwise).expect("valid curve")
 }
 
 fn spec(projection: Projection, detent: Option<Detent>) -> CurvedScalar {
-    CurvedScalar::new(arc(), projection, 0., 10., [0., 10.], detent).unwrap_or_else(invalid)
+    CurvedScalar::new(arc(), projection, 0., 10., [0., 10.], detent).expect("valid curve")
 }
 
 #[kithara::test]
 fn directed_arcs_cross_the_seam_and_clamp_to_the_nearest_end() {
     for (direction, start, sign) in [(Clockwise, -0.25, 1.), (Counterclockwise, 1.25, -1.)] {
-        let curve = Curve::new(CENTER, 4., start, 0.5, direction).unwrap_or_else(invalid);
-        let s = CurvedScalar::new(curve, Angular, 0., 1., [0., 1.], None).unwrap_or_else(invalid);
+        let curve = Curve::new(CENTER, 4., start, 0.5, direction).expect("valid curve");
+        let s = angular(curve);
         let vertical = |dy: f32| pt(5., 5. + sign * dy);
         assert_eq!(s.handle(-1.), vertical(-4.));
         assert_eq!(s.handle(0.5), pt(9., 5.));
@@ -90,13 +90,12 @@ fn captured_projection_keeps_the_raw_angle_across_poles_and_invalid_motion() {
     let bare = spec(Angular, None);
     let mut state = ScalarState::default();
     let now = Instant::now();
-    let area = area(10., 20., 10., 10.);
     let mut sample = |spec, phase, x, y, current| {
-        let p = Some(Pt { x, y });
+        let p = Some(pt(x, y));
         let input = Input::Pointer(mouse(phase, p));
-        Scalar::curved(Hover::new(CursorShape::ResizeV), spec, current)
-            .on_input(&mut state, input, &Hit::new(p, area), now)
-            .value()
+        let hit = Hit::new(p, area(10., 20., 10., 10.));
+        let drag = Scalar::curved(Hover::new(CursorShape::ResizeV), spec, current);
+        drag.on_input(&mut state, input, &hit, now).value()
     };
     assert_eq!(sample(snapped, Down, 9., 25., 0.3), None);
     assert_eq!(sample(snapped, Down, 15., 25., 0.3), Some(0.3));
@@ -104,15 +103,32 @@ fn captured_projection_keeps_the_raw_angle_across_poles_and_invalid_motion() {
     assert_eq!(sample(snapped, Move, 15., f32::NAN, 0.7), None);
     assert_eq!(sample(snapped, Move, 15., 25., 0.7), Some(0.25));
 
-    let raw = bare
-        .project(pt(7., 15.), 0.)
-        .unwrap_or_else(|| panic!("finite point"));
+    let raw = bare.project(pt(7., 15.), 0.).expect("finite point");
     assert_eq!(sample(snapped, Move, 17., 35., 0.7), Some(0.5));
-    let pole = sample(bare, Move, 15., 25., 0.5).unwrap_or_else(|| panic!("retained angle"));
+    let pole = sample(bare, Move, 15., 25., 0.5).expect("retained angle");
     assert!((f64::from(pole) - raw).abs() < 1e-6);
     assert_eq!(sample(snapped, Cancel, 15., 25., 0.7), None);
     assert_eq!(sample(snapped, Move, 15., 25., 0.7), None);
     assert_eq!(sample(snapped, Down, 15., 25., f32::NAN), None);
+    assert!(!state.captures_pointer());
+}
+
+#[kithara::test]
+fn only_the_drag_owner_can_move_or_release_a_scalar() {
+    let scalar = Scalar::curved(Hover::new(CursorShape::ResizeV), spec(Vertical, None), 0.);
+    let mut state = ScalarState::default();
+    let hit = Hit::new(Some(CENTER), area(0., 0., 10., 10.));
+    let now = Instant::now();
+    let mut send = |id, phase| {
+        let p = PointerInput::new(PointerId::finger(id), None, phase, hit.at(), 1);
+        let result = scalar.on_input(&mut state, Input::Pointer(p), &hit, now);
+        result.is_captured()
+    };
+    assert!(send(2, Down));
+    for phase in [Down, Move, Up, Cancel] {
+        assert!(!send(1, phase));
+    }
+    assert!(send(2, Move) && send(2, Up));
     assert!(!state.captures_pointer());
 }
 
@@ -135,10 +151,8 @@ fn invalid_geometry_and_overflow_fail_before_capture() {
     for h in [-1., 0.] {
         assert_eq!(make(0., h, range, None), Err(CurveError::Height));
     }
-    assert_eq!(
-        make(f32::MAX, f32::MAX, range, None),
-        Err(CurveError::Extent)
-    );
+    let max = f32::MAX;
+    assert_eq!(make(max, max, range, None), Err(CurveError::Extent));
     for r in [[1., 1.], [2., 1.], [f64::MIN, f64::MAX]] {
         assert_eq!(make(0., 1., r, None), Err(CurveError::Range));
     }
@@ -206,8 +220,8 @@ fn arc_tie_prefers_start(
     #[case] sweep: f64,
     #[case] side: f32,
 ) {
-    let curve = Curve::new(CENTER, 4., start, sweep, direction).unwrap_or_else(invalid);
-    let spec = CurvedScalar::new(curve, Angular, 0., 1., [0., 1.], None).unwrap_or_else(invalid);
+    let curve = Curve::new(CENTER, 4., start, sweep, direction).expect("valid curve");
+    let spec = angular(curve);
     assert_eq!(spec.project(pt(9., 5.), 0.), Some(0.));
     let near = pt(9., 5. + side * 0.000001);
     assert_eq!(spec.project(near, 0.), Some(1.));
@@ -219,7 +233,7 @@ fn arc_tie_prefers_start(
 fn unmatched_detents_preserve_midpoints(#[case] min: f64, #[case] max: f64) {
     for detent in [None, Some(band(min, min, min))] {
         let scalar =
-            CurvedScalar::new(arc(), Vertical, 0., 10., [min, max], detent).unwrap_or_else(invalid);
+            CurvedScalar::new(arc(), Vertical, 0., 10., [min, max], detent).expect("valid curve");
         assert_eq!(scalar.apply_detent(0.5), 0.5);
         assert_eq!(drag(scalar, 10., 5., 5.), Some(0.5));
     }
@@ -231,10 +245,7 @@ fn unmatched_detents_preserve_midpoints(#[case] min: f64, #[case] max: f64) {
 #[case(Counterclockwise, -1.3)]
 #[case(Clockwise, 1.3)]
 fn signed_starts_preserve_exact_ties(#[case] direction: Direction, #[case] start: f64) {
-    let make = |sweep| {
-        let curve = Curve::new(CENTER, 4., start, sweep, direction).unwrap_or_else(invalid);
-        CurvedScalar::new(curve, Angular, 0., 1., [0., 1.], None).unwrap_or_else(invalid)
-    };
+    let make = |s| angular(Curve::new(CENTER, 4., start, s, direction).expect("signed start"));
     let right = pt(9., 5.);
     let scalar = make(1. - 2. * start.fract().abs());
     assert_eq!(scalar.project(right, 0.), Some(0.));
@@ -274,22 +285,26 @@ fn angular_detent_edges_survive_the_pole() -> Result<(), CurveError> {
 fn narrow_turns_keep_interior_offsets() -> Result<(), CurveError> {
     let x = 2_f32.powi(-60);
     let arc = Curve::new(pt(x, 0.), 1., 0.25, f64::from(x), Clockwise)?;
-    let spec = CurvedScalar::new(arc, Angular, 0., 1., [0., 1.], None)?;
+    let spec = angular(arc);
     let f = std::f64::consts::TAU.recip();
-    assert!(
-        spec.project(pt(0., 1.), 0.)
-            .is_some_and(|v| (v - f).abs() < 1e-14)
-    );
+    let projected = spec.project(pt(0., 1.), 0.).expect("interior point");
+    assert!((projected - f).abs() < 1e-14);
     assert!(spec.handle(f).x.abs() < x * 1e-6);
     let r = 2_f32.powi(60);
     let arc = Curve::new(pt(-r, 60.), r, -0.07500000000000001, 0.1, Clockwise)?;
-    let spec = CurvedScalar::new(arc, Angular, 0., 1., [0., 1.], None)?;
+    let spec = angular(arc);
     assert!((spec.handle(0.75).y - (60. - 8. * std::f32::consts::TAU)).abs() < 1e-5);
     let y = 2_f32.powi(32);
     let sweep = (f64::from(y) + 60.) * f / f64::from(r);
     let arc = Curve::new(pt(r, -y), r, 0.5, sweep, Counterclockwise)?;
-    let spec = CurvedScalar::new(arc, Angular, 0., 1., [0., 1.], None)?;
+    let spec = angular(arc);
     assert!(spec.handle(1.).distance(pt(8., 60.)) < 1e-4);
+    let radius = 2_f32.powi(116);
+    let start = 2_f64.powi(-56) * f;
+    let sweep = 60. * f / f64::from(radius);
+    let arc = Curve::new(pt(-radius, -r), radius, start, sweep, Clockwise)?;
+    let spec = angular(arc);
+    assert!((spec.handle(1.).y - spec.handle(0.).y - 60.).abs() < 1e-4);
     Ok(())
 }
 

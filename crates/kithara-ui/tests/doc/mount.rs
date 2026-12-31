@@ -18,6 +18,7 @@ macro_rules! pass_through_mounts {
             _owner: ::kithara_ui::render::InputOwner,
             child: Self::Output,
             _size: Option<::kithara_ui::size::SizeSpec>,
+            _transform: ::kithara_ui::draw::Transform,
         ) -> Self::Output {
             child
         }

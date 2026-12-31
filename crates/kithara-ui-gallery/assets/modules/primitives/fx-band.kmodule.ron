@@ -1,0 +1,21 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-fx-band",
+    parameters: ["band", "label"],
+    root: Column(
+        id: "cell",
+        size: (w: Fixed(26.0), h: Shrink),
+        gap: Some(1.0),
+        children: [
+            Knob(
+                id: "dial",
+                style: Small,
+                origin: Center,
+                read: Model(id: "demo.fx.$band"),
+                write: Parameter(id: "demo.fx.$band"),
+            ),
+            Text(id: "caption", size: (w: Fill, h: Fixed(7.0)), style: KnobCaption, align: Center, label: "$label"),
+        ],
+    ),
+)

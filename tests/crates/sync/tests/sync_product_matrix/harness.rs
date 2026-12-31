@@ -2407,7 +2407,7 @@ impl ProductHarness {
         self.mark(&format!("tempo {bpm:.9}"));
         let tempo = Tempo::new(bpm).expect("fixture tempo");
         match self.host.with(move |host| host.set_tempo(tempo)).await {
-            Ok(()) => {}
+            Ok(_) => {}
             Err(error) if !required => self.record_tempo_failure(format!(
                 "tempo request {bpm:.6} BPM could not reach Host: {error}"
             )),

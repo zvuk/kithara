@@ -179,6 +179,13 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         }
     }
 
+    pub(crate) fn refresh_settled(&mut self, ctx: Ctx<'_, '_>) {
+        match placements(ctx) {
+            Ok(poses) => self.update_widgets(ctx, &poses),
+            Err(error) => tracing::error!(%error, "rejected geometry update"),
+        }
+    }
+
     fn replaces_contact(&self, ctx: Ctx<'_, '_>, owner: WidgetId) -> bool {
         let covers = |id| {
             self.root
@@ -252,18 +259,11 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
         let poses = placements(ctx)?;
         while self.fire_due(ctx.clock.elapsed, false) {}
-        self.apply_refresh(ctx, poses);
+        self.update_widgets(ctx, &poses);
         Ok(())
     }
 
-    pub(crate) fn refresh_settled(&mut self, ctx: Ctx<'_, '_>) {
-        match placements(ctx) {
-            Ok(poses) => self.apply_refresh(ctx, poses),
-            Err(error) => tracing::error!(%error, "rejected geometry update"),
-        }
-    }
-
-    fn apply_refresh(&mut self, ctx: Ctx<'_, '_>, poses: Placements) {
+    fn update_widgets(&mut self, ctx: Ctx<'_, '_>, poses: &Placements) {
         if self
             .contact_owner()
             .is_some_and(|owner| self.replaces_contact(ctx, owner))
@@ -274,7 +274,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         let scrolled = self.refresh_scrolls(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
-        let placed = !poses.is_empty() && self.place_objects(ctx, &poses);
+        let placed = !poses.is_empty() && self.place_objects(ctx, poses);
         let surfaces = self.open_surfaces(ctx);
         self.sync_outlines();
         let carried = self.carry_ghost();

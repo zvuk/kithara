@@ -1,27 +1,23 @@
 use std::cell::Cell;
 
-#[cfg(feature = "masonry")]
 use kithara_ui::{
     app::{App, Config, Ui},
-    render::Skin,
-};
-use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
-    error::UiDocError,
+    interact::Projection,
     registry::{
         EndpointCategory::{Command, Model, Parameter, Telemetry},
         EndpointDesc, MapEndpoints,
         ValueKind::{Bool, Scalar, Trigger},
     },
-    render::{ReadValue, Reads, ScrollSnap, UiEvent, WriteValue},
+    render::{ReadValue, Reads, ScrollSnap, Skin, UiEvent, WriteValue},
     source::{MemResolver, UiConfig},
     view,
 };
 
 pub(crate) struct Fixture {
-    pub(crate) endpoints: MapEndpoints,
-    pub(crate) resolver: MemResolver,
+    endpoints: MapEndpoints,
+    resolver: MemResolver,
 }
 
 pub(crate) const FADER: &str = r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),read:Model(id:"level"),write:Parameter(id:"level"))"#;
@@ -53,30 +49,28 @@ impl Fixture {
         }
     }
 
-    pub(crate) fn compile(&self) -> Result<CompiledUi, UiDocError> {
+    pub(crate) fn compiled(&self) -> CompiledUi {
         let (skin, text) = (builtin::skin_doc(), builtin::text_doc());
         let (r, e) = (&self.resolver, &self.endpoints);
         let config = UiConfig::default();
-        compile("layout.ron", r, e, skin, text, &config, &view::EMPTY)
+        compile("layout.ron", r, e, skin, text, &config, &view::EMPTY).expect("valid input fixture")
     }
 
-    pub(crate) fn curve(angular: bool, radius: f32) -> Self {
-        Self::posed(angular, radius, "{fader}")
-    }
-
-    pub(crate) fn posed(angular: bool, radius: f32, root: &str) -> Self {
+    pub(crate) fn fader(root: &str, projection: Option<Projection>) -> Self {
+        let Some(projection) = projection else {
+            return Self::new(root, "");
+        };
+        let angular = projection == Projection::Angular;
         let curve = format!(
-            r#""level":Curved(center:(60.,60.),radius:{radius:?},start_turns:0.,sweep_turns:0.5,clockwise:true,angular:{angular},top:10.,height:100.,range:(0.,10.),detent:(value:5.,low:4.,high:6.),region:AnnularSector(center:(60.,60.),inner:12.,outer:59.,start:0.,end:360.))"#
+            r#""level":Curved(center:(60.,60.),radius:40.,start_turns:0.,sweep_turns:0.5,clockwise:true,angular:{angular},top:10.,height:100.,range:(0.,10.),detent:(value:5.,low:4.,high:6.),region:AnnularSector(center:(60.,60.),inner:12.,outer:59.,start:0.,end:360.))"#
         );
         Self::new(&root.replace("{fader}", FADER), &curve)
     }
 
-    #[cfg(feature = "masonry")]
-    pub(crate) fn mount(&self, scale: u32) -> Ui<'_, Panel> {
-        self.mount_panel(scale, Panel::default())
+    pub(crate) fn mount(&self) -> Ui<'_, Panel> {
+        self.mount_panel(1, Panel::default())
     }
 
-    #[cfg(feature = "masonry")]
     pub(crate) fn mount_panel(&self, scale: u32, panel: Panel) -> Ui<'_, Panel> {
         let config = Config::builder()
             .endpoints(&self.endpoints)
@@ -103,11 +97,8 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Panel {
-    #[cfg(feature = "masonry")]
     pub(crate) skin: Option<Skin>,
-    #[cfg(feature = "masonry")]
     pub(crate) removed: Cell<bool>,
-    #[cfg(feature = "masonry")]
     pub(crate) disable_on_down: bool,
     pub(crate) rebound: Cell<bool>,
     pub(crate) replacement: Option<ScrollSnap>,
@@ -144,20 +135,6 @@ impl Reads for Panel {
     }
 }
 
-impl Panel {
-    pub(crate) fn receive(&mut self, event: UiEvent) {
-        if let UiEvent::Write {
-            value: WriteValue::Scalar(value),
-            ..
-        } = &event
-        {
-            self.level.set(*value);
-        }
-        self.events.push(event);
-    }
-}
-
-#[cfg(feature = "masonry")]
 impl App for Panel {
     fn document(&self) -> &str {
         ["layout.ron", "empty.ron"][usize::from(self.removed.get())]
@@ -177,6 +154,13 @@ impl App for Panel {
         {
             self.off.set(true);
         }
-        self.receive(event);
+        if let UiEvent::Write {
+            value: WriteValue::Scalar(value),
+            ..
+        } = &event
+        {
+            self.level.set(*value);
+        }
+        self.events.push(event);
     }
 }

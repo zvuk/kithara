@@ -156,6 +156,10 @@ impl Node {
         changed
     }
 
+    pub(crate) const fn set_hover_fill(&mut self, fill: Rgba) {
+        self.hover_fill = Some(fill);
+    }
+
     pub(crate) fn set_pressed(&mut self, pressed: bool) -> bool {
         self.button
             .as_mut()

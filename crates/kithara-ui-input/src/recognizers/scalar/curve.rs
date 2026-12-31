@@ -206,18 +206,20 @@ impl CurvedScalar {
         let step = c.sweep * f;
         let [turn, residual] = two_sum(c.start, step);
         let quadrant = (turn * 4.).round();
-        let offset = turn - quadrant * 0.25 + residual + c.sweep.mul_add(f, -step);
+        let [offset, tail] = two_sum(turn - quadrant * 0.25, residual + c.sweep.mul_add(f, -step));
+        let correction = tail * TAU;
         let angle = offset * TAU;
         let radius = f64::from(c.radius);
-        let rise = angle.sin();
+        let (rise, run) = angle.sin_cos();
         let drop = -2. * (angle * 0.5).sin().powi(2);
         let [x, y] = [c.center.x, c.center.y].map(f64::from);
-        let cos = |base: f64, r: f64| r.mul_add(drop, base + r);
+        let cos = |base: f64, r: f64| r.mul_add(drop, base + r) - r * correction * rise;
+        let sin = |base: f64, r: f64| r.mul_add(rise, base) + r * correction * run;
         let (x, y) = match AsPrimitive::<i32>::as_(quadrant).rem_euclid(4) {
-            0 => (cos(x, radius), radius.mul_add(rise, y)),
-            1 => ((-radius).mul_add(rise, x), cos(y, radius)),
-            2 => (cos(x, -radius), (-radius).mul_add(rise, y)),
-            _ => (radius.mul_add(rise, x), cos(y, -radius)),
+            0 => (cos(x, radius), sin(y, radius)),
+            1 => (sin(x, -radius), cos(y, radius)),
+            2 => (cos(x, -radius), sin(y, -radius)),
+            _ => (sin(x, radius), cos(y, -radius)),
         };
         let (x, y) = (x.as_(), y.as_());
         Pt { x, y }

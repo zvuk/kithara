@@ -7,7 +7,7 @@ use kithara_ui::{
         PressKind::{self, Activate, Cancel, Down, LongPress, Repeat, Up},
         mouse,
     },
-    render::{ScrollPhase, UiEvent},
+    render::{ScrollPhase::Motion, UiEvent},
 };
 
 use super::{
@@ -24,26 +24,20 @@ fn point(phase: P) -> Input<'static> {
 }
 
 fn trace(board: &Board) -> Vec<(PressKind, u128)> {
-    board
-        .events
-        .iter()
-        .filter_map(|e| match e {
-            UiEvent::Press { key, event } => {
-                assert_eq!(key, "demo/pad");
-                Some((event.kind, event.at.as_millis()))
-            }
-            _ => None,
-        })
-        .collect()
+    let mut trace = Vec::new();
+    for event in &board.events {
+        if let UiEvent::Press { key, event } = event {
+            assert_eq!(key, "demo/pad");
+            trace.push((event.kind, event.at.as_millis()));
+        }
+    }
+    trace
 }
 
 #[kithara::test]
 #[case::up(P::Up, Up)]
 #[case::cancel(P::Cancel, Cancel)]
-fn late_frame_delivers_each_stage_and_terminal_beats_equality(
-    #[case] phase: P,
-    #[case] kind: PressKind,
-) {
+fn terminal_beats_repeat_at_equality(#[case] phase: P, #[case] kind: PressKind) {
     let ms = Duration::from_millis;
     mount(skin(), PAD, column(), |ui| {
         ui.input(point(P::Down));
@@ -115,12 +109,11 @@ fn column_preserves_child_until_takeover(#[case] art: &str) {
             assert_eq!(trace(ui.app()), expected);
             assert_eq!(ui.next_press_deadline(), None);
             let events = &ui.app().events;
-            let motion = ScrollPhase::Motion;
+            let scroll = |e: &UiEvent| matches!(e, UiEvent::Scroll { .. });
+            assert_eq!(events.iter().any(scroll), taken);
             if taken {
                 assert!(!events.iter().any(|e| matches!(e, UiEvent::Write { .. })));
-                assert!(matches!(events[2], UiEvent::Scroll { phase, .. } if phase == motion));
-            } else {
-                assert!(!events.iter().any(|e| matches!(e, UiEvent::Scroll { .. })));
+                assert!(matches!(events[2], UiEvent::Scroll { phase: Motion, .. }));
             }
         });
     }

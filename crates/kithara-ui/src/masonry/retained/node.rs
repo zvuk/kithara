@@ -78,6 +78,8 @@ pub(crate) struct Node {
     pub(super) hint: Option<String>,
     #[field(get(copy), vis = "pub(crate)")]
     hovered: bool,
+    /// The ground of this node while the pointer is over it or a child.
+    pub(super) hover_fill: Option<Rgba>,
     pub(super) limits: Option<Limits>,
     /// The columns that the rails of the window around this node leave clear.
     /// `None` when the node is not the content of a window.
@@ -118,6 +120,7 @@ impl Node {
             masks: Vec::new(),
             decorative: false,
             hovered: false,
+            hover_fill: None,
             limits: None,
             clear: None,
             primary: None,
@@ -767,7 +770,9 @@ impl Widget for Node {
         let bounds = own_box(size);
         let scale: f32 = ctx.get_scale_factor().as_();
         let mut list = DrawListBuilder::default();
-        paint_node_background(bounds, self.background, self.round, self.radius, &mut list);
+        let hover = self.hover_fill.filter(|_| ctx.has_hovered());
+        let ground = hover.or(self.background);
+        paint_node_background(bounds, ground, self.round, self.radius, &mut list);
         replay(&list.finish(), &mut VelloBackend::new(scene));
         if let Some(leaf) = self.layout.leaf() {
             leaf.paint(bounds, scale, scene);
@@ -810,18 +815,7 @@ impl Widget for Node {
         {
             leaf.added(ctx);
         }
-        if let Update::HoveredChanged(hovered) = event {
-            self.hovered = *hovered;
-            let leaf_changed = self.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered));
-            if leaf_changed || self.hint.is_some() {
-                ctx.request_render();
-            }
-        }
-        if matches!(
-            event,
-            Update::HoveredChanged(_) | Update::ChildHoveredChanged(_)
-        ) && self.layout.thumb_animating().is_some()
-        {
+        if hover_changed(self, event) {
             ctx.request_render();
         }
         if matches!(event, Update::FocusChanged(false)) {
@@ -834,6 +828,19 @@ impl Widget for Node {
             }
         }
     }
+}
+
+/// Updates the leaf and reports whether the node needs a repaint.
+fn hover_changed(node: &mut Node, event: &Update) -> bool {
+    let direct = match event {
+        Update::HoveredChanged(hovered) => {
+            node.hovered = *hovered;
+            node.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered)) || node.hint.is_some()
+        }
+        Update::ChildHoveredChanged(_) => false,
+        _ => return false,
+    };
+    direct || node.hover_fill.is_some() || node.layout.thumb_animating().is_some()
 }
 
 pub(super) fn own_box(size: MasonrySize) -> Rect {

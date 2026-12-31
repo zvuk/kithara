@@ -11,6 +11,9 @@
 | Single | 280 | 451 | bar, overview, deck-a, library |
 | Single | 540 | 451 | bar, overview, deck-a, library |
 | Single | 1108 | 451 | bar, overview, deck-a, library |
+| Single | 280 | 493 | bar, overview, deck-a, library |
+| Single | 540 | 493 | bar, band, deck-a, library |
+| Single | 1108 | 493 | bar, band, deck-a, library |
 | Dual | 280 | 42 | micro-bar |
 | Dual | 540 | 42 | micro-bar |
 | Dual | 1108 | 42 | micro-bar |
@@ -18,5 +21,5 @@
 | Dual | 540 | 252 | micro-bar, library |
 | Dual | 1108 | 252 | micro-bar, library |
 | Dual | 280 | 493 | bar, overview, deck-a, library |
-| Dual | 540 | 493 | bar, overview, deck-a, library |
-| Dual | 1108 | 493 | bar, overview, deck-a, library |
+| Dual | 540 | 493 | bar, band, deck-a, library |
+| Dual | 1108 | 493 | bar, band, deck-a, library |

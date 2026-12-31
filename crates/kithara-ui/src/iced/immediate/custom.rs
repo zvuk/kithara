@@ -587,7 +587,7 @@ pub(crate) fn reconcile_captures(
             state.retire(now, |event| {
                 press_events(path.clone(), event, |action| {
                     retired.push((event.contact, Some(action)));
-                })
+                });
             });
         }
         for (_, mut lost) in active {
@@ -637,7 +637,7 @@ pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Retired) {
             engine.retire_presses();
             for (key, event) in engine.take_presses() {
                 press_events(key, event, |action| {
-                    retired.push((event.contact, Some(action)))
+                    retired.push((event.contact, Some(action)));
                 });
             }
         }
