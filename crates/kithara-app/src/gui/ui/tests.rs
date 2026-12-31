@@ -6732,6 +6732,28 @@ mod master_unit {
     }
 
     #[kithara::test(native, timeout(Long))]
+    fn a_second_drag_starts_where_the_first_released_the_ceiling() {
+        let acts = [
+            Act::Down(CEILING, 0.0, -6.0),
+            Act::Rise(-6.0),
+            Act::Up,
+            Act::Sweep(STATE, true),
+        ];
+        let mut trace = Vec::new();
+        let mut expected = None;
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &session(), &acts);
+            expected = Some(ui.app().reads(limiter));
+        });
+        let mut rig = Rig::offline();
+        let gestures = replay(&mut rig, &acts, &trace);
+        let drawn = limiter(&Walk::new(&ReadRoot::new(&rig.ui)));
+        assert_eq!(gestures, [CEILING, CEILING]);
+        assert!(drawn.0, "{drawn:?}, {gestures:?}");
+        assert_eq!(Some(drawn), expected);
+    }
+
+    #[kithara::test(native, timeout(Long))]
     fn iced_routes_a_popover_batch_from_the_point_of_press() {
         let click = Act::Click("slot-2/number");
         let mut rig = Rig::mastering();

@@ -18,7 +18,7 @@ use iced::{
 use kithara_platform::time::Instant;
 
 use super::{
-    event::{document_input, host_input},
+    event::{captures_event, control_pointer_answered, document_input, host_input, pointer_down},
     geometry::{Capture, HostedLayout, Pick, Picked, PressKind},
 };
 use crate::{
@@ -179,6 +179,21 @@ struct Captured {
     event: bool,
     pointer: bool,
     scroll: bool,
+}
+
+impl Captured {
+    fn blur_child_on_press(
+        &self,
+        tree: &mut Tree,
+        input: Option<Input<'_>>,
+        took_focus: bool,
+        shell: &mut Shell<'_, Published>,
+    ) {
+        if (self.event || took_focus) && pointer_down(input) {
+            blur_tree(tree);
+            shell.request_redraw();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -681,11 +696,11 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             self.sync_capture(&mut tree.children[0], layout, state);
             shell.request_redraw();
         }
-        if state
+        let took_focus = state
             .engine
             .focused_path()
-            .is_some_and(|path| focus_before.as_deref() != Some(path))
-        {
+            .is_some_and(|path| focus_before.as_deref() != Some(path));
+        if took_focus {
             let mut unfocus = focusable::unfocus();
             self.child.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -694,10 +709,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 &mut unfocus,
             );
         }
-        if captured.event && pointer_down(input) {
-            blur_tree(&mut tree.children[0]);
-            shell.request_redraw();
-        }
+        captured.blur_child_on_press(&mut tree.children[0], input, took_focus, shell);
         if captured.event
             && let Some(mut pressed) = Pressed::of(input, cursor)
         {
@@ -892,6 +904,8 @@ fn hovered_control<'a>(targets: &[Target<'a>]) -> Option<&'a str> {
         .map(|target| target.path)
 }
 
+/// Records which pointer a captured component answers, and forgets it once
+/// the capture ends.
 fn note_holder(state: &mut State, input: Option<Input<'_>>) {
     if !state.engine.captures_pointer() {
         state.holder = None;
@@ -900,41 +914,6 @@ fn note_holder(state: &mut State, input: Option<Input<'_>>) {
     if let Some(Input::Pointer(pointer)) = input {
         state.holder = Some(pointer.id);
     }
-}
-
-fn captures_event(
-    input: Option<Input<'_>>,
-    answered: bool,
-    scroll_answered: bool,
-    control_pointer_answered: bool,
-    pointer_captured: bool,
-) -> bool {
-    let routed_answered = answered
-        && matches!(
-            input,
-            Some(
-                Input::InputMethod(_)
-                    | Input::KeyPressed { .. }
-                    | Input::KeyReleased { .. }
-                    | Input::Wheel(_)
-            )
-        );
-    let pointer_retained = pointer_captured && matches!(input, Some(Input::Pointer(_)));
-    scroll_answered || routed_answered || control_pointer_answered || pointer_retained
-}
-
-fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answered: bool) -> bool {
-    answered
-        && matches!(
-            input,
-            Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up)
-        )
-        && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
-}
-
-fn pointer_down(input: Option<Input<'_>>) -> bool {
-    matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
 }
 
 fn merge_child<M>(shell: &mut Shell<'_, M>, mut child: Shell<'_, M>, down: bool) {
@@ -970,11 +949,15 @@ fn publish_action(shell: &mut Shell<'_, Published>, action: Action<Published>) {
     }
 }
 
-pub(crate) fn widget_state_sync<'a, S: 'static, T: Clone + Send + 'a>(
+pub(crate) fn widget_state_sync<'a, S, T>(
     path: &'a str,
     value: T,
     apply: fn(&mut S, &str, T),
-) -> impl Operation + 'a {
+) -> impl Operation + 'a
+where
+    S: 'static,
+    T: Clone + Send + 'a,
+{
     struct Op<'a, S, T> {
         apply: fn(&mut S, &str, T),
         path: &'a str,

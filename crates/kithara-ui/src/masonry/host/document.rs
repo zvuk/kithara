@@ -835,7 +835,9 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
         let declared = size.map_or_else(|| child.declared(), declared);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
-        output.record(self.ctx, self.ctx.ui.resolve(path));
+        let name = self.ctx.ui.resolve(path);
+        output.record(self.ctx, name);
+        self.state.tag_path(name, output.widget_id());
         let path = self.ctx.ui.route(path).to_owned();
         output.add_engine_control(HostedControlPlan::Activation { path, presses }, true);
         if owner == InputOwner::Leaf {
