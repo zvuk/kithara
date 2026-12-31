@@ -54,10 +54,9 @@ where
             .and_then(|index| self.active.get(index))
             .ok_or(QueueError::NotReady(id))?;
         let snapshot = active.track.snapshot();
-        let position = match self.held_position {
-            Some(SeekPosition::Held(to) | SeekPosition::Pending { to, .. }) => to,
-            None => snapshot.as_ref().position,
-        };
+        let position = self
+            .held_position
+            .map_or_else(|| snapshot.as_ref().position, SeekPosition::target);
         let playing = matches!(snapshot.as_ref().status, PlayingStatus::Playing { .. });
         self.cancel_auto(out)?;
         self.tracks.stage_source(id, source, position)?;
@@ -347,7 +346,7 @@ where
             material: self
                 .material
                 .take_start(id)
-                .or(MaterialEntry::for_reason(reason)),
+                .or_else(|| MaterialEntry::for_reason(reason)),
         };
         if matches!(bound, Some(TargetBound::At(_))) {
             return self.enter_exact(target, auto, output, out);
@@ -527,7 +526,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         if let Some(to) = target.material.and_then(MaterialEntry::held) {
-            match self.seek_sounding(to, out) {
+            match self.seek_to(to, out) {
                 Ok(seq) => {
                     self.target.as_mut().ok_or(PlayError::NotReady)?.material =
                         Some(MaterialEntry::Bound(to));
@@ -541,9 +540,16 @@ where
             }
         }
         if target.material.is_some()
-            && matches!(self.held_position, Some(SeekPosition::Pending { .. }))
+            && let Some(SeekPosition::Pending { segment, .. }) = self.held_position
         {
-            return Ok(None);
+            let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;
+            let snapshot = track.snapshot();
+            if segment != Some(snapshot.as_ref().segment)
+                || snapshot.as_ref().pending_lane
+                || track.entry(Bound::AtOrAfter(self.earliest()?)).is_none()
+            {
+                return Ok(None);
+            }
         }
         let command = if target.playing {
             let at = match target.bound {
@@ -588,8 +594,23 @@ where
         {
             return Ok(false);
         }
-        if let Some(SeekPosition::Held(to)) = self.held_position {
-            self.seek_sounding(to, out).map_err(play_error)?;
+        let seek = match self.held_position {
+            Some(SeekPosition::Held(to)) => Some(to),
+            Some(SeekPosition::Opening {
+                item,
+                signal_origin,
+                to,
+            }) if self.shown_index() == Some(index)
+                && self.active.get(index).is_some_and(|active| {
+                    active.item == item && active.signal_origin == signal_origin
+                }) =>
+            {
+                Some(to)
+            }
+            _ => None,
+        };
+        if let Some(to) = seek {
+            self.seek_to(to, out).map_err(play_error)?;
         }
         self.prepare_material(index, out)
     }

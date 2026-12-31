@@ -289,8 +289,11 @@ fn stamp_matches(
     if parents != [source] {
         bail!("its commit has parents {parents:?}, the release built {source}");
     }
-    for (key, expected) in [("version", version), ("checksum", checksum)] {
-        let found = manifest_field(manifest, key)?;
+    let (found_version, found_checksum) = manifest_stamp(manifest)?;
+    for (key, found, expected) in [
+        ("version", found_version, version),
+        ("checksum", found_checksum, checksum),
+    ] {
         if found != expected {
             bail!("its manifest has {key} {found}, the release has {expected}");
         }
@@ -315,7 +318,14 @@ fn stamp_manifest(manifest: &str, version: &str, checksum: &str) -> Result<Strin
     Ok(out)
 }
 
-pub(super) fn validate_checksum(checksum: &str) -> Result<()> {
+pub(super) fn manifest_stamp(manifest: &str) -> Result<(&str, &str)> {
+    let version = manifest_field(manifest, "version")?;
+    let checksum = manifest_field(manifest, "checksum")?;
+    validate_checksum(checksum)?;
+    Ok((version, checksum))
+}
+
+fn validate_checksum(checksum: &str) -> Result<()> {
     ensure!(
         is_sha256_hex(checksum),
         "invalid Package.swift SHA-256 checksum"
@@ -323,7 +333,7 @@ pub(super) fn validate_checksum(checksum: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn manifest_field<'a>(manifest: &'a str, key: &str) -> Result<&'a str> {
+fn manifest_field<'a>(manifest: &'a str, key: &str) -> Result<&'a str> {
     let declaration = format!("let {key}");
     let mut fields = manifest.lines().filter(|line| {
         line.trim_start()
@@ -475,13 +485,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_stamps_only_the_build_it_was_made_for() {
-        let manifest = "let version = \"0.0.2\"\nlet checksum = \"abc\"\n";
-
-        assert!(stamp_matches("tag src\n", manifest, "src", "0.0.2", "abc").is_ok());
-        assert!(stamp_matches("tag other\n", manifest, "src", "0.0.2", "abc").is_err());
-        assert!(stamp_matches("tag src extra\n", manifest, "src", "0.0.2", "abc").is_err());
-        let error = stamp_matches("tag src\n", manifest, "src", "0.0.2", "def").unwrap_err();
-        assert!(error.to_string().contains("checksum abc"), "{error}");
+    fn a_tag_stamps_only_the_build_it_was_made_for() -> Result<()> {
+        let checksum = "ab".repeat(32);
+        let manifest = stamp_manifest(consts::MANIFEST_SAMPLE, "0.0.2", &checksum)?;
+        stamp_matches("tag src\n", &manifest, "src", "0.0.2", &checksum)?;
+        for parents in ["tag other\n", "tag src extra\n"] {
+            assert!(stamp_matches(parents, &manifest, "src", "0.0.2", &checksum).is_err());
+        }
+        assert!(stamp_matches("tag src", &manifest, "src", "0.0.3", &checksum).is_err());
+        let error = stamp_matches("tag src", &manifest, "src", "0.0.2", &"cd".repeat(32))
+            .expect_err("wrong archive");
+        assert!(error.to_string().contains(&checksum), "{error}");
+        Ok(())
     }
 }

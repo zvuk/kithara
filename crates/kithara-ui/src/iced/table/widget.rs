@@ -323,7 +323,9 @@ impl TableProgram {
             input,
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Up
         );
-        if released {
+        if released
+            || matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel)
+        {
             state.drag_index = None;
             state.pressed_index = None;
         }

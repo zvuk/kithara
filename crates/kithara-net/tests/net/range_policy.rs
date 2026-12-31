@@ -199,68 +199,41 @@ enum Outcome {
     vec![("", Held("abc".into(), Some(6), None)), ("*", Partial("def".into(), "bytes 3-5/*"))],
     Refused(b"abc")
 )]
-#[case::partial_resume_does_not_prove_completion(
+#[case::partial_resume_without_known_total(
     None,
-    vec![
-        ("", Held("abc".into(), None, None)),
-        ("bytes=3-", Partial("de".into(), "bytes 3-4/*")),
-        ("bytes=5-", Partial("fg".into(), "bytes 5-6/*")),
-    ],
-    Exhausted(b"abcdefg")
+    vec![("", Held("abc".into(), None, None)), ("bytes=3-", Partial("de".into(), "bytes 3-4/*"))],
+    Refused(b"abc")
 )]
-#[case::known_total_before_a_prior_interval_end(
+#[case::partial_resume_without_length(
     None,
     vec![
         ("", Held("abc".into(), None, None)),
-        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
+        ("bytes=3-", Held("de".into(), None, Some("bytes 3-4/5"))),
+    ],
+    Refused(b"abc")
+)]
+#[case::full_resume_changes_discovered_total(
+    None,
+    vec![
+        ("", Held("abc".into(), None, None)),
+        ("bytes=3-", Partial("de".into(), "bytes 3-4/8")),
         ("bytes=5-", Full("abcde".into())),
     ],
     Refused(b"abcde")
-)]
-#[case::shorter_interval_cannot_reduce_the_minimum_size(
-    Some(8),
-    vec![
-        ("bytes=0-8", Held("abc".into(), None, Some("bytes 0-8/*"))),
-        ("bytes=3-8", Held("de".into(), None, Some("bytes 3-7/*"))),
-        ("bytes=5-8", Full("abcdefgh".into())),
-    ],
-    Refused(b"abcde")
-)]
-#[case::unknown_eof_before_a_prior_interval_end(
-    None,
-    vec![
-        ("", Held("abc".into(), None, None)),
-        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
-        ("bytes=5-", Chunked("abcde".into())),
-    ],
-    Exhausted(b"abcde")
-)]
-#[case::unknown_eof_at_a_prior_interval_end(
-    None,
-    vec![
-        ("", Held("abc".into(), None, None)),
-        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
-        ("bytes=5-", Chunked("abcdefgh".into())),
-    ],
-    Complete(b"abcdefgh")
 )]
 #[case::unsatisfiable_inside_a_prior_interval(
     None,
     vec![
         ("", Held("abc".into(), None, None)),
-        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
+        ("bytes=3-", Partial("de".into(), "bytes 3-4/8")),
         ("bytes=5-", RangeNotSatisfiable),
     ],
     Refused(b"abcde")
 )]
-#[case::unsatisfiable_after_a_complete_interval(
+#[case::unsatisfiable_without_a_known_total(
     None,
-    vec![
-        ("", Held("abc".into(), None, None)),
-        ("bytes=3-", Partial("de".into(), "bytes 3-4/*")),
-        ("bytes=5-", RangeNotSatisfiable),
-    ],
-    Unsatisfiable(b"abcde")
+    vec![("", Held("abc".into(), None, None)), ("bytes=3-", RangeNotSatisfiable)],
+    Unsatisfiable(b"abc")
 )]
 #[case::full_resume_changes_total(
     None,
@@ -315,21 +288,23 @@ async fn a_resumed_body_continues_the_same_representation_or_fails_once(
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
-#[case::no_content_range(Some((0, 3)), 206, None, 4)]
-#[case::other_interval(Some((8, 15)), 206, Some("bytes 0-7/60"), 8)]
-#[case::inconsistent_span(Some((8, 15)), 206, Some("bytes 8-15/60"), 7)]
-#[case::past_the_end(Some((0, 3)), 206, Some("bytes 0-7/60"), 8)]
-#[case::past_total(Some((0, 3)), 206, Some("bytes 0-3/3"), 4)]
-#[case::wrong_unit(Some((0, 3)), 206, Some("items 0-3/8"), 4)]
-#[case::full_with_a_range(Some((0, 15)), 200, Some("bytes 0-15/60"), 60)]
-#[case::stream_with_a_range(None, 200, Some("bytes 0-3/8"), 4)]
-#[case::other_success(Some((0, 15)), 204, None, 0)]
-#[case::partial_without_a_range(None, 206, Some("bytes 0-3/8"), 4)]
+#[case::no_content_range(Some((0, 3)), 206, None, Some(4))]
+#[case::no_content_length(Some((0, 3)), 206, Some("bytes 0-3/8"), None)]
+#[case::unknown_total(Some((8, 15)), 206, Some("bytes 8-15/*"), Some(8))]
+#[case::other_interval(Some((8, 15)), 206, Some("bytes 0-7/60"), Some(8))]
+#[case::inconsistent_span(Some((8, 15)), 206, Some("bytes 8-15/60"), Some(7))]
+#[case::past_the_end(Some((0, 3)), 206, Some("bytes 0-7/60"), Some(8))]
+#[case::past_total(Some((0, 3)), 206, Some("bytes 0-3/3"), Some(4))]
+#[case::wrong_unit(Some((0, 3)), 206, Some("items 0-3/8"), Some(4))]
+#[case::full_with_a_range(Some((0, 15)), 200, Some("bytes 0-15/60"), Some(60))]
+#[case::stream_with_a_range(None, 200, Some("bytes 0-3/8"), Some(4))]
+#[case::other_success(Some((0, 15)), 204, None, Some(0))]
+#[case::partial_without_a_range(None, 206, Some("bytes 0-3/8"), Some(4))]
 async fn a_response_that_misstates_the_request_fails_before_any_byte(
     #[case] request: Option<(u64, u64)>,
     #[case] status: u16,
     #[case] interval: Option<&'static str>,
-    #[case] length: usize,
+    #[case] length: Option<usize>,
 ) {
     let app = Router::new().route(
         "/m",
@@ -338,9 +313,11 @@ async fn a_response_that_misstates_the_request_fails_before_any_byte(
             if let Some(interval) = interval {
                 response = response.header(header::CONTENT_RANGE, interval);
             }
-            response
-                .body(Body::from(vec![b'x'; length]))
-                .expect("invalid response fixture")
+            let body = length.map_or_else(
+                || chunked(Bytes::from_static(b"abcd")),
+                |length| Body::from(vec![b'x'; length]),
+            );
+            response.body(body).expect("invalid response fixture")
         }),
     );
     let server = TestHttpServer::new(app).await;
@@ -366,38 +343,16 @@ async fn a_response_that_misstates_the_request_fails_before_any_byte(
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
-#[case::no_content_length("bytes 8-15/60", false)]
-#[case::unknown_total("bytes 8-15/*", true)]
-async fn a_partial_answer_delivers_its_span(
-    #[case] interval: &'static str,
-    #[case] has_length: bool,
-) {
-    let app = Router::new().route(
-        "/range",
-        get(move || async move {
-            let bytes = Bytes::from_static(b"abcdefgh");
-            let body = if has_length {
-                Body::from(bytes)
-            } else {
-                chunked(bytes)
-            };
-            Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_RANGE, interval)
-                .body(body)
-                .expect("partial response")
-        }),
-    );
-    let server = TestHttpServer::new(app).await;
+async fn a_partial_answer_delivers_its_span() {
+    let interval = "bytes 8-15/60";
+    let (server, _) =
+        range_server(vec![("bytes=8-15", Partial("abcdefgh".into(), interval))]).await;
     let body = client(0)
-        .get_range(server.url("/range"), RangeSpec::new(8, Some(15)), None)
+        .get_range(server.url("/r"), RangeSpec::new(8, Some(15)), None)
         .await
         .expect("valid partial response");
     assert_eq!(body.headers.get("content-range"), Some(interval));
-    assert_eq!(
-        body.headers.get("content-length"),
-        has_length.then_some("8")
-    );
+    assert_eq!(body.headers.get("content-length"), Some("8"));
     let (bytes, error) = read_body(body).await;
     assert_eq!(bytes, b"abcdefgh");
     assert!(error.is_none(), "{error:?}");

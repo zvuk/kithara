@@ -345,30 +345,33 @@ impl UnitGraph {
     /// # Errors
     /// Fails on missing, unexpected, or malformed artifacts.
     pub fn verify_artifacts(&self, output: &[u8]) -> Result<()> {
-        let expected = self
-            .units
-            .iter()
-            .filter(|unit| {
-                matches!(
-                    unit.mode,
-                    CompileMode::Build | CompileMode::Check | CompileMode::Test
-                )
-            })
-            .map(|unit| {
-                artifact_key(
-                    &unit.pkg_id,
-                    &unit.target,
-                    &unit.profile,
-                    &unit.features,
-                    unit.mode == CompileMode::Test,
-                )
-            })
-            .collect::<BTreeSet<_>>();
+        let mut expected = BTreeSet::new();
+        let mut standard = BTreeSet::new();
+        let compiled = self.units.iter().filter(|unit| {
+            matches!(
+                unit.mode,
+                CompileMode::Build | CompileMode::Check | CompileMode::Test
+            )
+        });
+        for unit in compiled {
+            let keys = if unit.properties.get("is_std") == Some(&Value::Bool(true)) {
+                &mut standard
+            } else {
+                &mut expected
+            };
+            keys.insert(artifact_key(
+                &unit.pkg_id,
+                &unit.target,
+                &unit.profile,
+                &unit.features,
+                unit.mode == CompileMode::Test,
+            ));
+        }
         let mut actual = BTreeSet::new();
-        for line in output
+        let lines = output
             .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
+            .filter(|line| !line.is_empty());
+        for line in lines {
             let message: Value =
                 serde_json::from_slice(line).context("parse native Cargo artifact")?;
             if message["reason"] != "compiler-artifact" {
@@ -388,6 +391,9 @@ impl UnitGraph {
                 &features,
                 test,
             ));
+        }
+        for key in standard.difference(&expected) {
+            actual.remove(key);
         }
         if actual.is_empty() || actual != expected {
             let missing = expected

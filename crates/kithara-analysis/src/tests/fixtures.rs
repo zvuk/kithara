@@ -300,6 +300,10 @@ impl AudioRead for FakeReader {
     fn spec(&self) -> AudioSpec {
         spec()
     }
+
+    fn supports_chunks(&self) -> bool {
+        true
+    }
 }
 
 impl AudioControl for FakeReader {

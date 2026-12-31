@@ -7,7 +7,6 @@ use std::{
 
 use kithara::{
     command::Seq,
-    dsp::param::SmootherConfig,
     events::TrackId,
     platform::{
         sync::{Arc, Mutex},
@@ -29,7 +28,7 @@ use kithara_integration_tests::{
     offline::{LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions, append_source_loaded},
 };
 use num_traits::AsPrimitive;
-use waveform::{Cut, ENTRIES, Frame, HEADS, Law, OLD, RAMP_SECONDS};
+use waveform::{Cut, ENTRIES, Frame, HEADS, Law, OLD};
 
 type Control = QueueControl<TestPools>;
 type Source = TrackSource<TestPools>;
@@ -157,13 +156,8 @@ impl Rig {
             .output_block_frames(NonZeroU32::new(64).expect("callback size"))
             .build();
         let harness = OfflinePlayer::with_sample_rate(options, rate).await;
-        let declick = SmootherConfig {
-            smooth_seconds: RAMP_SECONDS,
-            ..SmootherConfig::default()
-        };
         let mixer = DeckMixerConfig::builder()
             .slots(NonZeroUsize::new(slots).expect("nonzero slots"))
-            .declick(declick)
             .build();
         let queue = Queue::new(
             QueueConfig::builder()
@@ -308,15 +302,18 @@ impl Rig {
         (source, Duration::from_millis(SEEKS_MS[index]))
     }
 
-    async fn replace(&mut self, count: usize, separate: bool) -> Vec<Cut> {
-        let id = self.id;
+    async fn replace(&mut self, count: usize, separate: bool, id: TrackId) -> Vec<Cut> {
         let before = self.queue.current_signal_origin();
         let mut commands = Vec::new();
         let mut expected = vec![uri(&self.decks[0].source())];
         for index in 0..count {
             let (source, to) = self.incoming(index);
             expected.push(uri(&source));
-            commands.push(QueueCommand::ReplaceSource { id, source });
+            commands.push(if index == 0 && id != self.id {
+                QueueCommand::ReplaceAt { index, id, source }
+            } else {
+                QueueCommand::ReplaceSource { id, source }
+            });
             commands.push(QueueCommand::Seek { to });
         }
         if separate {
@@ -330,7 +327,7 @@ impl Rig {
         self.observe();
         assert_eq!((self.witnesses.len(), self.published.len()), (1, 1));
         let source = self.queue.track_source(id).expect("accepted source");
-        assert_eq!(uri(&source), expected[0], "admission applied the cut");
+        assert_eq!(uri(&source), expected[usize::from(id != self.id)]);
 
         self.advance(count).await;
         let cuts = self.law.accept(&self.pcm, &ENTRIES[..count]);
@@ -351,6 +348,12 @@ impl Rig {
             assert_eq!(witness.media, media);
             assert!(self.published[index + 1].2 >= cut.entry, "published early");
         }
+        let snapshot = self.queue.snapshot();
+        assert_eq!(snapshot.requested_position, None);
+        let track = snapshot.track.as_ref().unwrap();
+        assert!(track.consumed_epoch.is_some());
+        assert_eq!(track.consumed_epoch, self.seen.lock().deck.epoch);
+        assert!(track.mark.is_some_and(|mark| mark.lane.frame > 0));
         assert_eq!(self.queue.current().map(|track| track.id), Some(id));
         assert_eq!(self.queue.mixer_metrics().underruns(), 0);
         cuts
@@ -364,14 +367,25 @@ impl Rig {
 }
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
-#[case::cd_one_slot(44_100, 1, false)]
-#[case::cd_two_slots(44_100, 2, false)]
-#[case::studio_one_slot(48_000, 1, false)]
-#[case::studio_two_slots(48_000, 2, false)]
-#[case::studio_late_seek(48_000, 1, true)]
-async fn material_seek_enters(#[case] rate: u32, #[case] slots: usize, #[case] separate: bool) {
+#[case::cd_one_slot(44_100, 1, false, false)]
+#[case::cd_two_slots(44_100, 2, false, false)]
+#[case::studio_one_slot(48_000, 1, false, false)]
+#[case::studio_two_slots(48_000, 2, false, false)]
+#[case::studio_late_seek(48_000, 1, true, false)]
+#[case::indexed_entry(48_000, 1, false, true)]
+async fn material_seek_enters(
+    #[case] rate: u32,
+    #[case] slots: usize,
+    #[case] separate: bool,
+    #[case] distinct: bool,
+) {
     let mut rig = Rig::open(rate, slots, false).await;
-    rig.replace(1, separate).await;
+    let id = if distinct {
+        TrackId::allocate()
+    } else {
+        rig.id
+    };
+    rig.replace(1, separate, id).await;
     rig.close().await;
 }
 
@@ -380,7 +394,7 @@ async fn material_seek_enters(#[case] rate: u32, #[case] slots: usize, #[case] s
 #[case::studio_four_slots(48_000, 4)]
 async fn replacement_burst_preserves_order(#[case] rate: u32, #[case] slots: usize) {
     let mut rig = Rig::open(rate, slots, false).await;
-    let cuts = rig.replace(ENTRIES.len(), false).await;
+    let cuts = rig.replace(ENTRIES.len(), false, rig.id).await;
     rig.law.reject_mutations(&rig.pcm, &cuts);
     rig.close().await;
 }
@@ -398,6 +412,9 @@ async fn unloading_fades_out(
 ) {
     let mut rig = Rig::open(rate, slots, neighbor).await;
     let expected = rig.queue.tracks().get(1).map(|row| row.id);
+    if !neighbor {
+        rig.law.ramp = rig.queue.snapshot().track.as_ref().unwrap().declick.get();
+    }
     let unload = if clear {
         QueueCommand::RemoveAll
     } else {

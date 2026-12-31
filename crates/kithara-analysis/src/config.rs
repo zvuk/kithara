@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[kithara::test(native, cfg(feature = "beat-cuda"))]
-    #[ignore = "requires native GPU ONNX Runtime"]
+    #[ignore = "run: just test run --flash=off --net-backend=none --features beat-cuda,beat-nn-small --run-ignored=only '--narrow=binary_id(=kithara-analysis) & test(~the_cuda_environment_does_not_change_analysis_identity)'"]
     fn the_cuda_environment_does_not_change_analysis_identity() {
         let config = BeatAnalysisConfig::<RubatoBackend>::default();
         let identity = config.cache_tag();

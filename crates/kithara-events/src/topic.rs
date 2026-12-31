@@ -81,14 +81,11 @@ mod tests {
 
     use super::*;
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Event)]
     struct A;
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Event)]
     struct B;
-
-    impl Event for A {}
-    impl Event for B {}
 
     #[kithara::test]
     async fn find_returns_nothing_before_the_first_insert() {

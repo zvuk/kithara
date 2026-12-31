@@ -9493,7 +9493,7 @@ public func FfiConverterTypeFfiStretchBackendKind_lower(_ value: FfiStretchBacke
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
- * Applied synchronization state reported by the linked owner.
+ * Only On and Correcting confirm playback of the synchronized program.
  */
 
 public enum FfiSyncStatus: Equatable, Hashable {
@@ -9503,6 +9503,8 @@ public enum FfiSyncStatus: Equatable, Hashable {
     case waitingForGrid
     case unsyncable
     case correcting
+    case preparing
+    case scheduled
 
 
 
@@ -9534,6 +9536,10 @@ public struct FfiConverterTypeFfiSyncStatus: FfiConverterRustBuffer {
 
         case 5: return .correcting
 
+        case 6: return .preparing
+
+        case 7: return .scheduled
+
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -9560,6 +9566,14 @@ public struct FfiConverterTypeFfiSyncStatus: FfiConverterRustBuffer {
 
         case .correcting:
             writeInt(&buf, Int32(5))
+
+
+        case .preparing:
+            writeInt(&buf, Int32(6))
+
+
+        case .scheduled:
+            writeInt(&buf, Int32(7))
 
         }
     }

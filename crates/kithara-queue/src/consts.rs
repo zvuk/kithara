@@ -17,6 +17,6 @@ pub(crate) const SELECT_DISPATCH_RESERVE: usize = 3;
 /// successor.
 pub(crate) const DEFAULT_PRELOAD_LEAD: Duration = Duration::from_millis(3_500);
 
-pub(crate) const MATERIAL_BACKLOG: usize = 16;
+pub(crate) const MATERIAL_HOLD: Duration = Duration::from_millis(20);
 
 pub(crate) const MATERIAL_DWELL: FrameCount = FrameCount::new(8);

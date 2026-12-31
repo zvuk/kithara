@@ -4,14 +4,11 @@ use std::{
     num::{NonZeroU32, NonZeroU64, NonZeroU128},
 };
 
-use kithara_abr::AbrHandle;
 use kithara_command::{Receipt, Sender, Seq, When};
-use kithara_decode::TrackMetadata;
-use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_render::{
     CrossfadeEnvelope, LaneCommand, LaneFrame, LaneId, LaneProtocol, LaneTarget, PcmReceiver,
-    bridge::{FadeDir, PlaybackFault, Slot, SlotMark, TrackClock},
+    bridge::{FadeDir, PlaybackFault, Slot, TrackClock},
 };
 use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
@@ -117,77 +114,6 @@ pub enum TrackStatus {
         fault: PlaybackFault,
     },
     Released,
-}
-
-/// The owner's settled track state and the latest mixer observation.
-///
-/// A track carries no effects; they belong to its deck:
-/// ```compile_fail
-/// fn count(snapshot: &kithara_play::TrackSnapshot) -> usize {
-///     snapshot.effects.len()
-/// }
-/// ```
-#[derive(Clone)]
-pub struct TrackSnapshot {
-    pub output: kithara_render::bridge::SlotOutputSnapshot,
-    pub item: TrackId,
-    /// None while a background load holds the track off the deck.
-    pub slot: Option<Slot>,
-    pub status: TrackStatus,
-    /// Unconfirmed transport intent; `None` leaves the applied status authoritative.
-    pub pending_playing: Option<bool>,
-    /// The speed at the last consumed frame.
-    pub speed: f32,
-    /// Renderer controls confirmed by the lane's receipts.
-    pub controls: kithara_warp::WarpControls,
-    /// Last known media position; an unconsumed segment retains its exact entry mark.
-    pub position: Position,
-    /// End of the track on the same media clock as its grid and cues.
-    pub duration: Option<Duration>,
-    /// Source-cached coverage, independent of the rendered PCM frontier.
-    pub cached: Duration,
-    pub abr: Option<AbrHandle>,
-    pub metadata: TrackMetadata,
-    pub mark: Option<SlotMark>,
-    pub engine_latency: FrameCount,
-    pub ring_depth: FrameCount,
-    pub lane_room: usize,
-    pub pending_lane: bool,
-    pub attached: bool,
-    pub declick: FrameCount,
-}
-
-impl std::fmt::Debug for TrackSnapshot {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("TrackSnapshot")
-            .field("output", &self.output)
-            .field("item", &self.item)
-            .field("slot", &self.slot)
-            .field("status", &self.status)
-            .field("pending_playing", &self.pending_playing)
-            .field("speed", &self.speed)
-            .field("controls", &self.controls)
-            .field("position", &self.position)
-            .field("duration", &self.duration)
-            .field("cached", &self.cached)
-            .field("abr", &self.abr.is_some())
-            .field("metadata", &self.metadata)
-            .field("mark", &self.mark)
-            .field("engine_latency", &self.engine_latency)
-            .field("ring_depth", &self.ring_depth)
-            .field("lane_room", &self.lane_room)
-            .field("pending_lane", &self.pending_lane)
-            .field("attached", &self.attached)
-            .field("declick", &self.declick)
-            .finish()
-    }
-}
-
-impl AsRef<Self> for TrackSnapshot {
-    fn as_ref(&self) -> &Self {
-        self
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -334,14 +260,23 @@ impl LaneOperation {
         self.applied || self.basis.is_empty() || current.contains(&self.seq)
     }
 
-    pub(super) fn frame_for(&self, segment: SegmentId) -> Option<u64> {
+    fn effective_at(&self) -> Option<LaneFrame> {
         match self.command {
-            LaneCommand::Segment { id, .. } if id == segment => Some(0),
+            LaneCommand::Segment { id, .. } => Some(LaneFrame {
+                segment: id,
+                frame: 0,
+            }),
             _ => match self.when {
-                When::At(at) if at.segment == segment => Some(at.frame),
+                When::At(at) => Some(at),
                 _ => None,
             },
         }
+    }
+
+    pub(super) fn frame_for(&self, segment: SegmentId) -> Option<u64> {
+        self.effective_at()
+            .filter(|at| at.segment == segment)
+            .map(|at| at.frame)
     }
 }
 
@@ -395,7 +330,7 @@ pub(super) struct ProjectedEnd {
     pub(super) frame: u64,
 }
 
-/// Live operations ordered for the selected segment, with one-shot feedback.
+/// Live operations in lane order, with untimed operations first.
 #[derive(Default)]
 pub(super) struct LaneCommands {
     pub(super) admission: Option<super::super::publication::SpeedAdmission>,
@@ -421,24 +356,34 @@ impl LaneCommands {
         *self.projected_end.borrow_mut() = Some(ProjectedEnd { plan, frame });
     }
 
-    pub(super) fn select(&mut self, segment: SegmentId) {
-        self.commands.sort_unstable_by_key(|operation| {
-            (
-                operation.frame_for(segment),
-                operation.seq,
-                operation.ordinal,
-            )
-        });
+    pub(super) fn timed(&self, segment: SegmentId) -> &[LaneOperation] {
+        let first = self
+            .commands
+            .partition_point(|op| op.effective_at().is_none_or(|at| at.segment < segment));
+        let rest = &self.commands[first..];
+        let count = rest.partition_point(|op| op.frame_for(segment).is_some());
+        &rest[..count]
+    }
+
+    pub(super) fn untimed(&self) -> impl Iterator<Item = &LaneOperation> {
+        self.commands
+            .iter()
+            .take_while(|op| op.effective_at().is_none())
+    }
+
+    pub(super) fn invalidate_end(&mut self) {
         *self.projected_end.get_mut() = None;
     }
 
-    pub(super) fn submit(
-        &mut self,
-        segment: SegmentId,
-        operations: impl IntoIterator<Item = LaneOperation>,
-    ) {
+    fn order(&mut self) {
+        self.commands
+            .sort_unstable_by_key(|op| (op.effective_at(), op.seq, op.ordinal));
+        self.invalidate_end();
+    }
+
+    pub(super) fn submit(&mut self, operations: impl IntoIterator<Item = LaneOperation>) {
         self.commands.extend(operations);
-        self.select(segment);
+        self.order();
     }
 
     pub(super) fn clear(&mut self) {
@@ -509,7 +454,6 @@ impl LaneCommands {
         &mut self,
         seq: Seq,
         at: LaneFrame,
-        segment: SegmentId,
     ) -> impl Iterator<Item = (When<LaneFrame>, &LaneOperation)> {
         let mut requested = None;
         for operation in self
@@ -520,7 +464,7 @@ impl LaneCommands {
             requested = Some(std::mem::replace(&mut operation.when, When::At(at)));
             operation.applied = true;
         }
-        self.select(segment);
+        self.order();
         self.commands
             .iter()
             .filter(move |operation| operation.seq == seq)

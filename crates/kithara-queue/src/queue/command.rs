@@ -8,7 +8,7 @@ use kithara_play::{
     SourceFailure, Track, TrackCommand, TrackFactory, TrackSettings, TrackSettingsChange,
     TrackStatus as PlayingStatus, WarpControlsChange,
 };
-use kithara_signal::SessionFrame;
+use kithara_signal::{SegmentId, SessionFrame};
 
 use super::{
     Queue, Transition,
@@ -66,7 +66,15 @@ where
     Pause {
         at: When<SessionFrame>,
     },
+    /// Sets one entry position for the last replacement, or seeks the shown track.
     Seek {
+        to: Position,
+    },
+    /// Rejects the seek if the shown track, receiver or segment changed.
+    SeekTrack {
+        item: TrackId,
+        signal_origin: u64,
+        segment: SegmentId,
         to: Position,
     },
     ConfigureTrack(TrackSettingsChange, When<SessionFrame>),
@@ -126,20 +134,7 @@ where
                 | QueueCommand::Pause { .. }
         );
         let standing = self.target.map(|target| target.to);
-        let result = self.dispatch_command(command, output, out);
-        if supersedes && (result.is_ok() || self.target.map(|target| target.to) != standing) {
-            self.material.clear();
-        }
-        result
-    }
-
-    fn dispatch_command(
-        &mut self,
-        command: QueueCommand<S>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        match command {
+        let result = match command {
             command @ (QueueCommand::Append { .. }
             | QueueCommand::Insert { .. }
             | QueueCommand::ReplaceAt { .. }
@@ -196,7 +191,26 @@ where
             }
             QueueCommand::Play { at } => self.play_at(at, output, out),
             QueueCommand::Pause { at } => self.pause_at(at, out),
+            QueueCommand::Seek { to } if self.bind_material_seek(to, out)? => Ok(None),
             QueueCommand::Seek { to } => self.seek_to(to, out),
+            QueueCommand::SeekTrack {
+                item,
+                signal_origin,
+                segment,
+                to,
+            } => {
+                let shown = self.shown_index().and_then(|index| self.active.get(index));
+                if self.material_owner().is_some()
+                    || shown.is_none_or(|active| {
+                        active.item != item
+                            || active.signal_origin != signal_origin
+                            || active.track.snapshot().as_ref().segment != segment
+                    })
+                {
+                    return Err(QueueError::NotReady(item));
+                }
+                self.seek_to(to, out)
+            }
             QueueCommand::ConfigureTrack(change, at) => self.configure_tracks(change, at, out),
             QueueCommand::StepPitch(step) => self.step_pitch(step, out),
             QueueCommand::Fx { at, changes } => out.fx(at, changes).map_err(Into::into),
@@ -220,7 +234,11 @@ where
                 self.deck.suspended = out.notify_interruption(kind)?;
                 Ok(None)
             }
+        };
+        if supersedes && (result.is_ok() || self.target.map(|target| target.to) != standing) {
+            self.material.clear();
         }
+        result
     }
 
     pub(super) fn validate_command(&self, command: &QueueCommand<S>) -> Result<(), QueueError> {
@@ -236,7 +254,11 @@ where
         | QueueCommand::ReplaceAt { id, .. } = command
             && (self.tracks.records().iter().any(|entry| entry.id == *id)
                 || self.has_queued_material(*id)
-                || matches!(command, QueueCommand::ReplaceAt { .. }) && self.current == Some(*id))
+                || self.current == Some(*id)
+                    && (matches!(command, QueueCommand::ReplaceAt { .. })
+                        || self.target.is_some()
+                        || self.pending_handover.is_some()
+                        || self.material.is_waiting()))
         {
             return Err(QueueError::DuplicateTrackId(*id));
         }
@@ -605,6 +627,15 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
+        if matches!(at, When::At(_))
+            && self.target.is_some_and(|target| {
+                target.material.is_some()
+                    && !target.seated()
+                    && self.incoming_index(target.to).is_some()
+            })
+        {
+            return Err(PlayError::NotReady.into());
+        }
         if self.target.is_some_and(|target| {
             target.seated() || target.material.is_some() && self.current == Some(target.to)
         }) {
@@ -774,22 +805,7 @@ where
         to: Position,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if self.bind_material_seek(to, out)? {
-            return Ok(None);
-        }
-        self.seek_sounding(to, out)
-    }
-
-    pub(super) fn seek_sounding(
-        &mut self,
-        to: Position,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let index = self.active_current_index().or_else(|| {
-            self.target
-                .and_then(|target| self.incoming_index(target.to))
-        });
-        let Some(index) = index else {
+        let Some(index) = self.shown_index() else {
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         };
@@ -800,15 +816,21 @@ where
             self.held_position = None;
             return Ok(None);
         }
+        let item = active.item;
+        let signal_origin = active.signal_origin;
         if matches!(active.load, Some(LoadState::Opening(_))) {
-            self.held_position = Some(SeekPosition::Held(to));
+            self.held_position = Some(SeekPosition::Opening {
+                item,
+                signal_origin,
+                to,
+            });
             return Ok(None);
         }
-        let item = active.item;
         let sent = active.track.seek(to, out)?;
         self.withdraw_auto(out)?;
-        self.held_position = sent.map(|sent| SeekPosition::Pending {
+        self.held_position = Some(SeekPosition::Pending {
             item,
+            signal_origin,
             sent,
             to,
             segment: None,

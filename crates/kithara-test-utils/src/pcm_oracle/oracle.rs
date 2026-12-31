@@ -157,11 +157,20 @@ impl ContinuityOracle {
             if let Some(jump) = self.dc_jump(pcm, channel, frame, delta, short_edge) {
                 artifacts.push(jump);
             }
-            if first.max(second).max(forward.abs()) <= self.config.step_floor {
+            let rms_after = after.rms();
+            let backward = if !before.has_trend_window()
+                && after.has_trend_window()
+                && future.can_extrapolate(rms_after)
+            {
+                let predicted = future.slope(differences(pcm, frame + 1, true));
+                (pcm[frame] - pcm[frame + 1] + predicted).abs()
+            } else {
+                0.0
+            };
+            if first.max(second).max(forward.abs()).max(backward) <= self.config.step_floor {
                 continue;
             }
             let rms_before = before.rms();
-            let rms_after = after.rms();
             let level = rms_before.max(rms_after);
             let slope = consts::DIFFERENCE_RATIO * before.slope_rms().max(after.slope_rms());
             let curvature =
@@ -177,6 +186,7 @@ impl ContinuityOracle {
             } else {
                 pulse_height(pcm, frame, forward, &future)
             };
+            let pulse = pulse.max(backward);
             let steep = first > bound.max(slope) || pulse > bound.max(noise);
             if steep || second > bound.max(curvature) {
                 if last_click != Some(frame - 1) {

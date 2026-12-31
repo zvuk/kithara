@@ -209,12 +209,11 @@ where
         self.call(QueueCommand::Remove(id))
     }
 
-    /// Replaces the indexed occurrence in one owner pass.
-    /// Behind an earlier replacement that did not enter, it waits in order.
-    /// The occurrence then changes when the waiting replacement starts.
+    /// Admits a replacement for the indexed occurrence.
+    /// The entry changes when its turn starts after earlier replacements.
     /// The current receiver reserves its ID until the handover completes.
     /// # Errors
-    /// Returns an invalid index, duplicate identity, release refusal or closed mailbox.
+    /// Returns an invalid index, duplicate identity, admission or release refusal, or closed mailbox.
     pub fn replace_at_with_id<T: Into<TrackSource<S>>>(
         &self,
         index: usize,
@@ -250,26 +249,32 @@ where
         self.call(QueueCommand::ResetEq)
     }
 
-    /// Seeks the sounding track in media seconds.
-    /// During a replacement, binds one entry seek. Further entry seeks are refused until it settles.
+    /// Seeks the shown track in media seconds. An empty queue holds the target.
+    /// A pending replacement blocks this seek. Use one `QueueCommand::Seek` for its entry.
     /// # Errors
     /// Returns an invalid finite position, the track's refusal or a closed mailbox.
     pub fn seek(&self, seconds: f64) -> Result<(), QueueError> {
+        self.call(self.snapshot().seek_command(seconds)?)
+    }
+
+    pub(super) fn seek_position(
+        seconds: f64,
+        duration: Option<Duration>,
+    ) -> Result<Position, PlayError> {
         let seconds = if seconds.is_finite() {
             seconds
         } else if seconds == f64::INFINITY {
-            self.duration_seconds().unwrap_or_default()
+            duration.unwrap_or_default().as_secs_f64()
         } else {
             0.0
         };
         let value = seconds.to_f32().ok_or_else(|| {
             PlayError::Internal("position diagnostic cannot be represented as f32".into())
         })?;
-        let to = Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
+        Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
             value,
             name: "position".into(),
-        })?;
-        self.call(QueueCommand::Seek { to })
+        })
     }
 
     /// Selects an identity; the published current item changes on its receipt.

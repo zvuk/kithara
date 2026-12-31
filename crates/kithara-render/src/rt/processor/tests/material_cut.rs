@@ -11,26 +11,51 @@ use crate::{
     CrossfadeCurve,
     CrossfadeLength::Seconds,
     CrossfadeSettings,
-    bridge::{DeckPart, Fade, Returned, SlotState, TrackClock},
+    bridge::{DeckPart, Fade, Returned, Slot, SlotState, TrackClock},
 };
+
+const FADE: usize = 176;
+
+fn install(slot: Slot, pcm: Box<crate::PcmReceiver>, replace: bool) -> DeckPart {
+    let item_id = TrackId::allocate();
+    let segment = SegmentId::FIRST;
+    if replace {
+        DeckPart::Replace {
+            slot,
+            item_id,
+            pcm,
+            segment,
+        }
+    } else {
+        DeckPart::Attach {
+            slot,
+            item_id,
+            pcm,
+            segment,
+        }
+    }
+}
+
+fn start(slot: Slot) -> DeckPart {
+    DeckPart::Start {
+        slot,
+        fade: Fade::Declick,
+    }
+}
+
+fn marker(offset: usize) -> DeckPart {
+    DeckPart::MaterialCut {
+        from: A,
+        entry: frame_at(BLOCK + offset + FADE),
+    }
+}
 
 fn playing_old(old: Box<crate::PcmReceiver>) -> (crate::mock::TestMixer, crate::mock::TestEnds) {
     let (mut mixer, mut ends) = mixer_without_declick();
     send(
         &mut ends,
         When::Next,
-        vec![
-            DeckPart::Attach {
-                slot: A,
-                item_id: TrackId::allocate(),
-                pcm: old,
-                segment: SegmentId::FIRST,
-            },
-            DeckPart::Start {
-                slot: A,
-                fade: Fade::Declick,
-            },
-        ],
+        vec![install(A, old, false), start(A)],
     );
     render(&mut mixer, 0);
     drop(receipts(&mut ends));
@@ -41,7 +66,6 @@ fn playing_old(old: Box<crate::PcmReceiver>) -> (crate::mock::TestMixer, crate::
 #[case::same_slot(true)]
 #[case::free_slot(false)]
 async fn cut_enters_after_fade(constant_half: &'static [u8], #[case] same_slot: bool) {
-    const FADE: usize = 176;
     const OFFSET: usize = 100;
     let old = pcm(constant_half, 60.0);
     let old_ptr = std::ptr::from_ref(old.as_ref());
@@ -49,21 +73,7 @@ async fn cut_enters_after_fade(constant_half: &'static [u8], #[case] same_slot: 
     let incoming = if same_slot { A } else { B };
     let settings = CrossfadeSettings::new(Seconds(0.004), CrossfadeCurve::Linear, 0.0, 0.5)
         .expect("linear entry");
-    let entry = if same_slot {
-        DeckPart::Replace {
-            slot: incoming,
-            item_id: TrackId::allocate(),
-            pcm: pcm(constant_half, 60.0),
-            segment: SegmentId::FIRST,
-        }
-    } else {
-        DeckPart::Attach {
-            slot: incoming,
-            item_id: TrackId::allocate(),
-            pcm: pcm(constant_half, 60.0),
-            segment: SegmentId::FIRST,
-        }
-    };
+    let entry = install(incoming, pcm(constant_half, 60.0), same_slot);
     let basis = if same_slot {
         vec![(A, None)]
     } else {
@@ -74,10 +84,7 @@ async fn cut_enters_after_fade(constant_half: &'static [u8], #[case] same_slot: 
         at(BLOCK + OFFSET),
         &basis,
         vec![
-            DeckPart::MaterialCut {
-                from: A,
-                entry: frame_at(BLOCK + OFFSET + FADE),
-            },
+            marker(OFFSET),
             entry,
             DeckPart::Start {
                 slot: incoming,
@@ -146,20 +153,7 @@ async fn cut_enters_after_fade(constant_half: &'static [u8], #[case] same_slot: 
 #[kithara::test(tokio)]
 async fn refused_material_batch_leaves_the_sounding_slot_unchanged(constant_half: &'static [u8]) {
     let (mut mixer, mut ends) = playing_old(pcm(constant_half, 60.0));
-    let cut = send(
-        &mut ends,
-        When::Next,
-        vec![
-            DeckPart::MaterialCut {
-                from: A,
-                entry: frame_at(BLOCK + 176),
-            },
-            DeckPart::Start {
-                slot: B,
-                fade: Fade::Declick,
-            },
-        ],
-    );
+    let cut = send(&mut ends, When::Next, vec![marker(0), start(B)]);
     let left = render(&mut mixer, BLOCK);
     assert!(left.iter().all(|sample| (*sample - LEVEL).abs() < 1e-6));
     let replies = receipts(&mut ends);
@@ -176,28 +170,14 @@ async fn refused_material_batch_leaves_the_sounding_slot_unchanged(constant_half
 #[case::boundary_stop(2)]
 async fn cancelled_cut_recovers(constant_half: &'static [u8], #[case] mode: u8) {
     let (mut mixer, mut ends) = playing_old(pcm(constant_half, 60.0));
+    let entry = install(A, pcm(constant_half, 60.0), true);
     let cut = send_on(
         &mut ends,
         When::Next,
         &[(A, None)],
-        vec![
-            DeckPart::MaterialCut {
-                from: A,
-                entry: frame_at(BLOCK + 176),
-            },
-            DeckPart::Replace {
-                slot: A,
-                item_id: TrackId::allocate(),
-                pcm: pcm(constant_half, 60.0),
-                segment: SegmentId::FIRST,
-            },
-            DeckPart::Start {
-                slot: A,
-                fade: Fade::Declick,
-            },
-        ],
+        vec![marker(0), entry, start(A)],
     );
-    let elapsed = if mode == 2 { 176 } else { 1 };
+    let elapsed = if mode == 2 { FADE } else { 1 };
     render_frames(&mut mixer, BLOCK, elapsed);
     assert!(receipts(&mut ends).is_empty());
     if mode > 0 {

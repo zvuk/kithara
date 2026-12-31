@@ -567,7 +567,7 @@ fn write_wav_mono_f32(path: &std::path::Path, samples: &[f32], sample_rate: u32)
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
-#[ignore = "diagnostic: writes /tmp/aac_dump/fixture_raw.{aac,m4a}; run with --run-ignored"]
+#[ignore = "run: just test run -p kithara-decode-tests --test decode_heavy --run-ignored=only -E 'test(~dump_fixture_raw_bytes)'"]
 async fn dump_fixture_raw_bytes(raw_signals: [(SignalAsset, &'static [u8]); 2]) {
     let dump = PathBuf::from("/tmp/aac_dump");
     std::fs::create_dir_all(&dump).expect("mkdir");
@@ -611,7 +611,7 @@ async fn listening_sources() -> [ServedSignal; 4] {
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug"),
     platform = all,
 )]
-#[ignore = "diagnostic: writes /tmp/aac_dump/*.wav for offline listening; run with --run-ignored"]
+#[ignore = "run: just test run -p kithara-decode-tests --test decode_heavy --run-ignored=only -E 'test(~dump_aac_for_listening)'"]
 async fn dump_aac_for_listening(
     listening_reference: Vec<f32>,
     #[future(awt)] listening_sources: [ServedSignal; 4],

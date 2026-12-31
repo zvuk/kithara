@@ -168,30 +168,23 @@ async fn cold_hls() -> (TestServerHelper, Url) {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod continuity {
-    use std::num::NonZeroU32;
-
     use kithara::{
-        effects::{Ceiling, LimiterConfig},
         events::{EventReceiver, TryRecvError},
-        host::HostSettings,
-        platform::time::WallInstant,
-        signal::{AudioSpec, SegmentId},
+        signal::SegmentId,
     };
     use kithara_integration_tests::{
         SegmentGateHandle,
         offline::{LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions},
-        output_continuity::CONTINUITY_BLOCK_FRAMES,
-        phase_continuity::{CHANNELS, FREQ_HZ, SAMPLE_RATE},
-        waits::render_until_position,
+        output_continuity::CONTINUITY_SAMPLE_RATE as SAMPLE_RATE,
+        phase_continuity::{CHANNELS, FREQ_HZ},
     };
-    use kithara_test_fixtures::signal::rms;
-    use kithara_test_utils::pcm_oracle::{ContinuityOracle, OracleProfile};
 
     use super::{
-        AssetStore, AudioEvent, DecoderBackend, DelayRule, Duration, HlsFixtureBuilder, HostConfig,
+        AssetStore, AudioEvent, DecoderBackend, DelayRule, Duration, HlsFixtureBuilder,
         NonZeroUsize, ResourceConfig, ResourceSrc, StorageBackend, TestServerHelper, Url, kithara,
         pools, time,
     };
+    use crate::pcm_capture::PcmCapture;
 
     const SINE_SEGMENT_COUNT: usize = 30;
     const COLD_SEEK_SEGMENT: usize = 22;
@@ -226,15 +219,6 @@ mod continuity {
         (helper, created.master_url(), gate)
     }
 
-    async fn capture_block(player: &OfflinePlayer, spec: AudioSpec, pcm: &mut Vec<f32>) {
-        let block = player.render(CONTINUITY_BLOCK_FRAMES).await;
-        assert_eq!(
-            block.len(),
-            CONTINUITY_BLOCK_FRAMES * usize::from(spec.channels())
-        );
-        pcm.extend_from_slice(&block);
-    }
-
     fn consumed_mark(player: &OfflinePlayer) -> Option<(SegmentId, u64, Duration)> {
         player.deck_snapshot().slots.iter().find_map(|slot| {
             let mark = slot.mark.filter(|mark| mark.lane.frame > 0)?;
@@ -255,25 +239,11 @@ mod continuity {
         }
     }
 
-    fn assert_active_context(pcm: &[f32], spec: AudioSpec, label: &str) {
-        const ACTIVE_RMS: f32 = 0.017_782_8;
-
-        let channels = usize::from(spec.channels());
-        for channel in 0..channels {
-            let samples: Vec<_> = pcm[channel..].iter().step_by(channels).copied().collect();
-            let level = rms(&samples);
-            assert!(
-                level > ACTIVE_RMS,
-                "{label}: channel {channel} context RMS {level} is not above -35 dBFS"
-            );
-        }
-    }
-
     async fn open_capture_player(
         helper: &TestServerHelper,
         master: Url,
         backend: DecoderBackend,
-    ) -> OfflinePlayer {
+    ) -> PcmCapture {
         let store = AssetStore::builder(pools())
             .backend(StorageBackend::Memory)
             .cache_capacity(
@@ -289,32 +259,11 @@ mod continuity {
                     .build(),
             )
             .build();
-        let mut player = OfflinePlayer::with_options(
-            OfflinePlayerOptions::builder()
-                .block_on_underrun(true)
-                .crossfade_duration(0.0)
-                .build(),
-            HostConfig::offline(pools())
-                .settings(
-                    HostSettings::builder()
-                        .sample_rate(NonZeroU32::new(SAMPLE_RATE).expect("sample rate is non-zero"))
-                        .build(),
-                )
-                .limiter(LimiterConfig::builder().ceiling(Ceiling::MAX).build())
-                .build(),
-        )
-        .await;
-        player.set_volume(0.9).await.expect("volume");
-        let id = player.load_config(config).await;
-        player
-            .render_until_current(
-                id,
-                CONTINUITY_BLOCK_FRAMES,
-                WallInstant::now() + LOCAL_LOAD_DEADLINE,
-            )
-            .await;
-        render_until_position(&mut player, 16, 0.5, CONTINUITY_BLOCK_FRAMES, 5_000).await;
-        player
+        let options = OfflinePlayerOptions::builder()
+            .block_on_underrun(true)
+            .crossfade_duration(0.0)
+            .build();
+        PcmCapture::open(config, options, 0.5).await
     }
 
     #[kithara::test(tokio, multi_thread, native, timeout(Heavy))]
@@ -335,27 +284,18 @@ mod continuity {
 
         let (helper, master, gate) = cold_sine_hls;
         let _release = GateRelease(gate.clone());
-        let player = open_capture_player(&helper, master, backend).await;
-        let spec = player.host().spec().await;
-        let channels = usize::from(spec.channels());
-        let context = spec
-            .frames_for(Duration::from_millis(30))
-            .expect("context window fits frames")
-            .get()
-            * channels;
-
-        let start = player.host().position();
-        let mut pcm = Vec::new();
+        let mut capture = open_capture_player(&helper, master, backend).await;
         for _ in 0..CONTEXT_BLOCKS {
-            capture_block(&player, spec, &mut pcm).await;
+            capture.block().await;
         }
-        assert_active_context(&pcm[pcm.len() - context..], spec, "before seek");
-        let (before, _, position) = consumed_mark(&player).expect("consumed PCM before seek");
+        capture.assert_active_tail("before seek");
+        let (before, _, position) =
+            consumed_mark(&capture.player).expect("consumed PCM before seek");
         assert!(position.as_secs_f64() < SEEK_TARGET_SECS / 2.0);
-        let mut events = player.player().subscribe::<AudioEvent>();
+        let mut events = capture.player.player().subscribe::<AudioEvent>();
         let mut completed = None;
         let requested_before_seek = gate.requested();
-        player.seek(SEEK_TARGET_SECS).await;
+        capture.player.seek(SEEK_TARGET_SECS).await;
         let held = gate.clone();
         let waiter = kithara::platform::tokio::task::spawn(async move {
             let release = GateRelease(held);
@@ -371,9 +311,9 @@ mod continuity {
         });
         let mut landed = None;
         for _ in 0..LANDING_BUDGET_BLOCKS {
-            capture_block(&player, spec, &mut pcm).await;
+            capture.block().await;
             drain_seek_completion(&mut events, &mut completed);
-            landed = consumed_mark(&player).filter(|mark| mark.0 > before);
+            landed = consumed_mark(&capture.player).filter(|mark| mark.0 > before);
             if landed.is_some() && completed.is_some() {
                 break;
             }
@@ -383,7 +323,10 @@ mod continuity {
         let completed = completed.expect("SeekComplete inside the capture");
         let (segment, played, position) =
             landed.expect("consumed post-seek PCM inside the capture");
-        let played_time = spec.duration_for(played).expect("played frames fit time");
+        let played_time = capture
+            .spec
+            .duration_for(played)
+            .expect("played frames fit time");
         let entry = position.saturating_sub(played_time).as_secs_f64();
         for (witness, seconds) in [("event", completed.as_secs_f64()), ("mark", entry)] {
             assert!(
@@ -393,29 +336,16 @@ mod continuity {
         }
 
         for _ in 0..CONTEXT_BLOCKS {
-            capture_block(&player, spec, &mut pcm).await;
+            capture.block().await;
         }
         drain_seek_completion(&mut events, &mut None);
-        let (after, advanced, _) = consumed_mark(&player).expect("consumed PCM after seek");
+        let (after, advanced, _) = consumed_mark(&capture.player).expect("consumed PCM after seek");
         assert_eq!(after, segment);
         assert!(advanced > played);
-        assert!(player.position() > SEEK_TARGET_SECS);
-        assert_active_context(&pcm[pcm.len() - context..], spec, "after seek");
+        assert!(capture.player.position() > SEEK_TARGET_SECS);
+        capture.assert_active_tail("after seek");
 
-        let rendered = player.host().position() - start;
-        assert_eq!(
-            u64::try_from(pcm.len() / channels).expect("frames fit u64"),
-            rendered
-        );
-        assert_eq!(player.host().spec().await, spec);
         drop(events);
-        player.close().await;
-        ContinuityOracle::check(
-            OracleProfile::StreamingRealworld,
-            &pcm,
-            spec.channels(),
-            spec.sample_rate.get(),
-        )
-        .assert_clean("cold_seek");
+        capture.finish("cold_seek").await;
     }
 }

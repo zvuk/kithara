@@ -109,6 +109,7 @@ where
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -548,6 +549,7 @@ pub(crate) fn tick_fixture(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestP
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");

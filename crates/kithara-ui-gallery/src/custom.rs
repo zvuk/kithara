@@ -1,11 +1,17 @@
 use std::{convert::Infallible, sync::LazyLock};
 
+use kithara_platform::time::Duration;
 use kithara_ui::{
     builtin,
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
+    interact::{Hit, Input, Outcome},
+    region::{Axis, Band, Edit, Editor, Error, Region, Source, Wave},
     render::{
-        CustomSkin,
-        custom::{CustomKinds, CustomWidget, Size2, SizeLimits, TextMeasurer},
+        CustomSkin, Skin, UiEvent, WaveBands, WaveBucket, WriteValue,
+        custom::{
+            CustomKinds, CustomWidget, Half, PairAction, Repaint, Size2, SizeLimits, Surface,
+            TextMeasurer, TwoAxis,
+        },
     },
     source::UiConfig,
 };
@@ -29,7 +35,12 @@ pub fn config() -> &'static UiConfig {
 /// The extensions this application offers whichever host draws its document.
 #[must_use]
 pub fn kinds() -> CustomKinds {
-    CustomKinds::default().with(LADDER, || Ladder, |never: Infallible| match never {})
+    CustomKinds::default()
+        .with(LADDER, || Ladder, |never: Infallible| match never {})
+        .with("two-axis", || pair(false), pair_event)
+        .with("two-axis-rect", || pair(true), pair_event)
+        .with("region-wave", RegionDemo::wave, publish)
+        .with("region-envelope", RegionDemo::envelope, publish)
 }
 
 /// Content the toolkit does not own: an application-drawn ladder of levels.
@@ -148,5 +159,266 @@ trait Whole {
 impl Whole for f32 {
     fn whole(self) -> usize {
         AsPrimitive::as_(self)
+    }
+}
+
+fn pair(rectangle: bool) -> TwoAxis {
+    const SIZE: Size2 = Size2::new(140.0, 100.0);
+    const HANDLE: Size2 = Size2::new(10.0, 10.0);
+    const MARGINS: [f32; 4] = [5.0; 4];
+    const POLE: Pt = Pt { x: 70.0, y: 70.0 };
+    const INNER: f32 = 20.0;
+    const OUTER: f32 = 60.0;
+    const CENTER: f32 = 10.0;
+    const BAND: u64 = 7;
+    const RECTANGLE: u64 = 8;
+    const INITIAL: [f32; 2] = [0.5; 2];
+    const STEP: f32 = 0.25;
+
+    let Some(control) = Surface::rectangle(SIZE, MARGINS, HANDLE).and_then(|area| {
+        if rectangle {
+            TwoAxis::new(RECTANGLE, ["X", "Y"], INITIAL, STEP, area)
+        } else {
+            let arc = area.semicircle(Half::Upper, POLE, INNER, OUTER, Some(CENTER))?;
+            TwoAxis::new(BAND, ["Angle", "Radius"], INITIAL, STEP, arc)
+        }
+    }) else {
+        panic!("gallery band must fit its box")
+    };
+    control
+}
+
+fn pair_event(action: PairAction) -> UiEvent {
+    let point = |[x, y]: [f32; 2]| WriteValue::Point(Pt { x, y });
+    let (target, phase, value) = match action {
+        PairAction::Preview(id, pair) => (id, "preview", point(pair)),
+        PairAction::Commit(id, pair) => (id, "commit", point(pair)),
+        PairAction::Cancel(id, pair) => (id, "cancel", point(pair)),
+        PairAction::Activate(id) => (id, "center", WriteValue::Trigger),
+        _ => unreachable!("unknown pair action"),
+    };
+    UiEvent::Write {
+        key: format!("gallery.pair.{target}.{phase}"),
+        value,
+    }
+}
+
+#[non_exhaustive]
+pub struct RegionDemo {
+    editor: Result<Editor, Error>,
+    durations: [f64; 2],
+    repaint: Repaint,
+    skin: &'static Skin,
+    buckets: Option<Vec<WaveBucket>>,
+}
+
+impl RegionDemo {
+    const REGION: Region = Region {
+        source: Source {
+            key: 9,
+            revision: 7,
+        },
+        extent: [0., 100.],
+        trim: [10., 90.],
+        fade: [30., 50.],
+        step: 1.,
+    };
+
+    fn new(skin: &'static Skin, audio: bool) -> Self {
+        let editor = Axis::new([20., 60.], 30.).and_then(|axis| Editor::new(Self::REGION, axis));
+        let buckets = audio.then(|| {
+            (0..=255_u8)
+                .map(|i| {
+                    let peak = i.wrapping_mul(13).abs_diff(128).saturating_add(64);
+                    WaveBucket::from([
+                        peak,
+                        peak / 2,
+                        peak / 3,
+                        peak / 4,
+                        peak,
+                        peak / 3,
+                        peak / 2,
+                        peak / 4,
+                    ])
+                })
+                .collect()
+        });
+        Self {
+            editor,
+            skin,
+            buckets,
+            repaint: Repaint::None,
+            durations: Self::durations(Self::REGION),
+        }
+    }
+
+    fn durations(region: Region) -> [f64; 2] {
+        [
+            region.fade[0] - region.trim[0],
+            region.trim[1] - region.fade[1],
+        ]
+    }
+
+    #[must_use]
+    pub fn envelope() -> Self {
+        Self::new(&builtin::skins()[1], false)
+    }
+
+    #[must_use]
+    pub fn wave() -> Self {
+        Self::new(&builtin::skins()[0], true)
+    }
+}
+
+impl CustomWidget for RegionDemo {
+    type Action = Edit;
+
+    fn frame(&mut self, _: Duration) -> Option<Edit> {
+        self.repaint = Repaint::None;
+        None
+    }
+
+    fn input(&mut self, input: Input<'_>, hit: Hit) -> Outcome<Edit> {
+        let Ok(editor) = &mut self.editor else {
+            return Outcome::IGNORED;
+        };
+        let focused = editor.focused();
+        let outcome = editor.input(input, hit);
+        if editor.focused() != focused || outcome.value().is_some() {
+            self.repaint = Repaint::NextFrame;
+        }
+        if let Some(Edit::Commit(change)) = outcome.value() {
+            let mut next = editor.accepted();
+            match change.handle.band {
+                Band::Fade => next.fade = change.pair,
+                Band::Trim => {
+                    next.trim = change.pair;
+                    let [start, end] = next.trim;
+                    let [attack, release] = self.durations;
+                    let scale = ((end - start) / (attack + release)).min(1.);
+                    let left = start + attack * scale;
+                    next.fade = [left, (end - release * scale).max(left)];
+                }
+            }
+            let axis = editor.frame(hit.area()).axis;
+            if let Err(error) = editor.replace(next, axis) {
+                self.editor = Err(error);
+                return Outcome::captured().with_ownership(outcome.ownership());
+            }
+            if change.handle.band == Band::Fade {
+                self.durations = Self::durations(next);
+            }
+        }
+        outcome
+    }
+
+    fn measure(&mut self, _: &mut TextMeasurer<'_>, _: SizeLimits) -> Size2 {
+        Size2::new(200., 80.)
+    }
+
+    fn paint(
+        &mut self,
+        list: &mut DrawListBuilder,
+        text: &mut TextMeasurer<'_>,
+        bounds: Rect,
+        _: &CustomSkin,
+    ) {
+        let skin = self.skin;
+        let Ok(editor) = &self.editor else {
+            list.fill_rect(bounds, skin.palette.danger);
+            return;
+        };
+        if let Err(error) = editor.paint(list, text, bounds, skin, |layer, frame| {
+            if let Some(buckets) = &self.buckets {
+                return Wave {
+                    buckets,
+                    source: Self::REGION.source,
+                    bands: WaveBands::Three,
+                }
+                .backdrop(layer, frame, skin);
+            }
+            layer.fill_rect(bounds, skin.palette.bg);
+            let [start, end] = editor.display(Band::Trim);
+            let [a, b] = editor.display(Band::Fade);
+            let base = bounds.y + bounds.h * 0.9;
+            let top = bounds.y + bounds.h * 0.1;
+            let points = [(start, base), (a, top), (b, top), (end, base)].map(|(p, y)| Pt {
+                x: frame.axis.x(bounds, p),
+                y,
+            });
+            for pair in points.windows(2) {
+                layer.stroke_line(pair[0], pair[1], skin.palette.accent, 2.);
+            }
+            Ok(())
+        }) {
+            self.editor = Err(error);
+            list.fill_rect(bounds, skin.palette.danger);
+        }
+    }
+
+    fn repaint(&self) -> Repaint {
+        self.repaint
+    }
+}
+
+fn publish(edit: Edit) -> UiEvent {
+    let (phase, handle, value) = match edit {
+        Edit::Preview(change) => (
+            "preview",
+            change.handle,
+            WriteValue::Range(change.pair[0], change.pair[1]),
+        ),
+        Edit::Commit(change) => (
+            "commit",
+            change.handle,
+            WriteValue::Range(change.pair[0], change.pair[1]),
+        ),
+        Edit::Cancel(_, handle) => ("cancel", handle, WriteValue::Trigger),
+    };
+    UiEvent::Write {
+        key: format!("gallery.region.{phase}.{:?}.{:?}", handle.band, handle.edge),
+        value,
+    }
+}
+
+#[cfg(test)]
+#[path = "../../kithara-ui/tests/parity/pair_skins.rs"]
+mod pair_skins;
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+    use kithara_ui::draw::{DrawCmd, Paint};
+
+    use super::*;
+
+    #[kithara::test]
+    fn gallery_two_axis_handles_change_color_with_the_skin() {
+        for (kind, rectangle) in [("two-axis", false), ("two-axis-rect", true)] {
+            let control = pair(rectangle);
+            let colors = pair_skins::skins().map(|skin| {
+                let mut list = DrawListBuilder::default();
+                control.draw(
+                    &mut list,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 140.0,
+                        h: 100.0,
+                    },
+                    skin.custom(kind),
+                );
+                let drawing = list.finish();
+                let Some(DrawCmd::Fill {
+                    paint: Paint::Solid(color),
+                    ..
+                }) = drawing.commands().iter().rev().nth(1)
+                else {
+                    panic!("handle")
+                };
+                *color
+            });
+            assert_ne!(colors[0], colors[1], "{kind}");
+        }
     }
 }

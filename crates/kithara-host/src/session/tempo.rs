@@ -23,7 +23,7 @@ pub(crate) struct Request {
     pub(crate) value: Tempo,
     pub(crate) when: When<SessionFrame>,
     pub(crate) epoch: SessionEpoch,
-    pub(crate) reserved: Option<RootReservation<HostProtocol>>,
+    pub(crate) reserved: Option<(Seq, RootReservation<HostProtocol>)>,
     pub(crate) prepared: Option<Prepared>,
 }
 
@@ -117,7 +117,7 @@ impl TempoAdmission {
         reason: Rejection<PlayError>,
         channel: &mut Option<ScopedSender<HostProtocol, DeckProtocol>>,
     ) {
-        if let Some(reserved) = request.reserved.take()
+        if let Some((_, reserved)) = request.reserved.take()
             && let Some(channel) = channel
         {
             channel.cancel_root(reserved);
@@ -162,6 +162,7 @@ pub(crate) fn accept_published<T, S>(
         Some(request.epoch),
         &prepared.placement,
     );
+    session.publish_samplers();
     session.tempo_admission.adopted = true;
 }
 

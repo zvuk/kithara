@@ -196,21 +196,25 @@ fn final_frame_needs_no_lookahead_to_report_a_step() {
 }
 
 #[kithara::test]
-#[case::last(481)]
-#[case::penultimate(482)]
-fn quarter_rate_impulse_needs_no_return_edge(#[case] frames: usize) {
-    let amplitude = 10_f32.powf(-6.0 / 20.0);
+#[case::last(481, 480, 10_f32.powf(-6.0 / 20.0))]
+#[case::penultimate(482, 480, 10_f32.powf(-6.0 / 20.0))]
+#[case::head(482, 1, -0.5)]
+fn quarter_rate_impulse_needs_no_return_edge(
+    #[case] frames: usize,
+    #[case] at: usize,
+    #[case] amplitude: f32,
+) {
     let pcm: Vec<_> = [0.0, amplitude, 0.0, -amplitude]
         .into_iter()
         .cycle()
         .take(frames)
         .collect();
-    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("quarter rate tail");
+    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("quarter rate edge");
     for height in [-0.5, 0.5] {
         let mut damaged = pcm.clone();
-        damaged[480] += height;
+        damaged[at] += height;
         let report = ContinuityOracle::check(STRICT, &damaged, 1, RATE);
-        let click = matching(&report, ContinuityArtifactKind::StepClick, 480, 0);
+        let click = matching(&report, ContinuityArtifactKind::StepClick, at, 0);
         assert!(click.magnitude >= 0.5);
         assert_eq!(report.artifacts.len(), 1, "{report:?}");
     }

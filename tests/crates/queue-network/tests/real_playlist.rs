@@ -24,6 +24,8 @@ use kithara_integration_tests::{
 };
 use kithara_test_utils::Xorshift64;
 
+const DRM_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
+
 /// Same as [`build_source`] but overrides `store.cache_dir` with this
 /// process's private temp dir so the real `kithara-app` cache stays
 /// clean.
@@ -224,6 +226,9 @@ fn assert_monotonic_nondecreasing(samples: &[f64], url: &str) {
         DecoderBackend::Apple,
         AbrMode::manual(3)
     )]
+#[case::zvuk_180082552_drm_symphonia(DRM_TRACK, 42, DecoderBackend::Symphonia, AbrMode::Auto(None))]
+#[case::zvuk_180082552_drm_apple(platform = apple, DRM_TRACK, 42, DecoderBackend::Apple, AbrMode::Auto(None))]
+#[case::zvuk_180082552_drm_android(platform = android, DRM_TRACK, 42, DecoderBackend::Android, AbrMode::Auto(None))]
 async fn track_plays_end_to_end(
     #[case] url: &str,
     #[case] rng_seed: u64,
@@ -257,9 +262,12 @@ async fn track_plays_end_to_end(
         .run(move |q| q.select(track_id, Transition::None))
         .await
         .expect("select");
-    wait_for_position_at_least(&ctx.queue, 0.5, Duration::from_secs(15))
+    let before = wait_for_position_at_least(&ctx.queue, 0.5, Duration::from_secs(15))
         .await
         .unwrap_or_else(|e| panic!("play fail [{url}]: {e}"));
+    wait_for_position_at_least(&ctx.queue, before + 0.9, Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|e| panic!("play stall [{url}]: {e}"));
     let progress = sample_positions(&ctx.queue, 5, Duration::from_millis(200)).await;
     assert_monotonic_nondecreasing(&progress, url);
 

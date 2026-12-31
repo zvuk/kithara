@@ -510,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools) & test(=audit_clippy::tests::successful_fix_is_followed_by_report)'"]
     fn append_pass_marker() {
         let label = env::var(consts::PASS_ENV).expect("pass label");
         let log = env::var(consts::PASS_LOG).expect("pass log path");

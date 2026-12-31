@@ -236,12 +236,18 @@ fn health(artifacts: &Path, report_name: &str) -> Result<String> {
 
 fn coverage_risk(artifacts: &Path, rows: usize, revision: &str) -> Result<String> {
     let Some(report) = find(artifacts, &|path| {
-        named(path, consts::CRAP_REPORT)
-            && parent_named(path, consts::CRAP_DIRECTORY)
-            && at_revision(path, revision)
-            && path
-                .strip_prefix(artifacts)
-                .is_ok_and(|relative| !under(relative, consts::ASSESSMENT_DIRECTORY))
+        let Ok(relative) = path.strip_prefix(artifacts) else {
+            return false;
+        };
+        named(relative, consts::CRAP_REPORT)
+            && parent_named(relative, consts::CRAP_DIRECTORY)
+            && relative
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .is_some_and(|name| matches_revision(name, revision))
+            && !under(relative, consts::ASSESSMENT_DIRECTORY)
+            && (relative.starts_with("target/quality-lab") || under(relative, "coverage-risk"))
     })?
     else {
         return Ok(missing("Coverage risk (CRAP)", "coverage-risk"));
@@ -484,7 +490,9 @@ mod tests {
             table
         });
         write(
-            &temp.path().join("quality-lab/rev/cargo-crap/report.md"),
+            &temp
+                .path()
+                .join("target/quality-lab/rev/cargo-crap/report.md"),
             &rows,
         );
 
@@ -497,7 +505,9 @@ mod tests {
     fn coverage_risk_section_points_at_the_artifact_when_capped() {
         let temp = tempdir().expect("tempdir");
         write(
-            &temp.path().join("quality-lab/rev/cargo-crap/report.md"),
+            &temp
+                .path()
+                .join("target/quality-lab/rev/cargo-crap/report.md"),
             "| a |\n| b |\n| c |\n",
         );
 
@@ -531,6 +541,33 @@ mod tests {
     }
 
     #[test]
+    fn merged_coverage_requires_the_standalone_report_for_the_requested_revision() {
+        let temp = tempdir().expect("directory");
+        let root = temp.path();
+        let revision = "abc123def456";
+        let report = "quality-lab/abc123def4567890/cargo-crap/report.md";
+        write(&root.join(report), "assessment copy");
+        write(
+            &root.join("target/quality-lab/abc123def457/cargo-crap/report.md"),
+            "other commit",
+        );
+        let missing = coverage_risk(root, usize::MAX, revision).expect("missing coverage");
+        assert!(missing.contains("No `coverage-risk` artifact"), "{missing}");
+
+        write(&root.join("target").join(report), "standalone risk");
+        let section = coverage_risk(root, usize::MAX, revision).expect("merged coverage");
+        assert!(section.contains("standalone risk"), "{section}");
+        assert!(!section.contains("assessment copy"), "{section}");
+
+        write(
+            &root.join("coverage-risk-run").join(report),
+            "second standalone risk",
+        );
+        let error = coverage_risk(root, usize::MAX, revision).expect_err("duplicate risk reports");
+        assert!(error.to_string().contains("ambiguous report artifacts"));
+    }
+
+    #[test]
     fn coverage_risk_section_reads_only_the_crap_report() {
         let temp = tempdir().expect("tempdir");
         write(&temp.path().join("similarity/report.md"), "duplication\n");
@@ -545,7 +582,7 @@ mod tests {
         let temp = tempdir().expect("tempdir");
         let artifacts = temp.path().join("quality-assessment-review/artifacts");
         write(
-            &artifacts.join("quality-lab/rev/cargo-crap/report.md"),
+            &artifacts.join("target/quality-lab/rev/cargo-crap/report.md"),
             "| parse | 12 |\n",
         );
 
@@ -647,7 +684,9 @@ mod tests {
         }"#,
         );
         write(
-            &temp.path().join("quality-lab/rev/cargo-crap/report.md"),
+            &temp
+                .path()
+                .join("target/quality-lab/rev/cargo-crap/report.md"),
             "| function | CRAP |\n| parse | 12 |\n",
         );
         let report = render(temp.path(), &ProjectConfig::default(), "rev").expect("report");

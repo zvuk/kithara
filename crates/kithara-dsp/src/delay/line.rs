@@ -222,19 +222,20 @@ impl DelayLine {
                 .unwrap_or_default();
             let start = channel.wrapping_mul(capacity);
             if let Some(target) = self.samples.get_mut(start..start.wrapping_add(capacity)) {
-                let (head, tail) = source.split_at(source.len().min(capacity.wrapping_sub(cursor)));
-                if let Some(slot) = target.get_mut(cursor..cursor.wrapping_add(head.len())) {
-                    slot.copy_from_slice(head);
-                }
-                if let Some(slot) = target.get_mut(..tail.len()) {
-                    slot.copy_from_slice(tail);
-                }
+                write_wrapped(target, cursor, source);
             }
         }
         self.cursor = wrap(cursor.wrapping_add(kept), capacity);
         self.valid = self.valid.saturating_add(kept).min(capacity);
         Ok(())
     }
+}
+
+pub(super) fn write_wrapped<T: Copy>(ring: &mut [T], cursor: usize, source: &[T]) {
+    let (before, after) = ring.split_at_mut(cursor);
+    let (head, tail) = source.split_at(source.len().min(after.len()));
+    after.split_at_mut(head.len()).0.copy_from_slice(head);
+    before.split_at_mut(tail.len()).0.copy_from_slice(tail);
 }
 
 fn validate_modulated_delays(delays: &[f64], capacity: usize) -> Result<(), DelayError> {

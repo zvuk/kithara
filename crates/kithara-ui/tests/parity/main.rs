@@ -15,6 +15,7 @@ mod layout;
 mod scroll;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod shared;
+mod two_axis;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod used;
 

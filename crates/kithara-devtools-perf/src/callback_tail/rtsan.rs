@@ -2,9 +2,10 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, BufReader},
+    io::{self, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
+    str::Lines,
     time::Duration,
 };
 
@@ -15,28 +16,11 @@ use kithara_devtools_context::common::process::{
 };
 
 use super::{
-    collector::{dtrace_script, parse_dtrace_line, verify_event_log},
+    collector::{dtrace_script, parse_dtrace_drops, parse_dtrace_line, verify_event_log},
     model::RawProbeEvent,
 };
 use crate::consts;
 
-const TEST_MODULE: &str = "session::native_engine::cpal::tests::";
-const HOST_PACKAGE: &str = "kithara-host";
-const HOST_TARGET_NAME: &str = "kithara_host";
-const HOST_USDT_FEATURE: &str = "kithara-host/usdt";
-const DOF_SECTION: &str = "sectname __dof_kithara";
-const ADMITTED_RATE: u64 = 48_000;
-const ADMITTED_CHANNELS: u64 = 2;
-const FORMAT_F32: u64 = 1;
-const FORMAT_I16: u64 = 3;
-
-const BUILD_TIMEOUT: Duration = Duration::from_secs(1_800);
-const LIST_TIMEOUT: Duration = Duration::from_secs(900);
-const RUN_TIMEOUT: Duration = Duration::from_secs(1_800);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
-const COLLECT_TIMEOUT: Duration = Duration::from_secs(900);
-
-/// Expected enabled records; `end_subchunks` counts chunks written to the device.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct EnabledRecords {
     pub(super) format_code: u64,
@@ -56,53 +40,58 @@ struct AdmittedCase {
     records: EnabledRecords,
 }
 
-/// Positive cases run under `RTSan` and then `dtrace`.
-const POSITIVE_CASES: &[AdmittedCase] = &[
-    AdmittedCase {
-        test: "f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit",
-        records: EnabledRecords {
-            format_code: FORMAT_F32,
-            begin_frames: &[128, 256, 512],
-            end_subchunks: &[1, 1, 1],
+impl AdmittedCase {
+    const POSITIVE: &[Self] = &[
+        Self {
+            test: "f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit",
+            records: EnabledRecords {
+                format_code: consts::RTSAN_FORMAT_F32,
+                begin_frames: &[128, 256, 512],
+                end_subchunks: &[1, 1, 1],
+            },
         },
-    },
-    AdmittedCase {
-        test: "converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit",
-        records: EnabledRecords {
-            format_code: FORMAT_I16,
-            begin_frames: &[512],
-            end_subchunks: &[4],
+        Self {
+            test: "converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit",
+            records: EnabledRecords {
+                format_code: consts::RTSAN_FORMAT_I16,
+                begin_frames: &[512],
+                end_subchunks: &[4],
+            },
         },
-    },
-    AdmittedCase {
-        test: "converted_output_converts_a_trailing_partial_chunk_before_its_end_record",
-        records: EnabledRecords {
-            format_code: FORMAT_I16,
-            begin_frames: &[500],
-            end_subchunks: &[4],
+        Self {
+            test: "converted_output_converts_a_trailing_partial_chunk_before_its_end_record",
+            records: EnabledRecords {
+                format_code: consts::RTSAN_FORMAT_I16,
+                begin_frames: &[500],
+                end_subchunks: &[4],
+            },
         },
-    },
-    AdmittedCase {
-        test: "enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls",
+        Self {
+            test: "enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls",
+            records: EnabledRecords {
+                format_code: consts::RTSAN_FORMAT_F32,
+                begin_frames: &[480],
+                end_subchunks: &[1],
+            },
+        },
+    ];
+
+    const NEGATIVE: Self = Self {
+        test: "deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan",
         records: EnabledRecords {
-            format_code: FORMAT_F32,
-            begin_frames: &[480],
+            format_code: consts::RTSAN_FORMAT_F32,
+            begin_frames: &[128],
             end_subchunks: &[1],
         },
-    },
-];
+    };
 
-/// Forbidden allocation that must abort under the guard.
-const NEGATIVE_TEST: &str =
-    "deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan";
-const NEGATIVE_RECORDS: EnabledRecords = EnabledRecords {
-    format_code: FORMAT_F32,
-    begin_frames: &[128],
-    end_subchunks: &[1],
-};
-
-const SILENT_TEST: &str = "a_registered_emitter_publishes_no_record_without_an_invocation";
-const UNREGISTERED_TEST: &str = "an_unsupported_pause_disables_pausing_for_the_stream";
+    fn verify_records(&self, run: &DtraceRun) -> Result<()> {
+        verify_event_log(&run.events, &run.diag_log, self.records.intervals())
+            .with_context(|| format!("enabled records of {}", self.test))?;
+        verify_enabled_records(&run.events, &self.records)
+            .with_context(|| format!("enabled-record geometry of {}", self.test))
+    }
+}
 
 /// Runs the admission flow from `root`.
 ///
@@ -125,17 +114,33 @@ pub(super) fn run_admission(root: &Path) -> Result<()> {
         root,
         logs: logs.path(),
     };
+    preflight_recorder(&step)?;
     let binary = build_test_binary(&step, &backend, &target)?;
     check_inventory(&step, &backend, &target)?;
     run_positive(&step, &backend, &target, &rtsan_options)?;
     run_negative(&step, &backend, &target, &rtsan_options)?;
+    run_supervised_negative(&step, &binary, &backend, &rtsan_options)?;
     admit_enabled_records(&step, &binary, &backend, &rtsan_options)?;
-    println!("rtsan-callback-tail admitted the enabled raw emitter");
+    writeln!(
+        io::stdout().lock(),
+        "rtsan-callback-tail admitted the enabled raw emitter"
+    )?;
     Ok(())
 }
 
 fn qualified(test: &str) -> String {
-    format!("{TEST_MODULE}{test}")
+    format!("{}{test}", consts::RTSAN_TEST_MODULE)
+}
+
+fn preflight_recorder(step: &Step<'_>) -> Result<()> {
+    let args = [
+        "-q".to_owned(),
+        "-n".to_owned(),
+        "BEGIN { exit(0); }".to_owned(),
+    ];
+    step.record("preflight", &args, &[], consts::RTSAN_PROBE_TIMEOUT)
+        .context("rtsan-callback-tail requires an authorized dtrace recorder")?;
+    Ok(())
 }
 
 fn admit_enabled_records(
@@ -145,12 +150,31 @@ fn admit_enabled_records(
     rtsan_options: &str,
 ) -> Result<()> {
     let script = dtrace_script();
-    for case in POSITIVE_CASES {
+    for case in AdmittedCase::POSITIVE {
         admit_case(step, binary, &script, case, backend, rtsan_options)?;
     }
     run_enabled_negative(step, binary, &script, backend, rtsan_options)?;
-    reject_zero_records(step, binary, &script, backend, rtsan_options)?;
-    reject_unregistered(step, binary, &script, backend, rtsan_options)?;
+    for test in [
+        consts::RTSAN_SILENT_TEST,
+        consts::RTSAN_NO_REGISTRATION_TEST,
+    ] {
+        let run = attach(
+            step,
+            binary,
+            &script,
+            &format!("--exact {} --nocapture", qualified(test)),
+            test,
+            backend,
+            rtsan_options,
+        )?;
+        run.require_pass(test)?;
+        verify_event_log(&run.events, &run.diag_log, 0)
+            .with_context(|| format!("{test} must collect an empty log without loss"))?;
+        writeln!(
+            io::stdout().lock(),
+            "callback-tail verified an empty control: {test}"
+        )?;
+    }
     Ok(())
 }
 
@@ -171,22 +195,14 @@ fn admit_case(
         backend,
         rtsan_options,
     )?;
-    ensure!(
-        outcome.run_log.contains("test result: ok. 1 passed"),
-        "enabled run of {} did not pass under RTSan:\n{}\n{}",
-        case.test,
-        outcome.run_log,
-        outcome.diag_log
-    );
-    verify_event_log(&outcome.events, &outcome.diag_log, case.records.intervals())
-        .with_context(|| format!("enabled records of {}", case.test))?;
-    verify_enabled_records(&outcome.events, &case.records)
-        .with_context(|| format!("enabled-record geometry of {}", case.test))?;
-    println!(
+    outcome.require_pass(case.test)?;
+    case.verify_records(&outcome)?;
+    writeln!(
+        io::stdout().lock(),
         "callback-tail enabled records verified: {} ({} intervals)",
         case.test,
         case.records.intervals()
-    );
+    )?;
     Ok(())
 }
 
@@ -196,15 +212,21 @@ fn build_test_binary(step: &Step<'_>, backend: &Backend, target: &str) -> Result
         "--no-run",
         "--message-format=json",
         "-p",
-        HOST_PACKAGE,
+        consts::RTSAN_HOST_PACKAGE,
         "--lib",
         "--features",
-        HOST_USDT_FEATURE,
+        consts::RTSAN_HOST_USDT_FEATURE,
         "--target",
         target,
     ]);
-    let jsonl = step.capture("build", "cargo", &args, &backend.build_env(), BUILD_TIMEOUT)?;
-    let binary = parse_lib_test_executable(jsonl.as_bytes(), HOST_TARGET_NAME)?;
+    let jsonl = step.capture(
+        "build",
+        "cargo",
+        &args,
+        &backend.build_env(),
+        consts::RTSAN_BUILD_TIMEOUT,
+    )?;
+    let binary = parse_lib_test_executable(jsonl.as_bytes(), consts::RTSAN_HOST_TARGET_NAME)?;
     ensure!(
         binary.is_file(),
         "RTSan lib-test binary {} does not exist",
@@ -216,11 +238,12 @@ fn build_test_binary(step: &Step<'_>, backend: &Backend, target: &str) -> Result
         "otool",
         &["-l".to_owned(), binary_arg],
         &[],
-        PROBE_TIMEOUT,
+        consts::RTSAN_PROBE_TIMEOUT,
     )?;
     ensure!(
-        dof.contains(DOF_SECTION),
-        "missing {DOF_SECTION} DOF section in {}",
+        dof.contains(consts::RTSAN_DOF_SECTION),
+        "missing {} DOF section in {}",
+        consts::RTSAN_DOF_SECTION,
         binary.display()
     );
     Ok(binary)
@@ -233,10 +256,10 @@ fn check_inventory(step: &Step<'_>, backend: &Backend, target: &str) -> Result<(
         "--profile",
         "rtsan",
         "-p",
-        HOST_PACKAGE,
+        consts::RTSAN_HOST_PACKAGE,
         "--lib",
         "--features",
-        HOST_USDT_FEATURE,
+        consts::RTSAN_HOST_USDT_FEATURE,
         "--target",
         target,
         "--run-ignored=all",
@@ -246,16 +269,20 @@ fn check_inventory(step: &Step<'_>, backend: &Backend, target: &str) -> Result<(
         "cargo",
         &args,
         &backend.build_env(),
-        LIST_TIMEOUT,
+        consts::RTSAN_LIST_TIMEOUT,
     )?;
-    for case in POSITIVE_CASES {
+    for case in AdmittedCase::POSITIVE {
         ensure!(
             inventory.contains(&qualified(case.test)),
             "missing test: {}",
             case.test
         );
     }
-    for test in [NEGATIVE_TEST, SILENT_TEST, UNREGISTERED_TEST] {
+    for test in [
+        AdmittedCase::NEGATIVE.test,
+        consts::RTSAN_SILENT_TEST,
+        consts::RTSAN_NO_REGISTRATION_TEST,
+    ] {
         ensure!(inventory.contains(&qualified(test)), "missing test: {test}");
     }
     Ok(())
@@ -268,7 +295,7 @@ fn run_positive(
     rtsan_options: &str,
 ) -> Result<()> {
     let mut args = backend.nextest_run_args(target);
-    for case in POSITIVE_CASES {
+    for case in AdmittedCase::POSITIVE {
         args.push(case.test.to_owned());
     }
     let status = step.status(
@@ -276,16 +303,16 @@ fn run_positive(
         "cargo",
         &args,
         &backend.run_env(rtsan_options),
-        RUN_TIMEOUT,
+        consts::RTSAN_RUN_TIMEOUT,
     )?;
     let stdout = step.read("positive", "stdout")?;
     let stderr = step.read("positive", "stderr")?;
-    print!("{stdout}{stderr}");
+    write!(io::stdout().lock(), "{stdout}{stderr}")?;
     ensure!(
         status.success(),
         "positive RTSan controls did not pass:\n{stdout}\n{stderr}"
     );
-    for case in POSITIVE_CASES {
+    for case in AdmittedCase::POSITIVE {
         let name = qualified(case.test);
         ensure!(
             executed_pass(&stdout, &name) || executed_pass(&stderr, &name),
@@ -304,26 +331,65 @@ fn run_negative(
 ) -> Result<()> {
     let mut args = backend.nextest_run_args(target);
     args.push("--run-ignored=only".to_owned());
-    args.push(NEGATIVE_TEST.to_owned());
+    args.push("--failure-output=immediate".to_owned());
+    args.push(AdmittedCase::NEGATIVE.test.to_owned());
     let status = step.status(
         "negative",
         "cargo",
         &args,
         &backend.run_env(rtsan_options),
-        RUN_TIMEOUT,
+        consts::RTSAN_RUN_TIMEOUT,
     )?;
     let stdout = step.read("negative", "stdout")?;
     let stderr = step.read("negative", "stderr")?;
-    print!("{stdout}{stderr}");
+    write!(io::stdout().lock(), "{stdout}{stderr}")?;
     ensure!(!status.success(), "negative RTSan control did not fail");
+    let name = qualified(AdmittedCase::NEGATIVE.test);
     ensure!(
-        stdout.contains(&qualified(NEGATIVE_TEST)) || stderr.contains(&qualified(NEGATIVE_TEST)),
+        stdout.contains(&name) || stderr.contains(&name),
         "negative RTSan control did not execute"
     );
     ensure!(
-        stdout.contains("ERROR: RealtimeSanitizer") || stderr.contains("ERROR: RealtimeSanitizer"),
-        "negative RTSan control did not abort under RealtimeSanitizer"
+        attributed_allocation(&stdout, &stderr),
+        "negative RTSan control did not abort on the allocation fixture"
     );
+    Ok(())
+}
+
+fn run_supervised_negative(
+    step: &Step<'_>,
+    binary: &Path,
+    backend: &Backend,
+    rtsan_options: &str,
+) -> Result<()> {
+    let program = binary.to_string_lossy().into_owned();
+    let args = [
+        "--exact".to_owned(),
+        qualified(AdmittedCase::NEGATIVE.test),
+        "--nocapture".to_owned(),
+        "--ignored".to_owned(),
+    ];
+    let status = step.status(
+        "supervised-negative",
+        &program,
+        &args,
+        &backend.run_env(rtsan_options),
+        consts::RTSAN_RUN_TIMEOUT,
+    )?;
+    let stdout = step.read("supervised-negative", "stdout")?;
+    let stderr = step.read("supervised-negative", "stderr")?;
+    ensure!(
+        !status.success(),
+        "the supervised negative control completed instead of aborting:\n{stdout}\n{stderr}"
+    );
+    ensure!(
+        attributed_allocation(&stdout, &stderr),
+        "the supervised negative control did not abort on the allocation fixture:\n{stdout}\n{stderr}"
+    );
+    writeln!(
+        io::stdout().lock(),
+        "callback-tail supervised negative control aborted on the allocation fixture"
+    )?;
     Ok(())
 }
 
@@ -338,120 +404,44 @@ fn run_enabled_negative(
         step,
         binary,
         script,
-        &format!("--exact {} --nocapture --ignored", qualified(NEGATIVE_TEST)),
-        NEGATIVE_TEST,
+        &format!(
+            "--exact {} --nocapture --ignored",
+            qualified(AdmittedCase::NEGATIVE.test)
+        ),
+        AdmittedCase::NEGATIVE.test,
         backend,
         rtsan_options,
     )?;
     ensure!(
-        outcome.run_log.contains("ERROR: RealtimeSanitizer")
-            || outcome.diag_log.contains("ERROR: RealtimeSanitizer"),
-        "the enabled negative control did not abort under RealtimeSanitizer:\n{}\n{}",
+        attributed_allocation(&outcome.run_log, &outcome.diag_log),
+        "the enabled negative control did not report an attributed allocation violation:\n{}\n{}",
         outcome.run_log,
         outcome.diag_log
     );
-    verify_event_log(
-        &outcome.events,
-        &outcome.diag_log,
-        NEGATIVE_RECORDS.intervals(),
-    )
-    .context("enabled records of the negative control")?;
-    verify_enabled_records(&outcome.events, &NEGATIVE_RECORDS)
-        .context("enabled-record geometry of the negative control")?;
-    println!("callback-tail enabled negative control aborted with its interval recorded");
-    Ok(())
-}
-
-fn reject_zero_records(
-    step: &Step<'_>,
-    binary: &Path,
-    script: &str,
-    backend: &Backend,
-    rtsan_options: &str,
-) -> Result<()> {
-    let outcome = attach(
-        step,
-        binary,
-        script,
-        &format!("--exact {} --nocapture", qualified(SILENT_TEST)),
-        SILENT_TEST,
-        backend,
-        rtsan_options,
+    AdmittedCase::NEGATIVE.verify_records(&outcome)?;
+    writeln!(
+        io::stdout().lock(),
+        "callback-tail enabled negative control recorded its interval and the fixture violation"
     )?;
-    ensure!(
-        outcome.run_log.contains("test result: ok. 1 passed"),
-        "zero-record control did not pass:\n{}\n{}",
-        outcome.run_log,
-        outcome.diag_log
-    );
-    ensure!(
-        outcome.records.is_empty(),
-        "the zero-record control recorded {} callbacks",
-        outcome.records.len()
-    );
-    ensure!(
-        verify_event_log(&outcome.events, &outcome.diag_log, 1).is_err(),
-        "an emitter without enabled records was admitted"
-    );
-    println!("callback-tail rejected an emitter with zero enabled records");
-    Ok(())
-}
-
-/// Rejects unregistered emitters; only `dtrace` probe refusal counts as rejection.
-fn reject_unregistered(
-    step: &Step<'_>,
-    binary: &Path,
-    script: &str,
-    backend: &Backend,
-    rtsan_options: &str,
-) -> Result<()> {
-    let args = format!("--exact {} --nocapture", qualified(UNREGISTERED_TEST));
-    let run = run_dtrace(
-        step,
-        binary,
-        script,
-        &args,
-        UNREGISTERED_TEST,
-        backend,
-        rtsan_options,
-    )?;
-    if !run.status.success() {
-        ensure!(
-            !run.run_log.contains("test result"),
-            "dtrace ran {UNREGISTERED_TEST} and still failed:\n{}\n{}",
-            run.run_log,
-            run.diag_log
-        );
-        println!(
-            "callback-tail rejected an emitter that never registers (dtrace could not attach)"
-        );
-        return Ok(());
-    }
-    ensure!(
-        run.run_log.contains("test result: ok. 1 passed"),
-        "unregistered control did not pass:\n{}\n{}",
-        run.run_log,
-        run.diag_log
-    );
-    ensure!(
-        run.records.is_empty(),
-        "the unregistered control recorded {} callbacks",
-        run.records.len()
-    );
-    ensure!(
-        verify_event_log(&run.events, &run.diag_log, 1).is_err(),
-        "an unregistered emitter was admitted"
-    );
-    println!("callback-tail rejected an emitter that never registers");
     Ok(())
 }
 
 struct DtraceRun {
-    status: ExitStatus,
     events: String,
     run_log: String,
     diag_log: String,
-    records: Vec<RawProbeEvent>,
+}
+
+impl DtraceRun {
+    fn require_pass(&self, test: &str) -> Result<()> {
+        ensure!(
+            self.run_log.contains("test result: ok. 1 passed"),
+            "enabled run of {test} did not pass under RTSan:\n{}\n{}",
+            self.run_log,
+            self.diag_log
+        );
+        Ok(())
+    }
 }
 
 /// Escapes one `dtrace -c` word (`dtrace` splits without a shell).
@@ -479,26 +469,6 @@ fn attach(
     backend: &Backend,
     rtsan_options: &str,
 ) -> Result<DtraceRun> {
-    let run = run_dtrace(step, binary, script, test_args, tag, backend, rtsan_options)?;
-    ensure!(
-        run.status.success(),
-        "dtrace could not attach: enabled emitter unavailable for {tag}:\n{}\n{}",
-        run.run_log,
-        run.diag_log
-    );
-    Ok(run)
-}
-
-/// Runs under `dtrace`; caller interprets non-zero exit status.
-fn run_dtrace(
-    step: &Step<'_>,
-    binary: &Path,
-    script: &str,
-    test_args: &str,
-    tag: &str,
-    backend: &Backend,
-    rtsan_options: &str,
-) -> Result<DtraceRun> {
     let events_path = step.logs.join(format!("{tag}.events.log"));
     let events_arg = events_path.to_string_lossy().into_owned();
     let args = vec![
@@ -510,37 +480,145 @@ fn run_dtrace(
         "-c".to_owned(),
         dtrace_command(binary, test_args),
     ];
-    let status = step.status(
+    let (run_log, diag_log) = step.record(
         tag,
-        "dtrace",
         &args,
         &backend.run_env(rtsan_options),
-        COLLECT_TIMEOUT,
+        consts::RTSAN_COLLECT_TIMEOUT,
     )?;
-    let run_log = step.read(tag, "stdout")?;
-    let diag_log = step.read(tag, "stderr")?;
-    let events = match fs::read_to_string(&events_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(
-                Error::new(error).context(format!("read event log {}", events_path.display()))
-            );
-        }
-    };
-    let mut records = Vec::new();
-    for line in events.lines() {
-        if let Some(event) = parse_dtrace_line(line)? {
-            records.push(event);
-        }
-    }
+    let events = read_event_log(&events_path)
+        .with_context(|| format!("after {tag}\n{run_log}\n{diag_log}"))?;
     Ok(DtraceRun {
-        status,
         events,
         run_log,
         diag_log,
-        records,
     })
+}
+
+pub(super) fn check_recorder(status: ExitStatus, diagnostics: &str) -> Result<()> {
+    const RECORDER_ERRORS: &[&str] = &[
+        "error on enabled probe ID",
+        "failed to establish drop handler",
+        "failed to initialize dtrace",
+        "invalid probe specifier",
+        "processing aborted",
+        "requires additional privileges",
+    ];
+    ensure!(status.success(), "dtrace failed with {status}");
+    let error = diagnostics.lines().any(|line| {
+        let mut tokens = line.split_whitespace();
+        tokens.next() == Some("dtrace:")
+            && RECORDER_ERRORS.iter().any(|marker| line.contains(*marker))
+    });
+    ensure!(!error, "dtrace reported a recorder error");
+    ensure!(
+        parse_dtrace_drops(diagnostics) == 0,
+        "dtrace dropped records"
+    );
+    Ok(())
+}
+
+fn allocation_header(line: &str) -> bool {
+    let Some(prefix) = line
+        .trim()
+        .strip_suffix("ERROR: RealtimeSanitizer: unsafe-library-call")
+    else {
+        return false;
+    };
+    prefix.is_empty()
+        || prefix
+            .strip_prefix("==")
+            .and_then(|s| s.strip_suffix("=="))
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|d| d.is_ascii_digit()))
+}
+
+fn intercepted_allocation(line: &str) -> bool {
+    let name = line
+        .trim()
+        .strip_prefix("Intercepted call to real-time unsafe function `")
+        .and_then(|rest| rest.strip_suffix("` in real-time context!"));
+    matches!(
+        name,
+        Some(
+            "malloc"
+                | "calloc"
+                | "realloc"
+                | "aligned_alloc"
+                | "posix_memalign"
+                | "operator new"
+                | "operator new[]"
+                | "__rust_alloc"
+                | "__rust_realloc"
+        )
+    )
+}
+
+fn names_fixture(symbol: &str) -> bool {
+    const FIXTURE: &str = "forbidden_allocation_fixture";
+    const HASH_LEN: usize = 16;
+    let name = symbol
+        .rsplit_once("::h")
+        .filter(|(_, hash)| hash.len() == HASH_LEN && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or(symbol, |(path, _)| path);
+    name == FIXTURE
+        || name
+            .strip_prefix(consts::RTSAN_HOST_TARGET_NAME)
+            .and_then(|path| path.strip_prefix("::"))
+            .and_then(|path| path.strip_prefix(consts::RTSAN_TEST_MODULE))
+            == Some(FIXTURE)
+}
+
+fn fixture_stack(lines: &mut Lines<'_>) -> bool {
+    for (index, line) in lines.enumerate() {
+        let mut fields = line.split_whitespace();
+        let number = fields.next().and_then(|field| field.strip_prefix('#'));
+        let address = fields.next().and_then(|field| field.strip_prefix("0x"));
+        if !number.is_some_and(|n| {
+            n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<usize>() == Ok(index)
+        }) || !address.is_some_and(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return false;
+        }
+        match fields.next() {
+            Some("in") => {
+                let Some(symbol) = fields.next() else {
+                    return false;
+                };
+                if names_fixture(symbol) {
+                    return true;
+                }
+            }
+            Some(module) if !module.starts_with('(') => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Require one contiguous `RTSan` report and no completed libtest run.
+pub(super) fn attributed_allocation(stdout: &str, stderr: &str) -> bool {
+    let mut found = false;
+    for log in [stdout, stderr] {
+        if log.contains("test result:") {
+            return false;
+        }
+        let mut lines = log.lines();
+        while let Some(header) = lines.find(|line| line.contains("ERROR: RealtimeSanitizer")) {
+            if found
+                || !allocation_header(header)
+                || !lines.next().is_some_and(intercepted_allocation)
+                || !fixture_stack(&mut lines)
+            {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+pub(super) fn read_event_log(path: &Path) -> Result<String> {
+    fs::read_to_string(path).with_context(|| format!("read event log {}", path.display()))
 }
 
 /// Checks `KTH_CB` interval count, geometry, and ordering.
@@ -551,15 +629,26 @@ pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Resu
     let rows = parse_rows(log)?;
     let begins = records_of(&rows, consts::OP_OUTPUT_CALLBACK_BEGIN);
     let ends = records_of(&rows, consts::OP_OUTPUT_CALLBACK_END);
-    let errors = records_of(&rows, consts::OP_OUTPUT_STREAM_ERROR).len();
-    ensure!(errors == 0, "{errors} stream error records");
     ensure!(
-        begins.len() == expect.begin_frames.len() && ends.len() == expect.end_subchunks.len(),
+        begins.len() + ends.len() == rows.len(),
+        "expected only callback begin and end records"
+    );
+    ensure!(
+        begins.len() == ends.len()
+            && begins.len() == expect.begin_frames.len()
+            && ends.len() == expect.end_subchunks.len(),
         "expected {} begin/end records, got {}/{}",
         expect.begin_frames.len(),
         begins.len(),
         ends.len()
     );
+    if let Some(first) = begins.first() {
+        let stream = first.args[0];
+        ensure!(
+            begins.iter().all(|event| event.args[0] == stream),
+            "foreign stream records in one fixture"
+        );
+    }
     let mut previous_end: Option<u64> = None;
     for (index, (begin, end)) in begins.iter().zip(ends.iter()).enumerate() {
         check_interval(index, begin, end, expect, previous_end)?;
@@ -569,12 +658,11 @@ pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Resu
 }
 
 fn parse_rows(log: &str) -> Result<Vec<RawProbeEvent>> {
-    let mut rows = Vec::new();
-    for line in log.lines() {
-        if let Some(event) = parse_dtrace_line(line)? {
-            rows.push(event);
-        }
-    }
+    let mut rows: Vec<RawProbeEvent> = log
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| parse_dtrace_line(line)?.context("unexpected line in the event log"))
+        .collect::<Result<_>>()?;
     rows.sort_by_key(|event| event.ts);
     Ok(rows)
 }
@@ -613,15 +701,17 @@ fn check_interval(
         "{label}: begin frames {frames} != {want_frames}"
     );
     ensure!(
-        rate == ADMITTED_RATE,
-        "{label}: begin rate {rate} != {ADMITTED_RATE}"
+        rate == consts::RTSAN_ADMITTED_RATE,
+        "{label}: begin rate {rate} != {}",
+        consts::RTSAN_ADMITTED_RATE
     );
     let channels = (packed >> consts::CALLBACK_GEOMETRY_CHANNELS_SHIFT)
         & consts::CALLBACK_GEOMETRY_FORMAT_MASK;
     let format = packed & consts::CALLBACK_GEOMETRY_FORMAT_MASK;
     ensure!(
-        channels == ADMITTED_CHANNELS,
-        "{label}: begin channels {channels} != {ADMITTED_CHANNELS}"
+        channels == consts::RTSAN_ADMITTED_CHANNELS,
+        "{label}: begin channels {channels} != {}",
+        consts::RTSAN_ADMITTED_CHANNELS
     );
     ensure!(
         format == expect.format_code,
@@ -724,7 +814,8 @@ mod platform {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
     pub(super) fn is_executable(path: &Path) -> bool {
-        fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+        const EXECUTE_BITS: u32 = 0o111;
+        fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & EXECUTE_BITS != 0)
     }
 }
 
@@ -738,8 +829,10 @@ mod platform {
 }
 
 pub(super) fn executed_pass(log: &str, test: &str) -> bool {
-    log.lines()
-        .any(|line| line.contains("PASS") && line.contains(test))
+    log.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("PASS") && fields.next_back() == Some(test)
+    })
 }
 
 pub(super) struct Backend {
@@ -782,16 +875,15 @@ impl Backend {
     }
 
     fn runtime_options(&self) -> Result<String> {
-        let mut options = "symbolize=1:handle_segv=1:handle_abort=1:print_stacktrace=1".to_owned();
-        match &self.symbolizer {
-            Some(symbolizer) => {
-                options.push_str(":external_symbolizer_path=");
-                options.push_str(&symbolizer.to_string_lossy());
-            }
-            None => ensure!(
+        let mut options = "symbolize=1:handle_segv=1:handle_abort=1:print_stacktrace=1:color=never:halt_on_error=1".to_owned();
+        if let Some(symbolizer) = &self.symbolizer {
+            options.push_str(":external_symbolizer_path=");
+            options.push_str(&symbolizer.to_string_lossy());
+        } else {
+            ensure!(
                 tool_path("atos").is_some(),
                 "rtsan-callback-tail: no symbolizer for a violation report"
-            ),
+            );
         }
         Ok(options)
     }
@@ -809,13 +901,16 @@ impl Backend {
         self.cargo_args(&[
             "nextest",
             "run",
+            "--color=never",
+            "--status-level=pass",
+            "--retries=0",
             "--profile",
             "rtsan",
             "-p",
-            HOST_PACKAGE,
+            consts::RTSAN_HOST_PACKAGE,
             "--lib",
             "--features",
-            HOST_USDT_FEATURE,
+            consts::RTSAN_HOST_USDT_FEATURE,
             "--target",
             target,
         ])
@@ -844,9 +939,9 @@ impl Backend {
     }
 }
 
-struct Step<'a> {
-    root: &'a Path,
-    logs: &'a Path,
+struct Step<'run> {
+    root: &'run Path,
+    logs: &'run Path,
 }
 
 impl Step<'_> {
@@ -883,6 +978,21 @@ impl Step<'_> {
         })?;
         ensure!(!outcome.timed_out, "{tag}: {program} timed out");
         Ok(outcome.status)
+    }
+
+    fn record(
+        &self,
+        tag: &str,
+        args: &[String],
+        environment: &[(String, OsString)],
+        timeout: Duration,
+    ) -> Result<(String, String)> {
+        let status = self.status(tag, "dtrace", args, environment, timeout)?;
+        let stdout = self.read(tag, "stdout")?;
+        let stderr = self.read(tag, "stderr")?;
+        check_recorder(status, &stderr)
+            .with_context(|| format!("dtrace failed during {tag}: {status}\n{stdout}\n{stderr}"))?;
+        Ok((stdout, stderr))
     }
 
     fn capture(

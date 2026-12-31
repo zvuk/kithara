@@ -790,20 +790,6 @@ fn red_open_always_starts_at_layout_seg_0(aac_three: (Vec<u8>, FakeSegmented)) {
     );
 }
 
-/// RED scaffold (cursor freshness): `SegmentCursor::read.byte_range` is
-/// frozen at `ensure_cursor`/`seek` time. If `ByteMap` shrinks or grows
-/// before `fill_segment_buffer`, the cursor fills a stale range and
-/// `parse_segment_frames` panics ("sample byte range past segment end").
-/// Fix must re-query the layout each fill (and grow) or version-cookie the
-/// cursor. `#[ignore]`d: reproducing the panic needs bespoke moof bytes.
-#[kithara::test]
-#[ignore = "RED scaffold — needs crafted moof fixture to demonstrate \
-            the parse_segment_frames panic. Add when implementing \
-            the cursor-freshness contract."]
-fn red_cursor_byte_range_freezes_when_layout_size_grows() {
-    panic!("RED scaffold — see doc comment");
-}
-
 #[kithara::test]
 fn seek_backs_up_one_segment_for_aac_preroll(aac_five: (Vec<u8>, FakeSegmented)) {
     let (blob, segmented) = aac_five;

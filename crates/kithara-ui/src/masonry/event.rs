@@ -6,10 +6,7 @@ use masonry::{
 use super::retained::{MasonryRoot, MasonryRootError, node::Node};
 use crate::{
     engine::EngineEvent,
-    hosts::{
-        drag::DragSession,
-        event::{carry_event, control_event},
-    },
+    hosts::event::{carry_event, control_event},
     interact::{
         Input, Modifiers, PointerInput,
         masonry::{changes_modifiers, portable_modifiers, portable_text_input},
@@ -99,7 +96,7 @@ where
             self.tell_modifiers(portable_modifiers(key.modifiers));
         } else if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.modifiers = Modifiers::default();
-            self.drag = DragSession::default();
+            self.cancel_drag();
             let lost = PointerInput::cancel_every();
             self.scroll_pointer(lost)?;
             let cancel = Input::Pointer(lost);

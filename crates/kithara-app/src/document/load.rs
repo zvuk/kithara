@@ -448,6 +448,8 @@ mod tests {
     #[kithara::test(native)]
     fn the_browser_overlay_leaves_no_provider_and_empty_playlist() {
         let overlay = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/app.web.yaml"));
+        let text = fs::read_to_string(&overlay).expect("read the browser overlay");
+        assert_eq!(private_marker(&text), None);
 
         let config = Config::load_with(Some(&overlay), None, &|_| None)
             .expect("the browser document resolves no reference");
@@ -460,6 +462,41 @@ mod tests {
         assert_eq!(store.backend, Some(StorageBackend::Memory));
         assert_eq!(store.cache_capacity.map(NonZeroUsize::get), Some(128));
         assert_eq!(store.max_bytes, Some(128 * 1024 * 1024));
+    }
+
+    fn private_marker(text: &str) -> Option<&'static str> {
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).expect("parse profile");
+        let decoded = serde_yaml_ng::to_string(&parsed).expect("render profile");
+        let lower = format!("{text}\n{decoded}").to_ascii_lowercase();
+        [
+            "silvercomet.top",
+            "zvq.me",
+            "zvuk.com",
+            "$kithara_",
+            "${kithara_",
+        ]
+        .into_iter()
+        .find(|marker| lower.contains(*marker))
+    }
+
+    #[kithara::test(native)]
+    fn browser_tracks_expose_private_markers_after_yaml_decoding() {
+        let dir = tempdir();
+        for (track, marker) in [
+            ("https://Stream.SilverComet.Top/demo.mp3", "silvercomet.top"),
+            (r"https://media.zvq\u002eme/demo.mp3", "zvq.me"),
+            ("https://cdn.ZVUK.COM/show.m3u8", "zvuk.com"),
+            (r"https://demo.test/\u0024KITHARA_TOKEN", "$kithara_"),
+            ("https://demo.test/${KITHARA_TOKEN}", "${kithara_"),
+        ] {
+            let path = write(
+                &dir,
+                "browser",
+                &format!("playlist:\n  tracks: [\"{track}\"]\n"),
+            );
+            let text = fs::read_to_string(path).expect("read the playlist");
+            assert_eq!(private_marker(&text), Some(marker));
+        }
     }
 
     #[kithara::test(native)]
@@ -1148,12 +1185,7 @@ mod tests {
     #[kithara::test(native)]
     fn public_profiles_enforce_tls_and_exclude_proprietary_defaults() {
         let app = include_str!("../../app.yaml");
-        let web = include_str!("../../app.web.yaml");
-        for (name, text) in [("app.yaml", app), ("app.web.yaml", web)] {
-            for marker in ["silvercomet.top", "zvq.me", "zvuk.com", "$KITHARA_"] {
-                assert!(!text.contains(marker), "{name} must not contain {marker}");
-            }
-        }
+        assert_eq!(private_marker(app), None);
 
         let document: super::Document =
             serde_yaml_ng::from_str(app).expect("app.yaml matches the schema");

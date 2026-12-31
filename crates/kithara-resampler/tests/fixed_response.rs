@@ -44,12 +44,24 @@ fn settings(chunk: usize) -> ResamplerSettings<NativePools> {
 }
 
 fn render<T: Copy + From<f32>>(stream: &mut impl Resampler<T>, input: &[T]) -> Vec<T> {
+    render_partitioned(stream, input, &[usize::MAX])
+}
+
+fn render_partitioned<T: Copy + From<f32>>(
+    stream: &mut impl Resampler<T>,
+    input: &[T],
+    partitions: &[usize],
+) -> Vec<T> {
     let mut buffer = vec![T::from(0.0); stream.output_frames_max()];
     let mut output = Vec::with_capacity(input.len());
     let (_, heap) = measure(|| {
         let mut rest = input;
+        let mut sizes = partitions.iter().cycle();
         while !rest.is_empty() {
-            let count = rest.len().min(stream.input_frames_next());
+            let count = rest
+                .len()
+                .min(stream.input_frames_next())
+                .min(*sizes.next().expect("partition"));
             let src = [&rest[..count]];
             let mut dst = [buffer.as_mut_slice()];
             let done = if count == rest.len() {
@@ -72,6 +84,12 @@ fn render<T: Copy + From<f32>>(stream: &mut impl Resampler<T>, input: &[T]) -> V
             output.extend_from_slice(&buffer[..n]);
             assert!(output.len() < input.len());
         }
+        assert_eq!(
+            stream
+                .drain_into_buffer(&mut [&mut buffer])
+                .expect("drained"),
+            0
+        );
     });
     assert_eq!(heap.peak, 0, "Rust heap during process, flush and drain");
     output
@@ -86,7 +104,7 @@ fn verify_response<T: Copy + Into<f64>>(output: &[T], delay: usize) {
         peak.abs_diff(512 + delay) <= 1,
         "peak {peak}, delay {delay}"
     );
-    let area = (0..1024).map(samples).sum::<f64>();
+    let area: f64 = (0..1024).map(samples).sum();
     assert!((0.49..0.51).contains(&area), "impulse area {area}");
     let power = |start: usize| {
         (start..start + 1024)
@@ -100,7 +118,7 @@ fn verify_response<T: Copy + Into<f64>>(output: &[T], delay: usize) {
     assert!(stop < pass * 1.0e-6, "18 kHz power {stop}");
 }
 
-fn check<T, K>(backend: &impl ResamplerBackend<T, K>, delays: [usize; 3])
+fn check<T, K>(backend: &impl ResamplerBackend<T, K>, delays: [usize; 3], partitions: &[usize])
 where
     T: SampleRepr + Copy + From<f32> + Into<f64>,
     K: PoolKey,
@@ -142,17 +160,17 @@ where
         backend.build(&invalid),
         Err(ResamplerBuildError::UnsupportedMode { .. })
     ));
-    let input: Vec<T> = (0..10_253_u16)
-        .map(|i| {
-            let value = match i {
-                1024 => 1.0,
-                0..1024 | 1025..2048 => 0.0,
-                2048..6144 => (std::f32::consts::TAU * f32::from(i % 32) / 32.0).sin(),
-                _ => (std::f32::consts::TAU * f32::from(i % 8) * 0.375).sin(),
-            };
-            T::from(value)
+    let signal: Vec<f32> = (0..10_253_u16)
+        .map(|i| match i {
+            1024 => 1.0,
+            0..1024 | 1025..2048 => 0.0,
+            2048..6144 => (std::f32::consts::TAU * f32::from(i % 32) / 32.0).sin(),
+            _ => (std::f32::consts::TAU * f32::from(i % 8) * 0.375).sin(),
         })
         .collect();
+    let scale = 2.0_f32.powi(-20);
+    let input: Vec<T> = signal.iter().copied().map(T::from).collect();
+    let quiet: Vec<T> = signal.iter().map(|&x| T::from(x * scale)).collect();
     for (chunk, delay) in [127, 256, 511].into_iter().zip(delays) {
         let mut stream = backend.build(&settings(chunk)).expect("fixed stream");
         assert_eq!(stream.capabilities(), flags);
@@ -162,6 +180,18 @@ where
         let expected = input.len().div_ceil(2) + 2 * delay;
         assert!(output.len().abs_diff(expected) <= 1);
         verify_response(&output, delay);
+        stream.reset();
+        let replay = render_partitioned(&mut stream, &input, partitions);
+        assert_eq!(replay.len(), output.len());
+        for (&actual, &expected) in replay.iter().zip(&output) {
+            assert!((actual.into() - expected.into()).abs() < 1.0e-6);
+        }
+        stream.reset();
+        let low = render(&mut stream, &quiet);
+        assert_eq!(low.len(), output.len());
+        for (&actual, &expected) in low.iter().zip(&output) {
+            assert!((actual.into() / f64::from(scale) - expected.into()).abs() < 1.0e-5);
+        }
         stream.reset();
         let silence = render(&mut stream, &vec![T::from(0.0); input.len()]);
         assert_eq!(silence.len(), output.len());
@@ -177,6 +207,9 @@ where
     let backend = kithara_resampler::rubato::RubatoBackend::new().for_sample::<T>();
     let input = [T::from(0.25); 1024];
     for (source, target) in [
+        (32_000, 48_000),
+        (48_000, 32_000),
+        (96_000, 48_000),
         (44_100, 48_000),
         (48_000, 44_100),
         (44_100, 22_050),
@@ -208,39 +241,82 @@ where
     }
 }
 
-#[kithara::test(native)]
-fn fixed_native_response_and_heap() {
-    #[cfg(feature = "resample-rubato")]
-    {
-        use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig};
-        full_quantum_tail::<f32>();
-        full_quantum_tail::<f64>();
-        let backend = RubatoBackend::new();
-        check(&backend, [64; 3]);
-        check(&backend.for_sample::<f64>(), [64; 3]);
-        let config = RubatoConfig::builder()
-            .algorithm(RubatoAlgorithm::Fft)
-            .build();
-        let fft = RubatoBackend::with_config(config);
-        check(&fft, [16, 32, 64]);
-        check(&fft.for_sample::<f64>(), [16, 32, 64]);
-        for binding in [backend, fft] {
-            let mut stream = binding
-                .for_sample::<f64>()
-                .build(&settings(256))
-                .expect("double");
-            let base = render(&mut stream, &[0.25; 2048]);
-            stream.reset();
-            let step = 2.0_f64.powi(-40);
-            let shifted = render(&mut stream, &[0.25 + step; 2048]);
-            for (&a, &b) in base[256..768].iter().zip(&shifted[256..768]) {
-                assert!(((b - a) / step - 1.0).abs() < 0.01);
-            }
+#[cfg(feature = "resample-rubato")]
+fn partial_impulse<T: kithara_resampler::rubato::RubatoSample + From<f32> + Into<f64>>(
+    backend: kithara_resampler::rubato::RubatoBackend<T>,
+    floors: [f64; 3],
+) where
+    NativePools: HasPool<T::Pool>,
+{
+    for (chunk, floor) in [127, 256, 511].into_iter().zip(floors) {
+        let config = settings(chunk);
+        let mut stream = backend.build(&config).expect("fixed stream");
+        let delay = stream.output_delay();
+        let mut input = vec![T::from(0.0); 4 * chunk + 13];
+        let impulse = 4 * chunk + 4;
+        input[impulse] = T::from(1.0);
+        let tail = render(&mut stream, &input);
+        assert_eq!(tail.len(), input.len().div_ceil(2) + 2 * delay);
+        let peak = impulse / 2 + delay;
+        assert!(
+            tail[peak - 1..=peak + 1]
+                .iter()
+                .any(|&sample| sample.into().abs() > floor)
+        );
+        input.resize(8 * chunk, T::from(0.0));
+        let mut fresh = backend.build(&config).expect("padded stream");
+        let padded = render(&mut fresh, &input);
+        assert!(padded.len() >= tail.len());
+        for (&actual, &expected) in tail.iter().zip(&padded) {
+            assert!((actual.into() - expected.into()).abs() < 1.0e-6);
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    check(
-        &kithara_resampler::apple::AppleAudioConverterBackend::new(),
-        [0; 3],
-    );
+}
+
+#[cfg(feature = "resample-rubato")]
+fn check_rubato() {
+    use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig};
+    full_quantum_tail::<f32>();
+    full_quantum_tail::<f64>();
+    let backend = RubatoBackend::new();
+    check(&backend, [64; 3], &[usize::MAX]);
+    check(&backend.for_sample::<f64>(), [64; 3], &[usize::MAX]);
+    let config = RubatoConfig::builder()
+        .algorithm(RubatoAlgorithm::Fft)
+        .build();
+    let fft = RubatoBackend::with_config(config);
+    check(&fft, [16, 32, 64], &[usize::MAX]);
+    check(&fft.for_sample::<f64>(), [16, 32, 64], &[usize::MAX]);
+    for (binding, floors) in [(backend, [0.3; 3]), (fft, [0.2, 0.3, 0.3])] {
+        partial_impulse(binding, floors);
+        partial_impulse(binding.for_sample::<f64>(), floors);
+        let mut stream = binding
+            .for_sample::<f64>()
+            .build(&settings(256))
+            .expect("double");
+        let base = render(&mut stream, &[0.25; 2048]);
+        stream.reset();
+        let step = 2.0_f64.powi(-40);
+        let shifted = render(&mut stream, &[0.25 + step; 2048]);
+        for (&a, &b) in base[256..768].iter().zip(&shifted[256..768]) {
+            assert!(((b - a) / step - 1.0).abs() < 0.01);
+        }
+    }
+}
+
+#[kithara::test(native, cfg(not(any(target_os = "macos", target_os = "ios"))))]
+fn fixed_native_response_and_heap() {
+    check_rubato();
+}
+
+#[kithara::test(platform = apple, native, cfg(any(target_os = "macos", target_os = "ios")))]
+fn fixed_native_response_and_heap() {
+    let backend = kithara_resampler::apple::AppleAudioConverterBackend::new();
+    assert!(matches!(
+        backend.validate_format::<f64>(),
+        Err(ResamplerBuildError::UnsupportedFormat { .. })
+    ));
+    check(&backend, [0; 3], &[17, 113, 31, 251]);
+    #[cfg(feature = "resample-rubato")]
+    check_rubato();
 }

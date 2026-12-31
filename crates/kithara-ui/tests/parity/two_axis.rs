@@ -1,0 +1,269 @@
+use kithara_platform::time::Duration;
+use kithara_test_utils::kithara;
+use kithara_ui::{
+    draw::{DrawCmd, DrawListBuilder, Paint, Pt, Rect},
+    interact::{
+        Hit, Input, Key, Modifiers, Outcome, PointerButton, PointerId, PointerInput, PointerPhase,
+        mouse,
+    },
+    render::custom::{Axis, CustomWidget, Half, PairAction, Repaint, Size2, Surface, TwoAxis},
+};
+
+const BOX: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: 140.0,
+    h: 100.0,
+};
+
+fn pad(surface: Surface) -> TwoAxis {
+    TwoAxis::new(7, ["First", "Second"], [0.5, 0.5], 0.25, surface).expect("valid pair")
+}
+
+fn surface(mode: Option<Half>) -> Surface {
+    let area = Surface::rectangle(Size2::new(BOX.w, BOX.h), [5.0; 4], Size2::new(10.0, 10.0))
+        .expect("working area");
+    mode.map_or(area, |half| {
+        let y = if half == Half::Upper { 70.0 } else { 30.0 };
+        area.semicircle(half, Pt { y, x: 70.0 }, 20.0, 60.0, Some(10.0))
+            .expect("arc")
+    })
+}
+
+fn deliver(control: &mut TwoAxis, pointer: PointerInput) -> Outcome<PairAction> {
+    control.input(Input::Pointer(pointer), Hit::new(pointer.at, BOX))
+}
+
+fn point(pad: &mut TwoAxis, phase: PointerPhase, x: f32, y: f32) -> Outcome<PairAction> {
+    let hit = Hit::new(Some(Pt { x, y }), BOX);
+    let window = Pt {
+        x: x.mul_add(2.0, 30.0),
+        y: y.mul_add(0.5, 80.0),
+    };
+    pad.input(Input::Pointer(mouse(phase, Some(window))), hit)
+}
+
+#[kithara::test]
+fn absolute_points_follow_the_inset_local_box() {
+    let mut control = pad(surface(None));
+    for (phase, x, y, pair) in [
+        (PointerPhase::Down, 10.0, 10.0, [0.0, 0.0]),
+        (PointerPhase::Move, 70.0, 50.0, [0.5, 0.5]),
+        (PointerPhase::Move, 130.0, 90.0, [1.0, 1.0]),
+        (PointerPhase::Move, -30.0, 100.0, [0.0, 1.0]),
+        (PointerPhase::Move, 200.0, -1.0, [1.0, 0.0]),
+    ] {
+        let result = point(&mut control, phase, x, y);
+        assert_eq!(result.value(), Some(PairAction::Preview(7, pair)));
+        let handle = control.handle(BOX).expect("handle");
+        assert_eq!(
+            (handle.x, handle.y),
+            (x.clamp(10.0, 130.0) - 5.0, y.clamp(10.0, 90.0) - 5.0)
+        );
+    }
+}
+
+#[kithara::test]
+fn both_arcs_keep_the_angle_at_the_pole_and_clamp_without_wrap() {
+    for (half, y, sign) in [(Half::Upper, 70.0, -1.0), (Half::Lower, 30.0, 1.0)] {
+        let mut control = pad(surface(Some(half)));
+        assert!(!point(&mut control, PointerPhase::Down, 70.0, y - sign * 25.0).is_captured());
+        for (phase, dx, dy, pair) in [
+            (PointerPhase::Down, 0.0, 40.0, [0.5, 0.5]),
+            (PointerPhase::Move, 0.0, 20.0, [0.5, 0.0]),
+            (PointerPhase::Move, 0.0, 60.0, [0.5, 1.0]),
+            (PointerPhase::Move, -60.0, 0.0, [0.0, 1.0]),
+            (PointerPhase::Move, 60.0, 0.0, [1.0, 1.0]),
+            (PointerPhase::Move, 0.0, 0.0, [1.0, 0.0]),
+            (PointerPhase::Move, 0.0, -40.0, [0.0, 0.5]),
+            (PointerPhase::Move, 80.0, -10.0, [1.0, 1.0]),
+            (PointerPhase::Move, -10.0, -10.0, [0.0, 0.0]),
+        ] {
+            let out = point(&mut control, phase, 70.0 + dx, y + dy * sign);
+            assert_eq!(out.value(), Some(PairAction::Preview(7, pair)));
+            let handle = control.handle(BOX).expect("handle");
+            assert!((5.0..=125.0).contains(&handle.x));
+            assert!((4.999..=85.001).contains(&handle.y));
+        }
+    }
+}
+
+#[kithara::test]
+fn invalid_surfaces_cannot_claim_input() {
+    const POLE: Pt = Pt { x: 70.0, y: 70.0 };
+    let size = Size2::new(BOX.w, BOX.h);
+    let handle = Size2::new(10.0, 10.0);
+    for margin in [-1.0, f32::NAN, f32::INFINITY, 45.0] {
+        assert!(Surface::rectangle(size, [margin; 4], handle).is_none());
+    }
+    let invalid = Pt {
+        x: f32::NAN,
+        ..POLE
+    };
+    for (pole, inner, outer, center) in [
+        (POLE, -1.0, 60.0, None),
+        (POLE, 20.0, 20.0, None),
+        (POLE, 0.0, 61.0, None),
+        (POLE, 20.0, 60.0, Some(20.0)),
+        (POLE, 20.0, f32::NAN, None),
+        (Pt { x: 70.0, y: 69.0 }, 20.0, 60.0, None),
+        (invalid, 20.0, 60.0, None),
+    ] {
+        let arc = surface(None).semicircle(Half::Upper, pole, inner, outer, center);
+        assert!(arc.is_none());
+    }
+}
+
+#[kithara::test]
+fn center_activates_only_on_press() {
+    let mut control = pad(surface(Some(Half::Upper)));
+    let out = point(&mut control, PointerPhase::Down, 70.0, 70.0);
+    assert_eq!(out.value(), Some(PairAction::Activate(7)));
+    for phase in [PointerPhase::Move, PointerPhase::Up] {
+        let out = point(&mut control, phase, 70.0, 10.0);
+        assert!(out.is_captured() && !out.has_value());
+    }
+}
+
+#[kithara::test]
+fn cancellation_retires_the_owner_and_restores_the_last_commit() {
+    let mut control = pad(surface(None));
+    point(&mut control, PointerPhase::Down, 10.0, 10.0);
+    let out = point(&mut control, PointerPhase::Up, 130.0, 90.0);
+    assert_eq!(out.value(), Some(PairAction::Commit(7, [1.0, 1.0])));
+    point(&mut control, PointerPhase::Down, 10.0, 10.0);
+    let out = point(&mut control, PointerPhase::Cancel, 0.0, 0.0);
+    assert_eq!(out.value(), Some(PairAction::Cancel(7, [1.0, 1.0])));
+    assert_eq!(control.values(), [1.0, 1.0]);
+    for phase in [PointerPhase::Cancel, PointerPhase::Move, PointerPhase::Up] {
+        assert_eq!(point(&mut control, phase, 90.0, 10.0), Outcome::IGNORED);
+    }
+}
+
+#[kithara::test]
+fn keyboard_steps_match_absolute_edits_and_expose_each_axis() {
+    for mode in [None, Some(Half::Upper), Some(Half::Lower)] {
+        let mut keys = pad(surface(mode));
+        let mut pointer = pad(surface(mode));
+        for (key, axis, name, pair) in [
+            (Key::ArrowDown, Axis::Second, "Second", [0.5, 0.75]),
+            (Key::ArrowRight, Axis::First, "First", [0.75, 0.75]),
+        ] {
+            let input = Input::KeyPressed {
+                key,
+                modifiers: Modifiers::default(),
+                text: None,
+            };
+            keys.focus_axis(axis);
+            let out = keys.input(input, Hit::new(None, BOX));
+            assert_eq!(out.value(), Some(PairAction::Commit(7, pair)));
+            assert_eq!(keys.axis(axis), (name, 0.75, true));
+            let axes = keys.axes().expect("axes");
+            let reading = axes.into_iter().find(|a| a.focused).expect("focus");
+            let actual = (reading.name, reading.value, reading.step);
+            assert_eq!(actual, (name, 0.75, 0.25));
+            let handle = keys.handle(BOX).expect("handle");
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                let action = point(&mut pointer, phase, handle.x + 5.0, handle.y + 5.0).value();
+                assert!(action.is_some());
+            }
+            for (actual, expected) in pointer.values().into_iter().zip(pair) {
+                assert!((actual - expected).abs() < 1e-5);
+            }
+            for control in [&mut keys, &mut pointer] {
+                assert_eq!(control.repaint(), Repaint::NextFrame);
+                assert_eq!(control.frame(Duration::ZERO), None);
+                assert_eq!(control.repaint(), Repaint::None);
+            }
+        }
+        let mut fresh = pad(surface(mode));
+        let stray = point(&mut fresh, PointerPhase::Up, 50.0, 40.0);
+        assert_eq!(stray, Outcome::IGNORED);
+        assert_eq!(fresh.values(), [0.5, 0.5]);
+    }
+}
+
+#[path = "pair_skins.rs"]
+mod pair_skins;
+
+#[kithara::test]
+fn skins_preserve_the_external_pair_trace() {
+    use PairAction::{Activate, Cancel, Commit, Preview};
+    use PointerPhase::{Down, Move, Up};
+    let mut control = pad(surface(Some(Half::Upper)));
+    for (count, skin) in pair_skins::skins().into_iter().enumerate() {
+        let skin = skin.custom("two-axis");
+        let mut list = DrawListBuilder::default();
+        control.draw(&mut list, BOX, skin);
+        let drawing = list.finish();
+        assert_eq!(drawing.commands().len(), 4);
+        assert!(matches!(
+            &drawing.commands()[2],
+            DrawCmd::Fill { paint: Paint::Solid(ink), .. } if Some(*ink) == skin.color("ink")
+        ));
+        let handle = control.handle(BOX).expect("handle");
+        let y = if count == 0 { 25.0 } else { 5.0 };
+        let actual = (handle.x, handle.y, handle.w, handle.h);
+        assert_eq!(actual, (65.0, y, 10.0, 10.0));
+        let cancelled = Some(Cancel(7, [0.5, 1.0]));
+        for (phase, x, y, expected) in [
+            (Down, 70.0, 70.0, Some(Activate(7))),
+            (Up, 130.0, 70.0, None),
+            (Down, 10.0, 70.0, Some(Preview(7, [0.0, 1.0]))),
+            (Move, 70.0, 10.0, Some(Preview(7, [0.5, 1.0]))),
+            (Up, 70.0, 10.0, Some(Commit(7, [0.5, 1.0]))),
+            (Down, 130.0, 70.0, Some(Preview(7, [1.0, 1.0]))),
+            (PointerPhase::Cancel, 130.0, 70.0, cancelled),
+        ] {
+            assert_eq!(point(&mut control, phase, x, y).value(), expected);
+        }
+    }
+}
+
+#[kithara::test]
+fn secondary_button_cannot_finish_a_primary_drag() {
+    use PointerButton::{Primary, Secondary};
+    use PointerPhase::{Down, Move, Up};
+    let mut control = pad(surface(None));
+    let preview = |x| Some(PairAction::Preview(7, [x, 0.5]));
+    let commit = Some(PairAction::Commit(7, [1.0, 0.5]));
+    for (phase, button, x, expected) in [
+        (Down, Some(Primary), 10.0, preview(0.0)),
+        (Move, None, 70.0, preview(0.5)),
+        (Down, Some(Secondary), 70.0, None),
+        (Up, Some(Secondary), 70.0, None),
+        (Move, None, 200.0, preview(1.0)),
+        (Up, Some(Primary), 200.0, commit),
+    ] {
+        let mut pointer = mouse(phase, Some(Pt { x, y: 50.0 }));
+        pointer.button = button;
+        assert_eq!(deliver(&mut control, pointer).value(), expected);
+    }
+}
+
+#[kithara::test]
+#[case::mouse(PointerPhase::DoubleClick, true, true)]
+#[case::implicit_click(PointerPhase::DoubleClick, true, false)]
+#[case::explicit_click(PointerPhase::DoubleClick, false, true)]
+#[case::implicit_up(PointerPhase::Up, true, false)]
+#[case::explicit_up(PointerPhase::Up, false, true)]
+fn primary_release_commits_and_releases_the_pad(
+    #[case] phase: PointerPhase,
+    #[case] press: bool,
+    #[case] explicit: bool,
+) {
+    let mut control = pad(surface(None));
+    let start = Some(Pt { x: 10.0, y: 50.0 });
+    let mut down = mouse(PointerPhase::Down, start);
+    down.button = press.then_some(PointerButton::Primary);
+    assert!(deliver(&mut control, down).is_captured());
+    let at = Some(Pt { x: 70.0, y: 50.0 });
+    let mut end = mouse(phase, at);
+    end.button = explicit.then_some(PointerButton::Primary);
+    let released = deliver(&mut control, end);
+    assert_eq!(released.value(), Some(PairAction::Commit(7, [0.5; 2])));
+    let at = Some(Pt { x: 130.0, y: 50.0 });
+    let press = PointerInput::new(PointerId::finger(1), None, PointerPhase::Down, at, 1);
+    let next = deliver(&mut control, press);
+    assert_eq!(next.value(), Some(PairAction::Preview(7, [1.0, 0.5])));
+}

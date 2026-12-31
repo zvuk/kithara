@@ -14,22 +14,18 @@
 
 # kithara-ui
 
-Serializable modular UI model for kithara: skin, layout, and module documents, registries, and a
-compiler producing a normalized UI tree for renderers.
+Typed RON documents compile to a shared UI tree.
 
-- Documents are RON with a `schema`/`version` envelope. `*.klayout.ron`
-  defines a layout preset (split tree of modules). `*.kmodule.ron` defines a
-  reusable control module with includes, slots, and bindings. `*.kskin.ron`
-  defines palette, typography, geometry, and control metrics.
-- Controls deserialize as typed `ControlNode` variants with typed style and format fields;
-  bindings reference namespaced engine endpoints resolved through a typed registry at load time.
+- RON documents carry a schema and version. `*.klayout.ron` defines a module
+  tree, `*.kmodule.ron` defines controls, includes, slots and bindings, and
+  `*.kskin.ron` defines palette, typography, geometry and control metrics.
+- Typed `ControlNode` variants specify style and format. The registry resolves
+  namespaced engine bindings at load time.
 - `compile` takes the skin document, resolves includes with cycle detection and
   limits, and substitutes `$parameters`. It validates the graph and returns
   `CompiledUi`, or a typed error with the document path.
-- The default crate is GUI-toolkit independent and wasm-compatible; renderers consume
-  `CompiledUi`. The optional `render` feature converts the skin to iced-facing colors and adds
-  shared fonts, icons, events, and read-model contracts. Built-in presets and the complete
-  default skin live in `assets/`.
+- The toolkit-independent default supports wasm. `render` adds iced colors,
+  shared fonts, icons, events and read models. `assets/` holds presets and the default skin.
 - A skin can register its own TrueType/OpenType faces with
   `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
   the declaring skin; a variable font can supply all weights in one file. The
@@ -125,8 +121,22 @@ Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.
 
-The Iced drawing adapter preserves linear interpolation, coincident stops and
-premultiplied opacity with native vertex-colour meshes. Geometry is prepared
-before caching, so unchanged controls reuse it without retessellation.
+Iced uses native vertex-colour meshes for linear interpolation, coincident
+stops and premultiplied opacity. It caches prepared geometry to avoid
+retessellation.
+
+Use `region::Editor::bind` to switch sources and `replace` for updates.
+
+Linked width error is <= 2 * ulp(original width).
+At step 0.1, [0.0, 0.1] can move to [0.2, 0.3].
+An exact shift can snap one ULP to a bound at the same tick count.
+
+Forward slot input and share the editor frame with `region::Wave`.
+Nested lists use `list.child()` to reuse a supplied draw pool.
+Custom hosts can start with an unpooled list.
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui).
+
+Register `render::custom::TwoAxis` with `CustomKinds::with`. Map `PairAction`
+to host events for a rectangle or semicircle. Drag to preview, release to
+commit. Escape or capture loss cancels. Space switches axes. Arrows step.

@@ -66,11 +66,22 @@ queue.play();
 `replace_source(current_id, source)` prepares another source for the current
 track, retaining its identity, metadata, position and play/pause state. The
 accepted URL changes when the replacement enters the deck. Preparation failure
-keeps the accepted resource. A seek during preparation sets the entry of the
-replacement. Later replacements wait in order until that entry settles.
+keeps the accepted resource. Replacements wait in order. One `QueueCommand::Seek`
+can set the entry of the last replacement. The shown track rejects `seek` until
+all replacements settle. The queue refuses a cut if delivery, fades and minimum
+play time require more than 20 ms.
 
 `next` starts the prepared automatic successor without waiting for track end.
 An accepted manual target remains the cursor for later `next` calls.
+
+`QueueControl::snapshot()` reads the shown track and the session frame together.
+The track retains its source position, consumed mark and SYNC observation.
+`requested_position` holds the seek preview used by `position_seconds()`.
+`seek_command()` binds the seek to the shown item, receiver and segment.
+`rate()` returns zero until the mixer confirms playback on the current segment.
+
+`sync_default` sets the intent for later tracks. Each track starts without
+confirmed synchronization. With SYNC off, manual speed controls remain active.
 
 For an exact future output frame, use `post(QueueCommand::Next { transition, at: When::At(frame) })`, with `When` from `kithara-command`. The successor must
 already be prepared. A late frame or unavailable successor is refused without

@@ -298,6 +298,9 @@ fn recycled_capacity_limits_native_and_converted_pages() {
     let _audio = graph.materialize(&key, 8, &mut ramp).expect("g");
     eq_err(graph.prepare::<I16Key>(&key, 0..1, RoundNearest), Budget);
     assert_eq!(graph.resident_bytes(), 32);
+    drop(graph.pools.get_with_len::<f32>(1024).expect("f32"));
+    let k2 = graph.key(TrackScope::new(2), spec()).expect("k2");
+    eq_err(graph.materialize(&k2, 8, &mut ramp), Budget);
 }
 
 #[kithara::test]
@@ -376,6 +379,41 @@ fn ram_only_cache_runs_on_graph_pool_inside_larger_region() {
     assert_eq!(cache.resident_bytes(), 128);
     cache.reserve_staging(0, Playback).expect("rel");
     assert_eq!(cache.resident_bytes(), 32);
+}
+
+#[kithara::test]
+fn private_packet_conversions_reject_foreign_sessions_and_preserve_borrows() {
+    let mut cache = conv_cache::<f32>(1024 * 1024);
+    let k = cache.key(TrackScope::new(1), spec()).expect("key");
+    let w = cache.writer(&k, Playback).expect("writer");
+    cache.begin_packets(&w, crate::ScanReuse::Verified).unwrap();
+    let info = kithara_signal::AudioChunkInfo {
+        spec: spec(),
+        frames: 8,
+        ..Default::default()
+    };
+    cache.stage_packet(&w, 0, info).expect("stage");
+    let res = w.write_packets(&mut cache, 0, geometry(8), &mut ramp);
+    assert_eq!(res, Ok(WriteStatus::Resident));
+    let held = cache.prepare::<F64Key>(&k, 0..1, Exact).expect("own");
+    assert_eq!(ch0(&held, 0)[7].get(), 7.);
+    let miss = |c: &mut AudioCache<_, _>| {
+        let conv = c.prepare::<F64Key>(&k, 0..1, Exact).unwrap();
+        c.pin(&k, 0..1).unwrap().view(0).is_none() && conv.view(0).is_none()
+    };
+    cache.finish_packets();
+    assert!(miss(&mut cache));
+    cache.begin_packets(&w, crate::ScanReuse::Verified).unwrap();
+    assert!(miss(&mut cache));
+    cache.stage_packet(&w, 0, info).expect("stage2");
+    let wrote2 = w.write_packets(&mut cache, 0, geometry(8), &mut |f, _| ramp(f + 100, 0));
+    assert_eq!(wrote2, Ok(WriteStatus::Resident));
+    let next = cache.prepare::<F64Key>(&k, 0..1, Exact).expect("next");
+    assert_eq!((ch0(&next, 0)[7].get(), ch0(&held, 0)[7].get()), (107., 7.));
+    let bytes = cache.resident_bytes();
+    drop(held);
+    cache.collect();
+    assert!(cache.resident_bytes() < bytes && ch0(&next, 0)[7].get() == 107.);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1122,6 +1160,117 @@ mod native {
         assert_eq!(cache.prefetch(&a, [0]), Ok(0));
         assert_eq!(cache.prefetch(&b, [0]), Ok(1));
         assert_eq!(cache.prefetch(&c, [0]), Ok(1));
+    }
+
+    #[kithara::test(cfg(unix))]
+    fn failed_invalidation_quarantine_survives_disk_reopen() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let chmod = |p: &Path, m| fs::set_permissions(p, PermissionsExt::from_mode(m));
+        let pin = |p: &Path| {
+            let _ = fs::remove_file(p);
+            fs::create_dir_all(p.join("pin")).unwrap();
+        };
+        let unpin = |p: &Path, b: &[u8]| {
+            fs::remove_dir_all(p).unwrap();
+            fs::write(p, b).unwrap();
+        };
+        let pf0 = |p: &Path, b, k: &MaterializationKey| open_disk(p, b, QuotaLru).prefetch(k, [0]);
+        let v1 = |p: &Path, k: &MaterializationKey| page_file(p, k, "v1-000000.raw");
+        let idx_of = |p: &Path| p.join("audio-pages-v2/_index");
+        let wr = |c: &mut AudioCache<Pools>, k: &MaterializationKey, pol, n: usize| {
+            let g = Some(geometry(u64::try_from(n).unwrap()));
+            c.writer(k, pol).unwrap().write(c, 0, n, g, &mut ramp)
+        };
+        for lock_index in [false, true] {
+            let (root, mut cache, k) = bootk(300, QuotaLru);
+            assert_eq!(wr(&mut cache, &k, BackgroundScan, 3), Ok(STORED));
+            let (path, idx) = (v1(root.path(), &k), idx_of(root.path()));
+            let dir = path.parent().unwrap().to_path_buf();
+            let q = idx.join("quarantine.v1");
+            let _ = (chmod(&path, 0o444).unwrap(), chmod(&dir, 0o555).unwrap());
+            if lock_index {
+                let _ = (chmod(&q, 0o444).unwrap(), chmod(&idx, 0o555).unwrap());
+            }
+            assert_eq!(wr(&mut cache, &k, Playback, 8), Ok(WriteStatus::Resident));
+            drop(cache);
+            assert_eq!(pf0(root.path(), 300, &k), Ok(0));
+            let _ = (chmod(&dir, 0o755).unwrap(), chmod(&path, 0o644));
+            if lock_index {
+                let _ = (chmod(&idx, 0o755).unwrap(), chmod(&q, 0o644).unwrap());
+            }
+            let mut ro = open_disk(root.path(), 300, QuotaLru);
+            assert!(ro.prefetch(&k, [0]) == Ok(0) && ro.pin(&k, 0..1).unwrap().view(0).is_none());
+        }
+        let (r2, mut c2, k2) = bootk(300, QuotaLru);
+        let (pools, v2) = (c2.pools().clone(), r2.path().join("audio-pages-v2"));
+        seed(&mut c2, &k2);
+        drop(c2);
+        pin(&v2.join("_index/quarantine.v1"));
+        pin(&v2.join(".quarantine"));
+        let root = r2.path().into();
+        let b = AssetStore::builder(pools).backend(StorageBackend::Disk { root });
+        let cfg = b.max_bytes(300).max_assets(8).cancel(tok()).into_config();
+        assert!(matches!(AudioDisk::open(cfg, QuotaLru), Err(DiskPage)));
+        let mut ram = make_cache(1024 * 1024);
+        let mem = ram.materialize(&key(&ram, 1, 0, 0), 8, &mut ramp).unwrap();
+        assert!(mem.view(0).is_some());
+        let (r3, mut c3) = boot(900, QuotaLru);
+        let [ka, kb, kc] = [1, 2, 3].map(|id| key(&c3, id, 0, 0));
+        assert_eq!(wr(&mut c3, &ka, BackgroundScan, 3), Ok(STORED));
+        assert_eq!(wr(&mut c3, &kb, BackgroundScan, 3), Ok(STORED));
+        drop(c3);
+        let (mut c3, mut saved) = (open_disk(r3.path(), 900, QuotaLru), Vec::new());
+        for k in [&ka, &kb] {
+            let p = v1(r3.path(), k);
+            saved.push((p.clone(), fs::read(&p).unwrap()));
+            pin(&p);
+            assert_eq!(wr(&mut c3, k, Playback, 8), Ok(WriteStatus::Resident));
+        }
+        c3.evict_source(99);
+        assert_eq!(wr(&mut c3, &kc, BackgroundScan, 3), Ok(STORED));
+        drop(c3);
+        for (p, bytes) in &saved {
+            unpin(p, bytes);
+        }
+        let q3 = idx_of(r3.path()).join("quarantine.v1");
+        let raw = fs::read_to_string(&q3).unwrap();
+        assert!(raw.starts_with("CLEAN\n") && raw.contains("\nEND 2 "));
+        let prefix = format!("{}\n", raw.lines().take(2).collect::<Vec<_>>().join("\n"));
+        for bad in [prefix.as_str(), "CLEAN\n", "bad"] {
+            fs::write(&q3, bad).unwrap();
+            assert!(pf0(r3.path(), 900, &ka) == Ok(0) && pf0(r3.path(), 900, &kb) == Ok(0));
+        }
+        let _ = (fs::write(&q3, raw).unwrap(), chmod(&q3, 0o000).unwrap());
+        assert!(pf0(r3.path(), 900, &ka) == Ok(0) && pf0(r3.path(), 900, &ka) == Ok(0));
+        let (r4, mut c4, k4) = bootk(300, QuotaLru);
+        assert_eq!(wr(&mut c4, &k4, BackgroundScan, 3), Ok(STORED));
+        drop(c4);
+        let (p4, idx4) = (v1(r4.path(), &k4), idx_of(r4.path()));
+        let (av4, q4) = (idx4.join("availability.bin"), idx4.join("quarantine.v1"));
+        let (pb, ab) = (fs::read(&p4).unwrap(), fs::read(&av4).unwrap());
+        let mut c4 = open_disk(r4.path(), 300, QuotaLru);
+        pin(&av4);
+        assert_eq!(wr(&mut c4, &k4, Playback, 8), Ok(WriteStatus::Resident));
+        c4.evict_source(k4.source_id());
+        drop(c4);
+        assert!(fs::read_to_string(&q4).unwrap().contains("\nEND 1 "));
+        let _ = (unpin(&av4, &ab), pin(&p4));
+        assert_eq!(pf0(r4.path(), 300, &k4), Ok(0));
+        assert!(fs::read_to_string(&q4).unwrap().contains("\nEND 1 "));
+        let _ = (unpin(&p4, &pb), fs::write(&av4, ab).unwrap());
+        let mut ro4 = open_disk(r4.path(), 300, QuotaLru);
+        assert!(ro4.prefetch(&k4, [0]) == Ok(0) && !p4.exists());
+        assert_eq!(wr(&mut ro4, &k4, BackgroundScan, 3), Ok(STORED));
+        drop(ro4);
+        assert!(fs::read_to_string(&q4).unwrap().contains("\nEND 0 "));
+        let ab5 = fs::read(&av4).unwrap();
+        fs::write(&av4, b"broken").unwrap();
+        drop(open_disk(r4.path(), 300, QuotaLru));
+        assert!(fs::read_to_string(q4).unwrap().starts_with("CLEAN\n"));
+        let res5 = wr(&mut open_disk(r4.path(), 300, QuotaLru), &k4, Playback, 8);
+        assert_eq!(res5, Ok(WriteStatus::Resident));
+        fs::write(av4, ab5).unwrap();
+        assert_eq!(pf0(r4.path(), 300, &k4), Ok(0));
     }
 
     #[kithara::test]

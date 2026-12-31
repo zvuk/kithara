@@ -113,13 +113,15 @@ impl ChunkCursor {
     }
 }
 
-pub(super) enum ReadBuffer<'a, 'b, E = f32> {
-    Interleaved(&'a mut [E]),
-    Planar(&'a mut [&'b mut [E]]),
+/// Destination for decoded interleaved samples or equal-length planes.
+#[non_exhaustive]
+pub enum ReadBuffer<'buffer, 'plane, E = f32> {
+    Interleaved(&'buffer mut [E]),
+    Planar(&'buffer mut [&'plane mut [E]]),
 }
 
 impl<E> ReadBuffer<'_, '_, E> {
-    pub(super) fn capacity(&self) -> Result<usize, DecodeError> {
+    pub(crate) fn capacity(&self) -> Result<usize, DecodeError> {
         match self {
             Self::Interleaved(output) => Ok(output.len()),
             Self::Planar(output) => {

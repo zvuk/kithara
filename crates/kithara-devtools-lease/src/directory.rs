@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-lease) & test(=directory::tests::a_heartbeat_failure_stops_and_reaps_the_child)'"]
     fn lease_child() {
         println!("lease child ready");
         io::stdout().flush().unwrap();
@@ -587,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-lease) & test(=directory::tests::wait_keeps_an_exited_child_status_when_the_heartbeat_fails)'"]
     fn lease_child_exits() {
         std::process::exit(7);
     }

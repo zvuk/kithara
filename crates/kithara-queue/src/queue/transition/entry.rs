@@ -207,6 +207,9 @@ where
             .pending_handover
             .is_some_and(|pending| pending.item == id);
         if matches!(at, When::At(_)) {
+            if standing.is_some_and(|target| target.material.is_some()) {
+                return Err(PlayError::NotReady.into());
+            }
             self.refuse_exact_under_custody(id)?;
         }
         let replace_pending_manual =
@@ -231,7 +234,9 @@ where
         target.settings = settings;
         target.transition = transition;
         target.reason = reason;
-        target.material = target.material.or(MaterialEntry::for_reason(reason));
+        target.material = target
+            .material
+            .or_else(|| MaterialEntry::for_reason(reason));
         let load = self
             .incoming_index(id)
             .and_then(|index| self.active.get(index))

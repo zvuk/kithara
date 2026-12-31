@@ -1,5 +1,3 @@
-//! Linear integer PCM policies and equilibrium-centered checked/saturating arithmetic.
-
 use crate::{
     error::SampleError,
     pcm24::{I24, U24},
@@ -10,22 +8,22 @@ use crate::{
 
 /// Linear integer PCM representation supporting widened equilibrium-centered arithmetic.
 pub trait IntSample: SampleRepr {
-    /// Minimum representable value as `i128`.
-    const MIN_I128: i128;
-    /// Maximum representable value as `i128`.
-    const MAX_I128: i128;
     /// Physical silence value as `i128` (`0` for signed, midpoint for unsigned).
     const EQUILIBRIUM_I128: i128;
+    /// Maximum representable value as `i128`.
+    const MAX_I128: i128;
     /// Maximum symmetric offset around `EQUILIBRIUM_I128` fitting inside `[MIN_I128, MAX_I128]`.
     const MAX_SYM_OFFSET: u64;
-
-    /// Convert a validated storage value to `i128`.
-    fn to_i128(storage: Self::Storage) -> i128;
+    /// Minimum representable value as `i128`.
+    const MIN_I128: i128;
 
     /// Convert an `i128` back into `Self::Storage` if within `[MIN_I128, MAX_I128]`.
     /// # Errors
     /// Returns [`SampleError::ArithmeticOverflow`] if `value` lies outside `[MIN_I128, MAX_I128]`.
     fn from_i128_checked(value: i128) -> Result<Self::Storage, SampleError>;
+
+    /// Convert a validated storage value to `i128`.
+    fn to_i128(storage: Self::Storage) -> i128;
 }
 
 macro_rules! imath {
@@ -115,11 +113,6 @@ impl<T: IntSample> SamplePolicy<T> for FullScale {
     const IS_FULL_SCALE_COMPATIBLE: bool = true;
 
     #[inline]
-    fn validate() -> Result<(), SampleError> {
-        Ok(())
-    }
-
-    #[inline]
     fn check(_storage: T::Storage) -> Result<(), SampleError> {
         Ok(())
     }
@@ -128,18 +121,14 @@ impl<T: IntSample> SamplePolicy<T> for FullScale {
     fn clip(storage: T::Storage) -> Result<T::Storage, SampleError> {
         Ok(storage)
     }
+
+    #[inline]
+    fn validate() -> Result<(), SampleError> {
+        Ok(())
+    }
 }
 
 impl<T: IntSample, const LIMIT: u64> BoundSpec<T> for IntOffset<LIMIT> {
-    #[inline]
-    fn validate() -> Result<(), SampleError> {
-        if LIMIT == 0 || LIMIT > T::MAX_SYM_OFFSET {
-            Err(SampleError::InvalidPolicy)
-        } else {
-            Ok(())
-        }
-    }
-
     #[inline]
     fn check(storage: T::Storage) -> Result<(), SampleError> {
         <Self as BoundSpec<T>>::validate()?;
@@ -158,6 +147,15 @@ impl<T: IntSample, const LIMIT: u64> BoundSpec<T> for IntOffset<LIMIT> {
         let limit = i128::from(LIMIT);
         let offset = (T::to_i128(storage) - T::EQUILIBRIUM_I128).clamp(-limit, limit);
         T::from_i128_checked(T::EQUILIBRIUM_I128 + offset)
+    }
+
+    #[inline]
+    fn validate() -> Result<(), SampleError> {
+        if LIMIT == 0 || LIMIT > T::MAX_SYM_OFFSET {
+            Err(SampleError::InvalidPolicy)
+        } else {
+            Ok(())
+        }
     }
 }
 

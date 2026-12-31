@@ -7,7 +7,7 @@ use kithara::{
     download::DownloaderEvent,
     events::{BusEvent, EventSet},
     file::FileEvent,
-    hls::HlsEvent,
+    hls::{DrmEvent, HlsEvent},
     host::TransportEvent,
     play::PlayerEvent,
 };
@@ -22,6 +22,7 @@ pub enum TestEvent {
     Bus(BusEvent),
     Decoder(DecoderEvent),
     Downloader(DownloaderEvent),
+    Drm(DrmEvent),
     File(FileEvent),
     Hls(HlsEvent),
     #[cfg(any(feature = "all", feature = "offline", feature = "wasm"))]

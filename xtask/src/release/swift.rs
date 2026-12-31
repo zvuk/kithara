@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
+use super::tag;
 use crate::{apple::copy_dir_all, ci::process::Process, config::ReleaseConfig};
 
 pub(super) fn verify(root: &Path, cfg: &ReleaseConfig, swift: &str) -> Result<()> {
@@ -12,7 +13,7 @@ pub(super) fn verify(root: &Path, cfg: &ReleaseConfig, swift: &str) -> Result<()
         staging.path().join("Package.resolved"),
     )?;
     let process = Process::new(staging.path(), BTreeMap::new());
-    check_consumer(&process, swift)?;
+    check_consumer(&process, swift, cfg)?;
     for flag in ["0", "true", "1"] {
         dump(&process, swift, Some(flag))
             .with_context(|| format!("checking Swift dependencies with KITHARA_DOCS={flag}"))?;
@@ -44,8 +45,30 @@ fn package_command(process: &Process, swift: &str) -> Command {
     command
 }
 
-fn check_consumer(process: &Process, swift: &str) -> Result<()> {
-    dump(process, swift, None)?;
+fn check_consumer(process: &Process, swift: &str, cfg: &ReleaseConfig) -> Result<()> {
+    let targets = dump(process, swift, None)?;
+    let manifest = fs::read_to_string(process.root().join("Package.swift"))?;
+    let (version, checksum) = tag::manifest_stamp(&manifest)?;
+    tag::validate_version(version).context("invalid Package.swift version")?;
+    let url = format!(
+        "https://github.com/{}/releases/download/{}/{}",
+        cfg.github_repo,
+        tag::tag_of(version),
+        cfg.core_asset
+    );
+    let mut binaries = targets.iter().filter(|target| target.kind == "binary");
+    let binary = binaries.next().context("missing Swift binary target")?;
+    ensure!(binaries.next().is_none(), "multiple Swift binary targets");
+    ensure!(
+        cfg.core_asset.strip_suffix(".xcframework.zip") == Some(binary.name.as_str())
+            && binary.url.as_deref() == Some(url.as_str())
+            && binary.checksum.as_deref() == Some(checksum),
+        "Swift binary target must use {url} with SHA-256 {checksum}"
+    );
+    resolve(process, swift)
+}
+
+fn resolve(process: &Process, swift: &str) -> Result<()> {
     let mut command = package_command(process, swift);
     process.run_command(
         command.arg("resolve"),
@@ -56,7 +79,7 @@ fn check_consumer(process: &Process, swift: &str) -> Result<()> {
     check_pins(&resolved.pins, false)
 }
 
-fn dump(process: &Process, swift: &str, flag: Option<&str>) -> Result<()> {
+fn dump(process: &Process, swift: &str, flag: Option<&str>) -> Result<Vec<Target>> {
     let mut command = package_command(process, swift);
     if let Some(value) = flag {
         command.env("KITHARA_DOCS", value);
@@ -68,6 +91,16 @@ fn dump(process: &Process, swift: &str, flag: Option<&str>) -> Result<()> {
 #[derive(Deserialize)]
 struct Manifest {
     dependencies: Vec<Dependency>,
+    targets: Vec<Target>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Target {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    url: Option<String>,
+    checksum: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -86,7 +119,7 @@ struct Pin {
     identity: String,
 }
 
-fn check_dependencies(reply: &str, docs: bool) -> Result<()> {
+fn check_dependencies(reply: &str, docs: bool) -> Result<Vec<Target>> {
     let manifest: Manifest =
         serde_json::from_str(reply).context("parsing Swift dependency graph")?;
     let pins: Vec<_> = manifest
@@ -97,7 +130,8 @@ fn check_dependencies(reply: &str, docs: bool) -> Result<()> {
             pin
         })
         .collect();
-    check_pins(&pins, docs)
+    check_pins(&pins, docs)?;
+    Ok(manifest.targets)
 }
 
 fn check_pins(pins: &[Pin], docs: bool) -> Result<()> {
@@ -121,6 +155,65 @@ mod tests {
     use super::*;
     use crate::ci::process::Recording;
 
+    fn config() -> ReleaseConfig {
+        ReleaseConfig {
+            github_repo: "example/sdk".into(),
+            core_asset: "Engine.xcframework.zip".into(),
+            ..ReleaseConfig::default()
+        }
+    }
+
+    fn binary() -> serde_json::Value {
+        serde_json::json!({
+            "type": "binary",
+            "name": "Engine",
+            "url": "https://github.com/example/sdk/releases/download/v1.2.3/Engine.xcframework.zip",
+            "checksum": "ab".repeat(32)
+        })
+    }
+
+    fn consumer(root: &Path, targets: &serde_json::Value) -> Result<Process> {
+        fs::write(
+            root.join("Package.swift"),
+            format!(
+                "let version = \"1.2.3\"\nlet checksum = \"{}\"\n",
+                "ab".repeat(32)
+            ),
+        )?;
+        let reply = serde_json::json!({
+            "dependencies": [{"sourceControl": [{"identity": "rxswift"}]}],
+            "targets": targets
+        });
+        let recording = Recording::default().with_reply(&["swift", "package"], &reply.to_string());
+        Ok(Process::recording(root, recording))
+    }
+
+    #[test]
+    fn swift_rejects_binary_drift_before_resolution() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut stale = binary();
+        stale["url"] = stale["url"]
+            .as_str()
+            .expect("fixture URL")
+            .replace("v1.2.3", "v1.2.2")
+            .into();
+        let mut wrong = binary();
+        wrong["checksum"] = "cd".repeat(32).into();
+        for targets in [
+            serde_json::json!([]),
+            serde_json::json!([binary(), binary()]),
+            serde_json::json!([{"type":"binary","name":"Engine","path":"local.xcframework"}]),
+            serde_json::json!([stale]),
+            serde_json::json!([wrong]),
+        ] {
+            let process = consumer(root.path(), &targets)?;
+            let error = check_consumer(&process, "swift", &config()).expect_err("binary drift");
+            assert!(error.to_string().contains("binary target"), "{error}");
+            assert_eq!(process.recorded().expect("recording").steps().len(), 1);
+        }
+        Ok(())
+    }
+
     #[test]
     fn default_consumer_dumps_and_resolves_without_docc() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -128,10 +221,11 @@ mod tests {
             root.path().join("Package.resolved"),
             r#"{"pins":[{"identity":"rxswift"}]}"#,
         )?;
-        let reply = r#"{"dependencies":[{"sourceControl":[{"identity":"rxswift"}]}]}"#;
-        let recording = Recording::default().with_reply(&["swift", "package"], reply);
-        let process = Process::recording(root.path(), recording);
-        check_consumer(&process, "swift")?;
+        let process = consumer(
+            root.path(),
+            &serde_json::json!([{"type":"regular","name":"Client"}, binary()]),
+        )?;
+        check_consumer(&process, "swift", &config())?;
         let recording = process.recorded().expect("recorded Swift commands");
         let steps = recording.steps();
         assert_eq!(steps.len(), 2);
@@ -145,13 +239,15 @@ mod tests {
     }
 
     #[test]
-    fn default_consumer_rejects_docc_before_resolution() {
-        let reply = r#"{"dependencies":[{"sourceControl":[{"identity":"swift-docc-plugin"}]}]}"#;
+    fn default_consumer_rejects_docc_before_resolution() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let reply = r#"{"targets":[],"dependencies":[{"sourceControl":[{"identity":"swift-docc-plugin"}]}]}"#;
         let recording = Recording::default().with_reply(&["swift", "package"], reply);
-        let process = Process::recording(Path::new("."), recording);
-        let error = check_consumer(&process, "swift").expect_err("unexpected plugin");
+        let process = Process::recording(root.path(), recording);
+        let error = check_consumer(&process, "swift", &config()).expect_err("unexpected plugin");
         assert!(error.to_string().contains("swift-docc-plugin"));
         assert_eq!(process.recorded().expect("recording").steps().len(), 1);
+        Ok(())
     }
 
     #[test]
@@ -161,20 +257,18 @@ mod tests {
             root.path().join("Package.resolved"),
             r#"{"pins":[{"identity":"rxswift"},{"identity":"swift-docc-plugin"}]}"#,
         )?;
-        let reply = r#"{"dependencies":[{"sourceControl":[{"identity":"rxswift"}]}]}"#;
-        let recording = Recording::default().with_reply(&["swift", "package"], reply);
-        let process = Process::recording(root.path(), recording);
-        let error = check_consumer(&process, "swift").expect_err("transitive plugin");
+        let process = consumer(root.path(), &serde_json::json!([binary()]))?;
+        let error = check_consumer(&process, "swift", &config()).expect_err("transitive plugin");
         assert!(error.to_string().contains("swift-docc-plugin"));
         Ok(())
     }
 
     #[test]
     fn docs_require_the_plugin_and_a_valid_dependency_graph() {
-        for reply in ["{}", "not JSON", r#"{"dependencies":[]}"#] {
+        for reply in ["{}", "not JSON", r#"{"targets":[],"dependencies":[]}"#] {
             assert!(check_dependencies(reply, true).is_err());
         }
-        let reply = r#"{"dependencies":[
+        let reply = r#"{"targets":[],"dependencies":[
             {"sourceControl":[{"identity":"rxswift"}]},
             {"sourceControl":[{"identity":"swift-docc-plugin"}]}
         ]}"#;
@@ -277,6 +371,7 @@ let package = Package(
             url.as_str(),
         ]);
         process.run_command(&mut command, "configure the RxSwift mirror")?;
-        check_consumer(&process, "swift")
+        dump(&process, "swift", None)?;
+        resolve(&process, "swift")
     }
 }

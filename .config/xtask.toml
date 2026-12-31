@@ -6750,6 +6750,7 @@ semantics = { kind = "diagnostic", acceptance = "native-exit" }
 ".github/workflows/dispatch.yml::windows" = ["windows"]
 ".github/workflows/host.yml::provision" = ["host-provision"]
 ".github/workflows/lane.yml::run" = ["ci-execute"]
+".github/workflows/quality-assessment.yml::assess" = ["quality-assess"]
 ".github/workflows/report.yml::report" = ["ci-report"]
 ".github/workflows/run.yml::dependent" = ["catalog:all"]
 ".github/workflows/run.yml::dependent-final" = ["catalog:all"]

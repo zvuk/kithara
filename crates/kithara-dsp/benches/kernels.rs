@@ -353,7 +353,12 @@ mod consts {
     use super::NonZeroUsize;
 
     pub(super) const FFT_LENS: [usize; 3] = [1_024, 3_072, 4_096];
+    pub(super) const GAIN32: f32 = 0.5;
+    pub(super) const GAIN64: f64 = 0.5;
+    pub(super) const POISON16: i16 = 1_234;
+    pub(super) const POISON32: f32 = 7.0;
     pub(super) const SIX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5);
+    pub(super) const SUFFIX: usize = 3;
     pub(super) const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 }
 
@@ -1523,6 +1528,7 @@ fn source_frames(c: &mut Criterion) {
 
 fn criterion_benchmarks(c: &mut Criterion) {
     pcm16_conversion(c);
+    pcm16_quantization(c);
     pcm_comparisons(c);
     typed_pcm_comparisons(c);
     last_loud(c);
@@ -1605,6 +1611,13 @@ metabench::main!(
     benchmarks = [
         KERNEL_PCM16_DECODE,
         KERNEL_PCM16_ENCODE,
+        KERNEL_PCM16_QUANTIZATION,
+        KERNEL_LLC_I32,
+        KERNEL_LLC_DYADIC_I16,
+        KERNEL_LLC_DYADIC_I32,
+        KERNEL_HALF_I16,
+        KERNEL_HALF_F32,
+        KERNEL_HALF_F64,
         KERNEL_LAST_LOUD,
         KERNEL_SVF_FIXED,
         KERNEL_CROSSFADE_LINEAR,

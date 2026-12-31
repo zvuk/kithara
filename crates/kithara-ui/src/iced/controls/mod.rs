@@ -7,7 +7,7 @@ mod tree;
 
 pub(crate) use chrome::{ChromeLeaf, chrome_leaf, header_chevron};
 pub(crate) use marks::{Marked, Marks, Probe};
-pub(crate) use painted::{Gesture, Paint, PaintState, blur_artwork};
+pub(crate) use painted::{Gesture, Paint, PaintState, blur_artwork, paint_region};
 pub(crate) use scroll::{RetainedCanvas, RetainedCanvasState};
 pub(crate) use snap::snapped;
 pub(crate) use tree::{sync_tree_scroll, tree_rows};

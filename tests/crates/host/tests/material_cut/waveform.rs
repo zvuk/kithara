@@ -6,7 +6,7 @@ use num_traits::AsPrimitive;
 
 pub(super) type Frame = [f32; 2];
 
-pub(super) const RAMP_SECONDS: f32 = 0.004;
+const RAMP_SECONDS: f32 = 0.004;
 pub(super) const OLD: Frame = [0.5, 0.0];
 pub(super) const ENTRIES: [Frame; 3] = [[0.125, 0.5], [-0.5, 0.25], [-0.25, -0.5]];
 pub(super) const HEADS: [Frame; 3] = [[0.25, 0.5], [0.5, -0.375], [0.375, 0.125]];

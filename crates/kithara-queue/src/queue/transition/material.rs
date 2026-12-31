@@ -96,7 +96,7 @@ where
             .or_else(|| self.material_owner())
     }
 
-    fn material_owner(&self) -> Option<TrackId> {
+    pub(in crate::queue) fn material_owner(&self) -> Option<TrackId> {
         self.material
             .pending
             .back()
@@ -112,6 +112,25 @@ where
             .find_map(|pending| pending.entry)
             .or_else(|| self.active_material()?.material?.position())
     }
+}
+
+impl<S, F> Queue<S, F>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    F: TrackFactory,
+{
+    fn check_material_room(&self, ahead: usize) -> Result<(), PlayError> {
+        let (now, delivery) = self.clock.ok_or(PlayError::Untimed)?;
+        let ramp = self.material_ramp_frames()?;
+        let mut entry = self.material_floor(now + delivery) + ramp;
+        for _ in 0..ahead {
+            entry = entry + delivery.max(consts::MATERIAL_DWELL) + ramp;
+        }
+        if entry > now + self.frames(consts::MATERIAL_HOLD)? {
+            return Err(PlayError::Full("material"));
+        }
+        Ok(())
+    }
 
     fn queue_material(
         &mut self,
@@ -119,9 +138,8 @@ where
         source: TrackSource<S>,
         replaces: Option<TrackId>,
     ) -> Result<Option<Seq>, QueueError> {
-        if self.material.pending.len() >= consts::MATERIAL_BACKLOG {
-            return Err(PlayError::Full("material").into());
-        }
+        let ahead = self.material.pending.len() + usize::from(self.active_material().is_some());
+        self.check_material_room(ahead)?;
         self.material.pending.push_back(PendingMaterial {
             source,
             replaces,
@@ -130,13 +148,7 @@ where
         });
         Ok(None)
     }
-}
 
-impl<S, F> Queue<S, F>
-where
-    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    F: TrackFactory,
-{
     pub(in crate::queue) fn admit_entry_replacement(
         &mut self,
         index: usize,
@@ -148,6 +160,9 @@ where
         let old = self.tracks.records().get(index).map(|record| record.id);
         if old.is_some() && old == self.listed_material() {
             return self.queue_material(id, source, self.material_owner());
+        }
+        if old == self.current && old.is_some_and(|id| self.is_entry_playing(id)) {
+            self.check_material_room(0)?;
         }
         self.start_material((id, MaterialEntry::Origin), |queue| {
             queue.replace_entry(index, id, source, output, out)
@@ -187,6 +202,9 @@ where
         if entry.is_some() {
             return Err(PlayError::Full("material entry").into());
         }
+        if self.material.pending.is_empty() && self.target.is_some_and(|target| target.playing) {
+            self.check_material_room(0)?;
+        }
         self.refuse_material_custody()?;
         if self.pending_handover.is_some() && self.material.pending.is_empty() {
             let target = self.target.ok_or(PlayError::NotReady)?;
@@ -214,17 +232,13 @@ where
         let incoming = self
             .active_material()
             .and_then(|target| self.incoming_index(target.to));
-        for index in [self.active_current_index(), incoming]
-            .into_iter()
-            .flatten()
-        {
-            if self
-                .active
+        let participants = [self.active_current_index(), incoming];
+        if participants.into_iter().flatten().any(|index| {
+            self.active
                 .get_mut(index)
                 .is_some_and(|active| active.track.arbitrate_tempo_custody())
-            {
-                return Err(PlayError::NotReady);
-            }
+        }) {
+            return Err(PlayError::NotReady);
         }
         Ok(())
     }
@@ -347,6 +361,9 @@ where
     }
 
     pub(super) fn material_floor(&self, earliest: SessionFrame) -> SessionFrame {
+        let earliest = self.clock.map_or(earliest, |(_, delivery)| {
+            earliest.max(self.deck.mixer.at + delivery)
+        });
         let current = self.active_current_index().and_then(|i| self.active.get(i));
         match current.map(|active| active.track.snapshot().as_ref().status) {
             Some(PlayingStatus::Playing { since }) => earliest.max(since + consts::MATERIAL_DWELL),
