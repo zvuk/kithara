@@ -21,6 +21,12 @@ mod mixing;
 mod offline_recording;
 #[cfg(not(target_arch = "wasm32"))]
 mod sampler_host;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod sampler_host_artifact;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod sampler_host_bank;
+#[cfg(not(target_arch = "wasm32"))]
+mod sampler_host_routes;
 #[cfg(not(target_arch = "wasm32"))]
 mod send_fx;
 #[cfg(not(target_arch = "wasm32"))]
