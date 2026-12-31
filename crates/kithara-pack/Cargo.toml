@@ -33,7 +33,6 @@ runtime = [
     "dep:kithara-net",
     "dep:kithara-platform",
     "dep:kithara-storage",
-    "dep:libc",
     "dep:url",
 ]
 client-reqwest = ["kithara-download?/client-reqwest"]
@@ -59,9 +58,6 @@ sha2 = { workspace = true }
 tar = { workspace = true }
 thiserror = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
@@ -78,6 +74,8 @@ kithara-test-utils = { workspace = true, features = ["http-server"] }
 tempfile = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+base64 = { workspace = true }
+serde_json = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
 [lints]

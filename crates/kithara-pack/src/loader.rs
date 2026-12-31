@@ -1,9 +1,6 @@
-#[cfg(all(unix, not(target_arch = "wasm32")))]
-use std::os::unix::fs::OpenOptionsExt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
-    fs::OpenOptions,
-    io::{ErrorKind, Read},
+    io::Read,
     path::{Path, PathBuf},
 };
 use std::{
@@ -30,6 +27,8 @@ use kithara_platform::{
     tokio::{self, runtime::Handle, sync::watch, task::spawn_on},
 };
 use kithara_storage::StorageError;
+#[cfg(not(target_arch = "wasm32"))]
+use kithara_storage::snapshot::SnapshotReader;
 use url::Url;
 
 use crate::{Decoder, Directory, Error, Limits, PackPin, ReadyPack, transfer::Stage};
@@ -244,7 +243,16 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     ) -> Result<Attachment<S>, LoadError> {
         let runtime = Handle::try_current().map_err(|_| LoadError::Runtime)?;
         #[cfg(not(target_arch = "wasm32"))]
-        self.check_disk_hit(key)?;
+        if self.store.ephemeral_cache_capacity().is_none() {
+            let store = self.store.clone();
+            let candidate = key.clone();
+            if spawn_sync(move || store.invalidate_damaged_file(&candidate))
+                .await
+                .map_err(|_| LoadError::Interrupted)??
+            {
+                return Err(Error::Integrity.into());
+            }
+        }
         let context = Arc::new(Session::new());
         let acquisition = self.store.attach_pending_resource_with_context(
             key,
@@ -306,30 +314,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             reader,
             admission: Admission::Pending(waiter),
         })
-    }
-
-    /// A damaged file can lose its committed length when the store restarts.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn check_disk_hit(&self, key: &ResourceKey) -> Result<(), LoadError> {
-        if self.store.ephemeral_cache_capacity().is_some() {
-            return Ok(());
-        }
-        if self.store.final_len(key).is_none() {
-            let path = self
-                .store
-                .root_dir()
-                .join(key.asset_root().ok_or(AssetsError::InvalidKey)?)
-                .join(key.rel_path().ok_or(AssetsError::InvalidKey)?);
-            match path.symlink_metadata() {
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(StorageError::from(error).into()),
-                Ok(_) => {}
-            }
-        }
-        if self.store.invalidate_unopenable(key)? {
-            return Err(Error::Integrity.into());
-        }
-        Ok(())
     }
 
     fn key(&self, identity: &AssetSource, pin: PackPin) -> Result<ResourceKey, LoadError> {
@@ -481,18 +465,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     ) -> Result<Directory, LoadError> {
         let pools = self.pools.clone();
         let verify = move || {
-            if reader.len() != Some(pin.byte_length) {
+            if !reader.has_exact_length(pin.byte_length)? {
                 return Err(Error::Integrity.into());
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(path) = reader.path() {
-                match path.symlink_metadata() {
-                    Ok(meta) if meta.is_file() && meta.len() == pin.byte_length => {}
-                    Err(error) if error.kind() != ErrorKind::NotFound => {
-                        return Err(StorageError::from(error).into());
-                    }
-                    _ => return Err(Error::Integrity.into()),
-                }
             }
             Self::read_chunks(&pools, pin, &cancel, stage, |offset, buffer| {
                 reader.read_at(offset, buffer)
@@ -523,24 +497,15 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             Source::Remote(downloader, url, _) => stage.fetch(&downloader, url, pin, cancel).await,
             #[cfg(not(target_arch = "wasm32"))]
             Source::Local(path, pools) => spawn_sync(move || {
-                if !path.metadata().map_err(StorageError::from)?.is_file() {
-                    return Err(Error::Invalid("source must be a regular file").into());
-                }
-                let mut options = OpenOptions::new();
-                options.read(true);
-                #[cfg(unix)]
-                options.custom_flags(libc::O_NONBLOCK);
-                let mut file = options.open(path).map_err(StorageError::from)?;
-                let metadata = file.metadata().map_err(StorageError::from)?;
-                if !metadata.is_file() || metadata.len() != pin.byte_length {
+                let mut file = SnapshotReader::open(&path)?
+                    .ok_or(Error::Invalid("source must be a regular file"))?;
+                if file.byte_length() != pin.byte_length {
                     return Err(Error::Integrity.into());
                 }
                 let directory = Self::read_chunks(&pools, pin, &cancel, stage, |_, buffer| {
                     file.read(buffer).map_err(StorageError::from)
                 })?;
-                if file.read(&mut [0]).map_err(StorageError::from)? != 0
-                    || file.metadata().map_err(StorageError::from)?.len() != pin.byte_length
-                {
+                if !file.finish()? {
                     return Err(Error::Integrity.into());
                 }
                 Ok(directory)

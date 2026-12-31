@@ -6532,6 +6532,7 @@ version = "0.0.1-alpha5"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "futures",
@@ -6546,7 +6547,7 @@ dependencies = [
  "kithara-platform",
  "kithara-storage",
  "kithara-test-utils",
- "libc",
+ "serde_json",
  "sha2 0.11.3",
  "tar",
  "tempfile",

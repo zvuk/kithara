@@ -1,6 +1,6 @@
 use std::{
     convert::Infallible,
-    fs::File,
+    fs::{File, OpenOptions},
     io::Read,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
@@ -21,8 +21,9 @@ use kithara_download::{Downloader, DownloaderConfig};
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions, RetryPolicy};
 use kithara_platform::{
     sync::{Arc, Notify},
-    tokio::runtime::Handle,
+    tokio::{self, runtime::Handle},
 };
+use kithara_storage::snapshot::SnapshotReader;
 use kithara_test_utils::{
     TestHttpServer,
     bufpool::{TestPools, pools, pools_with_budget},
@@ -161,12 +162,9 @@ async fn failed_budget_does_not_publish_a_snapshot() {
     let key = loader
         .key(&AssetSource::Local { path: path.clone() }, pin)
         .expect("key");
-    assert!(
-        loader
-            .local(&path, pin, LIMITS, cancel_token())
-            .await
-            .is_err()
-    );
+    let result = loader.local(&path, pin, LIMITS, cancel_token()).await;
+    assert!(matches!(result, Err(LoadError::Transfer(error))
+        if matches!(&*error, LoadError::Budget(_))));
     assert_eq!(loader.store.final_len(&key), None);
     assert!(pools.stats().peak_allocated_bytes <= 4096);
 }
@@ -221,8 +219,10 @@ async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool, #
         .expect("key");
     let cancel = cancel_token();
     let mut first = Box::pin(open(cancel.clone()));
-    assert!(poll!(&mut first).is_pending());
-    started.notified().await;
+    tokio::select! {
+        () = started.notified() => {}
+        _ = &mut first => panic!("open completed before the server released its body"),
+    }
     let mut second = Box::pin(open(cancel_token()));
     if shared {
         assert!(poll!(&mut second).is_pending());
@@ -410,7 +410,7 @@ async fn a_truncated_disk_hit_cannot_reload_the_local_source() {
         .local(&other, pin, LIMITS, cancel_token())
         .await
         .expect("displace first handle");
-    std::fs::OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .open(snapshot)
         .expect("snapshot file")
@@ -432,7 +432,9 @@ fn truncation_between_source_reads_returns_integrity_failure() {
     let path = dir.path().join("input.tar");
     let (bytes, pin) = archive(&[42; 1024]);
     std::fs::write(&path, bytes).expect("source");
-    let mut file = File::open(&path).expect("read source");
+    let mut file = SnapshotReader::open(&path)
+        .expect("read source")
+        .expect("regular source");
     let stage = Stage::new(Decoder::new(pin, LIMITS).expect("pin"), None);
     let result = PackLoader::<TestPools>::read_chunks(
         &pools(),
@@ -447,6 +449,26 @@ fn truncation_between_source_reads_returns_integrity_failure() {
         },
     );
     assert!(matches!(result, Err(LoadError::Format(Error::Integrity))));
+}
+
+#[kithara::test]
+fn growth_after_open_cannot_extend_the_snapshot() {
+    let dir = tempdir().expect("directory");
+    let path = dir.path().join("input.tar");
+    std::fs::write(&path, b"abcd").expect("source");
+    let mut source = SnapshotReader::open(&path)
+        .expect("open")
+        .expect("regular source");
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("writer")
+        .set_len(8)
+        .expect("grow");
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes).expect("bounded read");
+    assert_eq!(bytes, b"abcd");
+    assert!(!source.finish().expect("extent"));
 }
 
 #[kithara::test(tokio, flash(false), timeout(Long))]
@@ -476,7 +498,7 @@ async fn a_truncated_snapshot_after_restart_fails_before_network_access() {
     let path = ready.reader.path().expect("disk snapshot").to_owned();
     drop(ready);
     assert!(first.store.close().changed().await.is_err());
-    std::fs::OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .open(&path)
         .expect("committed snapshot")
@@ -588,8 +610,10 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
         LIMITS,
         cancel_token(),
     ));
-    assert!(poll!(&mut first).is_pending());
-    started.notified().await;
+    tokio::select! {
+        () = started.notified() => {}
+        _ = &mut first => panic!("open completed before the server released its body"),
+    }
     let mut second =
         Box::pin(first_loader.remote(&downloader, url, None, v1_pin, LIMITS, cancel_token()));
     assert!(poll!(&mut second).is_pending());
@@ -750,7 +774,7 @@ async fn chunked_responses_enforce_exact_pin_without_publishing() {
     assert_eq!(valid_calls.load(Ordering::SeqCst), 1);
     let truncated = bytes.slice(..bytes.len() - 1);
     let oversized = Bytes::from([bytes.as_ref(), &[1; 512]].concat());
-    for invalid in [truncated, oversized] {
+    for (invalid, excess) in [(truncated, false), (oversized, true)] {
         let calls = Arc::new(AtomicUsize::new(0));
         let server = TestHttpServer::new(Router::new().route(
             "/pack",
@@ -777,9 +801,20 @@ async fn chunked_responses_enforce_exact_pin_without_publishing() {
         let result = loader
             .remote(&downloader, url, None, pin, LIMITS, cancel_token())
             .await;
-        assert!(result.is_err());
+        let Err(LoadError::Transfer(error)) = result else {
+            panic!("invalid chunked body must fail the transfer");
+        };
+        if excess {
+            assert!(
+                matches!(&*error, LoadError::Network(NetError::TooLarge { limit, .. })
+                if *limit == pin.byte_length)
+            );
+        } else {
+            assert!(matches!(&*error, LoadError::Format(Error::Integrity)));
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(loader.store.final_len(&key), None);
+        assert!(loader.store.available_ranges(&key).is_empty());
     }
 }
 

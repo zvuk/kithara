@@ -189,7 +189,6 @@ impl RawHttp {
         range: Option<RangeSpec>,
         url: &Url,
     ) -> Result<ByteStream, NetError> {
-        // CORS can expose the encoded length and hide the coding of a decoded Fetch body.
         if !consts::ENCODING_HEADER_TRACKS_BODY
             && resp.status() == StatusCode::OK
             && !resp.headers().contains_key("content-encoding")
@@ -499,7 +498,7 @@ mod tests {
             Poll::Ready(Some(Ok(chunk)))
         }));
         let text = error_body(Response::new(body), Duration::from_secs(1)).await;
-        assert!(text.starts_with(&format!("é{}", "x".repeat(199))));
+        assert!(text.starts_with(&format!("\u{e9}{}", "x".repeat(199))));
         assert!(text.contains("sample only"));
         assert!(text.len() < 300);
     }

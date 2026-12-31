@@ -13,7 +13,7 @@ use crate::{
     ByteStream, HttpBody, RangeSpec,
     error::{NetError, Retryability},
     observe::Observer,
-    platform::Refetch,
+    platform::{Refetch, consts},
     range_response::ResponseRange,
     types::RetryPolicy,
 };
@@ -35,7 +35,13 @@ struct State {
 
 impl State {
     fn accept_resumed(&mut self, resumed: ByteStream) -> Result<(), NetError> {
-        let total = resumed.response.total;
+        let decoded_full_body = !consts::ENCODING_HEADER_TRACKS_BODY
+            && resumed.response.span.is_none()
+            && resumed.headers.get("content-encoding").is_none();
+        let total = match resumed.response.total {
+            None if decoded_full_body => self.first.total,
+            total => total,
+        };
         if let Some(expected) = self.first.total
             && total != Some(expected)
         {

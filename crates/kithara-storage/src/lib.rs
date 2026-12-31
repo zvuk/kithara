@@ -15,6 +15,8 @@ mod unified;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod snapshot;
 pub use backend::{
     Active, AvailabilityObserver, Committed, Driver, DriverIo, FileLease, MemDriver, MemOptions,
     MemResource, Reader, Resource, ResourcePhase, ResourceRead, ResourceReader, ResourceWriter,

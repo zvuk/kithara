@@ -8,8 +8,9 @@ use kithara_assets::{AssetSource, AssetStore, ResourceKey, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions, RetryPolicy};
 use kithara_platform::sync::Arc;
+use kithara_storage::StorageError;
 use kithara_test_utils::{
-    bufpool::{TestPools, pools},
+    bufpool::{TestPools, pools, pools_with_budget},
     cancel_token, kithara,
 };
 use sha2::{Digest, Sha256};
@@ -80,7 +81,9 @@ impl HttpTransport for StreamTransport {
         let body: HttpBody = Box::pin(stream::iter(self.chunks.clone().into_iter().map(Ok)));
         let mut response = Response::builder();
         if let Some(length) = self.declared {
-            response = response.header("content-length", length);
+            response = response
+                .header("content-encoding", "identity")
+                .header("content-length", length);
         }
         Ok(response.body(body).expect("fixture response"))
     }
@@ -208,6 +211,58 @@ async fn each_chunk_reaches_the_store_before_the_next_body_poll() {
 }
 
 #[kithara::test(tokio, browser, flash(false))]
+async fn remote_budget_failure_discards_the_staged_prefix() {
+    const BUDGET: usize = 4096;
+    let limits = Limits {
+        entries: 1,
+        entry_bytes: 8192,
+        payload_bytes: 8192,
+    };
+    let mut writer = Writer::new(Vec::new(), limits);
+    writer.append("asset", 8192, &[7; 8192][..]).expect("entry");
+    let bytes = Bytes::from(writer.finish().expect("archive"));
+    let pin = PackPin {
+        byte_length: bytes.len() as u64,
+        sha256: Sha256::digest(&bytes).into(),
+    };
+    let region = pools_with_budget(BUDGET);
+    let store = AssetStore::builder(region.clone())
+        .backend(StorageBackend::Memory)
+        .build();
+    let loader = PackLoader::new(store.clone(), region.clone());
+    let url = Url::parse("https://fixture.invalid/budget.tar").expect("URL");
+    let key = loader
+        .key(
+            &AssetSource::Remote {
+                url: url.clone(),
+                discriminator: None,
+            },
+            pin,
+        )
+        .expect("key");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let transport = Chunks {
+        bytes,
+        calls: calls.clone(),
+        caller_thread: kithara_platform::thread::current_thread_id(),
+        key: key.clone(),
+        store: store.clone(),
+    };
+    let client = HttpClient::new_with_transport(NetOptions::default(), transport, cancel_token());
+    let downloader = downloader_for(client);
+    let result = loader
+        .remote(&downloader, url, None, pin, limits, cancel_token())
+        .await;
+    assert!(matches!(result, Err(LoadError::Transfer(error))
+        if matches!(&*error, LoadError::Storage(StorageError::Failed(_)))));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!((512..=BUDGET).contains(&region.stats().peak_allocated_bytes));
+    assert_eq!(store.final_len(&key), None);
+    assert!(store.available_ranges(&key).is_empty());
+    drop(region.get_with_len::<u8>(BUDGET).expect("staging released"));
+}
+
+#[kithara::test(tokio, browser, flash(false))]
 async fn rejects_oversized_and_corrupt_streamed_packs_without_publishing() {
     let limits = Limits {
         entries: 1,
@@ -229,11 +284,17 @@ async fn rejects_oversized_and_corrupt_streamed_packs_without_publishing() {
     let corrupt = Bytes::from(corrupt_vec);
     let url = Url::parse("https://fixture.invalid/invalid.tar").expect("fixture URL");
     let declared = Some(pin.byte_length);
-    for (chunks, length) in [
-        (vec![oversized.clone()], None),
-        (vec![oversized], declared),
-        (vec![bytes, Bytes::from_static(&[1; 512])], declared),
-        (vec![corrupt], None),
+    let short = Some(pin.byte_length - 512);
+    for (chunks, length, rejected_at) in [
+        (vec![oversized.clone()], None, declared),
+        (vec![oversized], declared, declared),
+        (
+            vec![bytes.clone(), Bytes::from_static(&[1; 512])],
+            declared,
+            declared,
+        ),
+        (vec![bytes], short, short),
+        (vec![corrupt], None, None),
     ] {
         let region = pools();
         let store = AssetStore::builder(region.clone())
@@ -263,21 +324,20 @@ async fn rejects_oversized_and_corrupt_streamed_packs_without_publishing() {
         let result = loader
             .remote(&downloader, url.clone(), None, pin, limits, cancel_token())
             .await;
-        if length.is_some() {
-            assert!(matches!(
-                result,
-                Err(LoadError::Transfer(ref error))
-                    if matches!(
-                        error.as_ref(),
-                        LoadError::Network(NetError::TooLarge { bytes, limit })
-                            if *bytes == pin.byte_length + 512 && *limit == pin.byte_length
-                    )
-            ));
+        let Err(LoadError::Transfer(error)) = result else {
+            panic!("invalid response must fail the transfer");
+        };
+        if let Some(cap) = rejected_at {
+            assert!(
+                matches!(&*error, LoadError::Network(NetError::TooLarge { bytes, limit })
+                if *bytes == cap + 512 && *limit == cap)
+            );
         } else {
-            assert!(result.is_err());
+            assert!(matches!(&*error, LoadError::Format(Error::Integrity)));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(store.final_len(&key), None);
+        assert!(store.available_ranges(&key).is_empty());
     }
 }
 
