@@ -115,6 +115,7 @@ fn lead_primary_release_matrix(
         down.button = initial;
         assert!(lead.routes(down));
         let mut end = mouse(phase, None);
+        assert_eq!(end.button, Some(PointerButton::Primary));
         end.button = button;
         assert!(lead.routes(end));
         assert_eq!(
