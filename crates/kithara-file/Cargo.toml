@@ -9,6 +9,10 @@ description = "Progressive download and playback for MP3, AAC, FLAC and more."
 keywords = ["audio", "streaming", "mp3", "aac", "download"]
 categories = ["multimedia::audio", "network-programming"]
 
+[package.metadata.kithara.wasm-lib-tests]
+default-features = false
+features = ["client-reqwest"]
+
 [package.metadata.cargo-machete]
 # `serde` is reached only through `#[derive(Patch)]`, whose expansion names
 # `::serde::Deserialize`; no source line in this crate spells the crate out.
@@ -77,7 +81,8 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 [dev-dependencies]
 kithara-bufpool = { workspace = true }
 kithara-file = { path = ".", default-features = false, features = ["usdt"] }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang", "subscriber"] }
+
 tempfile = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 

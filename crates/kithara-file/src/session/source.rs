@@ -258,8 +258,11 @@ where
         Some(range.start..range.end.min(total))
     }
 
-    pub(super) fn refresh_cached(&self) {
-        self.source.coord.publish_cached(|cursor, total| {
+    pub(crate) fn refresh_cached(&self) {
+        let Some(total) = self.declared_total_bytes() else {
+            return;
+        };
+        self.source.coord.publish_cached(total, |cursor, total| {
             self.asset
                 .reader
                 .next_gap(cursor, total)

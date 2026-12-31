@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use kithara_platform::sync::Arc;
 use url::Url;
 
+use super::validation::is_absolute_path;
 use crate::error::{AssetsError, AssetsResult};
 
 /// Semantic resource whose cache path is selected by an [`AssetLayout`](super::AssetLayout).
@@ -40,11 +41,12 @@ pub(crate) enum ResourceKeyKind {
 
 impl ResourceKey {
     /// Create an absolute resource key for a local file.
+    /// On WebAssembly, a leading slash identifies a key without granting file access.
     /// # Errors
     /// Returns [`AssetsError::InvalidKey`] when `path` is relative.
     pub fn absolute<P: Into<PathBuf>>(path: P) -> AssetsResult<Self> {
         let path = path.into();
-        if !path.is_absolute() {
+        if !is_absolute_path(&path) {
             return Err(AssetsError::InvalidKey);
         }
         Ok(Self(ResourceKeyKind::Absolute(path)))
@@ -91,15 +93,16 @@ impl ResourceKey {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, env};
+    use std::collections::HashSet;
 
     use kithara_test_utils::kithara;
 
     use super::*;
+    use crate::consts;
 
     #[kithara::test]
     fn absolute_key_preserves_path() {
-        let path = env::temp_dir().join("song.mp3");
+        let path = PathBuf::from(consts::TEST_LOCAL_PATH);
         let key = ResourceKey::absolute(&path).expect("absolute test path");
 
         assert!(key.is_absolute());

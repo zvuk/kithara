@@ -392,6 +392,26 @@ where
         finished.unwrap_or_else(|| sync::watch::channel(()).1)
     }
 
+    /// Retire an unreadable disk hit. A cold miss and an active writer stay intact.
+    ///
+    /// # Errors
+    /// Returns an error if inspection or removal fails.
+    pub fn invalidate_damaged_file(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        let StoreBackendInner::Disk {
+            base: Some(disk), ..
+        } = &self.inner.backend
+        else {
+            return Ok(false);
+        };
+        if key.is_absolute() {
+            return Err(AssetsError::InvalidKey);
+        }
+        if self.final_len(key).is_none() && !disk.has_backing(key)? {
+            return Ok(false);
+        }
+        self.invalidate_unopenable(key)
+    }
+
     /// Why the offline manifest was left untouched, when open could not read it.
     ///
     /// Open itself stays infallible. Mutations fail with `CorruptOfflineManifest`

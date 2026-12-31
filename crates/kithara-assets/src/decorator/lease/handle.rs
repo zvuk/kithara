@@ -12,7 +12,7 @@ use super::{cleanup::WriterCleanup, layer::LeaseBinding};
 use crate::{
     decorator::{CachedReader, CachedWriter},
     layout::ResourceKey,
-    resource::{AssetResourceState, RawWriteHandle, ReadSide, WriteSide},
+    resource::{AssetResourceState, DiscardCoverage, RawWriteHandle, ReadSide, WriteSide},
 };
 
 /// Writer (Pending) phase of a leased resource. Pins the asset while alive,
@@ -104,6 +104,16 @@ where
     pub fn retain(self) -> Self {
         self.inner.set_retained();
         self
+    }
+}
+
+impl<W: DiscardCoverage, L> DiscardCoverage for LeaseWriter<W, L> {
+    fn discard_coverage(&self) {
+        self.inner.discard_coverage();
+        let binding = &self.cleanup.binding;
+        if let Some(key) = &binding.resource_key {
+            binding.availability.retain_prefix(key, 0);
+        }
     }
 }
 

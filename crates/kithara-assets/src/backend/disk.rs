@@ -318,6 +318,14 @@ impl DiskAssetStore {
         self.released.subscribe()
     }
 
+    pub(crate) fn has_backing(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        match self.resource_path(key)?.symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn resource_path(&self, key: &ResourceKey) -> AssetsResult<PathBuf> {
         match key.kind() {
             ResourceKeyKind::Relative {
