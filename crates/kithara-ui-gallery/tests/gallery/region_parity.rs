@@ -285,12 +285,12 @@ fn compiled(external: bool, wave: bool) -> (CompiledUi, Log, CustomKinds, Page) 
     .expect("valid document");
     let log = Log::default();
     let widgets = kinds(&log, external, wave);
+    load_once().expect("loaded fonts");
     (ui, log, widgets, Page::default())
 }
 
 fn immediate(external: bool, wave: bool, swap: bool) -> Trace {
     let (ui, log, widgets, page) = compiled(external, wave);
-    load_once().expect("loaded fonts");
     let mut renderer = FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.)));
     let mut cache = Cache::default();
     let y = if wave { 1. } else { 81. };
@@ -443,7 +443,6 @@ fn iced_admits_a_second_touch_after_cancel(
 
 fn iced_trace(events: impl IntoIterator<Item = (Event, Cursor)>) -> Trace {
     let (ui, log, widgets, page) = compiled(true, true);
-    load_once().expect("loaded fonts");
     let mut renderer = FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.)));
     let ctx = Ctx::new(
         &ui,
