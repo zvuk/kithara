@@ -6896,6 +6896,14 @@ mod master_unit {
                 write!(drawn, " {travel:.3}").expect("a string takes the text");
             }
         }
+        let marked = ["sub", "eq", "glue", "drive", "empty"]
+            .iter()
+            .filter(|choice| {
+                reads.get(&format!(
+                    "master.slot.selected@choice={choice},slot={number}"
+                )) == Some(ReadValue::Bool(true))
+            });
+        assert_eq!(marked.count(), 1, "slot {number} marks one choice");
         drawn
     }
 
