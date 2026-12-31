@@ -90,9 +90,13 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
     pub fn abort_undecided(&mut self, bound: P::Clock) -> usize {
         let mut aborted = 0;
         for sent in self.docket.schedule.iter_mut() {
-            if matches!(sent.when, When::At(at) if at < bound)
-                && sent.publication.as_ref().is_some_and(Participant::abort)
-            {
+            let undecided = sent.publication.as_ref().is_some_and(|participant| {
+                !matches!(
+                    participant.state(),
+                    PublicationState::Aborted | PublicationState::Published
+                ) && participant.abort()
+            });
+            if matches!(sent.when, When::At(at) if at < bound) && undecided {
                 aborted += 1;
             }
         }
@@ -112,7 +116,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
     /// moment, whether their publication is final so that they apply, and
     /// their commands. Judges, schedules and answers nothing.
     pub fn scheduled(&self) -> impl Iterator<Item = (When<P::Clock>, bool, &[P::Command])> {
-        self.docket.schedule.iter().rev().map(|sent| {
+        self.docket.schedule.execution_order().map(|sent| {
             (
                 sent.when,
                 sent.publication
