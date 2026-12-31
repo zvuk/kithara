@@ -164,6 +164,15 @@ struct Record {
 }
 
 impl Record {
+    fn check_phase(&self, operation: Operation) -> Result<(), CycleReject> {
+        let paused = matches!(self.phase, Phase::Paused(_));
+        match operation {
+            Operation::Pause | Operation::Replace if paused => Err(CycleReject::Paused),
+            Operation::Resume if !paused => Err(CycleReject::State),
+            _ => Ok(()),
+        }
+    }
+
     fn drain(&mut self, end: SessionFrame, reservation: &mut Reservation) {
         for (_, events) in self.prior.extract_if(.., |(at, _)| *at <= end) {
             reservation.shrink(self.limits, self.current.period, events, &self.bindings);
@@ -469,29 +478,23 @@ impl CyclePass<'_> {
     ) -> Result<Attempt, CycleReject> {
         let index = self.cycle_record(cycle, expected)?;
         let record = &self.cycles.records[index];
-        let paused = matches!(record.phase, Phase::Paused(_));
-        if paused && matches!(operation, Operation::Pause | Operation::Replace) {
-            return Err(CycleReject::Paused);
-        }
+        record.check_phase(operation)?;
         let lead = record.lead;
-        if operation == Operation::Resume {
-            if !paused {
-                return Err(CycleReject::State);
+        let Some(clock) = self.clock else {
+            if operation != Operation::Resume {
+                return Err(CycleReject::Untimed);
             }
-            if self.clock.is_none() {
-                if self.cycles.deferred.iter().any(|edit| edit.cycle == cycle) {
-                    return Err(CycleReject::Busy);
-                }
-                self.cycles.deferred.push(Deferred {
-                    cycle,
-                    lead,
-                    edit: Waiting::Resume(expected),
-                    bus: bus.clone(),
-                });
-                return Ok((cycle, None));
+            if self.cycles.deferred.iter().any(|edit| edit.cycle == cycle) {
+                return Err(CycleReject::Busy);
             }
-        }
-        let clock = self.clock.ok_or(CycleReject::Untimed)?;
+            self.cycles.deferred.push(Deferred {
+                cycle,
+                lead,
+                edit: Waiting::Resume(expected),
+                bus: bus.clone(),
+            });
+            return Ok((cycle, None));
+        };
         let period = record.current.period;
         let mut next = self.cycles.reservation;
         let (revision, events) = if let Some(snapshot) = snapshot {
@@ -707,12 +710,8 @@ impl CyclePass<'_> {
         {
             if let Waiting::Launch(launch, limits) = &edit {
                 let snapshot = &launch.snapshot;
-                self.cycles.reservation.release(
-                    *limits,
-                    snapshot.period(),
-                    snapshot.len(),
-                    &launch.bindings,
-                );
+                let reservation = &mut self.cycles.reservation;
+                reservation.release(*limits, snapshot.period(), snapshot.len(), &launch.bindings);
             }
             let outcome = match edit {
                 _ if clock.is_none() => Err(CycleReject::Aborted),
