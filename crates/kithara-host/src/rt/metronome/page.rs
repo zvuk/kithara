@@ -9,7 +9,10 @@ use kithara_platform::CancelScope;
 use kithara_signal::{AudioSpec, ChannelLayout};
 use num_traits::ToPrimitive;
 
-use super::{Envelope, Shape, consts};
+use super::{
+    consts,
+    node::{Envelope, Shape},
+};
 
 /// The exact `f64` value of an operand as three `f32` planes. A page holds
 /// only `f32`, so an operand the callback must reproduce bit for bit travels
@@ -135,7 +138,7 @@ struct Pinned {
 ///
 /// Each stream rate has its own content key. A rate change unpins and evicts
 /// the old page before it renders the page for the new key. The old storage
-/// thus returns to the pool before the new page takes it.
+/// so returns to the pool before the new page takes it.
 pub(super) struct Bank<S>
 where
     S: Send + Sync + 'static,

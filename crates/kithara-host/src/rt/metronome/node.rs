@@ -24,68 +24,12 @@ use kithara_sync::{SessionAnchor, SessionBeat};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use self::page::{Bank, Planes, parts_at};
-use super::spans::{Span, applied_spans};
+use super::{
+    consts,
+    page::{Bank, Planes, parts_at},
+    spans::{Span, applied_spans},
+};
 use crate::{PlayError, api::SESSION_BEATS_PER_BAR};
-
-mod page;
-
-mod consts {
-    use core::num::NonZeroUsize;
-
-    use kithara_platform::time::Duration;
-
-    use super::page::Operand;
-
-    pub(super) const BEAT_HZ: f64 = 1_760.0;
-    pub(super) const DOWNBEAT_HZ: f64 = 2_200.0;
-    /// Rise of a click and its duck from silence to peak. A
-    /// raised-cosine rise and fall keep both band-limited.
-    ///
-    /// Between samples, duck modulation folds content near Nyquist over the
-    /// limiter's true-peak ceiling. Only the rise sets how much; fall,
-    /// hold, and release add nothing. With a ceiling tone at 44.1 kHz,
-    /// worst phase, full duck, and ceiling click: ~0.0001 dB at DC and
-    /// <0.001 dB to 16 kHz. Peaks stay <0.01 dB to 20 kHz, <0.04 dB to
-    /// 21 kHz, and ~3.7 dB at 22 kHz.
-    pub(super) const ATTACK_SECONDS: f64 = 0.002;
-    pub(super) const BEAT_RATIO: f64 = 0.625;
-    pub(super) const DEFAULT_ENABLED: bool = false;
-    pub(super) const DEFAULT_LEVEL: f32 = 1.0;
-    pub(super) const DEFAULT_DUCK: f32 = 1.0;
-    pub(super) const DEFAULT_DECAY: Duration = Duration::from_millis(35);
-    pub(super) const DEFAULT_HOLD: Duration = Duration::from_millis(20);
-    pub(super) const DEFAULT_RELEASE: Duration = Duration::from_millis(80);
-    pub(super) const MIN_DECAY: Duration = Duration::from_millis(8);
-    pub(super) const MAX_DECAY: Duration = Duration::from_millis(50);
-    pub(super) const MAX_HOLD: Duration = Duration::from_secs(1);
-    pub(super) const MIN_RELEASE: Duration = Duration::from_millis(8);
-    pub(super) const MAX_RELEASE: Duration = Duration::from_secs(1);
-    pub(super) const DELAY_CHUNK_FRAMES: usize = 256;
-    pub(super) const PAIR: NonZeroUsize = match NonZeroUsize::new(2) {
-        Some(value) => value,
-        None => unreachable!(),
-    };
-    pub(super) const IDENTITY_GAIN: [f32; DELAY_CHUNK_FRAMES] = [1.0; DELAY_CHUNK_FRAMES];
-    pub(super) const IDENTITY_CLICK: [f32; DELAY_CHUNK_FRAMES] = [-0.0; DELAY_CHUNK_FRAMES];
-    /// Planes of one click page. Each operand the callback needs travels as
-    /// its exact `f64` value split into three `f32` parts.
-    pub(super) const PLANE_PARTS: usize = 3;
-    pub(super) const CLICK_PLANES: u16 = 12;
-    pub(super) const BEAT_SINE_HEAD: usize = 0;
-    pub(super) const DOWNBEAT_SINE_HEAD: usize = 3;
-    pub(super) const TONE_HEAD: usize = 6;
-    pub(super) const DUCK_HEAD: usize = 9;
-    pub(super) const CLICK_SOURCE: u64 = 1;
-    pub(super) const HASH_ROTATION: u32 = 7;
-    /// The operands in the plane order of a click page.
-    pub(super) const OPERANDS: [Operand; 4] = [
-        Operand::BeatSine,
-        Operand::DownbeatSine,
-        Operand::Tone,
-        Operand::Duck,
-    ];
-}
 
 /// How the Host metronome sounds. A click is a sine tone with a 2 ms
 /// raised-cosine rise and fall. Under it, the mix ducks with the same
@@ -171,15 +115,15 @@ fn bounded<T>(valid: bool, name: &str, value: f32, field: T) -> Result<T, PlayEr
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Shape {
-    depth: f64,
-    decay: f64,
-    hold: f64,
-    release: f64,
+pub(super) struct Shape {
+    pub(super) depth: f64,
+    pub(super) decay: f64,
+    pub(super) hold: f64,
+    pub(super) release: f64,
 }
 
 impl Shape {
-    fn new(config: MetronomeConfig) -> Self {
+    pub(super) fn new(config: MetronomeConfig) -> Self {
         Self {
             depth: f64::from(config.duck),
             decay: config.decay.as_secs_f64(),
@@ -225,15 +169,15 @@ impl<S> MetronomeNode<S> {
     }
 }
 
-struct Envelope {
-    attack: f64,
-    decay: f64,
-    hold: f64,
-    release: f64,
+pub(super) struct Envelope {
+    pub(super) attack: f64,
+    pub(super) decay: f64,
+    pub(super) hold: f64,
+    pub(super) release: f64,
 }
 
 impl Envelope {
-    fn new(shape: Shape, rate: f64) -> Self {
+    pub(super) fn new(shape: Shape, rate: f64) -> Self {
         Self {
             attack: (consts::ATTACK_SECONDS * rate).round().max(1.0),
             decay: (shape.decay * rate).round().max(1.0),
@@ -242,7 +186,7 @@ impl Envelope {
         }
     }
 
-    fn at(&self, elapsed: f64, from: f64) -> (f64, f64) {
+    pub(super) fn at(&self, elapsed: f64, from: f64) -> (f64, f64) {
         let fallen = elapsed - self.attack;
         let released = fallen - self.decay - self.hold;
         if elapsed < self.attack {
@@ -259,7 +203,7 @@ impl Envelope {
         }
     }
 
-    fn frames(&self) -> f64 {
+    pub(super) fn frames(&self) -> f64 {
         self.attack + self.decay + self.hold + self.release
     }
 }
@@ -277,10 +221,10 @@ struct Click {
 impl Click {
     const fn new(downbeat: bool, level: f32, from: f64) -> Self {
         Self {
-            index: 0,
             level,
             from,
             downbeat,
+            index: 0,
         }
     }
 
