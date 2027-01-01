@@ -10,6 +10,7 @@ use crate::{
     web::{
         bridge, inner,
         marshal::{get_bool, get_f64, get_str, get_u64, set_f64, set_str},
+        surface::js_error,
     },
 };
 
@@ -62,9 +63,10 @@ fn decode(edit: JsValue) -> Result<FfiMasterEdit, JsValue> {
     }
 }
 
+#[cold]
 #[inline(never)]
 fn refusal(error: PlayError) -> JsValue {
-    JsValue::from_str(&FfiError::from(error).to_string())
+    js_error(&FfiError::from(error))
 }
 
 fn post(edits: JsValue) -> Result<Ticket<PlayError, Option<Seq>>, JsValue> {
@@ -131,9 +133,7 @@ impl AudioPlayer {
     #[wasm_bindgen(js_name = masterSlots)]
     pub fn master_slots_js(&self) -> Result<Array, JsValue> {
         let positions = Array::new();
-        let slots = self
-            .master_slots()
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let slots = self.master_slots().map_err(|error| js_error(&error))?;
         for slot in slots {
             let item = Object::new();
             let choices = Array::new();

@@ -1,4 +1,4 @@
-use js_sys::{Array, Object, Reflect};
+use js_sys::{Array, Object};
 use wasm_bindgen::JsValue;
 
 use super::{
@@ -9,8 +9,8 @@ use super::{
     },
     marshal::{
         consts::{FAILURE, KIND},
-        encode_crossfade_duration, set_bool, set_f64, set_failure, set_opt_f64, set_opt_id,
-        set_opt_str, set_str,
+        encode_crossfade_duration, set_bool, set_f64, set_failure, set_id, set_js, set_opt_f64,
+        set_opt_id, set_opt_str, set_opt_u64_f64, set_str, set_u64_f64,
     },
 };
 use crate::types::{
@@ -19,153 +19,92 @@ use crate::types::{
 
 pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
     let obj = Object::new();
+    set_str(&obj, KIND, player_event_kind(event));
     match event {
         FfiPlayerEvent::SynchronizationChanged { state } => encode_sync_snapshot(&obj, state),
         FfiPlayerEvent::SessionTempoChanged { beats_per_minute } => {
-            set_str(&obj, KIND, "SessionTempoChanged");
             set_f64(&obj, "beats_per_minute", *beats_per_minute);
         }
-        FfiPlayerEvent::TimeChanged { seconds } => {
-            set_str(&obj, KIND, "TimeChanged");
+        FfiPlayerEvent::TimeChanged { seconds }
+        | FfiPlayerEvent::DurationChanged { seconds }
+        | FfiPlayerEvent::BufferedDurationChanged { seconds } => {
             set_f64(&obj, "seconds", *seconds);
         }
         FfiPlayerEvent::RateChanged { rate } => {
-            set_str(&obj, KIND, "RateChanged");
             set_f64(&obj, "rate", f64::from(*rate));
         }
         FfiPlayerEvent::CurrentItemChanged { item_id } => {
-            set_str(&obj, KIND, "CurrentItemChanged");
             set_opt_id(&obj, "item_id", *item_id);
         }
         FfiPlayerEvent::StatusChanged { status } => {
-            set_str(&obj, KIND, "StatusChanged");
             set_f64(&obj, "status", player_status_code(*status));
         }
         FfiPlayerEvent::TimeControlStatusChanged { status } => {
-            set_str(&obj, KIND, "TimeControlStatusChanged");
             set_f64(&obj, "status", time_control_code(*status));
         }
         FfiPlayerEvent::Error { error } => {
-            set_str(&obj, KIND, "Error");
             set_str(&obj, "error", error);
         }
-        FfiPlayerEvent::DurationChanged { seconds } => {
-            set_str(&obj, KIND, "DurationChanged");
-            set_f64(&obj, "seconds", *seconds);
-        }
-        FfiPlayerEvent::BufferedDurationChanged { seconds } => {
-            set_str(&obj, KIND, "BufferedDurationChanged");
-            set_f64(&obj, "seconds", *seconds);
-        }
-        FfiPlayerEvent::VolumeChanged { volume } => {
-            set_str(&obj, KIND, "VolumeChanged");
+        FfiPlayerEvent::VolumeChanged { volume }
+        | FfiPlayerEvent::MasterVolumeChanged { volume } => {
             set_f64(&obj, "volume", f64::from(*volume));
         }
         FfiPlayerEvent::MuteChanged { muted } => {
-            set_str(&obj, KIND, "MuteChanged");
             set_bool(&obj, "muted", *muted);
         }
-        FfiPlayerEvent::ItemDidPlayToEnd => set_str(&obj, KIND, "ItemDidPlayToEnd"),
+        FfiPlayerEvent::ItemDidPlayToEnd
+        | FfiPlayerEvent::QueueEnded
+        | FfiPlayerEvent::EngineStarted
+        | FfiPlayerEvent::EngineStopped
+        | FfiPlayerEvent::CrossfadeCompleted
+        | FfiPlayerEvent::CrossfadeCancelled => {}
         FfiPlayerEvent::ItemDidFail { item_id, failure } => {
-            set_str(&obj, KIND, "ItemDidFail");
             set_opt_id(&obj, "item_id", *item_id);
             set_failure(&obj, FAILURE, failure);
         }
-        FfiPlayerEvent::TrackMetadataChanged { item_id } => {
-            set_str(&obj, KIND, "TrackMetadataChanged");
-            set_opt_id(&obj, "item_id", Some(*item_id));
+        FfiPlayerEvent::TrackMetadataChanged { item_id }
+        | FfiPlayerEvent::TrackRemoved { item_id } => {
+            set_id(&obj, "item_id", *item_id);
         }
         FfiPlayerEvent::TrackStatusChanged { item_id, status } => {
-            set_str(&obj, KIND, "TrackStatusChanged");
-            set_f64(
-                &obj,
-                "item_id",
-                num_traits::cast(item_id.as_u64()).unwrap_or(0.0),
-            );
+            set_id(&obj, "item_id", *item_id);
             encode_track_status(&obj, status);
         }
-        FfiPlayerEvent::QueueEnded => set_str(&obj, KIND, "QueueEnded"),
-        FfiPlayerEvent::CrossfadeStarted { settings } => {
-            set_str(&obj, KIND, "CrossfadeStarted");
-            let _ = encode_crossfade_duration(&obj, settings.duration);
-            set_str(&obj, "curve", crossfade_curve_str(settings.curve));
-            set_f64(&obj, "depth", f64::from(settings.depth));
-            set_f64(&obj, "position", f64::from(settings.position));
-        }
-        FfiPlayerEvent::CrossfadeSettingsChanged { settings } => {
-            set_str(&obj, KIND, "CrossfadeSettingsChanged");
+        FfiPlayerEvent::CrossfadeStarted { settings }
+        | FfiPlayerEvent::CrossfadeSettingsChanged { settings } => {
             let _ = encode_crossfade_duration(&obj, settings.duration);
             set_str(&obj, "curve", crossfade_curve_str(settings.curve));
             set_f64(&obj, "depth", f64::from(settings.depth));
             set_f64(&obj, "position", f64::from(settings.position));
         }
         FfiPlayerEvent::PlaybackOrderChanged { order } => {
-            set_str(&obj, KIND, "PlaybackOrderChanged");
             set_str(&obj, "order", playback_order_str(*order));
         }
         FfiPlayerEvent::ActionAtItemEndChanged { action } => {
-            set_str(&obj, KIND, "ActionAtItemEndChanged");
             set_str(&obj, "action", action_at_item_end_str(*action));
         }
-        FfiPlayerEvent::TrackAdded { item_id, index } => {
-            set_str(&obj, KIND, "TrackAdded");
-            set_f64(
-                &obj,
-                "item_id",
-                num_traits::cast(item_id.as_u64()).unwrap_or(0.0),
-            );
-            set_f64(&obj, "index", num_traits::cast(*index).unwrap_or(0.0));
-        }
-        FfiPlayerEvent::TrackRemoved { item_id } => {
-            set_str(&obj, KIND, "TrackRemoved");
-            set_f64(
-                &obj,
-                "item_id",
-                num_traits::cast(item_id.as_u64()).unwrap_or(0.0),
-            );
+        FfiPlayerEvent::TrackAdded { item_id, index }
+        | FfiPlayerEvent::NextTrackReady { item_id, index } => {
+            set_id(&obj, "item_id", *item_id);
+            set_u64_f64(&obj, "index", *index);
         }
         FfiPlayerEvent::TrackLoadFailed {
             item_id,
             failure,
             auto_skipped,
         } => {
-            set_str(&obj, KIND, "TrackLoadFailed");
-            set_f64(
-                &obj,
-                "item_id",
-                num_traits::cast(item_id.as_u64()).unwrap_or(0.0),
-            );
+            set_id(&obj, "item_id", *item_id);
             set_failure(&obj, FAILURE, failure);
             set_bool(&obj, "auto_skipped", *auto_skipped);
         }
         FfiPlayerEvent::RepeatModeChanged { mode } => {
-            set_str(&obj, KIND, "RepeatModeChanged");
             set_str(&obj, "mode", repeat_mode_str(*mode));
         }
-        FfiPlayerEvent::NextTrackReady { item_id, index } => {
-            set_str(&obj, KIND, "NextTrackReady");
-            set_f64(
-                &obj,
-                "item_id",
-                num_traits::cast(item_id.as_u64()).unwrap_or(0.0),
-            );
-            set_f64(&obj, "index", num_traits::cast(*index).unwrap_or(0.0));
-        }
         FfiPlayerEvent::CurrentItemAdvanced { item_id, reason } => {
-            set_str(&obj, KIND, "CurrentItemAdvanced");
             set_opt_id(&obj, "item_id", *item_id);
             set_str(&obj, "reason", advance_reason_str(*reason));
         }
-        FfiPlayerEvent::EngineStarted => set_str(&obj, KIND, "EngineStarted"),
-        FfiPlayerEvent::EngineStopped => set_str(&obj, KIND, "EngineStopped"),
-        FfiPlayerEvent::CrossfadeCompleted => set_str(&obj, KIND, "CrossfadeCompleted"),
-        FfiPlayerEvent::CrossfadeCancelled => set_str(&obj, KIND, "CrossfadeCancelled"),
-        FfiPlayerEvent::MasterVolumeChanged { volume } => {
-            set_str(&obj, KIND, "MasterVolumeChanged");
-            set_f64(&obj, "volume", f64::from(*volume));
-        }
         FfiPlayerEvent::AudioRouteChanged { reason } => {
-            set_str(&obj, KIND, "AudioRouteChanged");
             set_str(&obj, "reason", route_change_reason_str(*reason));
         }
         FfiPlayerEvent::DjBpmDetected {
@@ -174,8 +113,7 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
             confidence,
             first_beat_offset_seconds,
         } => {
-            set_str(&obj, KIND, "DjBpmDetected");
-            set_f64(&obj, "slot", num_traits::cast(*slot).unwrap_or(0.0));
+            set_u64_f64(&obj, "slot", *slot);
             set_f64(&obj, "bpm", *bpm);
             set_opt_f64(&obj, "confidence", confidence.map(f64::from));
             set_f64(
@@ -185,11 +123,9 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
             );
         }
         FfiPlayerEvent::DjKeylockChanged { on } => {
-            set_str(&obj, KIND, "DjKeylockChanged");
             set_bool(&obj, "on", *on);
         }
         FfiPlayerEvent::DjStretchBackendChanged { kind } => {
-            set_str(&obj, KIND, "DjStretchBackendChanged");
             set_str(&obj, "backend", stretch_backend_kind_str(*kind));
         }
         FfiPlayerEvent::AssetCommitted {
@@ -197,27 +133,20 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
             rel_path,
             final_len,
         } => {
-            set_str(&obj, KIND, "AssetCommitted");
             set_str(&obj, "asset_root", asset_root);
             set_str(&obj, "rel_path", rel_path);
-            set_opt_f64(
-                &obj,
-                "final_len",
-                final_len.and_then(|len| num_traits::cast(len)),
-            );
+            set_opt_u64_f64(&obj, "final_len", *final_len);
         }
         FfiPlayerEvent::AssetFailed {
             asset_root,
             rel_path,
             reason,
         } => {
-            set_str(&obj, KIND, "AssetFailed");
             set_str(&obj, "asset_root", asset_root);
             set_str(&obj, "rel_path", rel_path);
             set_str(&obj, "reason", reason);
         }
         FfiPlayerEvent::AssetEvicted { asset_root, reason } => {
-            set_str(&obj, KIND, "AssetEvicted");
             set_str(&obj, "asset_root", asset_root);
             set_str(&obj, "reason", evict_reason_str(*reason));
         }
@@ -225,18 +154,63 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
     obj.into()
 }
 
+fn player_event_kind(event: &FfiPlayerEvent) -> &'static str {
+    match event {
+        FfiPlayerEvent::SynchronizationChanged { .. } => "SynchronizationChanged",
+        FfiPlayerEvent::SessionTempoChanged { .. } => "SessionTempoChanged",
+        FfiPlayerEvent::TimeChanged { .. } => "TimeChanged",
+        FfiPlayerEvent::RateChanged { .. } => "RateChanged",
+        FfiPlayerEvent::CurrentItemChanged { .. } => "CurrentItemChanged",
+        FfiPlayerEvent::StatusChanged { .. } => "StatusChanged",
+        FfiPlayerEvent::TimeControlStatusChanged { .. } => "TimeControlStatusChanged",
+        FfiPlayerEvent::Error { .. } => "Error",
+        FfiPlayerEvent::DurationChanged { .. } => "DurationChanged",
+        FfiPlayerEvent::BufferedDurationChanged { .. } => "BufferedDurationChanged",
+        FfiPlayerEvent::VolumeChanged { .. } => "VolumeChanged",
+        FfiPlayerEvent::MuteChanged { .. } => "MuteChanged",
+        FfiPlayerEvent::ItemDidPlayToEnd => "ItemDidPlayToEnd",
+        FfiPlayerEvent::ItemDidFail { .. } => "ItemDidFail",
+        FfiPlayerEvent::TrackMetadataChanged { .. } => "TrackMetadataChanged",
+        FfiPlayerEvent::TrackStatusChanged { .. } => "TrackStatusChanged",
+        FfiPlayerEvent::QueueEnded => "QueueEnded",
+        FfiPlayerEvent::CrossfadeStarted { .. } => "CrossfadeStarted",
+        FfiPlayerEvent::CrossfadeSettingsChanged { .. } => "CrossfadeSettingsChanged",
+        FfiPlayerEvent::PlaybackOrderChanged { .. } => "PlaybackOrderChanged",
+        FfiPlayerEvent::ActionAtItemEndChanged { .. } => "ActionAtItemEndChanged",
+        FfiPlayerEvent::TrackAdded { .. } => "TrackAdded",
+        FfiPlayerEvent::TrackRemoved { .. } => "TrackRemoved",
+        FfiPlayerEvent::TrackLoadFailed { .. } => "TrackLoadFailed",
+        FfiPlayerEvent::RepeatModeChanged { .. } => "RepeatModeChanged",
+        FfiPlayerEvent::NextTrackReady { .. } => "NextTrackReady",
+        FfiPlayerEvent::CurrentItemAdvanced { .. } => "CurrentItemAdvanced",
+        FfiPlayerEvent::EngineStarted => "EngineStarted",
+        FfiPlayerEvent::EngineStopped => "EngineStopped",
+        FfiPlayerEvent::CrossfadeCompleted => "CrossfadeCompleted",
+        FfiPlayerEvent::CrossfadeCancelled => "CrossfadeCancelled",
+        FfiPlayerEvent::MasterVolumeChanged { .. } => "MasterVolumeChanged",
+        FfiPlayerEvent::AudioRouteChanged { .. } => "AudioRouteChanged",
+        FfiPlayerEvent::DjBpmDetected { .. } => "DjBpmDetected",
+        FfiPlayerEvent::DjKeylockChanged { .. } => "DjKeylockChanged",
+        FfiPlayerEvent::DjStretchBackendChanged { .. } => "DjStretchBackendChanged",
+        FfiPlayerEvent::AssetCommitted { .. } => "AssetCommitted",
+        FfiPlayerEvent::AssetFailed { .. } => "AssetFailed",
+        FfiPlayerEvent::AssetEvicted { .. } => "AssetEvicted",
+    }
+}
+
 fn encode_track_status(obj: &Object, status: &FfiTrackStatus) {
-    match status {
-        FfiTrackStatus::Pending => set_f64(obj, "status", 0.0),
-        FfiTrackStatus::Loading => set_f64(obj, "status", 1.0),
-        FfiTrackStatus::Slow => set_f64(obj, "status", 2.0),
-        FfiTrackStatus::Loaded => set_f64(obj, "status", 3.0),
-        FfiTrackStatus::Failed { failure } => {
-            set_f64(obj, "status", 4.0);
-            set_failure(obj, FAILURE, failure);
-        }
-        FfiTrackStatus::Consumed => set_f64(obj, "status", 5.0),
-        FfiTrackStatus::Cancelled => set_f64(obj, "status", 6.0),
+    let code = match status {
+        FfiTrackStatus::Pending => 0.0,
+        FfiTrackStatus::Loading => 1.0,
+        FfiTrackStatus::Slow => 2.0,
+        FfiTrackStatus::Loaded => 3.0,
+        FfiTrackStatus::Failed { .. } => 4.0,
+        FfiTrackStatus::Consumed => 5.0,
+        FfiTrackStatus::Cancelled => 6.0,
+    };
+    set_f64(obj, "status", code);
+    if let FfiTrackStatus::Failed { failure } = status {
+        set_failure(obj, FAILURE, failure);
     }
 }
 
@@ -257,7 +231,6 @@ fn time_control_code(status: FfiTimeControlStatus) -> f64 {
 }
 
 fn encode_sync_snapshot(obj: &Object, state: &FfiSyncSnapshot) {
-    set_str(obj, KIND, "SynchronizationChanged");
     set_bool(obj, "requested", state.requested);
     if let Some(key_lock) = state.key_lock {
         set_bool(obj, "key_lock", key_lock);
@@ -265,14 +238,10 @@ fn encode_sync_snapshot(obj: &Object, state: &FfiSyncSnapshot) {
     let tracks = Array::new();
     for track in &state.tracks {
         let entry = Object::new();
-        set_f64(
-            &entry,
-            "item",
-            num_traits::cast(track.item.as_u64()).unwrap_or(0.0),
-        );
+        set_id(&entry, "item", track.item);
         set_str(&entry, "status", sync_status_str(track.status));
         set_opt_str(&entry, "reason", track.reason.as_deref());
         tracks.push(&entry);
     }
-    let _ = Reflect::set(obj, &JsValue::from_str("tracks"), &tracks);
+    set_js(obj, "tracks", &tracks);
 }
