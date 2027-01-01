@@ -339,7 +339,7 @@ fn manifest_and_pcm_oracle_agree_for_the_synthetic_bank() {
 }
 
 #[kithara::test(native)]
-#[ignore = "explicit listening fixture recorder; see the README"]
+#[ignore = "run: just test run -p kithara-host-tests --test host --run-ignored=only -E 'test(=sampler_host_artifact::record_sampler_host_listening_fixture)'"]
 fn record_sampler_host_listening_fixture() {
     let rate = hz(48_000);
     let build = BUILD_REVISION.expect("build the recorder with KITHARA_IMPLEMENTATION_REVISION");

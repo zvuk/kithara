@@ -23,7 +23,7 @@ use crate::testing::{install_double, install_scripted_double, signals};
 
 #[cfg(unix)]
 #[test]
-#[ignore = "invoked by the instrumentation regression parents"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=xtask) & test(=test_utils::tests::native_consumers_run_dynamically_linked_artifacts)'"]
 fn instrumentation_fixture_child() -> Result<()> {
     let _signals = signals();
     let cancel = child::Cancel::install()?;

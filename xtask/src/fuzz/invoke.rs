@@ -671,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "builds the sanitizer-instrumented fuzz package and runs deliberate controls"]
+    #[ignore = "run: just test run --lane=tooling --run-ignored=only '--narrow=package(=xtask) & test(=fuzz::invoke::tests::encoded_media_invocation_budget_controls)'"]
     fn encoded_media_invocation_budget_controls() {
         let root = crate::testing::workspace::root();
         let inv = Inventory::load(&root).expect("inv");
@@ -721,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "builds the sanitizer-instrumented encoded_media_decode binary and runs seed/budget controls"]
+    #[ignore = "run: just test run --lane=tooling --run-ignored=only '--narrow=package(=xtask) & test(=fuzz::invoke::tests::encoded_media_target_budget_controls)'"]
     fn encoded_media_target_budget_controls() {
         type PolicyMut = fn(&mut ResolvedPolicy);
         let root = crate::testing::workspace::root();

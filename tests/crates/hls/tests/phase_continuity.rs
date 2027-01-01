@@ -722,7 +722,7 @@ async fn phase_continuity_hls_diag_paced(
 /// Ignored until decoder-owned warmup lands; run with `--run-ignored`. Does not
 /// cover the 1-5 s cpal FLAC forward jump (offline repro stays green).
 #[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(1))]
-#[ignore = "pins real regression — uncompensated decoder warmup at HLS seek/switch seams (cross-codec AAC→FLAC ~1024 samples, HE-AAC v2→FLAC by the codec delay; he_v2 in-variant seek ~40 samples); unignore when HLS decoder-warmup / per-codec algo-delay fix lands"]
+#[ignore = "run: just test run --lane=hls --run-ignored=only '--narrow=package(=kithara-hls-tests) & test(~phase_continuity_hls_known_warmup_drift)'"]
 #[case::cross_codec_switch_apple_drm(platform = apple, Fixture::AacWithFlacTop,
         DecoderBackend::Apple,
         true,

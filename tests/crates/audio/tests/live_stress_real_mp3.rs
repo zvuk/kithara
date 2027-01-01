@@ -378,7 +378,7 @@ fn phase5_revisit_seeks(audio: &mut TestAudio, seek_positions: &[f64], random_op
 )]
 #[cfg_attr(
     target_arch = "wasm32",
-    ignore = "PlayWorker::load bootstrap hangs in wasm-bindgen headless runner"
+    ignore = "run: just test run --lane=audio '--narrow=package(=kithara-audio-tests) & test(~live_stress_real_mp3_seek_read_cache)'"
 )]
 #[case::mmap(false; cfg(not(wasm)))]
 #[case::ephemeral(true)]

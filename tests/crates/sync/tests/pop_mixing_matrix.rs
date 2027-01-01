@@ -319,7 +319,7 @@ fn private_audit() {
     run::write(&path, &corpus.audit);
 }
 
-#[ignore = "needs the private corpus named through KITHARA_POP_ROOT and the delivery path through KITHARA_POP_DELIVERY"]
+#[ignore = "run: just test run --flash=off --net-backend=none -p kithara-analyze --test pop_mixing_matrix --no-default-features --features beat-nn-full,symphonia --profile stress --run-ignored=only -E 'test(=private_catalog)'"]
 #[kithara::test(native, flash(false), timeout(Network))]
 fn private_catalog() {
     let Some(path) = env::var_os("KITHARA_POP_DELIVERY") else {
@@ -330,7 +330,7 @@ fn private_catalog() {
     catalog::stage(&root, Path::new(&path));
 }
 
-#[ignore = "needs the private corpus named through KITHARA_POP_ROOT"]
+#[ignore = "run: just test run --flash=off --net-backend=none -p kithara-analyze --test pop_mixing_matrix --no-default-features --features beat-nn-full,symphonia --profile stress --run-ignored=only -E 'test(=private_comparison)'"]
 #[kithara::test(native, flash(false), timeout(Network))]
 fn private_comparison() {
     let Some(root) = private_root() else {
@@ -344,7 +344,7 @@ fn private_comparison() {
     run::write(&path, &result);
 }
 
-#[ignore = "needs the private corpus named through KITHARA_POP_ROOT and the split through KITHARA_POP_SPLIT"]
+#[ignore = "run: just test run --flash=off --net-backend=none -p kithara-analyze --test pop_mixing_matrix --no-default-features --features beat-nn-full,symphonia --profile stress --run-ignored=only -E 'test(=private_baseline)'"]
 #[kithara::test(native, tokio, multi_thread, flash(false), timeout(Network))]
 async fn private_baseline() {
     let Some(root) = private_root() else {
@@ -774,7 +774,7 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
     report["pairs"] = pairs;
 }
 
-#[ignore = "needs the private receipts named through KITHARA_POP_RECEIPTS and the baseline through KITHARA_POP_BASELINE"]
+#[ignore = "run: just test run --flash=off --net-backend=none -p kithara-analyze --test pop_mixing_matrix --no-default-features --features beat-nn-full,symphonia --profile stress --run-ignored=only -E 'test(=independent_receipts)'"]
 #[kithara::test(native, flash(false), timeout(Network))]
 fn independent_receipts() {
     let Some(path) = env::var_os("KITHARA_POP_RECEIPTS") else {
