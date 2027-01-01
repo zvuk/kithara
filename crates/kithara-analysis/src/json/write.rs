@@ -46,10 +46,10 @@ fn source_origin<Rate: Copy>(
     if !provenance {
         return Ok(None);
     }
-    let origin = match snapshot.document.as_deref() {
-        Some(m) => m.origin,
-        None => snapshot.media_origin().map(|time| time.as_secs_f64()),
-    };
+    let origin = snapshot.document.as_deref().map_or_else(
+        || snapshot.media_origin().map(|time| time.as_secs_f64()),
+        |m| m.origin,
+    );
     if origin.map(timestamp).transpose()? != snapshot.media_origin() {
         return Err(Invalid("origin"));
     }
@@ -100,8 +100,9 @@ impl JsonTags {
                 .then_some(snapshot.revision()),
             settled: (provenance && metadata.is_none_or(|m| m.has_settled))
                 .then_some(snapshot.is_settled()),
-            frontier: (framed && metadata.map_or(snapshot.extent().is_none(), |m| m.has_frontier))
-                .then_some(horizon),
+            frontier: (framed
+                && metadata.map_or_else(|| snapshot.extent().is_none(), |m| m.has_frontier))
+            .then_some(horizon),
             layout: energy.and_then(EnergyMap::channel_layout).map(layout_tag),
             energy_missing,
         };
@@ -128,10 +129,10 @@ impl AnalysisDocument<'_> {
         let framed = provenance || energy.is_some() || waveform.is_some();
         let sr = snapshot.source_sample_rate().into().filter(|_| framed);
         let missing = source_gaps(snapshot, framed, energy)?;
-        let complete = match metadata {
-            Some(m) => m.complete,
-            None => snapshot.extent().map(|_| snapshot.is_complete()),
-        };
+        let complete = metadata.map_or_else(
+            || snapshot.extent().map(|_| snapshot.is_complete()),
+            |m| m.complete,
+        );
         let bounds = if fields.contains(JsonFields::BOUNDS) {
             JsonBounds::encode(snapshot)?
         } else {
