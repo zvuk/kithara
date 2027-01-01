@@ -96,7 +96,7 @@ macro_rules! controls {
                         active: side.active.as_ref(),
                     }))
                     .build();
-            Fader {} { style, label } => painted
+            Fader {} { style, label } => apply
                 $crate::mount::Fader,
                 $crate::mount::scalar::fader::host::Fader::builder()
                     .maybe_label(*label)

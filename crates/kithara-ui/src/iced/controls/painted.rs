@@ -60,6 +60,7 @@ pub(crate) struct Paint<'skin, Painter>
 where
     Painter: PainterLength,
 {
+    pub(in crate::iced) binding: Option<&'skin Arc<crate::view::Routes>>,
     recording: Option<Recording>,
     text_resources: &'skin TextResources,
     data: Painter::Data,
@@ -77,11 +78,7 @@ pub(crate) enum Visual {
     Whole(VisualState),
 }
 
-/// All inputs to [`ControlPainter::draw`]: painter, data, bounds, pointer and
-/// pose. Derived equality covers the arguments themselves rather than a digest,
-/// so newly read data cannot be omitted from the key. Type parameters share one
-/// shape between `PaintKey<&Painter, &Data>` probes and `PaintKey<Painter, Data>`
-/// stored keys; struct-literal conversions require every field.
+/// Borrowed probes and stored keys compare every input to [`ControlPainter::draw`].
 #[derive(PartialEq)]
 pub(crate) struct PaintKey<Painter, Data> {
     data: Data,
@@ -316,10 +313,6 @@ where
         })
     }
 
-    fn grip_bounds(&self, bounds: Rect) -> Rect {
-        self.painter.grip_bounds(&self.data, bounds)
-    }
-
     fn index_at(&self, hit: &Hit, count: usize) -> Option<usize> {
         self.painter.index_at(&self.data, hit, count)
     }
@@ -335,10 +328,7 @@ where
         })
     }
 
-    /// The arguments this painter is about to draw from, named whole so that
-    /// the next frame can ask whether any of them moved. Borrowed rather than
-    /// copied: the frame that holds must not pay for what it drew from just to
-    /// learn that it held.
+    /// Borrow the painter and data so a cache hit requires no copies.
     fn key(&self, bounds: Rect, scale: f32, visual: Visual) -> ControlProbe<'_, Painter> {
         PaintKey {
             bounds,
@@ -372,10 +362,6 @@ where
         ))
     }
 
-    /// Replays the painter into the renderer at the box the layout gave it.
-    ///
-    /// The kept geometry is dropped only when the drawn list changed, so a
-    /// control that did not change is not tessellated again.
     fn paint_visual_into(
         &self,
         state: &ControlState<Painter>,
@@ -409,6 +395,7 @@ where
         pools: &DrawBuffers,
     ) -> Self {
         Self {
+            binding: None,
             data,
             painter,
             pools: Some(pools.clone()),
@@ -499,11 +486,12 @@ where
     ) {
         let bounds = layout.bounds();
         let cursor = self.cursor(cursor);
+        let visual = hovered(Painter::READS_POINTER, bounds, cursor);
         self.paint_visual_into(
             tree.state.downcast_ref::<ControlState<Painter>>(),
             renderer,
             bounds,
-            Visual::Whole(hovered(Painter::READS_POINTER, bounds, cursor)),
+            Visual::Whole(self.painter.visual(visual)),
         );
     }
 
@@ -602,6 +590,7 @@ pub(crate) struct GestureState<Painter>
 where
     Painter: PainterLength,
 {
+    binding: Option<Arc<crate::view::Routes>>,
     path: String,
     crossing: Crossing,
     index: IndexPress,
@@ -636,8 +625,11 @@ where
         }
     }
 
-    fn gripped(&self, hit: Hit) -> Hit {
-        Hit::new(hit.at(), self.paint.grip_bounds(hit.area()))
+    fn gripped(&self, mut hit: Hit) -> Hit {
+        if self.paint.recording.is_none() {
+            hit = hit.unapply(self.paint.transform);
+        }
+        self.paint.painter.gripped(&self.paint.data, hit)
     }
 
     /// Whether this leaf takes a press at `pointer`, by its own recognizer.
@@ -792,9 +784,15 @@ where
     Painter::Data: 'static,
 {
     fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_ref::<GestureState<Painter>>();
+        let same = match (&state.binding, self.paint.binding) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
         let recording = &self.paint.recording;
         let blocked = recording.as_ref().is_some_and(Recording::blocked);
-        if blocked || tree.state.downcast_ref::<GestureState<Painter>>().path != self.path {
+        if blocked || !same || state.path != self.path {
             tree.state = self.state();
         }
     }
@@ -899,6 +897,7 @@ where
 
     fn state(&self) -> State {
         State::new(GestureState::<Painter> {
+            binding: self.paint.binding.cloned(),
             path: self.path.clone(),
             ..Default::default()
         })
@@ -1500,7 +1499,7 @@ mod tests {
                     Fader::new(style, skin),
                     Captioned {
                         label: label.clone(),
-                        value: 0.5,
+                        value: Some(0.5),
                     },
                 )
             });
@@ -2156,7 +2155,7 @@ mod dragged {
             .build();
         let data = || Captioned {
             label: Some("VOL".to_owned()),
-            value: 0.5,
+            value: Some(0.5),
         };
         let Grip::Drag(drag) = control.grip(skin, &data()) else {
             panic!("a fader must grip a drag");

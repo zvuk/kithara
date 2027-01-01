@@ -107,7 +107,7 @@ where
     Painter: Retained,
 {
     fn gripped(&self, hit: &Hit) -> Hit {
-        Hit::new(hit.at(), self.painter.grip_bounds(&self.data, hit.area()))
+        self.painter.gripped(&self.data, *hit)
     }
 
     pub(crate) fn interactive(
@@ -173,6 +173,10 @@ where
 impl<Painter: Retained + 'static> MasonryControl for Painted<Painter> {
     fn accepts_input(&self) -> bool {
         self.interaction.is_some() && self.artwork().is_none_or(|frame| !frame.disabled)
+    }
+
+    fn hit_test(&self, hit: Hit) -> bool {
+        self.gripped(&hit).over()
     }
 
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {
@@ -241,7 +245,7 @@ impl<Painter: Retained + 'static> MasonryControl for Painted<Painter> {
                 &mut self.text,
                 &self.data,
                 bounds,
-                self.press.visual(),
+                self.painter.visual(self.press.visual()),
                 scale,
             );
         }

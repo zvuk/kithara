@@ -183,7 +183,11 @@ where
             live.frames.last,
             live.ui.clock().elapsed,
             live.ui.app().next_wake(),
-            live.ui.next_transition_deadline(),
+            live.ui
+                .next_transition_deadline()
+                .into_iter()
+                .chain(live.ui.next_press_deadline())
+                .min(),
         );
         let flow = match next {
             Some(at) if at <= WallInstant::now() => {
@@ -223,9 +227,21 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
-        let elapsed = WallInstant::now().saturating_duration_since(live.frames.last);
+        let now = WallInstant::now();
+        let elapsed = now.saturating_duration_since(live.frames.last);
         if live.ui.timestamp_input(elapsed) && !matches!(event, WindowEvent::RedrawRequested) {
             live.request_redraw();
+        }
+        if matches!(
+            event,
+            WindowEvent::MouseInput { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Focused(_)
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            live.ui.advance_input(live.frames.step(now));
         }
         match event {
             WindowEvent::Resized(size) => live.resize(size),

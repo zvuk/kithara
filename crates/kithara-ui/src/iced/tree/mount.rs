@@ -33,6 +33,7 @@ use crate::{
         scalar::{
             bipolar_knob::host::BipolarKnob,
             crossfader::host::Crossfader,
+            fader::host::Fader,
             knob::host::Knob,
             route::host::{DualRingKnob, RouteBar},
         },
@@ -125,6 +126,12 @@ impl ViewControl for Glyph<'_> {
 impl ViewControl for DeckTag<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
+    }
+}
+
+impl ViewControl for Fader {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(&self.bound(cx.ctx.ui, cx.path), cx)
     }
 }
 
@@ -261,7 +268,7 @@ where
     };
     let grip = control.grip(cx.skin, &data);
     let index_event = control.index_event();
-    let paint = Paint::pooled(
+    let mut paint = Paint::pooled(
         control.painter(cx.skin),
         data,
         cx.skin,
@@ -270,6 +277,7 @@ where
     .stretch(cx.stretch)
     .recording(cx.ctx.presentation.and_then(|p| p.recording(cx.slot_path)))
     .posed(cx.transform);
+    paint.binding = matches!(&grip, Grip::Drag(_)).then_some(&cx.ctx.ui.views().routes);
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)
     } else if !cx.takes_focus && matches!(grip, Grip::None) {

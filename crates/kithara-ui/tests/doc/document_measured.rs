@@ -56,6 +56,7 @@ impl<'a> Host for Spy<'a> {
         &mut self,
         _node: &kithara_ui::expand::ExpandedNode,
         child: Self::Output,
+        _pose: Transform,
     ) -> Self::Output {
         child
     }

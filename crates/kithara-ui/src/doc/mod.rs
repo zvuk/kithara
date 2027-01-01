@@ -11,5 +11,6 @@ pub(crate) mod resources;
 pub mod skin;
 pub mod text;
 
+mod interaction;
 mod ron_io;
 mod viewport;

@@ -56,6 +56,16 @@ struct Contact {
     moved: bool,
 }
 
+impl Contact {
+    fn outcome(self) -> Outcome<Published> {
+        if self.child == PressTarget::Child {
+            Outcome::IGNORED
+        } else {
+            Outcome::captured()
+        }
+    }
+}
+
 impl Alignment {
     fn accept(&mut self, next: usize) -> bool {
         let previous = std::mem::replace(&mut self.accepted, next);
@@ -93,6 +103,12 @@ impl Alignment {
             ScrollAxis::Horizontal => point.x,
             ScrollAxis::Vertical => point.y,
         }
+    }
+
+    fn can_resume(&self, binding: &ScrollSnap, accepted: usize) -> bool {
+        self.binding.axis == binding.axis
+            && self.binding.snap == binding.snap
+            && self.accepted == accepted
     }
 
     fn cancel_item(&self, offset: f32) -> Option<Published> {
@@ -187,6 +203,7 @@ impl Alignment {
         offset: &mut f32,
         pointer: PointerInput,
         slot: Option<String>,
+        watch: bool,
     ) -> Outcome<Published> {
         if pointer.presses_primary() {
             if matches!(self.motion, Motion::Contact(_)) {
@@ -204,18 +221,23 @@ impl Alignment {
                 .and_then(|path| self.binding.slots.get(path))
                 .copied();
             self.anchor = slot;
-            self.motion = Motion::Contact(Contact {
+            let contact = Contact {
                 id: pointer.id,
                 start: *offset,
                 origin,
                 sample_age: Duration::ZERO,
                 hold_age: Duration::ZERO,
                 hold_armed: key.is_none() || self.binding.hold.is_none(),
-                child: key.map_or(PressTarget::Free, PressTarget::Pending),
+                child: if watch {
+                    PressTarget::Child
+                } else {
+                    key.map_or(PressTarget::Free, PressTarget::Pending)
+                },
                 velocity: 0.0,
                 moved: false,
-            });
-            return Outcome::captured();
+            };
+            self.motion = Motion::Contact(contact);
+            return contact.outcome();
         }
         let Motion::Contact(mut contact) = self.motion else {
             return Outcome::IGNORED;
@@ -223,8 +245,15 @@ impl Alignment {
         if pointer.id != contact.id {
             return Outcome::IGNORED;
         }
+        let ignored = contact.outcome();
+        if pointer.is_other_button() {
+            return ignored;
+        }
         match pointer.phase {
             PointerPhase::Up | PointerPhase::DoubleClick => self.release(*offset, contact),
+            PointerPhase::Cancel if contact.child == PressTarget::Child => {
+                self.release(*offset, contact)
+            }
             PointerPhase::Cancel => {
                 self.motion = Motion::Idle;
                 *offset = self.aligned(self.accepted);
@@ -238,13 +267,17 @@ impl Alignment {
                     .map(|at| self.along(at))
                     .filter(|at| at.is_finite())
                 else {
-                    return Outcome::captured();
+                    return ignored;
                 };
                 let distance = contact.origin - at;
                 if contact.child == PressTarget::Held
                     || (!contact.moved && distance.abs() < self.binding.threshold)
                 {
-                    return Outcome::captured();
+                    return ignored;
+                }
+                if contact.child == PressTarget::Child {
+                    contact.child = PressTarget::Free;
+                    contact.moved = true;
                 }
                 self.anchor = None;
                 let cancelled = contact.child.take();
@@ -269,7 +302,7 @@ impl Alignment {
                     cancelled.map_or(ScrollPhase::Motion, |key| ScrollPhase::Cancel { key }),
                 )
             }
-            _ => Outcome::captured(),
+            _ => ignored,
         }
     }
 
@@ -302,6 +335,9 @@ impl Alignment {
                     elapsed: Duration::ZERO,
                 }
             };
+            if contact.child == PressTarget::Child {
+                return Outcome::IGNORED;
+            }
             if let Some(key) = contact
                 .child
                 .hold(contact.hold_age, self.binding.hold, true)
@@ -373,12 +409,6 @@ impl Alignment {
 }
 
 impl Window {
-    pub(crate) fn dragging(&self) -> bool {
-        self.snap
-            .as_ref()
-            .is_some_and(|snap| matches!(snap.motion, Motion::Contact(_)))
-    }
-
     pub(crate) fn slot_identity(&self, path: &str) -> Option<(String, u64)> {
         let snap = self.snap.as_ref()?;
         let key = snap.binding.slot_key(path)?;
@@ -433,7 +463,7 @@ impl Window {
             .snap
             .as_ref()
             .and_then(|snap| snap.cancel_item(self.offset));
-        let motion = self.contact().map_or(Motion::Idle, Motion::Retired);
+        let mut motion = self.contact().map_or(Motion::Idle, Motion::Retired);
         let prior = self.snap.as_ref().filter(|snap| snap.path == path);
         let key =
             if prior.is_some_and(|snap| snap.valid && snap.binding.selected == binding.selected) {
@@ -460,9 +490,19 @@ impl Window {
             && binding.threshold.is_finite()
             && binding.threshold > 0.0
             && binding.hold != Some(Duration::ZERO);
+        let mut anchor = None;
+        if let (Some(old), Some(slot)) = (prior, self.watched())
+            && old.binding.slot_key(slot) == binding.slot_key(slot)
+        {
+            motion = Motion::Idle;
+            if valid && old.can_resume(binding, accepted) {
+                motion = old.motion;
+                anchor = old.anchor.clone();
+            }
+        }
         let snap = Alignment {
             binding: binding.clone(),
-            anchor: None,
+            anchor,
             path: path.to_owned(),
             accepted,
             viewport: prior.map_or(0.0, |snap| snap.viewport),
@@ -590,7 +630,7 @@ impl Window {
             return Outcome::IGNORED;
         }
         if let Input::Pointer(pointer) = input {
-            return snap.pointer(&mut self.offset, pointer, slot);
+            return snap.pointer(&mut self.offset, pointer, slot, false);
         }
         let Some(index) = snap.step(input, &mut self.accum) else {
             return Outcome::IGNORED;
@@ -601,6 +641,30 @@ impl Window {
         snap.motion = Motion::Idle;
         self.offset = snap.aligned(index);
         snap.event(self.offset, ScrollPhase::Rest { changed: true })
+    }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn stop_watching(&mut self) {
+        if self.watched().is_some()
+            && let Some(snap) = &mut self.snap
+        {
+            snap.motion = Motion::Idle;
+            snap.anchor = None;
+        }
+    }
+
+    pub(crate) fn watch_child(&mut self, press: PointerInput, slot: String) -> Outcome<Published> {
+        let Some(snap) = &mut self.snap else {
+            return Outcome::IGNORED;
+        };
+        snap.pointer(&mut self.offset, press, Some(slot), true)
+    }
+
+    pub(crate) fn watched(&self) -> Option<&str> {
+        let snap = self.snap.as_ref()?;
+        snap.anchor.as_deref().filter(
+            |_| matches!(snap.motion, Motion::Contact(press) if press.child == PressTarget::Child),
+        )
     }
 
     delegate::delegate! {
@@ -620,6 +684,9 @@ impl Window {
             #[expr($.map(|snap| snap.path.as_str()))]
             #[call(as_ref)]
             pub(crate) fn snap_path(&self) -> Option<&str>;
+            #[expr($.is_some_and(|s| matches!(s.motion, Motion::Contact(c) if c.child != PressTarget::Child)))]
+            #[call(as_ref)]
+            pub(crate) fn dragging(&self) -> bool;
         }
     }
 }

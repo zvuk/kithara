@@ -6,7 +6,7 @@ use masonry::app::RenderRootSignal;
 use crate::{
     hosts::scroll::Window,
     masonry::{
-        retained::{MasonryRoot, MasonryRootError, MasonryState, custom::HostAction},
+        retained::{MasonryRoot, MasonryRootError, MasonryState, custom::HostAction, picker},
         widgets::built::NodeBox,
     },
     render::{Published, Reads, ScrollPosition, document::Ctx},
@@ -25,6 +25,17 @@ where
     Action: std::fmt::Debug + Send + 'static,
 {
     pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) -> bool {
+        if !self.aligned.is_empty() {
+            picker::visit_taps(&self.engines, true, |target, timer| {
+                let path = target.plan.path();
+                if self.enclosing(target.stood.node).any(|w| {
+                    let before = w.view.borrow().slot_identity(path).map(|v| v.1);
+                    before != ctx.scroll(&w.path).and_then(|s| s.slot_key(path))
+                }) {
+                    timer.retire();
+                }
+            });
+        }
         if let Some(owner) = self.contact_owner()
             && self.aligned.iter().any(|item| {
                 if !self.captured_in(item.target.node) {

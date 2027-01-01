@@ -27,6 +27,7 @@ use crate::{
     iced::tree::{
         absorb_shell, blur_skipped,
         geometry::{Capture, Pick, Picked, PressKind},
+        pending_child,
     },
     interact::{
         CursorShape, Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
@@ -395,7 +396,8 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let captured = held.captured(&tree.children[0]);
         held.observe(event, bar, captured, shell);
         let input = iced_interact::input_at(event, cursor);
-        let Some(cursor) = held.admit(event, input, cursor, bounds, shell) else {
+        let Some(cursor) = held.admit(event, input, cursor, bounds, shell, &mut tree.children[0])
+        else {
             if matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary()) {
                 blur_skipped(&mut tree.children[0], shell);
             }
@@ -441,6 +443,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 .is_some_and(|(_, snap)| !snap.slots.is_empty())
         {
             held.press_child(pointer, event, bounds, shell, deliver);
+            held.watch_child(pointer, bounds, &mut tree.children[0]);
         } else {
             deliver(event, shell);
         }
@@ -472,7 +475,17 @@ impl Held {
         cursor: Cursor,
         bounds: Rectangle,
         shell: &mut Shell<'_, Published>,
+        tree: &mut Tree,
     ) -> Option<Cursor> {
+        let watching = self.window.watched().is_some();
+        if watching
+            && let Some(Input::Pointer(p)) = input
+            && matches!(p.phase, PointerPhase::Move | PointerPhase::MoveLongPress)
+            && self.window.has_contact(p.id)
+            && pending_child(tree).and_then(|e| e.pending_press()) != self.window.watched()
+        {
+            return Some(cursor);
+        }
         let cursor = match (event, input) {
             (Event::Touch(_), Some(Input::Pointer(pointer))) if self.window.snapping() => {
                 pointer.at.map_or(Cursor::Unavailable, |at| {
@@ -483,9 +496,21 @@ impl Held {
         };
         if let Some(Input::Pointer(pointer)) = input
             && self.window.snapping()
-            && self.capture(pointer, bounds, cursor, shell)
         {
-            return None;
+            let mut messages = Vec::new();
+            let mut local = Shell::new(&mut messages);
+            let captured = self.capture(pointer, bounds, cursor, &mut local);
+            if watching
+                && self.window.dragging()
+                && let Some(engine) = pending_child(tree)
+            {
+                engine.cancel_pending_press();
+                crate::iced::tree::publish_presses(engine.take_presses(), shell);
+            }
+            shell.merge(local, std::convert::identity);
+            if captured {
+                return None;
+            }
         }
         Some(cursor)
     }
@@ -525,11 +550,15 @@ impl Held {
             return !self.focused;
         }
         if self.window.has_contact(pointer.id) {
+            if pointer.is_other_button() {
+                return self.window.watched().is_none();
+            }
             self.snap(Input::Pointer(pointer), bounds, None, shell);
-            return !matches!(
-                pointer.phase,
-                PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel
-            );
+            return self.window.watched().is_none()
+                && !matches!(
+                    pointer.phase,
+                    PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel
+                );
         }
         if pointer.id == PointerInput::cancel_every().id
             && let Some(id) = self.window.contact()
@@ -718,6 +747,19 @@ impl Held {
             Outcome::IGNORED
         }
     }
+
+    fn watch_child(&mut self, mut local: PointerInput, bounds: Rectangle, tree: &mut Tree) {
+        if let Some(path) = pending_child(tree).and_then(|e| e.pending_press())
+            && let Some(slot) = self.window.slot(|slot| slot == path)
+        {
+            if let Some(at) = &mut local.at {
+                at.x -= bounds.x;
+                at.y -= bounds.y;
+            }
+            let _ = self.window.watch_child(local, slot);
+            self.last_frame = Some(Instant::now());
+        }
+    }
 }
 
 struct Destination(Option<String>);
@@ -804,7 +846,7 @@ impl Operation for Admission<'_, '_> {
             }
             return;
         }
-        let Some(held) = state.downcast_mut::<Held>() else {
+        let Some(held) = state.downcast_mut::<Held>().filter(|_| !self.contact) else {
             return;
         };
         if self.pointer == PointerInput::cancel_every() {
@@ -821,7 +863,11 @@ impl Operation for Admission<'_, '_> {
             }
             return;
         }
-        if held.window.has_contact(self.pointer.id) && !self.contact {
+        if held.window.has_contact(self.pointer.id) {
+            if held.window.watched().is_some() {
+                self.claimed = true;
+                return;
+            }
             self.contact = true;
             held.snap(Input::Pointer(self.pointer), bounds, None, self.shell);
         }

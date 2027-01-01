@@ -195,6 +195,15 @@ fn content(
         Node::Pressable {
             hover_background, ..
         } if hover_background.is_some() => return Err(refused()),
+        Node::Object {
+            path,
+            child,
+            layer: None,
+            ..
+        } if backend == ArtBackend::Iced => {
+            paths.push((ctx.ui.resolve(*path).to_owned(), paths.len() + 1));
+            return content(child, ctx, backend, key, paths, hidden);
+        }
         Node::Control { path, .. } | Node::Pressable { path, .. } => {
             let slot = paths.len();
             paths.push((ctx.ui.resolve(*path).to_owned(), slot + 1));

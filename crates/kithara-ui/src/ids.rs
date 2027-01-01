@@ -222,8 +222,12 @@ impl Interner {
         self.placements.iter().map(String::as_str)
     }
 
-    pub(crate) fn resolve(&self, id: InternId) -> &str {
-        self.arena.resolve(id)
+    delegate::delegate! {
+        to self.arena {
+            pub(crate) fn resolve(&self, id: InternId) -> &str;
+            #[cfg(feature = "render")]
+            pub(crate) fn route(&self, id: InternId) -> &str;
+        }
     }
 }
 

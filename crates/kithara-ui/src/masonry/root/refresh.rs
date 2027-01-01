@@ -253,7 +253,9 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// # Errors
     /// Returns the invalid transform field before applying any changes.
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
-        self.refresh_placed(ctx, &placements(ctx)?);
+        let poses = placements(ctx)?;
+        while self.fire_due(ctx.clock.elapsed, false) {}
+        self.refresh_placed(ctx, &poses);
         Ok(())
     }
 
@@ -286,6 +288,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
             self.sync_boxes();
             self.sync_menus();
         }
+        self.flush_presses();
     }
 }
 

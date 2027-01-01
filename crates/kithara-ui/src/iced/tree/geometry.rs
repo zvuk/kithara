@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     consts,
-    draw::Rect,
+    draw::{Rect, Transform},
     engine::{Descriptor, Engine, PickerSnapshot, Presses, Target},
     expand::{ExpandedNode, header_path},
     hosts::{
@@ -33,7 +33,7 @@ use crate::{
     },
     interact::{Input, PointerId, PointerInput, iced as iced_interact},
     layout::{FrameCorners, FrameSides},
-    module::ChromeStyle,
+    module::{ChromeStyle, HitRegion},
     render::{Published, Skin, document::Ctx, presentation::Recording},
     size::{SizeSpec, Snapshot, branch, floats, is_hidden},
     skin::ColorRole,
@@ -90,16 +90,7 @@ impl Probe {
     }
 
     pub(crate) fn within(self, bounds: Rectangle) -> Option<Self> {
-        let x = self.clip.x.max(bounds.x);
-        let y = self.clip.y.max(bounds.y);
-        let right = (self.clip.x + self.clip.width).min(bounds.x + bounds.width);
-        let bottom = (self.clip.y + self.clip.height).min(bounds.y + bounds.height);
-        let clip = Rectangle {
-            x,
-            y,
-            width: (right - x).max(0.0),
-            height: (bottom - y).max(0.0),
-        };
+        let clip = self.clip.intersection(&bounds)?;
         self.cursor().is_over(clip).then_some(Self { clip, ..self })
     }
 }
@@ -310,6 +301,9 @@ pub(super) fn apply_box<'a>(
 }
 
 pub(super) enum HostedLayout {
+    Leaf(String),
+    Transformed(Transform, Box<Self>),
+    Mask(Transform, Option<Box<HitRegion>>, Option<Box<Self>>),
     Layer(Recording, Box<Self>),
     Chrome {
         drop: Option<HostedControlPlan<()>>,
@@ -353,10 +347,56 @@ pub(super) enum HostedLayout {
 }
 
 impl HostedLayout {
+    pub(super) fn content(&self) -> &Self {
+        match self {
+            Self::Layer(_, child) | Self::Transformed(_, child) => child,
+            _ => self,
+        }
+    }
+
     pub(super) fn new(node: &ExpandedNode, ctx: Ctx<'_, '_>, skin: &Skin) -> Self {
+        let recording = |path| ctx.presentation?.recording(ctx.ui.resolve(path));
+        let child = match node {
+            ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. }
+                if ctx.ui.delegates_input(*path) =>
+            {
+                Self::Leaf(ctx.ui.route(*path).to_owned())
+            }
+            ExpandedNode::Object {
+                path,
+                hit_region,
+                decorative,
+                ..
+            } => {
+                if recording(*path).is_some() {
+                    return Self::unposed(node, ctx, skin);
+                }
+                if *decorative || hit_region.is_some() {
+                    return Self::Leaf(ctx.ui.route(*path).to_owned());
+                }
+                let child = Self::unposed(node, ctx, skin);
+                if let Self::Control(Some(c)) | Self::SelfMeasuredControl(Some(c)) = &child
+                    && c.activation_path().is_some()
+                {
+                    return child;
+                }
+                let pose = crate::render::document::object_pose(node, ctx);
+                Self::Transformed(pose.matrix(), Box::new(child))
+            }
+            _ => Self::unposed(node, ctx, skin),
+        };
+        if let ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. } = node
+            && let Some(member) = recording(*path)
+        {
+            return Self::Layer(member, Box::new(child));
+        }
+        child
+    }
+
+    fn unposed(node: &ExpandedNode, ctx: Ctx<'_, '_>, skin: &Skin) -> Self {
         let snapshot: &dyn Snapshot = &ctx;
         let lit = matches!(node, ExpandedNode::Row { active: Some(flag), active_background: Some(_), .. } if ctx.flag(Some(flag)));
-        let child = match node {
+        match node {
             ExpandedNode::Row {
                 size,
                 surface,
@@ -465,6 +505,8 @@ impl HostedLayout {
                 sized: effective_size(node, skin, snapshot).is_some(),
                 plan: HostedControlPlan::Activation {
                     path: ctx.ui.route(*path).to_owned(),
+                    art: None,
+                    policy: ctx.ui.press_policy(ctx.ui.route(*path)),
                     presses: Presses {
                         secondary: secondary.is_some(),
                         double: double.is_some(),
@@ -487,14 +529,7 @@ impl HostedLayout {
                 rail: Bar::new(skin.at(ctx.ui.resolve(*id))).rail(),
                 child: Box::new(Self::new(child, ctx, skin)),
             },
-        };
-        if let ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. } = node
-            && let Some(p) = ctx.presentation
-            && let Some(member) = p.recording(ctx.ui.resolve(*path))
-        {
-            return Self::Layer(member, Box::new(child));
         }
-        child
     }
 
     fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
@@ -511,15 +546,7 @@ impl HostedLayout {
                 append_control_descriptors(control, descriptors);
             }
             Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
-            Self::Group { .. }
-            | Self::Layer(..)
-            | Self::Measured { .. }
-            | Self::Slot { .. }
-            | Self::Stage { .. }
-            | Self::Scroll { .. }
-            | Self::Wrapper { .. }
-            | Self::Control(None)
-            | Self::SelfMeasuredControl(None) => {}
+            _ => {}
         }
     }
 
@@ -539,9 +566,7 @@ impl HostedLayout {
 
     pub(super) fn drop_zone(&self) -> Option<&str> {
         match self {
-            Self::Chrome {
-                drop: Some(plan), ..
-            } => Some(plan.path()),
+            Self::Chrome { drop, .. } => drop.as_ref().map(HostedControlPlan::path),
             _ => None,
         }
     }
@@ -560,13 +585,12 @@ impl HostedLayout {
             Self::Layer(_, child) | Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
                 child.for_each_layout(visit);
             }
-            Self::Pressable {
+            Self::Transformed(_, child)
+            | Self::Mask(_, _, Some(child))
+            | Self::Pressable {
                 child: Some(child), ..
             } => child.for_each_layout(visit),
-            Self::Chrome { .. }
-            | Self::Pressable { child: None, .. }
-            | Self::Control(_)
-            | Self::SelfMeasuredControl(_) => {}
+            _ => {}
         }
     }
 
@@ -577,17 +601,11 @@ impl HostedLayout {
     }
 
     pub(super) fn module(spec: ModuleHost<'_>) -> Self {
-        let ModuleHost {
-            instance,
-            chrome,
-            collapsed,
-            drop,
-            os_hovered: _,
-        } = spec;
+        let instance = spec.instance;
         Self::Chrome {
-            collapsed,
-            drop: drop.map(|_| HostedControlPlan::crossing(instance)),
-            header: (chrome == ChromeStyle::Full).then(|| header_path(instance)),
+            collapsed: spec.collapsed,
+            drop: spec.drop.map(|_| HostedControlPlan::crossing(instance)),
+            header: (spec.chrome == ChromeStyle::Full).then(|| header_path(instance)),
         }
     }
 
@@ -605,13 +623,10 @@ impl HostedLayout {
             .collect()
     }
 
-    pub(super) fn pressable(path: &str, presses: Presses) -> Self {
+    pub(super) fn pressable(plan: HostedControlPlan<()>) -> Self {
         Self::Pressable {
             sized: false,
-            plan: HostedControlPlan::Activation {
-                path: path.to_owned(),
-                presses,
-            },
+            plan,
             child: None,
         }
     }
@@ -687,7 +702,7 @@ impl HostedLayout {
             &mut |_| {},
             &mut |_, _| {},
         );
-        targets.retain(|t| !t.native || t.hit.over());
+        targets.retain(|t| t.delegated || !t.native || t.hit.over());
         targets
     }
 }
@@ -743,7 +758,7 @@ pub(super) fn press_target<'a>(
             },
             |path| match targets.iter().rposition(|target| target.path == path) {
                 Some(rank) => rank >= index,
-                None if matches!(node, HostedLayout::Pressable { child: None, .. })
+                None if matches!(node.content(), HostedLayout::Pressable { child: None, .. })
                     || hit.native =>
                 {
                     true
@@ -775,7 +790,7 @@ pub(super) fn press_target<'a>(
     } else {
         hit
     };
-    let kind = if activations.iter().any(|path| path == target.path) {
+    let kind = if !engine.timed_press(target.path) && activations.iter().any(|p| p == target.path) {
         PressKind::Activation
     } else {
         PressKind::Control
@@ -805,12 +820,13 @@ pub(super) fn append_targets<'a>(
         return;
     }
     visit(node);
+    let hit = |area: Layout<'_>| iced_interact::hit(area.bounds(), cursor);
     match node {
         HostedLayout::Layer(member, child) => {
             let start = targets.len();
             let cursor = member.cursor(cursor);
             append_targets(child, layout, cursor, engine, targets, visit, scroll);
-            if member.blocked() || targets[start..].iter().all(|t| t.native) {
+            if member.blocked() || targets[start..].iter().all(|t| t.native && !t.delegated) {
                 targets.truncate(start);
             }
         }
@@ -820,10 +836,7 @@ pub(super) fn append_targets<'a>(
             collapsed,
         } => {
             if let Some(plan) = drop {
-                targets.push(Target::new(
-                    plan.path(),
-                    iced_interact::hit(layout.bounds(), cursor),
-                ));
+                targets.push(Target::new(plan.path(), hit(layout)));
             }
             let Some(path) = header else {
                 return;
@@ -835,10 +848,7 @@ pub(super) fn append_targets<'a>(
             else {
                 return;
             };
-            targets.push(Target::new(
-                path,
-                iced_interact::hit(header.bounds(), cursor),
-            ));
+            targets.push(Target::new(path, hit(header)));
         }
         HostedLayout::Group {
             sized,
@@ -914,10 +924,7 @@ pub(super) fn append_targets<'a>(
                 return;
             };
             let layer = targets.len();
-            targets.push(Target::new(
-                plan.path(),
-                iced_interact::hit(layout.bounds(), cursor),
-            ));
+            targets.push(plan.target(hit(layout)));
             Target::layer(&mut targets[layer..]);
             if let Some(child) = child {
                 let start = targets.len();
@@ -929,7 +936,17 @@ pub(super) fn append_targets<'a>(
                 }
             }
         }
-        HostedLayout::Control(None) | HostedLayout::SelfMeasuredControl(None) => {}
+        HostedLayout::Leaf(path) => {
+            let mut target = Target::native(path, hit(layout));
+            target.delegated = cursor.position().is_some();
+            targets.push(target);
+        }
+        HostedLayout::Transformed(pose, child) | HostedLayout::Mask(pose, _, Some(child)) => {
+            let at = hit(layout).unapply(*pose).at();
+            let local = at.map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()));
+            append_targets(child, layout, local, engine, targets, visit, scroll);
+        }
+        _ => {}
     }
 }
 
@@ -952,12 +969,8 @@ pub(super) fn group_children(
     surfaced: bool,
     framed: bool,
 ) -> Option<Layout<'_>> {
-    if sized {
-        layout = first_child(layout)?;
-    }
-    if surfaced {
-        layout = first_child(layout)?;
-    }
+    layout = sized_child(layout, sized)?;
+    layout = sized_child(layout, surfaced)?;
     if framed {
         layout = first_child(first_child(layout)?)?;
     }
