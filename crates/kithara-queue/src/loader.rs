@@ -25,6 +25,35 @@ use crate::{
     track::TrackSource,
 };
 
+struct CoverRead<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    config: ResourceConfig<S>,
+    cover: ResourceSrc,
+    id: TrackId,
+    token: CancelToken,
+}
+
+enum LoadJob<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    Analysis(Box<AnalysisRead<S>>),
+    BeatGrid(Box<BeatGridRead<S>>),
+    Cover(Box<CoverRead<S>>),
+    Protocol {
+        id: TrackId,
+        protocol: watch::Receiver<Option<SourceProtocol>>,
+        watch: CancelToken,
+    },
+    Slow {
+        events: EventReceiver<DownloaderEvent>,
+        id: TrackId,
+        watch: CancelToken,
+    },
+}
+
 pub(crate) struct Loader<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -69,65 +98,18 @@ where
     /// [`QueueError::NoRuntime`] when the loader has no runtime to read on.
     pub(crate) fn read_analysis(&self, read: AnalysisRead<S>) -> Result<(), QueueError> {
         let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
-        let postbox = self.postbox.clone();
-        drop(spawn_on(runtime, async move {
-            let AnalysisRead {
-                id,
-                number,
-                token,
-                config,
-                request,
-            } = read;
-            let analysis = match config
-                .artifact_fetch()
-                .read::<TrackAnalysis>(&request, &token)
-                .await
-            {
-                Ok(analysis) => Some(Arc::new(analysis)),
-                Err(error @ ArtifactLoadError::Cancelled { .. }) => {
-                    debug!(?id, %error, "the track's analysis read was cancelled");
-                    None
-                }
-                Err(error) => {
-                    warn!(?id, %error, "the track's analysis document was not read");
-                    None
-                }
-            };
-            report(
-                &postbox,
-                LoadReport::Analysis {
-                    id,
-                    read: number,
-                    analysis,
-                },
-            );
-        }));
+        self.spawn_job(runtime, LoadJob::Analysis(Box::new(read)));
         Ok(())
     }
 
     pub(crate) fn read_beat_grid(&self, read: BeatGridRead<S>) -> Result<(), QueueError> {
         let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
-        let postbox = self.postbox.clone();
-        drop(spawn_on(runtime, async move {
-            let grid = read
-                .config
-                .artifact_fetch()
-                .beat_grid(&read.source, &read.token)
-                .await
-                .map_err(|error| error.to_string());
-            if read.token.is_cancelled() {
-                return;
-            }
-            report(
-                &postbox,
-                LoadReport::BeatGrid {
-                    id: read.id,
-                    read: read.number,
-                    grid: grid.map(Arc::new),
-                },
-            );
-        }));
+        self.spawn_job(runtime, LoadJob::BeatGrid(Box::new(read)));
         Ok(())
+    }
+
+    fn spawn_job(&self, runtime: &RuntimeHandle, job: LoadJob<S>) {
+        drop(spawn_on(runtime, run_job(job, self.postbox.clone())));
     }
 }
 
@@ -170,23 +152,15 @@ where
         let Some(cover) = config.artwork().cloned() else {
             return;
         };
-        let config = config.clone();
-        let token = load.token().clone();
-        let postbox = self.postbox.clone();
-        drop(spawn_on(runtime, async move {
-            match config.artifact_fetch().load::<Cover>(&cover).await {
-                Ok(cover) => report(
-                    &postbox,
-                    LoadReport::Cover {
-                        id,
-                        load: token,
-                        cover: Arc::new(cover.into()),
-                    },
-                ),
-                Err(ArtifactLoadError::Cancelled { .. }) => {}
-                Err(error) => warn!(?id, %error, "the track's cover never arrived"),
-            }
-        }));
+        self.spawn_job(
+            runtime,
+            LoadJob::Cover(Box::new(CoverRead {
+                config: config.clone(),
+                cover,
+                id,
+                token: load.token().clone(),
+            })),
+        );
     }
 
     pub(crate) fn source_config(
@@ -245,10 +219,14 @@ where
         if protocol.borrow().is_some() {
             return;
         }
-        drop(spawn_on(
+        self.spawn_job(
             runtime,
-            protocol_resolution(id, load.watch().clone(), protocol, self.postbox.clone()),
-        ));
+            LoadJob::Protocol {
+                id,
+                protocol,
+                watch: load.watch().clone(),
+            },
+        );
     }
 
     /// Watch the load's bus for its first slow transfer. The watch
@@ -261,15 +239,114 @@ where
         bus: &EventBus,
         load: &TrackLoad,
     ) {
-        drop(spawn_on(
+        self.spawn_job(
             runtime,
-            slow_transfer(
+            LoadJob::Slow {
+                events: bus.subscribe(),
                 id,
-                load.watch().clone(),
-                bus.subscribe(),
-                self.postbox.clone(),
-            ),
-        ));
+                watch: load.watch().clone(),
+            },
+        );
+    }
+}
+
+async fn run_job<S>(job: LoadJob<S>, postbox: QueuePostbox<S>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    match job {
+        LoadJob::Analysis(read) => run_analysis(*read, postbox).await,
+        LoadJob::BeatGrid(read) => run_beat_grid(*read, postbox).await,
+        LoadJob::Cover(read) => run_cover(*read, postbox).await,
+        LoadJob::Protocol {
+            id,
+            protocol,
+            watch,
+        } => protocol_resolution(id, watch, protocol, postbox).await,
+        LoadJob::Slow { events, id, watch } => slow_transfer(id, watch, events, postbox).await,
+    }
+}
+
+async fn run_analysis<S>(read: AnalysisRead<S>, postbox: QueuePostbox<S>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let AnalysisRead {
+        id,
+        number,
+        token,
+        config,
+        request,
+    } = read;
+    let analysis = match config
+        .artifact_fetch()
+        .read::<TrackAnalysis>(&request, &token)
+        .await
+    {
+        Ok(analysis) => Some(Arc::new(analysis)),
+        Err(error @ ArtifactLoadError::Cancelled { .. }) => {
+            debug!(?id, %error, "the track's analysis read was cancelled");
+            None
+        }
+        Err(error) => {
+            warn!(?id, %error, "the track's analysis document was not read");
+            None
+        }
+    };
+    report(
+        &postbox,
+        LoadReport::Analysis {
+            id,
+            read: number,
+            analysis,
+        },
+    );
+}
+
+async fn run_beat_grid<S>(read: BeatGridRead<S>, postbox: QueuePostbox<S>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let grid = read
+        .config
+        .artifact_fetch()
+        .beat_grid(&read.source, &read.token)
+        .await
+        .map_err(|error| error.to_string());
+    if read.token.is_cancelled() {
+        return;
+    }
+    report(
+        &postbox,
+        LoadReport::BeatGrid {
+            id: read.id,
+            read: read.number,
+            grid: grid.map(Arc::new),
+        },
+    );
+}
+
+async fn run_cover<S>(read: CoverRead<S>, postbox: QueuePostbox<S>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let CoverRead {
+        config,
+        cover,
+        id,
+        token,
+    } = read;
+    match config.artifact_fetch().load::<Cover>(&cover).await {
+        Ok(cover) => report(
+            &postbox,
+            LoadReport::Cover {
+                id,
+                load: token,
+                cover: Arc::new(cover.into()),
+            },
+        ),
+        Err(ArtifactLoadError::Cancelled { .. }) => {}
+        Err(error) => warn!(?id, %error, "the track's cover never arrived"),
     }
 }
 

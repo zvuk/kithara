@@ -24,24 +24,53 @@ pub(crate) mod consts {
     pub(crate) const EVENT_CHANNEL: &str = "kithara-events";
 }
 
+enum ObserverTask {
+    Duration {
+        cancel: CancelToken,
+        queue: FfiQueueControl,
+    },
+    Items {
+        cancel: CancelToken,
+        rx: EventReceiver<ItemBusEvent>,
+    },
+    Queue {
+        cancel: CancelToken,
+        queue: FfiQueueControl,
+        rx: EventReceiver<QueueBusEvent>,
+    },
+}
+
+fn launch(task: ObserverTask) {
+    drop(task_spawn(run_task(task)));
+}
+
+async fn run_task(task: ObserverTask) {
+    match task {
+        ObserverTask::Duration { cancel, queue } => run_duration(queue, cancel).await,
+        ObserverTask::Items { cancel, rx } => run_items(rx, cancel).await,
+        ObserverTask::Queue { cancel, queue, rx } => run(rx, queue, cancel).await,
+    }
+}
+
 /// Subscribe to the queue's event bus inside the worker and forward every
 /// translated [`FfiPlayerEvent`] to the main thread over
 /// [`EVENT_CHANNEL`](consts::EVENT_CHANNEL). Spawned from
 /// [`worker_main`](crate::web::worker::worker_main) and stopped when `cancel`
 /// fires so the forwarding tasks do not pin the queue's `EventBus`.
 pub(crate) fn spawn(queue: &FfiQueueControl, cancel: CancelToken) {
-    let rx = queue.subscribe::<QueueBusEvent>();
-    let item_rx = queue.subscribe::<ItemBusEvent>();
-    let item_cancel = cancel.clone();
-    task_spawn(async move {
-        run_items(item_rx, item_cancel).await;
+    launch(ObserverTask::Items {
+        cancel: cancel.clone(),
+        rx: queue.subscribe::<ItemBusEvent>(),
     });
-    let worker_queue = queue.clone();
-    let queue_cancel = cancel.clone();
-    task_spawn(async move {
-        run(rx, worker_queue, queue_cancel).await;
+    launch(ObserverTask::Queue {
+        cancel: cancel.clone(),
+        queue: queue.clone(),
+        rx: queue.subscribe::<QueueBusEvent>(),
     });
-    spawn_duration_poll(queue, cancel);
+    launch(ObserverTask::Duration {
+        cancel,
+        queue: queue.clone(),
+    });
 }
 
 /// Emit [`FfiPlayerEvent::DurationChanged`] whenever the current track's
@@ -49,34 +78,31 @@ pub(crate) fn spawn(queue: &FfiQueueControl, cancel: CancelToken) {
 /// bridge derives it by polling [`FfiQueueControl::duration_seconds`], so the
 /// worker must do the same here. Without this the JS control surface never
 /// learns the track length and the seek slider has no range.
-fn spawn_duration_poll(queue: &FfiQueueControl, cancel: CancelToken) {
+async fn run_duration(queue: FfiQueueControl, cancel: CancelToken) {
     /// Poll cadence for the derived `DurationChanged` event, in milliseconds.
     const DURATION_POLL_MS: u64 = 250;
 
-    let queue = queue.clone();
-    task_spawn(async move {
-        let Ok(channel) = BroadcastChannel::new(consts::EVENT_CHANNEL) else {
-            return;
-        };
-        let mut last: Option<f64> = None;
-        loop {
-            if cancel.is_cancelled() || queue.is_closed() {
-                break;
-            }
-            let current = queue.duration_seconds();
-            if current != last
-                && let Some(seconds) = current
-            {
-                let _ = channel.post_message(&encode(&FfiPlayerEvent::DurationChanged { seconds }));
-                last = current;
-            }
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                () = sleep(Duration::from_millis(DURATION_POLL_MS)) => {}
-            }
+    let Ok(channel) = BroadcastChannel::new(consts::EVENT_CHANNEL) else {
+        return;
+    };
+    let mut last: Option<f64> = None;
+    loop {
+        if cancel.is_cancelled() || queue.is_closed() {
+            break;
         }
-        channel.close();
-    });
+        let current = queue.duration_seconds();
+        if current != last
+            && let Some(seconds) = current
+        {
+            let _ = channel.post_message(&encode(&FfiPlayerEvent::DurationChanged { seconds }));
+            last = current;
+        }
+        tokio::select! {
+            () = cancel.cancelled() => break,
+            () = sleep(Duration::from_millis(DURATION_POLL_MS)) => {}
+        }
+    }
+    channel.close();
 }
 
 async fn run(mut rx: EventReceiver<QueueBusEvent>, queue: FfiQueueControl, cancel: CancelToken) {

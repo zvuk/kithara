@@ -7,8 +7,8 @@ use crate::{
     item::AudioPlayerItem,
     player::AudioPlayer,
     types::{
-        FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiItemConfig,
-        FfiPlaybackOrder, FfiTransition,
+        FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiError,
+        FfiItemConfig, FfiPlaybackOrder, FfiTransition,
     },
     web::observer::{
         marshal::{crossfade_length, encode_crossfade_duration},
@@ -38,11 +38,24 @@ fn id_to_f64(item: &Arc<AudioPlayerItem>) -> f64 {
     cast::<u64, f64>(item.track_id().as_u64()).unwrap_or(0.0)
 }
 
+#[inline(never)]
 fn id_from_f64(raw: f64) -> Option<u64> {
     if raw.fract() != 0.0 || !(0.0..=Number::MAX_SAFE_INTEGER).contains(&raw) {
         return None;
     }
     cast(raw)
+}
+
+#[inline(never)]
+fn js_error(error: &FfiError) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+#[inline(never)]
+fn require_item(player: &AudioPlayer, id: f64) -> Result<Arc<AudioPlayerItem>, JsValue> {
+    player
+        .item_by_id(id)
+        .ok_or_else(|| JsValue::from_str("unknown track id"))
 }
 
 /// Browser control surface for the cross-platform
@@ -76,9 +89,7 @@ impl AudioPlayer {
         let func: Function = obj
             .dyn_into()
             .map_err(|_| JsValue::from_str("observer must be a function"))?;
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
+        let item = require_item(self, id)?;
         let observer_id = item.add_observer(Arc::new(ItemObserverJs::new(func)));
         Ok(cast::<u64, f64>(observer_id).unwrap_or(0.0))
     }
@@ -89,12 +100,10 @@ impl AudioPlayer {
     /// Returns a JS error if the id is not in the queue or analysis is unavailable.
     #[wasm_bindgen(js_name = analyze)]
     pub fn analyze_js(&self, track_id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(track_id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
+        let item = require_item(self, track_id)?;
         self.inner
             .analyze(item.track_id())
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// Append a track to the tail of the queue. Returns the allocated
@@ -105,9 +114,7 @@ impl AudioPlayer {
     #[wasm_bindgen(js_name = append)]
     pub fn append_js(&self, url: String) -> Result<f64, JsValue> {
         let item = item_for_url(url);
-        self.inner
-            .append(&item)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.inner.append(&item).map_err(|error| js_error(&error))?;
         Ok(id_to_f64(&item))
     }
 
@@ -169,15 +176,12 @@ impl AudioPlayer {
         let after = if after_id < 0.0 && id_from_f64(-after_id).is_some() {
             None
         } else {
-            Some(
-                self.item_by_id(after_id)
-                    .ok_or_else(|| JsValue::from_str("unknown track id"))?,
-            )
+            Some(require_item(self, after_id)?)
         };
         let item = item_for_url(url);
         self.inner
             .insert(&item, after.as_ref())
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            .map_err(|error| js_error(&error))?;
         Ok(id_to_f64(&item))
     }
 
@@ -213,7 +217,7 @@ impl AudioPlayer {
     #[wasm_bindgen(js_name = next)]
     pub fn next_js(&self) -> Result<(), JsValue> {
         self.next(FfiTransition::Cut)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     #[wasm_bindgen(js_name = pause)]
@@ -246,7 +250,7 @@ impl AudioPlayer {
     pub fn previous_js(&self) -> Result<(), JsValue> {
         self.inner
             .return_to_previous_item()
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     #[wasm_bindgen(js_name = removeAllItems)]
@@ -262,9 +266,7 @@ impl AudioPlayer {
     /// a nonnegative safe integer.
     #[wasm_bindgen(js_name = removeItemObserver)]
     pub fn remove_item_observer_js(&self, id: f64, observer_id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
+        let item = require_item(self, id)?;
         let observer_id =
             id_from_f64(observer_id).ok_or_else(|| JsValue::from_str("invalid observer id"))?;
         item.remove_observer(observer_id);
@@ -276,12 +278,8 @@ impl AudioPlayer {
     /// Returns a JS error if the id is not in the queue.
     #[wasm_bindgen(js_name = remove)]
     pub fn remove_js(&self, id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
-        self.inner
-            .remove(&item)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        let item = require_item(self, id)?;
+        self.inner.remove(&item).map_err(|error| js_error(&error))
     }
 
     /// Replace the track at `index`. Returns the new track id.
@@ -293,7 +291,7 @@ impl AudioPlayer {
         let item = item_for_url(url);
         self.inner
             .replace_item(index, &item)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            .map_err(|error| js_error(&error))?;
         Ok(id_to_f64(&item))
     }
 
@@ -302,9 +300,7 @@ impl AudioPlayer {
     /// Returns a JS error if the engine rejects the change.
     #[wasm_bindgen(js_name = resetEq)]
     pub fn reset_eq_js(&self) -> Result<(), JsValue> {
-        self.inner
-            .reset_eq()
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        self.inner.reset_eq().map_err(|error| js_error(&error))
     }
 
     /// Latest owner-published mixer block count, saturated at `u32::MAX`.
@@ -352,12 +348,10 @@ impl AudioPlayer {
     /// Returns a JS error if the id is not in the queue.
     #[wasm_bindgen(js_name = select)]
     pub fn select_js(&self, id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
+        let item = require_item(self, id)?;
         self.inner
             .select(&item, FfiTransition::Cut)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// Pin a manual ABR variant by index, or pass a negative index to
@@ -384,7 +378,7 @@ impl AudioPlayer {
         };
         self.inner
             .set_action_at_item_end(action)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// Register a JS callback receiving analysis publications.
@@ -422,7 +416,7 @@ impl AudioPlayer {
                 depth,
                 position,
             })
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// Set the gain (dB) for an EQ band.
@@ -433,7 +427,7 @@ impl AudioPlayer {
     pub fn set_eq_gain_js(&self, band: u32, gain_db: f32) -> Result<(), JsValue> {
         self.inner
             .set_eq_gain(band, gain_db)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// # Errors
@@ -442,7 +436,7 @@ impl AudioPlayer {
     pub fn set_muted_js(&self, muted: bool) -> Result<(), JsValue> {
         self.inner
             .set_muted(muted)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// Register a JS callback (`obj`) as the player-level observer. The
@@ -472,7 +466,7 @@ impl AudioPlayer {
         };
         self.inner
             .set_playback_order(order)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// # Errors
@@ -480,7 +474,7 @@ impl AudioPlayer {
     #[wasm_bindgen(js_name = setPlayingRate)]
     pub fn set_playing_rate_js(&self, rate: f32) -> Result<(), JsValue> {
         self.set_playing_rate(rate)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// # Errors
@@ -489,7 +483,7 @@ impl AudioPlayer {
     pub fn set_volume_js(&self, volume: f32) -> Result<(), JsValue> {
         self.inner
             .set_volume(volume)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error))
     }
 
     /// Register a JS DRM key processor (`process_key(key: Uint8Array,

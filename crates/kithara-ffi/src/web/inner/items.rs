@@ -1,16 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use kithara::{
-    platform::{
-        sync::Arc,
-        tokio::{sync::oneshot, task::spawn},
-    },
+    platform::{sync::Arc, tokio::sync::oneshot},
     play::Position,
     queue::{QueueCommand, TrackId},
 };
 use kithara_command::Seq;
 
-use super::WasmInner;
+use super::{WasmInner, core::Completion};
 use crate::{
     core::inner::{checked_u32_count, collect_ordered_items, insert_track_ids},
     item::AudioPlayerItem,
@@ -118,14 +115,7 @@ impl WasmInner {
         let ticket = self.post(command)?;
         let seq = ticket.seq();
         self.items.lock().begin(seq, item);
-        let routes = self.routes.clone();
-        spawn(async move {
-            let result = super::core::answer(ticket).await;
-            routes.complete(seq);
-            if let Err(error) = result {
-                routes.error(error.to_string());
-            }
-        });
+        self.complete(ticket, Completion::Item(seq));
         Ok(())
     }
 
@@ -201,22 +191,7 @@ impl WasmInner {
         })?;
         let seq = ticket.seq();
         self.items.lock().begin(seq, Some(item));
-        let routes = self.routes.clone();
-        spawn(async move {
-            let result = match super::core::answer(ticket).await {
-                Ok(()) => match queue.post(QueueCommand::Remove(old)) {
-                    Ok(ticket) => super::core::answer(ticket).await,
-                    Err(error) => Err(FfiError::Internal {
-                        description: error.to_string(),
-                    }),
-                },
-                Err(error) => Err(error),
-            };
-            routes.complete(seq);
-            if let Err(error) = result {
-                routes.error(error.to_string());
-            }
-        });
+        self.complete(ticket, Completion::Replace { old, queue, seq });
         Ok(())
     }
 

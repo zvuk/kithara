@@ -6,7 +6,7 @@ use kithara::{
 };
 use kithara_command::When;
 
-use super::WasmInner;
+use super::{WasmInner, core::Completion};
 use crate::{
     observer::{PlayerObserver, SeekCallback},
     pools::{FfiPools, FfiQueueControl},
@@ -95,15 +95,7 @@ impl WasmInner {
                 return;
             }
         };
-        let callback = Arc::clone(callback);
-        let routes = self.routes.clone();
-        spawn(async move {
-            let result = super::core::answer(ticket).await;
-            callback.on_complete(result.is_ok());
-            if let Err(error) = result {
-                routes.error(error.to_string());
-            }
-        });
+        self.complete(ticket, Completion::Seek(Arc::clone(callback)));
     }
 
     fn seek_command(&self, seconds: f64) -> Result<QueueCommand<FfiPools>, FfiError> {
