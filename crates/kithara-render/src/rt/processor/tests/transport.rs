@@ -4,7 +4,7 @@ use super::{
     Outcome, PacketRing, PcmPacket, PlayerTrack, RATE, Rejection, Returned, Seconds, SegmentId,
     SessionEpoch, Slot, SlotState, When, assert_applied_at, at, chunk, constant_half, eq_layout,
     frame_at, kithara, mixer, mixer_without_declick, outcome_of, pcm, pcm_samples, receipts,
-    render, render_frames, render_frames_in, send, send_on, shape,
+    render, render_frames, render_frames_in, send, send_on,
 };
 use crate::mock::pcm_fixture::{PcmFixture, chunk as fixture_chunk};
 
