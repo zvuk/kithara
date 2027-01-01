@@ -6,7 +6,7 @@ use masonry::app::RenderRootSignal;
 use crate::{
     hosts::scroll::Window,
     masonry::{
-        retained::{MasonryRoot, MasonryRootError, MasonryState, custom::HostAction},
+        retained::{MasonryRoot, MasonryRootError, MasonryState, custom::HostAction, picker},
         widgets::built::NodeBox,
     },
     render::{Published, Reads, ScrollPosition, document::Ctx},
@@ -24,7 +24,37 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) {
+    pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) -> bool {
+        if !self.aligned.is_empty() {
+            picker::visit_taps(&self.engines, true, |target, timer| {
+                let path = target.plan.path();
+                if self.enclosing(target.stood.node).any(|w| {
+                    let before = w.view.borrow().slot_identity(path).map(|v| v.1);
+                    before != ctx.scroll(&w.path).and_then(|s| s.slot_key(path))
+                }) {
+                    timer.retire();
+                }
+            });
+        }
+        if let Some(owner) = self.contact_owner()
+            && self.aligned.iter().any(|item| {
+                if !self.captured_in(item.target.node) {
+                    return false;
+                }
+                let view = item.view.borrow();
+                let next = ctx.scroll(&item.path);
+                let owns = |path: &str| item.state.widget_ids(path).contains(&owner);
+                view.slot(owns)
+                    .or_else(|| next?.slots.keys().find(|path| owns(path)).cloned())
+                    .is_some_and(|path| {
+                        view.slot_identity(&path).map(|(_, key)| key)
+                            != next.and_then(|snap| snap.slot_key(&path))
+                    })
+            })
+        {
+            self.cancel_for_layout();
+        }
+        let mut rebound = false;
         for item in &self.aligned {
             let (changed, retired) = item
                 .view
@@ -37,16 +67,26 @@ where
                     .push_back(RenderRootSignal::Action(Box::new(action), item.target.node));
             }
             if changed {
+                rebound = true;
                 self.root
                     .edit_widget(item.target.node, |mut widget| widget.ctx.request_layout());
             }
         }
+        rebound
     }
 
-    pub(super) fn scroll_active(&self, item: &AlignedWindow) -> bool {
+    pub(in crate::masonry) fn scroll_active(&self, item: &AlignedWindow) -> bool {
         self.root
             .get_widget(item.target.node)
             .is_some_and(|widget| !widget.ctx().is_stashed())
+    }
+
+    pub(in crate::masonry) fn arrest_scroll_coasts(&self) {
+        for item in &self.aligned {
+            if self.scroll_active(item) && self.captured_in(item.target.node) {
+                item.view.borrow_mut().arrest_coast();
+            }
+        }
     }
 
     pub(crate) fn scroll_frame(
@@ -55,7 +95,10 @@ where
         inclusive: bool,
     ) -> Result<(), MasonryRootError> {
         for index in 0..self.aligned.len() {
-            if !self.scroll_active(&self.aligned[index]) {
+            let item = &self.aligned[index];
+            if !self.scroll_active(item)
+                || (item.view.borrow().coasting() && self.captured_in(item.target.node))
+            {
                 continue;
             }
             let event = self.aligned[index]
@@ -96,8 +139,11 @@ where
     }
 
     pub(in crate::masonry) fn scrolling(&self) -> bool {
-        self.aligned
-            .iter()
-            .any(|item| item.view.borrow().needs_tick() && self.scroll_active(item))
+        self.aligned.iter().any(|item| {
+            let window = item.view.borrow();
+            window.needs_tick()
+                && self.scroll_active(item)
+                && !(window.coasting() && self.captured_in(item.target.node))
+        })
     }
 }

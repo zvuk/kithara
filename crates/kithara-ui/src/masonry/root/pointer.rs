@@ -10,7 +10,7 @@ use super::{MasonryRoot, MasonryRootError, geometry::Contact};
 use crate::{
     draw::Pt,
     interact::{
-        CursorShape, PointerInput,
+        CursorShape, Input, PointerInput, PointerPhase,
         masonry::{cursor_icon, pointer_info},
     },
     masonry::{
@@ -19,15 +19,12 @@ use crate::{
             picker::{self, HostedEngine, PointerLocation},
             popover::SurfaceKind,
         },
-        widgets::{built::Watched, mount::local_point, window_layer::WindowLayer},
+        widgets::{built::Watched, mount::local_point},
     },
     render::Published,
 };
 
-impl<Action> MasonryRoot<Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
+impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     fn bank_pointer(&self, event: &PointerEvent) {
         let Some(point) = press_point(event) else {
             return;
@@ -44,17 +41,61 @@ where
         }
     }
 
-    pub(super) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
+    pub(crate) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
         self.scroll_pointer(PointerInput::cancel_every())?;
-        if let Some(Contact { info, .. }) = self.contact.take() {
-            self.cancelled = Some(info);
+        self.cancel_owner()
+    }
+
+    pub(in crate::masonry) fn cancel_drag(&mut self) {
+        if self.drag.cancel() {
+            self.light_zones(None);
+            self.carry_ghost();
+        }
+    }
+
+    pub(in crate::masonry) fn cancel_child(&mut self) -> Result<(), MasonryRootError> {
+        if let Some(contact) = self.contact.take() {
             self.reset_pointers = true;
-            self.dispatch_pointer(PointerEvent::Cancel(info))?;
+            self.route_pointer(PointerEvent::Cancel(contact.info), None)?;
+            self.flush_presses();
         }
         Ok(())
     }
 
-    pub(in crate::masonry) fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
+    pub(super) fn cancel_owner(&mut self) -> Result<(), MasonryRootError> {
+        if let Some(Contact { info, .. }) = self.contact.take() {
+            self.cancelled = Some(info);
+            self.reset_pointers = true;
+            if self.root.pointer_capture_target().is_some() {
+                self.route_root_pointer(PointerEvent::Cancel(info))?;
+            } else {
+                self.cancel_drag();
+                self.double_click = false;
+                let captured = self
+                    .engines
+                    .iter()
+                    .filter(|engine| engine.item.captures_pointer());
+                for engine in captured {
+                    engine.item.retain_visible_input(&[]);
+                }
+            }
+            self.flush_presses();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn claim_layer(&self, at: Pt) -> bool {
+        if !self.window_owns(at.into())
+            && let Some(hit) = self.picked(at, self.covering_surface(Some(at)))
+            && let Some(rec) = self.read_widget(hit, |n: &Node| n.recording.clone())
+        {
+            rec.claimed.set(true);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
         let at = at?;
         let point = Point::new(at.x.into(), at.y.into());
         self.popovers.iter().rposition(|popover| {
@@ -92,8 +133,11 @@ where
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
-        if self.scroll_event(&event, self.scale)? {
+        if self.scroll_event(&event, self.scale)? || Node::rejects_pointer(&self.root, &event) {
             return Ok(Handled::Yes);
+        }
+        if matches!(event, PointerEvent::Cancel(_)) {
+            self.cancel_drag();
         }
         let (window_first, picked) = self.prepare_pointer(&event);
         if self.root.pointer_capture_target().is_some() || window_first {
@@ -135,8 +179,7 @@ where
             self.light_zones(hovered.as_deref());
         }
         if self.drag.label() != label.as_deref() {
-            let label = self.drag.label().map(str::to_owned);
-            self.show_carried(label.as_deref());
+            self.carry_ghost();
         }
         if let Some(dropped) = dropped {
             self.push_action(Box::new(engine.action(dropped)))?;
@@ -157,6 +200,7 @@ where
         }
         let info = *pointer_info(&event);
         let pressed = matches!(event, PointerEvent::Down(_));
+        let press = (pressed && self.contact.is_none()).then(|| event.clone());
         if self
             .cancelled
             .is_some_and(|lost| lost.pointer_id == info.pointer_id)
@@ -169,10 +213,12 @@ where
             }
         }
         let result = self.dispatch_pointer(event);
-        if !self.has_contact() {
-            self.contact = None;
-        } else if pressed && self.contact.is_none() {
-            self.contact = self.capture(info);
+        self.flush_presses();
+        if pressed {
+            if let Some(press) = press {
+                self.contact = self.capture(info, press);
+            }
+            self.arrest_scroll_coasts();
         }
         result
     }
@@ -221,7 +267,7 @@ where
         }
     }
 
-    fn picked(&self, at: Pt, covered: Option<usize>) -> Option<WidgetId> {
+    pub(super) fn picked(&self, at: Pt, covered: Option<usize>) -> Option<WidgetId> {
         let point = Point::new(at.x.into(), at.y.into());
         if let Some(index) = covered {
             let surface = &self.popovers[index].item;
@@ -264,6 +310,23 @@ where
         covered.is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
 
+    fn releases_contact(&self, event: &PointerEvent) -> bool {
+        matches!(event, PointerEvent::Up(_))
+            && self
+                .contact
+                .as_ref()
+                .is_some_and(|contact| contact.info.pointer_id == pointer_info(event).pointer_id)
+            && self.has_contact()
+    }
+
+    pub(in crate::masonry) fn finish_release(&mut self, releasing: bool) {
+        if releasing && !self.has_contact() {
+            self.contact = None;
+        }
+    }
+}
+
+impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// Routes captured input to its owner and other input in reverse paint order.
     fn route_engines(
         &mut self,
@@ -279,8 +342,6 @@ where
             if held && !engine.captures_pointer() {
                 continue;
             }
-            let owner = engine.owner();
-            let held = engine.captures_pointer();
             if engine.defers_press(event, at, picked) {
                 return Ok(false);
             }
@@ -294,28 +355,63 @@ where
                 contains_zone(layer, zone, Point::new(point.x.into(), point.y.into()))
                     .then_some(zone)
             });
-            let routed = engine.route(input, target_point, picked, crossing);
-            for node in &routed.repaint {
-                self.root.edit_widget(*node, Node::invalidate);
-            }
-            if matches!(event, PointerEvent::Down(_)) {
-                self.sync_picker_focus(owner, routed.focused);
-            }
-            let captured = routed.outcome.is_captured();
-            if let Some(action) = routed.outcome.value() {
-                self.push_action(Box::new(action))?;
-            }
-            if let Some(event) = routed.drag {
-                self.follow_drag(&engine, &event)?;
-            }
-            if captured || held {
-                if matches!(event, PointerEvent::Down(_)) {
-                    self.leave_focus(owner);
-                }
+            if self.route_engine(&engine, input, target_point, picked, crossing)? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    pub(crate) fn handle_picker_press(
+        &mut self,
+        pointer: PointerInput,
+    ) -> Result<Handled, MasonryRootError> {
+        if self.root.pointer_capture_target().is_some() {
+            return Ok(Handled::No);
+        }
+        let covered = self.covering_surface(pointer.at);
+        let Some(engine) = self
+            .routers(covered)
+            .into_iter()
+            .next()
+            .filter(|engine| engine.has_open_picker())
+        else {
+            return Ok(Handled::No);
+        };
+        let captured =
+            self.route_engine(&engine, Input::Pointer(pointer), pointer.at, None, None)?;
+        self.sync()?;
+        Ok(if captured { Handled::Yes } else { Handled::No })
+    }
+
+    fn route_engine(
+        &mut self,
+        engine: &HostedEngine,
+        input: Input<'_>,
+        at: Option<Pt>,
+        picked: Option<WidgetId>,
+        crossing: Option<WidgetId>,
+    ) -> Result<bool, MasonryRootError> {
+        let held = engine.captures_pointer();
+        let routed = engine.route(input, at, picked, crossing);
+        for node in &routed.repaint {
+            self.root.edit_widget(*node, Node::invalidate);
+        }
+        let pressed = matches!(input, Input::Pointer(p) if p.phase == PointerPhase::Down);
+        if pressed {
+            self.sync_picker_focus(engine.owner(), routed.focused);
+        }
+        let captured = routed.outcome.is_captured();
+        if let Some(action) = routed.outcome.value() {
+            self.push_action(Box::new(action))?;
+        }
+        if let Some(event) = routed.drag {
+            self.follow_drag(engine, &event)?;
+        }
+        if pressed && (captured || held) {
+            self.leave_focus(engine.owner());
+        }
+        Ok(captured || held)
     }
 
     fn route_pointer(
@@ -327,7 +423,9 @@ where
             return self.route_root_pointer(event);
         }
         let at = picker::at(&event);
+        let releasing = self.releases_contact(&event);
         let handled = if self.route_engines(&event, picked)? {
+            self.finish_release(releasing);
             self.sync()?;
             Handled::Yes
         } else {
@@ -342,7 +440,9 @@ where
     }
 
     fn route_root_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
+        let releasing = self.releases_contact(&event);
         let handled = self.root.handle_pointer_event(event);
+        self.finish_release(releasing);
         self.sync_popovers();
         self.sync()?;
         Ok(handled)
@@ -369,22 +469,6 @@ where
 }
 
 impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
-    fn show_carried(&mut self, label: Option<&str>) {
-        let Some(window) = &mut self.window else {
-            return;
-        };
-        let Some(layer) = window.layer else {
-            return;
-        };
-        window.carrying = label.is_some();
-        self.root.edit_widget(layer, |mut widget| {
-            let mut window = widget.downcast::<WindowLayer>();
-            if window.widget.carry(label) {
-                window.ctx.request_paint_only();
-            }
-        });
-    }
-
     fn show_cursor(&mut self, point: Pt) {
         let covered = self.covering_surface(Some(point));
         let picked = self.picked(point, covered);

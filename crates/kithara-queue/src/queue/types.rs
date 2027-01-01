@@ -9,19 +9,31 @@ use crate::{CrossfadeLength::Seconds, event::AdvanceReason, track::TrackSource};
 #[derive(Clone, Copy)]
 pub(super) enum SeekPosition {
     Held(Position),
+    Opening {
+        item: TrackId,
+        signal_origin: u64,
+        to: Position,
+    },
     Pending {
         item: TrackId,
-        sent: SeekBatch,
+        signal_origin: u64,
+        sent: Option<SeekBatch>,
         to: Position,
         segment: Option<SegmentId>,
     },
 }
 
 impl SeekPosition {
+    pub(super) fn target(self) -> Position {
+        match self {
+            Self::Held(to) | Self::Opening { to, .. } | Self::Pending { to, .. } => to,
+        }
+    }
+
     pub(super) fn held(self) -> Option<Position> {
         match self {
             Self::Held(to) => Some(to),
-            Self::Pending { .. } => None,
+            Self::Opening { .. } | Self::Pending { .. } => None,
         }
     }
 }

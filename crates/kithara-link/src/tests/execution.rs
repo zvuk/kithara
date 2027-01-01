@@ -237,10 +237,11 @@ fn a_receipt_reaches_the_nested_group_that_issued_it() {
     let (mut host, clock) = host();
     let (deck, control, _, _) = loaded(grid(24_000, 0, Some((4, 0)), 960_000));
     let (id, probe) = register(&mut host, deck, &control);
-    let prepared = host
-        .apply(LinkedHostCommand::Sync { deck: id, on: true })
-        .expect("sync")
-        .expect("prepared segment");
+    assert!(matches!(
+        host.apply(LinkedHostCommand::Sync { deck: id, on: true }),
+        Ok(None)
+    ));
+    let prepared = control.commands()[0].0;
     let outcome = Outcome::Applied {
         at: SessionFrame::new(0),
         data: (),
@@ -307,7 +308,8 @@ fn a_receipt_reaches_the_nested_group_that_issued_it() {
     })
     .expect("routed receipt");
     probe.read(|observation| {
-        assert_eq!(observation.snapshot.sync, SyncStatus::On);
+        let at = SessionFrame::new(96_000);
+        assert_eq!(observation.snapshot.sync, SyncStatus::Scheduled { at });
         assert_eq!(
             observation.snapshot.as_ref().status,
             TrackStatus::Playing {
@@ -519,6 +521,7 @@ fn native_marked_at<R>(
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &snapshot,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("scope");
@@ -641,6 +644,7 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
     .expect("queued Play")
     .expect("actual queued Start");
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Scheduled { at: now });
     let cue = position(12_000);
     let seek = native_marked(&mut rig, current, |out| {
         deck.apply(TrackCommand::Seek { to: cue }, out)
@@ -804,6 +808,15 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
         snapshot.as_ref().status,
         TrackStatus::Playing { since: entry }
     );
+    assert_eq!(snapshot.as_ref().consumed_epoch, None);
+    assert_eq!(
+        snapshot.as_ref().sync.expect("linked observation").accepted,
+        None
+    );
+    assert!(!matches!(
+        snapshot.sync,
+        SyncStatus::On | SyncStatus::Correcting { .. }
+    ));
     assert_eq!(snapshot.as_ref().position, cue);
     assert_eq!(
         snapshot.as_ref().mark.expect("current mark").lane.segment,

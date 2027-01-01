@@ -13,7 +13,10 @@ use iced::{
 };
 
 use crate::{
-    iced::skin::IcedSkin,
+    iced::{
+        skin::IcedSkin,
+        tree::geometry::{Pick, Picked, PressKind},
+    },
     module::{PopoverAlign, PopoverAt},
     render::Skin,
     skin::PopSkin,
@@ -28,6 +31,7 @@ pub(crate) struct Placement {
 }
 
 pub(crate) struct Anchored<'a, Message> {
+    pub(crate) selected: Option<(&'a str, usize)>,
     anchor: Element<'a, Message>,
     content: Element<'a, Message>,
     on_dismiss: Message,
@@ -46,6 +50,7 @@ impl<'a, Message> Anchored<'a, Message> {
         skin: &Skin,
     ) -> Self {
         Self {
+            selected: None,
             anchor,
             content,
             open,
@@ -238,6 +243,14 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        if self.open && Pick::request(operation, layout.bounds()).is_some() {
+            Pick::report(
+                operation,
+                layout.bounds(),
+                Picked::surface(PressKind::Blocked),
+            );
+            return;
+        }
         let state = tree.state.downcast_mut::<State>();
         operation.custom(None, layout.bounds(), state);
         operation.container(None, layout.bounds());
@@ -272,6 +285,9 @@ where
             translation,
         );
         let popover = if self.open {
+            if let Some((selected, count)) = self.selected {
+                crate::iced::tree::focus_choices(content_tree, selected, count);
+            }
             Some(overlay::Element::new(Box::new(Popover {
                 pointer,
                 content: &mut self.content,

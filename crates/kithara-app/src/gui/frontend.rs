@@ -100,11 +100,15 @@ impl Boot {
         settings: super::settings::Settings,
         config_path: Option<&Path>,
     ) -> Result<Self, FrontendError> {
+        let ui_wake = super::wake::UiWake::new();
         let mut registered = vec![StartupSource::registered(tracks)];
         #[cfg(not(target_arch = "wasm32"))]
         let picker = {
-            let (explorer, picker) =
-                super::library::Explorer::registered(std::env::home_dir(), runtime.clone());
+            let (explorer, picker) = super::library::Explorer::registered(
+                std::env::home_dir(),
+                runtime.clone(),
+                ui_wake.clone(),
+            );
             registered.push(explorer);
             picker
         };
@@ -139,7 +143,7 @@ impl Boot {
             ui_config: ui_config.clone(),
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
-            ui_wake: super::wake::UiWake::new(),
+            ui_wake,
         })
     }
 }

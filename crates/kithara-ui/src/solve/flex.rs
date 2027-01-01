@@ -25,7 +25,6 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) const fn new(
         declared: Size<Length>,
         main_minimum: Option<f32>,

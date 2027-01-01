@@ -19,7 +19,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     fixture::{self, Fixture},
-    page::studio,
+    page::{Page, studio},
 };
 use crate::{
     gui::{
@@ -96,7 +96,14 @@ fn capture_real_stereo_deck_in_both_eq_modes() {
     let geometry = studio();
     let package = fixture::package().unwrap();
     let mut reads = TrackReads {
-        base: Fixture::new(DeckLayout::Single, package).unwrap(),
+        base: Fixture::new(
+            Page {
+                layout: DeckLayout::Single,
+                front: "ov",
+            },
+            package,
+        )
+        .unwrap(),
         waveform: WaveformView {
             buckets: &buckets,
             bands: WaveBands::Three,

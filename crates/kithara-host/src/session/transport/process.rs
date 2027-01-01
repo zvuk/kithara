@@ -1,22 +1,20 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use firewheel::node::{ProcInfo, ProcStore};
-use kithara_command::{Due, LevelInbox, Protocol, ScopeId, ScopedInbox};
+use kithara_command::{Due, ScopeId, ScopedInbox};
 use kithara_config::LiveConfig;
 use kithara_render::{
-    bridge::{DeckProtocol, DeckRefusal, SessionInbox},
+    bridge::DeckProtocol,
     rt::{FxSlotStore, put_fx_slots, take_fx_slots},
 };
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
-use ringbuf::traits::{Consumer, Producer};
+use ringbuf::HeapCons;
 use triple_buffer::Input;
 
-#[cfg(feature = "offline")]
-use super::OfflineInbox;
 use super::{
     commit::{SessionGridGeneration, TransportObservation, TransportProcessError},
-    inbox::InboxExchange,
+    inbox::{InboxExchange, prepare_root, retire_abandoned_scopes},
 };
 use crate::{
     api::{SessionTransportSnapshot, Tempo, TransportRevision},
@@ -39,8 +37,9 @@ pub(super) struct TransportFrame {
 /// applied. Also holds the inbox that the session owner sends changes
 /// through.
 pub(crate) struct TransportState {
-    inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
-    inbox_exchange: Option<InboxExchange>,
+    pub(super) abandoned: Option<HeapCons<ScopeId>>,
+    pub(super) inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
+    pub(super) inbox_exchange: Option<InboxExchange>,
     boundary: Option<SessionFrame>,
     reanchor_beat: Option<SessionBeat>,
     revision: TransportRevision,
@@ -139,6 +138,7 @@ impl TransportState {
         session_grid: SessionGridGeneration,
     ) -> Self {
         Self {
+            abandoned: None,
             inbox: Some(inbox),
             inbox_exchange: None,
             session_grid,
@@ -148,20 +148,6 @@ impl TransportState {
             snapshot: None,
             activity: None,
         }
-    }
-
-    fn acquire_inbox(&mut self) -> Result<(), TransportProcessError> {
-        if self.inbox.is_none()
-            && let Some(exchange) = &mut self.inbox_exchange
-            && let Some((inbox, frames)) = exchange.from_owner.try_pop()
-        {
-            self.inbox = Some(inbox);
-            exchange.remaining_frames = frames;
-        }
-        self.inbox
-            .as_ref()
-            .map(|_| ())
-            .ok_or(TransportProcessError::MissingState)
     }
 
     /// Puts the beat anchor on the first block of a stream: session beat 0 on
@@ -323,27 +309,6 @@ impl TransportState {
         }
     }
 
-    fn inbox_quiescent(&mut self, start: SessionFrame) -> bool {
-        let Some(inbox) = &mut self.inbox else {
-            return false;
-        };
-        let mut quiet = level_quiescent(&inbox.root(), start);
-        inbox.visit_scopes(|level| quiet &= level_quiescent(&level, start));
-        quiet
-    }
-
-    #[cfg(feature = "offline")]
-    pub(crate) fn park_offline_inbox(&mut self) -> Result<OfflineInbox, TransportProcessError> {
-        self.acquire_inbox()?;
-        let inbox = self
-            .inbox
-            .take()
-            .ok_or(TransportProcessError::MissingState)?;
-        let (owner, exchange) = OfflineInbox::new(inbox);
-        self.inbox_exchange = Some(exchange);
-        Ok(owner)
-    }
-
     fn process(
         &mut self,
         info: &ProcInfo,
@@ -351,17 +316,19 @@ impl TransportState {
         mut fx: Option<&mut FxSlotStore>,
     ) -> Result<TransportFrame, TransportProcessError> {
         self.acquire_inbox()?;
-        self.inbox
+        let inbox = self
+            .inbox
             .as_mut()
-            .ok_or(TransportProcessError::MissingState)?
-            .drain();
+            .ok_or(TransportProcessError::MissingState)?;
+        inbox.drain();
+        retire_abandoned_scopes(inbox, self.abandoned.as_mut());
         if let Some(fx) = fx.as_deref_mut() {
             fx.begin_block();
         }
         spans.begin_block();
         let anchor = self.anchor_block(info, spans);
         let continuity = anchor.and_then(|_| self.validate_frame(info, spans));
-        super::inbox::prepare_root(
+        prepare_root(
             self.inbox.as_mut(),
             SessionFrame::new(info.clock_samples.0),
             self.session_grid.epoch(),
@@ -403,20 +370,6 @@ impl TransportState {
         ));
     }
 
-    /// Refuses every change waiting for a frame on the axis that ended, and
-    /// keeps the ones for the next block.
-    fn refuse_ended_axis(&mut self) -> Result<(), TransportProcessError> {
-        self.acquire_inbox()?;
-        self.inbox
-            .as_mut()
-            .ok_or(TransportProcessError::MissingState)?
-            .refuse_timed(
-                TransportProcessError::SessionAxisRestarted,
-                DeckRefusal::AxisRestarted,
-            );
-        Ok(())
-    }
-
     /// Ends the stream's frame axis. Refuses every change waiting for a
     /// frame on it and keeps changes for the next block. Leaves the stop
     /// beat for the next stream to anchor.
@@ -433,37 +386,6 @@ impl TransportState {
         self.boundary = None;
         self.activity = None;
         generation
-    }
-
-    pub(crate) fn retire_closing(&mut self) -> Result<(), TransportProcessError> {
-        self.acquire_inbox()?;
-        self.inbox
-            .as_mut()
-            .ok_or(TransportProcessError::MissingState)?
-            .retire_closing();
-        Ok(())
-    }
-
-    pub(crate) fn return_inbox(&mut self, frames: usize) -> Result<(), TransportProcessError> {
-        let Some(exchange) = &mut self.inbox_exchange else {
-            return Ok(());
-        };
-        exchange.remaining_frames = exchange
-            .remaining_frames
-            .checked_sub(frames)
-            .ok_or(TransportProcessError::MissingState)?;
-        if exchange.remaining_frames != 0 {
-            return Ok(());
-        }
-        let inbox = self
-            .inbox
-            .take()
-            .ok_or(TransportProcessError::MissingState)?;
-        if let Err(inbox) = exchange.to_owner.try_push(inbox) {
-            self.inbox = Some(inbox);
-            return Err(TransportProcessError::MissingState);
-        }
-        Ok(())
     }
 
     fn stage(
@@ -500,6 +422,7 @@ impl TransportState {
                 HostSettingsChange::SampleRate(_)
                 | HostSettingsChange::Metronome(_)
                 | HostSettingsChange::Ducking(_)
+                | HostSettingsChange::MasterVolume(_)
                 | HostSettingsChange::LimiterCeiling(_)
                 | HostSettingsChange::LimiterEnabled(_) => {
                     staged.settings.apply_change(change);
@@ -525,12 +448,6 @@ impl TransportState {
             return Err(TransportProcessError::FrameDiscontinuity);
         }
         Ok(())
-    }
-}
-
-impl SessionInbox for TransportState {
-    fn scope(&mut self, id: ScopeId) -> Option<LevelInbox<'_, DeckProtocol>> {
-        self.inbox.as_mut()?.scope(id)
     }
 }
 
@@ -561,50 +478,5 @@ fn commit_due(
         {
             fx.record_change(offset, due.seq(), change);
         }
-    }
-}
-
-fn level_quiescent<P: Protocol<Clock = SessionFrame>>(
-    level: &LevelInbox<'_, P>,
-    start: SessionFrame,
-) -> bool {
-    !level.is_closing()
-        && level.frames_until_due(start).is_none()
-        && !level.has_deferred()
-        && !level.has_committed()
-}
-
-#[cfg(test)]
-mod activity_tests {
-    use kithara_command::{Batch, Port, ScopedConfig, When, scoped_channel};
-    use kithara_test_utils::kithara;
-
-    use super::*;
-
-    #[kithara::test]
-    #[case::deferred(true)]
-    #[case::committed(false)]
-    fn an_empty_unfinished_batch_keeps_output_required(#[case] deferred: bool) {
-        let (mut sender, mut inbox) =
-            scoped_channel::<HostProtocol, DeckProtocol>(ScopedConfig::builder().build());
-        sender
-            .send(
-                if deferred { When::Deferred } else { When::Next },
-                Batch {
-                    basis: Vec::new(),
-                    commands: Vec::new(),
-                },
-            )
-            .expect("empty fence");
-        sender.publish().expect("publication");
-        inbox.drain();
-        if !deferred {
-            inbox
-                .root()
-                .next_due(SessionFrame::new(0), 1)
-                .expect("due fence")
-                .commit();
-        }
-        assert!(!level_quiescent(&inbox.root(), SessionFrame::new(0)));
     }
 }

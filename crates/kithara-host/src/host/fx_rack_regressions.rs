@@ -454,6 +454,62 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
     );
 }
 
+#[kithara::test]
+#[case::applied(false)]
+#[case::refused_late(true)]
+fn a_session_fx_batch_stays_unsettled_until_its_final_answer(#[case] late: bool) {
+    const FIRST: f64 = 12_345.0;
+    let rate = NonZeroU32::new(44_100).expect("fixture: nonzero rate");
+    let slot: Arc<dyn FxSlot<TestPools>> = Arc::new(RateDelayProbe::new(rate, Arc::default()));
+    let mut host = RackHost::with_rack_and_rates(44_100, 44_100, vec![slot; 2]);
+    host.owner.prepare_offline().expect("fixture: offline rack");
+    let mut position = 0;
+    let mut render = |host: &mut RackHost, blocks: u64| {
+        for _ in 0..blocks {
+            render_quiet(host, position);
+            position += u64::try_from(OFFLINE_BLOCK).expect("fixture: block fits u64");
+        }
+    };
+    render(&mut host, 1);
+    host.settle();
+    let before = host.owner.session.root_view.fx_snapshot().value(Rack(0), 0);
+
+    host.owner.begin_pass();
+    let clock = host.owner.clock().expect("fixture: rendered clock");
+    let mut submit = |at, index| {
+        host.owner
+            .apply(HostCommand::Fx {
+                at,
+                changes: vec![FxSlotChange::new(Rack(index), 0, FIRST)],
+            })
+            .expect("fixture: valid FX batch")
+            .expect("fixture: queued edit")
+    };
+    let edits = [
+        submit(When::At(clock.now + clock.delivery), 0),
+        submit(When::Next, 1),
+    ];
+    assert_eq!(host.owner.session.root_view.unsettled(), edits);
+    if late {
+        render(&mut host, 4);
+    }
+    host.owner.pass();
+    assert_eq!(host.owner.session.root_view.unsettled(), edits);
+
+    render(&mut host, 4);
+    host.owner.begin_pass();
+    let root = &host.owner.session.root_view;
+    let rack = root.fx_snapshot();
+    let expected = if late { before } else { Some(FIRST) };
+    assert_eq!(rack.value(Rack(0), 0), expected);
+    assert_eq!(rack.value(Rack(1), 0), Some(FIRST));
+    assert_eq!(root.unsettled(), edits);
+    assert_eq!(host.owner.session.unsettled, edits);
+    host.owner.pass();
+    assert_eq!(host.owner.session.root_view.fx_snapshot(), rack);
+    assert!(host.owner.session.root_view.unsettled().is_empty());
+}
+
 /// Each number is the upper bound of one parameter.
 struct SchemaProbe {
     declared: &'static [f64],

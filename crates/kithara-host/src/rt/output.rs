@@ -1,5 +1,6 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
+use firewheel::node::NodeID;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_effects::{
     DeckEffect, FxPrepareError, FxSlot, FxSlotParam, LimiterConfig, MasterFx, MasterSlot, Switch,
@@ -152,6 +153,8 @@ pub fn production_master_fx<S: 'static>() -> FxRack<S> {
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionOutput<S> {
     pub(crate) pools: PoolRegion<S>,
+    /// The session `MasterNode`, when an output chain exists.
+    pub(crate) master_node_id: Option<NodeID>,
     limiter: LimiterConfig,
     #[derive_where(skip)]
     fx_rack: FxRack<S>,
@@ -185,6 +188,7 @@ impl<S> SessionOutput<S> {
         );
         let output = Self {
             pools,
+            master_node_id: None,
             limiter,
             fx_rack,
             master_fx,
@@ -293,7 +297,7 @@ impl<S> SessionOutput<S> {
         )
     }
 
-    fn limiter_at(&self, settings: HostSettings) -> LimiterConfig {
+    pub(crate) fn limiter_at(&self, settings: HostSettings) -> LimiterConfig {
         LimiterConfig::builder()
             .ceiling(settings.limiter_ceiling())
             .release_ms(self.limiter.release_ms())

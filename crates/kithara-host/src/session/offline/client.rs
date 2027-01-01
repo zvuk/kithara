@@ -1,5 +1,4 @@
 use kithara_bufpool::SampleBuffer;
-use kithara_command::Ticket;
 use kithara_platform::{
     maybe_send::MaybeSend,
     sync::{
@@ -17,7 +16,7 @@ use super::{
 };
 use crate::session::{
     decks::{DeckInbox, DeckMsg},
-    protocol::{HostDispatchError, HostDispatcher, HostPostbox, not_taken},
+    protocol::{HostDispatchError, HostDispatcher, HostPostbox, HostTicket, not_taken},
 };
 
 pub(crate) struct OfflineSessionClient<C> {
@@ -79,7 +78,7 @@ impl<C> OfflineSessionClient<C> {
 }
 
 impl<C: MaybeSend + 'static> HostDispatcher<C> for OfflineSessionClient<C> {
-    fn dispatch(&self, command: C) -> Result<Ticket<PlayError>, HostDispatchError> {
+    fn dispatch(&self, command: C) -> Result<HostTicket, HostDispatchError> {
         let ticket = self.postbox.post(command).map_err(not_taken)?;
         self.send(OfflineMsg::Posted)
             .map_err(HostDispatchError::NotTaken)?;
@@ -157,7 +156,7 @@ fn receive<R>(receipt: &mpsc::Receiver<R>, operation: &str) -> Result<R, mpsc::R
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use kithara_command::mailbox;
+    use kithara_command::answering_mailbox;
     use kithara_platform::sync::mpsc::TryRecvError;
     use kithara_test_utils::kithara;
     use kithara_worker::{DispatcherConfig, TaskConfig, Worker, WorkerConfig};
@@ -172,7 +171,7 @@ mod tests {
             .reserve(TaskConfig::new())
             .expect("task reservation");
         let route = OfflineTaskRoute::new(&pending);
-        let (postbox, _mailbox) = mailbox::<(), PlayError>();
+        let (postbox, _mailbox) = answering_mailbox::<(), PlayError, _>();
         let (sender, receiver) = mpsc::channel();
         let position = Arc::new(AtomicU64::new(0));
         let view = Arc::downgrade(&position);

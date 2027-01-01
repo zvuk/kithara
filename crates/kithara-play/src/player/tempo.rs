@@ -1,5 +1,5 @@
-use kithara_command::Participant;
-use kithara_signal::SessionFrame;
+use kithara_command::{Participant, Seq};
+use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::TempoTrajectory;
 
 /// Where and whether one shared tempo change can join the affected decks.
@@ -34,6 +34,8 @@ impl TempoBounds {
 
 /// Candidate metadata and unique votes lent to the affected track owners.
 pub struct TempoProposal<'a> {
+    /// The candidate root becomes authoritative only on publication.
+    pub revision: (SessionEpoch, Seq),
     pub trajectory: &'a TempoTrajectory,
     pub at: SessionFrame,
     pub participants: &'a mut Vec<Participant>,

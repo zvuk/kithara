@@ -14,27 +14,25 @@
 
 # kithara-ui
 
-Serializable modular UI model for kithara: skin, layout, and module documents, registries, and a
-compiler producing a normalized UI tree for renderers.
+RON layouts compile to `CompiledUi`.
 
-- Documents are RON with a `schema`/`version` envelope. `*.klayout.ron`
-  defines a layout preset (split tree of modules). `*.kmodule.ron` defines a
-  reusable control module with includes, slots, and bindings. `*.kskin.ron`
-  defines palette, typography, geometry, and control metrics.
-- Controls deserialize as typed `ControlNode` variants with typed style and format fields;
-  bindings reference namespaced engine endpoints resolved through a typed registry at load time.
-- `compile` takes the skin document, resolves includes with cycle detection and
-  limits, and substitutes `$parameters`. It validates the graph and returns
-  `CompiledUi`, or a typed error with the document path.
-- The default crate is GUI-toolkit independent and wasm-compatible; renderers consume
-  `CompiledUi`. The optional `render` feature converts the skin to iced-facing colors and adds
-  shared fonts, icons, events, and read-model contracts. Built-in presets and the complete
-  default skin live in `assets/`.
-- A skin can register its own TrueType/OpenType faces with
-  `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
-  the declaring skin; a variable font can supply all weights in one file. The
-  declared families use these bytes for both measurement and painting without
-  replacing another skin's embedded fonts.
+- Key `ModuleDoc.interactions` by module-relative path. `Curved` adds a fader mask,
+  vertical or angular motion and an optional detent.
+- `Press` sends timed `UiEvent::Press` events. Only single and double activations
+  write commands. Set the double binding and window together. Use
+  `Ui::next_press_deadline` and `frame_with_input`.
+- An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
+  `layer_opacity`. Visible keys must be unique per stage. Tracks paint in
+  list order. Clips use parent coordinates. Groups apply opacity once.
+- Keep visible keys adjacent. Use the full stage path as scope. Increase
+  the revision per request. Tracks block input by default. For inverse hit
+  testing, use `InputPolicy::Destination`. Check `Ui::take_transition_error`.
+- Use `render::tree::try_present` or `App::transition`. With no rule or zero
+  duration, the target appears at once. Advance time. End each frame with
+  `Presentation::try_complete_frame` or `Ui::complete_frame`.
+  Arm the earliest deadline. Wait for events when idle.
+- Set `fonts: {Sans: ["sans.ttf"]}` relative to the skin. Each skin uses its
+  fonts for layout and paint. A variable font can supply all weights.
 - A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
   Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
@@ -45,9 +43,8 @@ compiler producing a normalized UI tree for renderers.
   node path. Set `axis`, ordered `keys` and `SnapMode::Item` or `Page`.
   Apply `UiEvent::Scroll` selections only on `Release` or `Rest` with
   `changed: true`. Each aligned viewport can own one contact.
-- Iced and the optional `masonry` host share `render::document` and layout.
-  Masonry adds retained widgets, custom content, typed actions, pointer
-  capture and native popover and window layers.
+- Iced and Masonry share `render::document` and layout. Masonry adds retained
+  widgets, typed actions, pointer capture and native layers.
 - `MasonryHost::with_custom` supplies pointer id, button and click count.
   Hit tests use local paint space. A singular pose cancels capture.
   Ordinary Masonry input has one capture.
@@ -104,7 +101,7 @@ fn main() -> Result<(), kithara_ui::error::UiDocError> {
 
 ## Integration
 
-A skin supplies caller-owned Lottie JSON through its ordinary resolver:
+Map caller-owned Lottie JSON.
 
 ```ron
 (schema: "kithara.skin", version: 1, id: "caller",
@@ -115,18 +112,33 @@ Overlays keep asset origins. Pass `skin.document()` to `compile` to reuse
 decoded sheets and animations. `Skin::artwork` returns an `Option`.
 With `render`, unknown Lottie names give `UiDocError::UnknownArtwork`.
 
-Use `Skin::resolve_for_layout` to validate the first layout and skin together.
-It reports the control path, state and backend for invalid control images.
-Standalone `Skin::resolve` checks all declarations without layout context.
+`Skin::resolve_for_layout` reports the control path, state and backend for
+invalid control images. `Skin::resolve` checks all declarations without a layout.
 
-Set `UiConfig.art_backend` before compilation. Iced's `tree::try_render`
-returns `Unsupported` before mount for incompatible images.
+Set `UiConfig.art_backend` before compilation. Use WGPU for keyed layers.
+Without a presentation, `try_render` rejects them with
+`AdmissionError::Image(Unsupported::Group)`. If the plan or device rejects
+a group, the error is `AdmissionError::Plan(TransitionError::Unsupported)`.
+
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.
 
-The Iced drawing adapter preserves linear interpolation, coincident stops and
-premultiplied opacity with native vertex-colour meshes. Geometry is prepared
-before caching, so unchanged controls reuse it without retessellation.
+Iced caches meshes for linear interpolation, coincident stops and
+premultiplied opacity.
+
+Use `region::Editor::bind` to switch sources and `replace` for updates.
+
+Linked width error is <= 2 * ulp(original width).
+At step 0.1, [0.0, 0.1] can move to [0.2, 0.3].
+An exact shift can snap one ULP to a bound at the same tick count.
+
+Forward slot input and share the editor frame with `region::Wave`.
+Nested lists use `list.child()` to reuse a supplied draw pool.
+Custom hosts can start with an unpooled list.
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui).
+
+Register `render::custom::TwoAxis` with `CustomKinds::with`. Map `PairAction`
+to host events for a rectangle or semicircle. Drag to preview, release to
+commit. Escape or capture loss cancels. Space switches axes. Arrows step.

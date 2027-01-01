@@ -96,7 +96,7 @@ macro_rules! controls {
                         active: side.active.as_ref(),
                     }))
                     .build();
-            Fader {} { style, label } => painted
+            Fader {} { style, label } => apply
                 $crate::mount::Fader,
                 $crate::mount::scalar::fader::host::Fader::builder()
                     .maybe_label(*label)
@@ -214,6 +214,36 @@ macro_rules! controls {
                     .origin(*origin)
                     .style(*style)
                     .build();
+            BipolarKnob { label } { dot, codes, presses: _presses, disabled, hint: _hint } => apply
+                $crate::mount::BipolarKnob { labelled: label.is_some() },
+                $crate::mount::scalar::bipolar_knob::host::BipolarKnob::builder()
+                    .maybe_codes(codes.as_ref())
+                    .maybe_disabled(disabled.as_ref())
+                    .dot(*dot)
+                    .maybe_label(*label)
+                    .build();
+            DualRingKnob { selector } { title, mode, items, off, disabled, hint: _hint } => apply
+                $crate::mount::DualRingKnob { selector: *selector },
+                $crate::mount::scalar::route::host::DualRingKnob {
+                    route: $crate::mount::scalar::route::host::Route {
+                        disabled: disabled.as_ref(),
+                        items,
+                        mode,
+                        off: *off,
+                    },
+                    selector: *selector,
+                    title: *title,
+                };
+            RouteBar {} { mode, items, off, disabled, hint: _hint } => apply
+                $crate::mount::RouteBar,
+                $crate::mount::scalar::route::host::RouteBar {
+                    route: $crate::mount::scalar::route::host::Route {
+                        disabled: disabled.as_ref(),
+                        items,
+                        mode,
+                        off: *off,
+                    },
+                };
             Meter {} {} => painted $crate::mount::Meter;
             VuStereo { style } {} => painted
                 $crate::mount::VuStereo { style: *style },

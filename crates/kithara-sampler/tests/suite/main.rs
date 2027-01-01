@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod bank;
+mod buses;
 mod contract;
 mod dfd;
 mod drone;

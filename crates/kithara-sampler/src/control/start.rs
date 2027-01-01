@@ -4,7 +4,8 @@ use kithara_platform::sync::Arc;
 
 use super::AppliedVoice;
 use crate::{
-    Adsr, Direction, Lfo, ModRoute, SampleBacking, SlotId, VoiceFilter, VoiceId, ZeroRateMode,
+    Adsr, BusId, Direction, Lfo, ModRoute, SampleBacking, SlotId, VoiceFilter, VoiceId,
+    ZeroRateMode,
 };
 
 /// Immutable backing and defaults for new voices on one bank slot.
@@ -14,6 +15,8 @@ use crate::{
 pub struct SlotConfig {
     #[field(get)]
     pub(crate) backing: SampleBacking,
+    #[field(with, option_set_some)]
+    bus: Option<BusId>,
     #[field(with)]
     adsr: Adsr,
     #[field(with)]
@@ -39,6 +42,7 @@ impl SlotConfig {
     pub fn new<B: Into<SampleBacking>>(backing: B) -> Self {
         Self {
             backing: backing.into(),
+            bus: None,
             adsr: Adsr::default(),
             direction: Direction::Forward,
             filter: VoiceFilter::bypass(),
@@ -74,6 +78,8 @@ pub struct Start {
     #[field(with, option_set_some)]
     adsr: Option<Adsr>,
     #[field(with, option_set_some)]
+    bus: Option<BusId>,
+    #[field(with, option_set_some)]
     direction: Option<Direction>,
     #[field(with, option_set_some)]
     filter: Option<VoiceFilter>,
@@ -95,11 +101,15 @@ impl Start {
     pub const fn new(slot: SlotId) -> Self {
         Self {
             slot,
-            voice: VoiceId(0),
+            voice: VoiceId {
+                scope: None,
+                serial: 0,
+            },
             previous: None,
             skipped: false,
             retry_owner: None,
             adsr: None,
+            bus: None,
             direction: None,
             filter: None,
             gain: None,
@@ -119,6 +129,7 @@ impl Start {
             voice: self.voice,
             slot: self.slot,
             adsr: self.adsr.unwrap_or(defaults.adsr),
+            bus: self.bus.or(defaults.bus),
             direction: self.direction.unwrap_or(defaults.direction),
             filter: self.filter.unwrap_or(defaults.filter),
             gain: self.gain.unwrap_or(defaults.gain),
@@ -156,6 +167,7 @@ pub(crate) struct Trigger<'params> {
     pub(crate) voice: VoiceId,
     pub(crate) slot: SlotId,
     pub(crate) adsr: Adsr,
+    pub(crate) bus: Option<BusId>,
     pub(crate) direction: Direction,
     pub(crate) filter: VoiceFilter,
     pub(crate) gain: f32,

@@ -1224,6 +1224,7 @@ mod native {
                 deck_delivery: FrameCount::new(0),
                 output: &output,
                 deck,
+                tempo_revision: None,
                 planned_tempo: &tempo,
             };
             let deck_rig: &mut DeckRig<TestPools> = &mut rig;
@@ -1327,6 +1328,7 @@ mod native {
             deck_delivery: FrameCount::new(0),
             output: &output,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let deck_rig: &mut DeckRig<TestPools> = &mut rig;

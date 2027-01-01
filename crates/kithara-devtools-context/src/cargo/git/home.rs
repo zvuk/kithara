@@ -1260,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "invoked by the local fetch protocol parent"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-context) & test(=cargo::git::home::tests::local_pin_fetches_override_legacy_protocol_configuration)'"]
     fn local_fetch_protocol_child() -> Result<()> {
         warm_source_references_retain_unadvertised_pins_without_external_objects()
     }
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "invoked by the materialization config scope parent"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-context) & test(=cargo::git::home::tests::materialization_removes_only_local_remote_sections)'"]
     fn materialization_config_scope_child() -> Result<()> {
         let root = tempfile::tempdir()?;
         let source = source_fixture(root.path())?;
@@ -1395,7 +1395,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "invoked by the shallow source configuration parent"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-context) & test(=cargo::git::home::tests::shallow_source_seeding_overrides_reject_shallow_configuration)'"]
     fn shallow_source_configuration_child() -> Result<()> {
         let root = tempfile::tempdir()?;
         let original = source_fixture(root.path())?;

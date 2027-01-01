@@ -51,11 +51,15 @@ impl<D: DriverIo> ResourceCore<D> {
 
         self.check_health()?;
 
-        let effective_len = {
-            let final_len = self.inner.gate.lock().final_len;
-            let storage_len = self.inner.driver.storage_len();
-            final_len.unwrap_or(storage_len).min(storage_len)
+        let (final_len, refilling) = {
+            let state = self.inner.gate.lock();
+            (state.final_len, state.refilling)
         };
+        let storage_len = self.inner.driver.storage_len();
+        let mut effective_len = final_len.unwrap_or(storage_len).min(storage_len);
+        if refilling && let Some(gap) = self.next_gap_inner(offset, effective_len) {
+            effective_len = gap.start;
+        }
 
         if offset >= effective_len {
             return Ok(0);

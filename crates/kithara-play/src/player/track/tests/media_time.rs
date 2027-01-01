@@ -1337,7 +1337,10 @@ async fn stopped_raw_mark_stays_raw_while_pause_and_resume_publish_media_positio
                 None
             );
             assert_eq!(track.segment.id, sought, "Play preserves the admitted seek");
-            assert_eq!(track.mark, Some(old_mark));
+            let snapshot = track.snapshot();
+            assert_eq!(snapshot.segment, sought);
+            assert_eq!(snapshot.mark, None);
+            assert_eq!(snapshot.consumed_epoch, None);
             seek
         });
         inbox.drain();
@@ -1420,7 +1423,8 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
             .inflight
             .last()
             .expect("repeat adoption")
-            .parked,
+            .parked
+            .map(|(segment, position)| (segment.id, position)),
         Some((original, Duration::from_millis(expected_raw_ms)))
     );
     rig.with_outbox(|out| track.apply(TrackCommand::Supersede, out))
@@ -1509,6 +1513,7 @@ fn finish_open_at_rate(
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");

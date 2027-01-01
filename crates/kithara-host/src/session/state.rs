@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{mem, num::NonZeroU32};
 
 use arc_swap::ArcSwap;
 use firewheel::{
@@ -7,7 +7,7 @@ use firewheel::{
     node::{AudioNode, NodeID},
 };
 use kithara_bufpool::HasPool;
-use kithara_command::{Live, ScopedConfig, ScopedSender, Seq, When};
+use kithara_command::{Live, ScopeId, ScopedConfig, ScopedSender, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
@@ -21,6 +21,7 @@ use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_warp::{
     BeatGridId, BeatGridRevision, BeatGridSnapshot, BeatGridStamp, MapAxis, SessionAxis,
 };
+use ringbuf::HeapProd;
 use tracing::{debug, warn};
 use triple_buffer::Output;
 
@@ -28,7 +29,7 @@ use super::{
     activity::StreamActivity,
     dispatch::{restart_stream, sample_rate, start_stream, stream_shape, trace_stream_info},
     graph::tap,
-    protocol::{SessionError, StartStreamFn},
+    protocol::{Admitted, SessionError, StartStreamFn},
     queue::HostProtocol,
     timeline::SessionTimeline,
     transport::{
@@ -36,7 +37,7 @@ use super::{
     },
 };
 use crate::{
-    DeckId,
+    DeckId, HostSettled,
     api::Tap,
     rt::{
         LimiterNode, LimiterReduction, MasterNode, MetronomeNode, SendNode, SessionLimiter,
@@ -112,12 +113,12 @@ impl HostRoot {
 }
 
 struct RootSnapshot {
-    applied: Option<Seq>,
     decks: Box<[BeatGridId]>,
     fx: FxRackSnapshot,
     grid: BeatGridSnapshot,
     output_device: crate::OutputDeviceSnapshot,
     settings: HostSettings,
+    unsettled: Vec<Seq>,
 }
 
 #[derive(Clone)]
@@ -131,12 +132,12 @@ impl RootView {
     pub(crate) fn new(root: &HostRoot, settings: HostSettings) -> Self {
         Self {
             root: Arc::new(ArcSwap::from_pointee(RootSnapshot {
-                applied: None,
                 decks: Box::default(),
                 fx: FxRackSnapshot::default(),
                 grid: root.grid.clone(),
                 output_device: crate::OutputDeviceSnapshot::default(),
                 settings,
+                unsettled: Vec::new(),
             })),
             output: SessionOutputView::new(settings.sample_rate()),
             reduction: LimiterReduction::default(),
@@ -166,20 +167,22 @@ impl RootView {
         stream_shape: Option<StreamShape>,
         sample_rate: SessionSampleRate,
         output_device: &crate::OutputDeviceSnapshot,
+        unsettled: &[Seq],
     ) {
         {
             let snapshot = self.root.load();
             if snapshot.settings != settings
                 || snapshot.grid != root.grid
                 || snapshot.output_device != *output_device
+                || snapshot.unsettled != unsettled
             {
                 let next = RootSnapshot {
-                    applied: snapshot.applied,
                     decks: snapshot.decks.clone(),
                     fx: snapshot.fx.clone(),
                     grid: root.grid.clone(),
                     output_device: output_device.clone(),
                     settings,
+                    unsettled: unsettled.to_vec(),
                 };
                 drop(snapshot);
                 self.root.store(Arc::new(next));
@@ -194,12 +197,12 @@ impl RootView {
             return;
         }
         let next = RootSnapshot {
-            applied: snapshot.applied,
             decks: decks.collect(),
             fx: snapshot.fx.clone(),
             grid: snapshot.grid.clone(),
             output_device: snapshot.output_device.clone(),
             settings: snapshot.settings,
+            unsettled: snapshot.unsettled.clone(),
         };
         drop(snapshot);
         self.root.store(Arc::new(next));
@@ -211,12 +214,12 @@ impl RootView {
             return;
         }
         let next = RootSnapshot {
-            applied: snapshot.applied,
             decks: snapshot.decks.clone(),
             fx: fx.clone(),
             grid: snapshot.grid.clone(),
             output_device: snapshot.output_device.clone(),
             settings: snapshot.settings,
+            unsettled: snapshot.unsettled.clone(),
         };
         drop(snapshot);
         self.root.store(Arc::new(next));
@@ -233,6 +236,9 @@ impl RootView {
             #[call(load)]
             #[expr($.settings)]
             pub(crate) fn settings(&self) -> HostSettings;
+            #[call(load)]
+            #[expr($.unsettled.clone())]
+            pub(crate) fn unsettled(&self) -> Vec<Seq>;
         }
         to self.output {
             #[call(get)]
@@ -264,9 +270,11 @@ pub(crate) enum SessionStream<T = DeviceBackend> {
 }
 
 pub(crate) struct DeckNode {
+    pub(crate) sampler: Option<crate::sampler::SamplerLink>,
     pub(crate) id: DeckId,
     pub(crate) node: NodeID,
     pub(crate) bus: Option<EventBus>,
+    pub(crate) bus_taps: Vec<NodeID>,
     #[cfg(feature = "offline")]
     pub(crate) offline: Option<kithara_render::OfflineDeck<super::transport::TransportState>>,
 }
@@ -295,7 +303,13 @@ pub(crate) struct PendingSelectionRollback {
 }
 
 pub(crate) struct SessionState<T, S> {
-    pub(crate) settled: Vec<crate::HostSettled>,
+    pub(crate) settled: Vec<HostSettled>,
+    /// Queued root edits without a published final outcome.
+    pub(crate) unsettled: Vec<Seq>,
+    pub(crate) edit_base: u64,
+    pub(crate) last_edit: u64,
+    /// Root FX sequences a final pass still has to remove.
+    pub(crate) fx_due_removal: Vec<Seq>,
     pub(crate) output_device: crate::OutputDeviceSnapshot,
     pub(crate) pending_route_change: Option<PendingRouteChange>,
     pub(crate) pending_fallback: bool,
@@ -303,6 +317,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) iteration_clock: Option<crate::PassClock>,
     pub(crate) delivery_delay: Option<Duration>,
     pub(crate) deck_nodes: Vec<DeckNode>,
+    pub(crate) sampler_interruption: Option<crate::InterruptionKind>,
     pub(crate) retired_decks: Vec<RetiredDeck>,
     pub(crate) channel_config: ScopedConfig,
     pub(crate) root: HostRoot,
@@ -321,6 +336,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) session_output_node_id: Option<NodeID>,
     pub(crate) session_send_node_ids: Vec<NodeID>,
     pub(crate) stream: Option<SessionStream<T>>,
+    pub(crate) abandoned_scopes: Option<HeapProd<ScopeId>>,
     pub(crate) channel: Option<ScopedSender<HostProtocol, DeckProtocol>>,
     pub(crate) transport_observation: Option<Output<TransportObservation>>,
     pub(crate) root_view: RootView,
@@ -398,6 +414,7 @@ impl<T, S> SessionState<T, S> {
             ctx: None,
             retired_contexts: Vec::new(),
             stream: None,
+            abandoned_scopes: None,
             channel: None,
             transport_observation: None,
             taps: Taps::default(),
@@ -409,9 +426,14 @@ impl<T, S> SessionState<T, S> {
             stream_activity: StreamActivity::default(),
             reserved_session_grid: Some(generation),
             settled: Vec::new(),
+            unsettled: Vec::new(),
+            edit_base: 0,
+            last_edit: 0,
+            fx_due_removal: Vec::new(),
             iteration_clock: None,
             delivery_delay: None,
             deck_nodes: Vec::new(),
+            sampler_interruption: None,
             retired_decks: Vec::new(),
         };
         state.publish_root();
@@ -534,6 +556,22 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
+    pub(crate) fn has_live_sampler(&self) -> bool {
+        self.deck_nodes
+            .iter()
+            .any(|deck| deck.sampler.as_ref().is_some_and(|link| !link.retired()))
+    }
+
+    /// Reports a held output whose callbacks do not run, so no callback can
+    /// acknowledge a scope closure.
+    pub(crate) fn output_cannot_retire_scopes(&self) -> bool {
+        self.stream.is_some()
+            && self
+                .ctx
+                .as_ref()
+                .is_some_and(|ctx| ctx.readiness.as_ref().is_some_and(|ready| !ready()))
+    }
+
     pub(crate) fn record_route_change(&mut self, reason: kithara_play::RouteChangeReason) {
         let previous_route = self.active_route_description();
         self.pending_route_change = Some(PendingRouteChange {
@@ -569,7 +607,48 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
+    pub(crate) fn publish_samplers(&self) {
+        let links = self
+            .deck_nodes
+            .iter()
+            .filter_map(|deck| deck.sampler.as_ref());
+        for link in links {
+            link.publish(self);
+        }
+    }
+
+    pub(crate) fn edit_seq(&self, batch: Seq) -> Seq {
+        batch
+            .checked_add(self.edit_base)
+            .expect("invariant: Host edit sequences fit in u64")
+    }
+
+    /// Publishes a queued root edit as unsettled before its caller reads the answer.
+    pub(crate) fn admit(&mut self, admitted: Admitted) -> Admitted {
+        if let Some(seq) = admitted {
+            self.last_edit = self.last_edit.max(seq.get());
+            self.unsettled.push(seq);
+            self.publish_root();
+        }
+        admitted
+    }
+
+    /// Takes the final answers. The next root publication drops their edits.
+    pub(crate) fn take_settled(&mut self) -> Vec<HostSettled> {
+        let settled = mem::take(&mut self.settled);
+        for answer in &settled {
+            if let HostSettled::Settings { seq, .. } = answer {
+                self.unsettled.retain(|unsettled| unsettled != seq);
+            }
+        }
+        for seq in mem::take(&mut self.fx_due_removal) {
+            self.unsettled.retain(|unsettled| *unsettled != seq);
+        }
+        settled
+    }
+
     pub(crate) fn publish_root(&self) {
+        self.publish_samplers();
         self.root_view.publish_fx(&self.fx_values);
         self.root_view.publish(
             &self.root,
@@ -577,6 +656,7 @@ impl<T, S> SessionState<T, S> {
             stream_shape(self),
             sample_rate(self),
             &self.output_device,
+            &self.unsettled,
         );
     }
 
@@ -681,7 +761,7 @@ fn create_firewheel_context<T, S: 'static>(
     let session_grid = state
         .reserved_session_grid
         .ok_or_else(|| SessionError::Graph("session grid generation is missing".to_owned()))?;
-    let (channel, transport_observation) = match install(
+    let (channel, transport_observation, abandoned_scopes) = match install(
         &mut ctx,
         session_grid,
         *state.settings.config(),
@@ -714,6 +794,7 @@ fn create_firewheel_context<T, S: 'static>(
     };
     state.ctx = Some(ctx);
     state.stream = Some(stream);
+    state.abandoned_scopes = Some(abandoned_scopes);
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
     state.sync_activated_fx();
@@ -787,7 +868,7 @@ where
         FxSlotAddress::Master,
     );
     let mut added = Vec::with_capacity(crate::consts::SESSION_OUTPUT_NODES);
-    let ([session_id, limiter_id, metronome_id], send_ids) =
+    let ([session_id, master_id, limiter_id, metronome_id], send_ids) =
         match build_session_output(fw_ctx, limiter, metronome, sends, chain, &mut added) {
             Ok(nodes) => nodes,
             Err(error) => {
@@ -806,6 +887,7 @@ where
     state.session_send_node_ids = send_ids;
     state.session_limiter_node_id = Some(limiter_id);
     state.session_metronome_node_id = Some(metronome_id);
+    state.output.master_node_id = Some(master_id);
     tap::install_requested(state)?;
     debug!(
         ?session_id,
@@ -816,6 +898,7 @@ where
     Ok(())
 }
 
+/// Builds the output graph: session, master, limiter, and metronome node ids, then send ids.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
     limiter: LimiterNode<S, SessionLimiter>,
@@ -823,7 +906,7 @@ fn build_session_output<S>(
     sends: Vec<SendNode>,
     chain: Vec<SendNode>,
     added: &mut Vec<NodeID>,
-) -> Result<([NodeID; 3], Vec<NodeID>), SessionError>
+) -> Result<([NodeID; 4], Vec<NodeID>), SessionError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
@@ -877,7 +960,7 @@ where
     ctx.update().map_err(|err| {
         SessionError::Graph(format!("session output graph update failed: {err:?}"))
     })?;
-    Ok(([session_id, limiter_id, metronome_id], send_ids))
+    Ok(([session_id, master_id, limiter_id, metronome_id], send_ids))
 }
 
 #[cfg(all(
@@ -921,7 +1004,7 @@ mod tests {
         let output_rate = SessionSampleRate::new(None, rate.get());
         let output_device = OutputDeviceSnapshot::default();
         let original = view.root.load_full();
-        view.publish(&root, settings, None, output_rate, &output_device);
+        view.publish(&root, settings, None, output_rate, &output_device, &[]);
         view.publish_decks(std::iter::empty());
         assert!(Arc::ptr_eq(&original, &view.root.load_full()));
         view.publish(
@@ -930,12 +1013,20 @@ mod tests {
             None,
             SessionSampleRate::new(Some(48_000), 48_000),
             &output_device,
+            &[],
         );
         assert!(Arc::ptr_eq(&original, &view.root.load_full()));
         assert_eq!(view.output.get().sample_rate.measured, Some(48_000));
 
         let changed_settings = HostSettings::builder().sample_rate(rate).build();
-        view.publish(&root, changed_settings, None, output_rate, &output_device);
+        view.publish(
+            &root,
+            changed_settings,
+            None,
+            output_rate,
+            &output_device,
+            &[],
+        );
         let configured = view.root.load_full();
         assert!(!Arc::ptr_eq(&original, &configured));
         assert_eq!(configured.settings, changed_settings);
@@ -951,15 +1042,34 @@ mod tests {
             rate,
             SessionEpoch::new(1),
         );
-        view.publish(&root, changed_settings, None, output_rate, &output_device);
+        let publish = |unsettled: &[Seq]| {
+            view.publish(
+                &root,
+                changed_settings,
+                None,
+                output_rate,
+                &output_device,
+                unsettled,
+            );
+        };
+        publish(&[]);
         let rerouted = view.root.load_full();
         assert!(!Arc::ptr_eq(&configured, &rerouted));
         assert_eq!(rerouted.grid.stamp(), root.grid().stamp());
         assert_eq!(rerouted.grid.axis(), root.grid().axis());
         assert_ne!(configured.grid.stamp(), rerouted.grid.stamp());
 
+        let (postbox, _mailbox) = kithara_command::mailbox::<(), ()>();
+        let unsettled = [postbox.post(()).expect("an open mailbox").seq()];
+        publish(&unsettled);
+        let admitted = view.root.load_full();
+        assert!(!Arc::ptr_eq(&rerouted, &admitted), "an edit alone is news");
+        assert_eq!(admitted.unsettled, unsettled);
+        view.publish_fx(&FxRackSnapshot::new([Vec::new()], []));
+
         let second = BeatGridId::allocate().expect("second grid identity");
-        let mut previous = rerouted;
+        let mut previous = view.root.load_full();
+        assert_eq!(previous.unsettled, unsettled);
         for ids in [
             vec![id],
             vec![id, second],
@@ -973,8 +1083,9 @@ mod tests {
             assert_eq!(published.decks.as_ref(), ids);
             assert_eq!(published.grid.stamp(), root.grid().stamp());
             assert_eq!(published.settings, changed_settings);
+            assert_eq!(published.unsettled, unsettled);
             view.publish_decks(ids.iter().copied());
-            view.publish(&root, changed_settings, None, output_rate, &output_device);
+            publish(&unsettled);
             assert!(Arc::ptr_eq(&published, &view.root.load_full()));
             previous = published;
         }

@@ -8,8 +8,8 @@ use kithara_play::{
     DeckEvent, DeckMixerConfig, DeckPart, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
     HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
     PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, SessionSampleRate, Settled,
-    SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt, TrackRef,
-    TrackStatus as PlayingStatus,
+    SourceBinding, SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt,
+    TrackRef, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use tracing::warn;
@@ -84,11 +84,13 @@ where
                 );
                 if let Some(super::super::types::SeekPosition::Pending {
                     item,
-                    sent: SeekBatch::Deck(caller),
+                    signal_origin,
+                    sent: Some(SeekBatch::Deck(caller)),
                     segment,
                     ..
                 }) = &mut self.held_position
                     && *item == active.item
+                    && *signal_origin == active.signal_origin
                 {
                     match settled {
                         Settled::Rejected { seq: answered, .. } if answered == *caller => {
@@ -549,6 +551,11 @@ where
         self.settle_with_output(receipt, Some(&output), out);
     }
 
+    /// The queue is the player source: its binding stages replacements.
+    fn source_binding(&mut self) -> Option<&mut SourceBinding> {
+        Some(&mut self.source_binding)
+    }
+
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
         let mut bounds = TempoBounds::empty_at(pass.earliest());
         for track in self.tracks_active() {
@@ -601,6 +608,7 @@ where
             && let Err(error) = self.set_host_rate(rate, out)
         {
             self.deck.mixer.output_meter = None;
+            self.deck.mixer.epoch = None;
             warn!(%error, "queue tracks could not adopt the output rate");
             return output;
         }

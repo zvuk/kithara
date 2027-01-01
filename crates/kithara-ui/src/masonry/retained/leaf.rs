@@ -3,6 +3,7 @@ use std::{cell::Cell, rc::Rc};
 use kithara_platform::time::Duration;
 use masonry::{
     accesskit::{Node as AccessNode, Role, Toggled},
+    app::RenderRoot,
     core::{
         AccessCtx, BoxConstraints, ChildrenIds, CursorIcon, EventCtx, LayoutCtx, PaintCtx,
         PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, UpdateCtx, Widget,
@@ -15,8 +16,13 @@ use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
 
 use super::{
-    MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer, custom::HostAction,
-    mount::NodeLayout, node::ButtonAccess, picker::SharedPointer, shader::ShaderLeaf, vis::VisLeaf,
+    MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer,
+    custom::HostAction,
+    mount::NodeLayout,
+    node::{ButtonAccess, Node, own_box},
+    picker::SharedPointer,
+    shader::ShaderLeaf,
+    vis::VisLeaf,
 };
 use crate::{
     backends::{VelloBackend, VelloImageBackend},
@@ -112,6 +118,84 @@ impl NodeLayout {
     pub(super) fn clear_control_focus(&mut self) {
         if let Self::Leaf(Leaf::Control(control)) = self {
             control.clear_focus();
+        }
+    }
+}
+
+impl Node {
+    pub(super) fn cancel_leaf(&mut self, ctx: &mut UpdateCtx<'_>) {
+        if self.leaf_holds.take().is_some()
+            && let Some(leaf) = self.layout.leaf()
+            && let Some(action) = leaf
+                .input(
+                    Input::Pointer(PointerInput::cancel_every()),
+                    Hit::new(None, own_box(ctx.size())),
+                )
+                .value()
+        {
+            ctx.submit_action::<HostAction>(action);
+        }
+    }
+
+    pub(super) fn leaf_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
+        let Some(leaf) = self.layout.leaf() else {
+            return false;
+        };
+        let size = ctx.size();
+        let outcome = leaf.input(input, Hit::new(None, own_box(size)));
+        if !matches!(leaf.repaint(), Repaint::None) {
+            ctx.request_anim_frame();
+            ctx.request_render();
+        }
+        if outcome.ownership() == PointerOwnership::Release {
+            self.release_leaf(ctx);
+        }
+        let captured = outcome.is_captured();
+        if let Some(action) = outcome.value() {
+            ctx.request_paint_only();
+            ctx.request_accessibility_update();
+            ctx.submit_action::<HostAction>(action);
+        }
+        if captured {
+            ctx.request_accessibility_update();
+            ctx.set_handled();
+        }
+        captured
+    }
+
+    /// Filter foreign terminal events before Masonry releases native capture.
+    pub(crate) fn rejects_pointer(root: &RenderRoot, event: &PointerEvent) -> bool {
+        let input = match event {
+            PointerEvent::Down(button) | PointerEvent::Up(button) => PointerInput::new(
+                portable_pointer_id(event),
+                button.button.map(pointer_button),
+                if matches!(event, PointerEvent::Down(_)) {
+                    PointerPhase::Down
+                } else {
+                    PointerPhase::Up
+                },
+                None,
+                button.state.count,
+            ),
+            PointerEvent::Cancel(_) => PointerInput::new(
+                portable_pointer_id(event),
+                None,
+                PointerPhase::Cancel,
+                None,
+                0,
+            ),
+            _ => return false,
+        };
+        root.pointer_capture_target()
+            .and_then(|id| root.get_widget(id))
+            .and_then(|widget| widget.downcast::<Self>())
+            .and_then(|node| node.leaf_holds)
+            .is_some_and(|press| !press.owns(input))
+    }
+
+    pub(super) fn release_leaf(&mut self, ctx: &mut EventCtx<'_>) {
+        if self.leaf_holds.take().is_some() {
+            ctx.release_pointer();
         }
     }
 }
@@ -263,12 +347,20 @@ impl Leaf {
     /// Draws in the leaf's own box. Every enclosing object's pose is the
     /// node's Masonry transform, which moves this picture and the region that
     /// answers the pointer as one.
-    pub(crate) fn paint(&mut self, bounds: Rect, scale: f32, scene: &mut Scene) {
+    pub(crate) fn paint(
+        &mut self,
+        bounds: Rect,
+        scale: f32,
+        scene: &mut Scene,
+        recording: Option<(&crate::render::presentation::Recording, Rect, Transform)>,
+    ) {
         if let Self::Control(control) = self {
-            replay(
-                &control.draw_list_at(bounds, scale),
-                &mut VelloBackend::new(scene),
-            );
+            let list = control.draw_list_at(bounds, scale);
+            if let Some((rec, position, axes)) = recording {
+                rec.keep_transformed(position, &list, axes);
+            } else {
+                replay(&list, &mut VelloBackend::new(scene));
+            }
             return;
         }
         let mut list = DrawListBuilder::default();
@@ -305,6 +397,10 @@ impl Leaf {
             }
         }
         let list = list.finish();
+        if let Some((rec, position, axes)) = recording {
+            rec.keep_transformed(position, &list, axes);
+            return;
+        }
         if let Self::Custom {
             widget, pictures, ..
         } = self

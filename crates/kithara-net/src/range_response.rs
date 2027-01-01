@@ -104,24 +104,26 @@ impl ResponseRange {
             NetError::Decode(format!("partial response for {url} omitted content-range"))
         })?;
         let range: ContentRange = raw.parse()?;
+        let total = range.total.ok_or_else(|| {
+            NetError::Decode(format!("partial response for {url} omitted the total size"))
+        })?;
         if range.start != request.start || request.end.is_some_and(|end| range.end > end) {
             return Err(NetError::Decode(format!(
                 "partial response for range {request} at {url} returned content-range {raw}"
             )));
         }
-        let span = (range.end - range.start).checked_add(1).ok_or_else(|| {
-            NetError::Decode(format!("overflowing content-range for {url}: {raw}"))
+        let span = range.end - range.start + 1;
+        let length = headers.get("content-length").ok_or_else(|| {
+            NetError::Decode(format!("partial response for {url} omitted content-length"))
         })?;
-        if let Some(length) = headers.get("content-length")
-            && length.parse::<u64>() != Ok(span)
-        {
+        if length.parse::<u64>() != Ok(span) {
             return Err(NetError::Decode(format!(
                 "partial response for {url} declared {length} bytes for span {span}"
             )));
         }
         Ok(Self {
             resume: request,
-            total: range.total,
+            total: Some(total),
             span: Some(span),
         })
     }

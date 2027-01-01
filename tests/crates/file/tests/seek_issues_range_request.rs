@@ -1,8 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! Proves a forward seek uses a range request from the seek target. It does
-//! not wait for the sequential fetch to walk the skipped span.
 use std::{
     convert::Infallible,
     io::{self, Read, Seek, SeekFrom},
@@ -20,8 +18,10 @@ use axum::{
 use bytes::Bytes;
 use futures::{StreamExt, stream};
 use kithara::{
-    assets::{AssetStore, StorageBackend},
-    file::{File, FileConfig},
+    assets::{AcquisitionResult, AssetStore, ReadSide, StorageBackend},
+    download::{FetchCmd, FetchPeer},
+    events::EventBus,
+    file::{File, FileConfig, FileEvent},
     platform::{
         sync::Arc,
         time::{Duration, timeout},
@@ -33,9 +33,100 @@ use kithara_integration_tests::{
     ModeledServer,
     bufpool_ext::{TestPools, pools},
 };
+use kithara_test_utils::cancel_token;
 
 const TOTAL: usize = 4096;
 const SEEK_TO: u64 = 3072;
+
+async fn restart_body(State(gets): State<Arc<AtomicU64>>, headers: HeaderMap) -> Response {
+    assert!(!headers.contains_key(header::RANGE));
+    if gets.fetch_add(1, Ordering::SeqCst) == 0 {
+        let prefix = stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"p"))]);
+        return Response::new(Body::from_stream(prefix.chain(stream::pending())));
+    }
+    Response::builder()
+        .header(header::CONTENT_LENGTH, "4")
+        .body(Body::from("abcd"))
+        .expect("full response")
+}
+
+#[kithara::test(tokio, multi_thread, timeout(Long))]
+async fn a_cancelled_initial_body_requires_a_fresh_full_response() {
+    let gets = Arc::new(AtomicU64::new(0));
+    let server = ModeledServer::new(
+        Router::new()
+            .route("/file", get(restart_body))
+            .with_state(Arc::clone(&gets)),
+    );
+    let downloader = server.downloader();
+    let url = server.url("/file");
+    let probe = downloader.register(
+        Arc::new(FetchPeer {
+            cancel: cancel_token(),
+        }),
+        None,
+    );
+    let initial = probe
+        .open(FetchCmd::get(url.clone()).build())
+        .await
+        .expect("initial response");
+    let store = AssetStore::builder(pools())
+        .backend(StorageBackend::Memory)
+        .build();
+    let bus = EventBus::new(16);
+    let mut events = bus.subscribe::<FileEvent>();
+    let config = FileConfig::for_src(url.into())
+        .store(store.clone())
+        .downloader(downloader)
+        .maybe_initial_response(Some(initial.into()))
+        .events(bus)
+        .build();
+    let key = config.resource_key().expect("file key");
+    let AcquisitionResult::Pending(attachment) = store
+        .attach_pending_resource(&key, Arc::new(AtomicU64::new(0)), None)
+        .expect("pending file")
+    else {
+        panic!("fresh file must be pending");
+    };
+    let (reader, lease, writer) = attachment.into();
+    let writer = writer.expect("initial writer");
+    let epoch = writer.epoch();
+    assert_eq!(epoch.declare_len(4).current(), Some(true));
+    lease.note_serves_ranges();
+    assert!(matches!(
+        epoch.write_at(3, b"x", Some(4)).current(),
+        Some(Ok(()))
+    ));
+    drop(writer);
+
+    let mut stream = Stream::<File<TestPools>>::new(config).await.expect("file");
+    let stream = spawn_blocking(move || {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).expect("initial prefix");
+        assert_eq!(byte, *b"p");
+        stream.seek(SeekFrom::Start(2)).expect("seek into gap");
+        stream.read_exact(&mut byte).expect("replacement byte");
+        assert_eq!(byte, *b"c");
+        stream
+    })
+    .await
+    .expect("reader");
+    loop {
+        match events.recv().await.expect("file event").event {
+            FileEvent::CacheComplete { total_bytes } => {
+                assert_eq!(total_bytes, 4);
+                break;
+            }
+            FileEvent::Error { error } => panic!("file failed: {error}"),
+            _ => {}
+        }
+    }
+    assert_eq!(gets.load(Ordering::SeqCst), 2);
+    let mut bytes = [0; 4];
+    assert_eq!(reader.read_at(0, &mut bytes).expect("cached file"), 4);
+    assert_eq!(bytes, *b"abcd");
+    drop((stream, lease));
+}
 
 fn body() -> Vec<u8> {
     (0..TOTAL)

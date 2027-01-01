@@ -120,12 +120,13 @@ async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response 
     if range.is_some() {
         response
             .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_LENGTH, end - start + 1)
             .header(
                 header::CONTENT_RANGE,
                 format!("bytes {start}-{end}/{TOTAL}"),
             )
             .body(body)
-            .expect("chunked range response")
+            .expect("partial response")
     } else {
         response
             .header(header::ACCEPT_RANGES, "bytes")

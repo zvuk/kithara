@@ -10,7 +10,7 @@ use crate::{
     expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides, GeometryError},
-    module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
+    module::{ChromeStyle, MeasureAxis, PopoverAlign, PopoverAt, Pose, TextAlign},
     render::{InputOwner, ReadValue},
     size::{
         BlockNode, Dim, SizeSpec, Snapshot, branch as adaptive_branch,
@@ -153,7 +153,11 @@ where
                     ctx,
                     host,
                 );
-                hosted_content(host, root, child, content_hosted)
+                if content_hosted {
+                    host.hosted(root, child, Transform::IDENTITY)
+                } else {
+                    child
+                }
             });
             host.module(
                 Module {
@@ -197,7 +201,7 @@ struct PopoverNode<'a> {
     at: PopoverAt,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct FlowNode<'a> {
     active: Option<&'a Binding>,
     active_background: Option<&'a ColorSpec>,
@@ -249,17 +253,6 @@ fn flow_group<'a>(
     }
 }
 
-fn hosted_content<H>(host: &mut H, node: &ExpandedNode, child: H::Output, hosted: bool) -> H::Output
-where
-    H: Host,
-{
-    if hosted {
-        host.hosted(node, child)
-    } else {
-        child
-    }
-}
-
 fn expanded<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -290,7 +283,7 @@ where
             ctx,
             host,
         );
-        return hosted_content(host, node, child, true);
+        return host.hosted(node, child, branch.transform);
     }
     mounted(node, address, branch, ctx, host)
 }
@@ -350,6 +343,16 @@ fn mount_flow<H>(
 where
     H: Host,
 {
+    let (group, children) = flow(node, branch.round, ctx);
+    let children = expanded_group_children(children, group.axis, address, branch, &ctx, ctx, host);
+    host.group(group, children)
+}
+
+pub(crate) fn flow<'a>(
+    node: &'a ExpandedNode,
+    round: FrameCorners,
+    ctx: Ctx<'_, '_>,
+) -> (Group<'a>, &'a [ExpandedNode]) {
     let snapshot: &dyn Snapshot = &ctx;
     let (axis, active, active_background, active_frame_color) = match node {
         ExpandedNode::Row {
@@ -364,7 +367,14 @@ where
             *active_frame_color,
         ),
         ExpandedNode::Column { .. } => (Axis::Vertical, None, None, None),
-        _ => unreachable!("mount_flow is called only for a row or column"),
+        ExpandedNode::Slot { children, .. } => {
+            let slot = FlowNode {
+                pad: Some(0.0),
+                ..FlowNode::default()
+            };
+            return (flow_group(Axis::Vertical, slot, round, ctx), children);
+        }
+        _ => unreachable!("only rows, columns and slots use flow"),
     };
     let (ExpandedNode::Row {
         measure,
@@ -418,11 +428,10 @@ where
             surface: surface.as_ref(),
             align: *align,
         },
-        branch.round,
+        round,
         ctx,
     );
-    let children = expanded_group_children(children, axis, address, branch, snapshot, ctx, host);
-    host.group(group, children)
+    (group, children)
 }
 
 fn mount_illustrated<H: Host>(
@@ -451,6 +460,7 @@ fn mount_illustrated<H: Host>(
             art: Some(occurrence),
             button,
             hint,
+            hover_background,
             ..
         } => (
             *path,
@@ -459,6 +469,7 @@ fn mount_illustrated<H: Host>(
             About {
                 button: button.as_ref(),
                 hint: hint.clone(),
+                hover: *hover_background,
             },
         ),
         _ => return None,
@@ -568,9 +579,9 @@ where
             );
             host.slot(mounted, effective_size(node, ctx.skin, snapshot))
         }
-        ExpandedNode::Stage { children, .. } => {
+        ExpandedNode::Stage { id, children, .. } => {
             let scene = Scene::of(children, ctx);
-            let mounted = children
+            let mut mounted: Vec<_> = children
                 .iter()
                 .enumerate()
                 .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot))
@@ -580,6 +591,14 @@ where
                     output: mount_staged(child, &address.child(index), branch, &scene, ctx, host),
                 })
                 .collect();
+            if let Some((slot, output)) = host.composite(*id, mounted.len()) {
+                let layer = StageMount {
+                    output,
+                    block: None,
+                    floats: false,
+                };
+                mounted.insert(slot, layer);
+            }
             host.stage(mounted, effective_size(node, ctx.skin, snapshot))
         }
         ExpandedNode::Object { .. } => mount_object(node, address, branch, ctx, host),
@@ -612,7 +631,7 @@ where
 fn mount_pressable<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
 ) -> H::Output
@@ -625,13 +644,21 @@ where
         double,
         button,
         hint,
+        hover_background,
         child,
         ..
     } = node
     else {
         unreachable!("mount_pressable is called only for a pressable");
     };
-    let child = expanded(child, &address.child(0), branch, ctx, host);
+    let transform = branch.transform;
+    if H::TRANSFORMS_PRESS_CHILD {
+        branch.transform = Transform::IDENTITY;
+    }
+    let mut mounted = expanded(child, &address.child(0), branch, ctx, host);
+    if branch.input_owner == InputOwner::Engine && ctx.ui.delegates_input(*path) {
+        mounted = host.hosted(child, mounted, branch.transform);
+    }
     let presses = Presses {
         secondary: secondary.is_some(),
         double: double.is_some(),
@@ -641,14 +668,16 @@ where
         *path,
         presses,
         branch.input_owner,
-        child,
+        mounted,
         effective_size(node, ctx.skin, &ctx),
+        transform,
     );
     host.described(
         output,
         About {
             button: button.as_ref(),
             hint: hint.clone(),
+            hover: *hover_background,
         },
     )
 }
@@ -656,7 +685,7 @@ where
 fn mount_popover<H>(
     node: PopoverNode<'_>,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
 ) -> H::Output
@@ -665,18 +694,22 @@ where
 {
     let anchor = expanded(node.anchor, &address.child(0), branch, ctx, host);
     let content = address.child(1);
-    host.popover(
-        Popover {
-            path: node.path,
-            at: node.at,
-            align: node.align,
-            open: ctx.flag(Some(node.open)),
-            flag: node.open,
-            size: node.size,
-        },
-        anchor,
-        &mut |host| expand_overlay(host, node.content, &content, (branch, ctx)),
-    )
+    let open = ctx.flag(Some(node.open));
+    let popover = Popover {
+        choices: super::popover::Choices::detect(node.content, ctx, open),
+        path: node.path,
+        at: node.at,
+        align: node.align,
+        open,
+        flag: node.open,
+        size: node.size,
+    };
+    if popover.choices.is_some() {
+        branch.input_owner = InputOwner::Engine;
+    }
+    host.popover(popover, anchor, &mut |host| {
+        expand_overlay(host, node.content, &content, (branch, ctx))
+    })
 }
 
 fn expanded_group_children<H>(
@@ -736,32 +769,32 @@ fn block_of<N: BlockNode>(node: &N) -> Option<Binding> {
     node.block().map(|block| block.hidden.clone())
 }
 
-fn band_of(node: &ExpandedNode) -> Band {
+pub(super) fn band_of(node: &ExpandedNode) -> Band {
     match node {
         ExpandedNode::Reveal { from, until, .. } => Band::new(*from, *until),
         _ => Band::ALWAYS,
     }
 }
 
-#[derive(Clone, Copy)]
-struct Track<'a> {
-    motion: Option<&'a Motion<Binding>>,
-    phase: Option<&'a Binding>,
-    to: Option<&'a Pose>,
-    from: Pose,
-}
-
-impl Track<'_> {
-    fn resolve(self, ctx: Ctx<'_, '_>) -> Pose {
-        let along = match (self.phase, self.motion) {
-            (Some(phase), None) => scalar(ctx, phase),
-            (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
-            (None, None) | (Some(_), Some(_)) => None,
-        };
-        match (self.to, along) {
-            (Some(to), Some(along)) => self.from.between(to, along),
-            _ => self.from,
-        }
+pub(crate) fn object_pose(node: &ExpandedNode, ctx: Ctx<'_, '_>) -> Pose {
+    let ExpandedNode::Object {
+        pose,
+        to,
+        phase,
+        motion,
+        ..
+    } = node
+    else {
+        unreachable!("only objects have a track")
+    };
+    let along = match (phase, motion) {
+        (Some(phase), None) => scalar(ctx, phase),
+        (None, Some(motion)) => scalar(ctx, &motion.clock).map(|at| motion.phase_at(at)),
+        _ => None,
+    };
+    match (to, along) {
+        (Some(to), Some(along)) => pose.between(to, along),
+        _ => *pose,
     }
 }
 
@@ -782,32 +815,34 @@ fn mount_object<H: Host>(
 ) -> H::Output {
     let ExpandedNode::Object {
         path,
+        layer,
         hit_region,
         decorative,
-        pose,
-        to,
-        phase,
-        motion,
         child,
+        ..
     } = node
     else {
         unreachable!("only objects have a track")
     };
-    let track = Track {
-        from: *pose,
-        to: to.as_ref(),
-        phase: phase.as_ref(),
-        motion: motion.as_ref(),
+    branch.transform = match layer {
+        #[cfg(any(feature = "iced", feature = "masonry"))]
+        Some(_) if ctx.presentation.is_some() => branch.transform,
+        _ => object_pose(node, ctx).matrix().then(branch.transform),
     };
-    branch.transform = track.resolve(ctx).matrix().then(branch.transform);
     branch.decorative |= *decorative;
     let output = expanded(child, &address.child(0), branch, ctx, host);
+    let output = if layer.is_some() {
+        host.layer(output, ctx.ui.resolve(*path))
+    } else {
+        output
+    };
     let output = host.hit_region(
         output,
         *path,
         branch.transform,
         hit_region.as_deref(),
         *decorative,
+        (branch.input_owner == InputOwner::Engine).then_some(child),
     );
     if branch.decorative || branch.transform.is_invertible() {
         output
@@ -895,7 +930,7 @@ where
     )
 }
 
-fn main_bounds(
+pub(super) fn main_bounds(
     node: &ExpandedNode,
     axis: Axis,
     skin: &SkinDoc,
@@ -925,12 +960,11 @@ where
 {
     let (branch, ctx) = walk;
     let child = expanded(content, address, branch, ctx, host);
-    hosted_content(
-        host,
-        content,
-        child,
-        branch.input_owner == InputOwner::Engine,
-    )
+    if branch.input_owner == InputOwner::Engine {
+        host.hosted(content, child, branch.transform)
+    } else {
+        child
+    }
 }
 
 fn hosts_engine(ui: &CompiledUi, owner: InternId, address: &Address<'_>) -> bool {

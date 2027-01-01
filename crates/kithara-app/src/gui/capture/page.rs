@@ -45,11 +45,14 @@ impl PoolSample {
 
 /// One page of the studio capture: a deck layout, named the way its file is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Page(pub(super) DeckLayout);
+pub(super) struct Page {
+    pub(super) layout: DeckLayout,
+    pub(super) front: &'static str,
+}
 
 impl Display for Page {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self.0 {
+        f.write_str(match self.layout {
             DeckLayout::Single => "studio-single",
             DeckLayout::Dual => "studio-dual",
         })

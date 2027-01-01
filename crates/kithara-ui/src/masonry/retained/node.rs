@@ -4,10 +4,10 @@ use kithara_platform::time::Duration;
 use masonry::{
     accesskit::{Node as AccessNode, Role},
     core::{
-        AccessCtx, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon, EventCtx,
-        LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent, PropertiesMut,
-        PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget, WidgetId,
-        WidgetMut, WidgetPod, WidgetRef, find_widget_under_pointer,
+        AccessCtx, AccessEvent, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon,
+        EventCtx, LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent,
+        PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
+        WidgetId, WidgetMut, WidgetPod, WidgetRef, find_widget_under_pointer,
     },
     kurbo::{Point, Size as MasonrySize},
     vello::Scene,
@@ -17,10 +17,10 @@ use tracing::{Span, trace_span};
 
 use super::{
     Repaint,
-    custom::HostAction,
+    custom::{HostAction, describe_axes},
     leaf::{self, Leaf},
     mount::{NodeLayout, local_point},
-    picker::{HostedEngine, local_ime_area, sync_ime_area},
+    picker::{HostedEngine, local_ime_area, portable, sync_ime_area},
     spot::Spot,
 };
 pub(crate) use crate::masonry::widgets::detent::Detent;
@@ -32,8 +32,8 @@ use crate::{
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         masonry::{
-            cursor_icon, pointer_button, pointer_info, pointer_position, portable_modifiers,
-            portable_pointer_id, portable_scroll, portable_text_input,
+            cursor_icon, pointer_info, pointer_position, portable_modifiers, portable_pointer_id,
+            portable_text_input,
         },
     },
     layout::{FrameCorners, FrameSides},
@@ -42,7 +42,7 @@ use crate::{
         widgets::draw_rect,
     },
     module::HitRegion,
-    render::{ArtFrame, document::Ctx},
+    render::{ArtFrame, document::Ctx, presentation::Recording},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +65,9 @@ pub(crate) struct ButtonAccess {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Node {
+    pub(crate) presentation: Option<crate::render::presentation::Presentation>,
+    pub(crate) recording: Option<Recording>,
+    pub(crate) layer: Option<Recording>,
     pub(crate) background_gate: Option<Rc<super::built::BlockState>>,
     pub(crate) availability: Option<Rc<super::built::BlockState>>,
     pub(crate) button: Option<ButtonAccess>,
@@ -78,6 +81,8 @@ pub(crate) struct Node {
     pub(super) hint: Option<String>,
     #[field(get(copy), vis = "pub(crate)")]
     hovered: bool,
+    /// The ground of this node while the pointer is over it or a child.
+    pub(super) hover_fill: Option<Rgba>,
     pub(super) limits: Option<Limits>,
     /// The columns that the rails of the window around this node leave clear.
     /// `None` when the node is not the content of a window.
@@ -93,7 +98,8 @@ pub(crate) struct Node {
     children: Vec<WidgetPod<Self>>,
     double_click: bool,
     pub(crate) pointer_target: bool,
-    leaf_holds: bool,
+    reclaim: bool,
+    pub(super) leaf_holds: Option<PointerInput>,
     pub(super) radius: f32,
 }
 
@@ -106,6 +112,9 @@ impl Node {
         frame: Option<(FrameSides, Rgba, f32)>,
     ) -> Self {
         Self {
+            presentation: None,
+            recording: None,
+            layer: None,
             layout,
             declared,
             children,
@@ -118,6 +127,7 @@ impl Node {
             masks: Vec::new(),
             decorative: false,
             hovered: false,
+            hover_fill: None,
             limits: None,
             clear: None,
             primary: None,
@@ -126,7 +136,8 @@ impl Node {
             double_click: false,
             pointer: None,
             pointer_target: false,
-            leaf_holds: false,
+            reclaim: false,
+            leaf_holds: None,
             engine: None,
             detent: None,
             lit: None,
@@ -135,20 +146,15 @@ impl Node {
         }
     }
 
-    delegate::delegate! {
-        to self.layout {
-            pub(crate) fn artwork(&self) -> Option<&ArtFrame>;
-            #[expr($.and_then(Leaf::text_size))]
-            #[call(leaf)]
-            pub(crate) fn text_size(&mut self) -> Option<Size>;
-        }
-    }
-
     pub(crate) fn accessible_value(&self) -> Option<&str> {
         match &self.layout {
             NodeLayout::Leaf(Leaf::Control(control)) => control.accessible_value(),
             _ => None,
         }
+    }
+
+    pub(crate) fn blocked(&self) -> bool {
+        self.recording.as_ref().is_some_and(Recording::blocked)
     }
 
     fn bubbles_press(&self) -> bool {
@@ -215,6 +221,36 @@ impl Node {
         }
     }
 
+    fn focus_leaf(&self, ctx: &mut EventCtx<'_>) {
+        if !self.accepts_focus() {
+            return;
+        }
+        ctx.request_focus();
+        if self.artwork().is_some() {
+            ctx.request_accessibility_update();
+        }
+    }
+
+    pub(in crate::masonry) fn inherit(&mut self, old: &mut Self) -> bool {
+        if !Recording::same_owner(old.recording.as_ref(), self.recording.as_ref()) {
+            return false;
+        }
+        match (&mut self.layout, &mut old.layout) {
+            (NodeLayout::Scroll(a), NodeLayout::Scroll(b)) => {
+                a.view.borrow_mut().inherit_grab(&mut b.view.borrow_mut());
+            }
+            (NodeLayout::Leaf(Leaf::Control(a)), NodeLayout::Leaf(Leaf::Control(b))) => {
+                if !a.inherit(&mut **b) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        self.leaf_holds = old.leaf_holds.take();
+        self.reclaim = true;
+        true
+    }
+
     #[cfg(feature = "capture")]
     pub(crate) fn ink(&self) -> Option<Rgba> {
         match &self.layout {
@@ -238,68 +274,39 @@ impl Node {
         let Some(leaf) = self.layout.leaf() else {
             return false;
         };
-        let retained = self.leaf_holds;
+        let retained = self.leaf_holds.is_some();
         let outcome = leaf.input(input, hit);
         if !matches!(leaf.repaint(), Repaint::None) {
             ctx.request_anim_frame();
             ctx.request_render();
         }
-        if matches!(event, PointerEvent::Down(_)) && hit.over() && self.accepts_focus() {
-            ctx.request_focus();
-            if self.artwork().is_some() {
-                ctx.request_accessibility_update();
-            }
+        if matches!(event, PointerEvent::Down(_)) && hit.over() && leaf.accepts_input() {
+            self.focus_leaf(ctx);
         }
         let captured = outcome.is_captured();
         match outcome.ownership() {
             PointerOwnership::Claim if matches!(event, PointerEvent::Down(_)) => {
                 ctx.capture_pointer();
-                self.leaf_holds = true;
+                if let Input::Pointer(press) = input {
+                    self.leaf_holds = Some(press);
+                }
             }
-            PointerOwnership::Release if retained => {
-                ctx.release_pointer();
-                self.leaf_holds = false;
-            }
-            PointerOwnership::Unchanged | PointerOwnership::Claim | PointerOwnership::Release => {}
+            PointerOwnership::Release => self.release_leaf(ctx),
+            PointerOwnership::Unchanged | PointerOwnership::Claim => {}
         }
         if let Some(action) = outcome.value() {
+            ctx.request_paint_only();
+            ctx.request_accessibility_update();
             ctx.submit_action::<HostAction>(action);
         }
         let exclusive = captured || retained;
-        if retained
-            && self.leaf_holds
-            && matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_))
-        {
-            ctx.release_pointer();
-            self.leaf_holds = false;
+        if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
+            self.release_leaf(ctx);
         }
         if exclusive {
             ctx.set_handled();
         }
         exclusive
-    }
-
-    fn leaf_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
-        let Some(leaf) = self.layout.leaf() else {
-            return false;
-        };
-        let size = ctx.size();
-        let outcome = leaf.input(input, Hit::new(None, own_box(size)));
-        if !matches!(leaf.repaint(), Repaint::None) {
-            ctx.request_anim_frame();
-            ctx.request_render();
-        }
-        let captured = outcome.is_captured();
-        if let Some(action) = outcome.value() {
-            ctx.submit_action::<HostAction>(action);
-        }
-        if captured {
-            if self.artwork().is_some() {
-                ctx.request_accessibility_update();
-            }
-            ctx.set_handled();
-        }
-        captured
     }
 
     /// Update the face in place and report a visual change.
@@ -339,40 +346,16 @@ impl Node {
     ) -> Option<(Input<'static>, Hit)> {
         if let Some(position) = pointer_position(event) {
             let scale = ctx.get_scale_factor();
-            let local = ctx.local_position(position);
-            self.pointer = Some((
-                Pt {
+            let at = self
+                .recording
+                .as_ref()
+                .and_then(Recording::point)
+                .unwrap_or_else(|| Pt {
                     x: (position.x / scale).as_(),
                     y: (position.y / scale).as_(),
-                },
-                Pt {
-                    x: local.x.as_(),
-                    y: local.y.as_(),
-                },
-            ));
+                });
+            self.pointer = Some((at, local_point(ctx.window_transform(), at.into())?));
         }
-        let pointer = match event {
-            PointerEvent::Down(button) => {
-                self.double_click = button.state.count >= 2;
-                Some((
-                    PointerPhase::Down,
-                    button.button.map(pointer_button),
-                    button.state.count,
-                ))
-            }
-            PointerEvent::Move(update) => Some((PointerPhase::Move, None, update.current.count)),
-            PointerEvent::Up(button) => {
-                let phase = if std::mem::take(&mut self.double_click) {
-                    PointerPhase::DoubleClick
-                } else {
-                    PointerPhase::Up
-                };
-                Some((phase, button.button.map(pointer_button), button.state.count))
-            }
-            PointerEvent::Leave(_) => Some((PointerPhase::Leave, None, 0)),
-            PointerEvent::Cancel(_) => Some((PointerPhase::Cancel, None, 0)),
-            PointerEvent::Enter(_) | PointerEvent::Scroll(_) | PointerEvent::Gesture(_) => None,
-        };
         let (window, local) = if matches!(event, PointerEvent::Leave(_) | PointerEvent::Cancel(_)) {
             (None, None)
         } else {
@@ -380,19 +363,12 @@ impl Node {
         };
         let size = ctx.size();
         let hit = Hit::new(local, own_box(size));
-        let input = match (pointer, event) {
-            (Some((phase, button, clicks)), _) => Input::Pointer(PointerInput::new(
-                portable_pointer_id(event),
-                button,
-                phase,
-                window,
-                clicks,
-            )),
-            (None, PointerEvent::Scroll(scroll)) => {
-                Input::Wheel(portable_scroll(scroll.delta, ctx.get_scale_factor())?)
-            }
-            (None, _) => return None,
-        };
+        let input = portable(
+            event,
+            &mut self.double_click,
+            window,
+            ctx.get_scale_factor(),
+        )?;
         Some((input, hit))
     }
 
@@ -419,7 +395,7 @@ impl Node {
             widget = ctx.widget_id().to_raw(),
             "pointer input refused: the pose has no inverse"
         );
-        if !self.leaf_holds {
+        if self.leaf_holds.is_none() {
             return;
         }
         let cancel = PointerEvent::Cancel(*pointer_info(event));
@@ -436,6 +412,9 @@ impl Node {
     }
 
     fn route_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) {
+        if matches!(self.layout, NodeLayout::Leaf(Leaf::Custom { .. })) && !ctx.is_focus_target() {
+            return;
+        }
         if self.detent_text_input(ctx, input) || self.leaf_text_input(ctx, input) {
             return;
         }
@@ -476,14 +455,31 @@ impl Node {
     fn unavailable(&self) -> bool {
         self.availability.as_ref().is_some_and(|s| s.is_hidden())
     }
+
+    delegate::delegate! {
+        to self.layout {
+            pub(crate) fn artwork(&self) -> Option<&ArtFrame>;
+            #[expr($.and_then(Leaf::text_size))]
+            #[call(leaf)]
+            pub(crate) fn text_size(&mut self) -> Option<Size>;
+        }
+    }
 }
 
 /// Checks whether `node`'s masks and decorative flags admit `pos`.
 pub(crate) fn admits_pointer(node: &Node, ctx: &QueryCtx<'_>, pos: Point) -> bool {
-    if node.decorative || !node.transform.is_invertible() {
+    if node.decorative
+        || !node.transform.is_invertible()
+        || node.recording.as_ref().is_some_and(Recording::excluded)
+    {
         return false;
     }
     let hit = local_hit(ctx, pos);
+    match &node.layout {
+        NodeLayout::Leaf(Leaf::Custom { widget, .. }) if !widget.hit_test(hit) => return false,
+        NodeLayout::Leaf(Leaf::Control(control)) if !control.hit_test(hit) => return false,
+        _ => {}
+    }
     let Some(at) = hit.at() else {
         return false;
     };
@@ -572,6 +568,9 @@ impl Widget for Node {
         if let Some(focused) = self.engine.as_ref().and_then(|engine| engine.focused()) {
             node.set_active_descendant(focused.into());
         }
+        if let Some(axes) = self.axes() {
+            describe_axes(node, axes);
+        }
     }
 
     fn accessibility_role(&self) -> Role {
@@ -580,6 +579,8 @@ impl Widget for Node {
         }
         if self.accessible_value().is_some() {
             Role::ComboBox
+        } else if self.axes().is_some() {
+            Role::Slider
         } else {
             Role::GenericContainer
         }
@@ -606,6 +607,10 @@ impl Widget for Node {
         ctx: QueryCtx<'ctx>,
         pos: Point,
     ) -> Option<WidgetRef<'ctx, dyn Widget>> {
+        let pos = match &self.layer {
+            Some(layer) => layer.point()?.into(),
+            None => pos,
+        };
         if !admits_pointer(self, &ctx, pos) {
             return None;
         }
@@ -670,6 +675,17 @@ impl Widget for Node {
         trace_span!("KitharaMasonryNode", id = id.trace())
     }
 
+    fn on_access_event(
+        &mut self,
+        ctx: &mut EventCtx<'_>,
+        _props: &mut PropertiesMut<'_>,
+        event: &AccessEvent,
+    ) {
+        if !self.blocked() {
+            self.axis_action(ctx, event);
+        }
+    }
+
     fn on_anim_frame(
         &mut self,
         ctx: &mut UpdateCtx<'_>,
@@ -700,7 +716,14 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        if !self.transform.is_invertible() {
+        if std::mem::take(&mut self.reclaim) && matches!(event, PointerEvent::Down(_)) {
+            ctx.capture_pointer();
+            ctx.set_handled();
+            return;
+        }
+        if !self.transform.is_invertible()
+            || (self.blocked() && !matches!(event, PointerEvent::Cancel(_)))
+        {
             self.refuse_pointer(ctx, event);
             return;
         }
@@ -717,11 +740,11 @@ impl Widget for Node {
         if self.step_surface(ctx, input, &hit) {
             return;
         }
-        if self.leaf_holds {
+        if self.leaf_holds.is_some() {
             self.leaf_input(ctx, event, input, hit);
             return;
         }
-        if self.leaf_input(ctx, event, input, hit) || self.leaf_holds {
+        if self.leaf_input(ctx, event, input, hit) || self.leaf_holds.is_some() {
             return;
         }
         if matches!(event, PointerEvent::Down(_))
@@ -739,6 +762,9 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
+        if self.blocked() && !matches!(event, TextEvent::WindowFocusChange(false)) {
+            return;
+        }
         if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.layout.clear_control_focus();
             if self.detent.as_mut().is_some_and(Detent::close) {
@@ -764,12 +790,35 @@ impl Widget for Node {
             return;
         }
         let bounds = own_box(size);
+        let map = || {
+            let [xx, yx, xy, yy, dx, dy] = ctx.window_transform().as_coeffs().map(AsPrimitive::as_);
+            Transform {
+                xx,
+                yx,
+                xy,
+                yy,
+                dx,
+                dy,
+            }
+        };
+        if let Some(presentation) = &self.presentation {
+            VelloBackend::new(scene).composite(presentation, bounds, map());
+            return;
+        }
         let scale: f32 = ctx.get_scale_factor().as_();
         let mut list = DrawListBuilder::default();
-        paint_node_background(bounds, self.background, self.round, self.radius, &mut list);
+        let hover = self.hover_fill.filter(|_| ctx.has_hovered());
+        let ground = hover.or(self.background);
+        paint_node_background(bounds, ground, self.round, self.radius, &mut list);
         replay(&list.finish(), &mut VelloBackend::new(scene));
         if let Some(leaf) = self.layout.leaf() {
-            leaf.paint(bounds, scale, scene);
+            let recording = self.recording.as_ref().map(|rec| {
+                let mut frame = map();
+                let (x, y) = (frame.dx, frame.dy);
+                (frame.dx, frame.dy) = (0.0, 0.0);
+                (rec, Rect { x, y, ..bounds }, frame)
+            });
+            leaf.paint(bounds, scale, scene, recording);
         }
     }
 
@@ -801,32 +850,15 @@ impl Widget for Node {
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
-        if matches!(event, Update::StashedChanged(true))
-            && std::mem::take(&mut self.leaf_holds)
-            && let Some(leaf) = self.layout.leaf()
-        {
-            let _ = leaf.input(
-                Input::Pointer(PointerInput::cancel_every()),
-                Hit::new(None, own_box(ctx.size())),
-            );
+        if matches!(event, Update::StashedChanged(true)) {
+            self.cancel_leaf(ctx);
         }
         if matches!(event, Update::WidgetAdded | Update::StashedChanged(false))
             && let Some(leaf) = self.layout.leaf()
         {
             leaf.added(ctx);
         }
-        if let Update::HoveredChanged(hovered) = event {
-            self.hovered = *hovered;
-            let leaf_changed = self.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered));
-            if leaf_changed || self.hint.is_some() {
-                ctx.request_render();
-            }
-        }
-        if matches!(
-            event,
-            Update::HoveredChanged(_) | Update::ChildHoveredChanged(_)
-        ) && self.layout.thumb_animating().is_some()
-        {
+        if hover_changed(self, event) {
             ctx.request_render();
         }
         if matches!(event, Update::FocusChanged(false)) {
@@ -841,7 +873,20 @@ impl Widget for Node {
     }
 }
 
-fn own_box(size: MasonrySize) -> Rect {
+/// Updates the leaf and reports whether the node needs a repaint.
+fn hover_changed(node: &mut Node, event: &Update) -> bool {
+    let direct = match event {
+        Update::HoveredChanged(hovered) => {
+            node.hovered = *hovered;
+            node.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered)) || node.hint.is_some()
+        }
+        Update::ChildHoveredChanged(_) => false,
+        _ => return false,
+    };
+    direct || node.hover_fill.is_some() || node.layout.thumb_animating().is_some()
+}
+
+pub(super) fn own_box(size: MasonrySize) -> Rect {
     Rect {
         x: 0.0,
         y: 0.0,

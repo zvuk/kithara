@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 
 use kithara::{
     effects::GainDb,
-    host::{OutputDeviceSelection, api::Tempo},
+    host::{HostSettingsChange, OutputDeviceSelection, api::Tempo},
     play::{CrossfadeLength, PitchStep},
     ui::render::{
         DEFAULT_ZOOM, Scope, UiEvent, WindowCommand, WriteValue, Zoom, zoom_in, zoom_out,
@@ -20,6 +20,7 @@ use crate::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
         message::{Message, SettingsMsg},
+        reads::{CeilingDial, MasterSlot},
     },
     mix::MixStrip,
 };
@@ -47,6 +48,7 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
         "recording" => recording_write(state, id, &value),
         "clock" => clock_write(id, &value),
         "audio" => audio_write(&state.snapshot, id, &value),
+        "master" => master_write(&state.snapshot, id, scope, &value),
         "library" => {
             library_write(state, id, &value);
             None
@@ -316,6 +318,10 @@ fn ui_write(state: &mut Kithara, id: &str, scope: Scope<'_>, value: WriteValue) 
             state.ui.cache.modules.toggle(scope.get("module")?);
             None
         }
+        ("ui.band.select", WriteValue::Trigger) => {
+            state.ui.cache.modules.request_front(scope.get("module")?);
+            None
+        }
         ("ui.notice.dismiss", WriteValue::Trigger) => {
             state.ui.cache.set_notice(None);
             None
@@ -401,6 +407,31 @@ fn audio_write(
         _ => return None,
     };
     Some(Message::AudioOutput(command))
+}
+
+fn master_write(
+    snapshot: &crate::engine::EngineSnapshot,
+    id: &str,
+    scope: Scope<'_>,
+    value: &WriteValue,
+) -> Option<Message> {
+    if let Some(endpoint) = id.strip_prefix("master.slot.") {
+        let change = MasterSlot::new(&snapshot.fx, scope)?.edit(endpoint, scope, value)?;
+        return Some(Message::AudioOutput(AppCmd::Fx(vec![change])));
+    }
+    let change = match (id, value) {
+        ("master.limiter.toggle", WriteValue::Trigger) => {
+            HostSettingsChange::LimiterEnabled(!snapshot.host_settings.limiter_enabled())
+        }
+        ("master.limiter.ceiling", WriteValue::Scalar(travel)) if travel.is_finite() => {
+            HostSettingsChange::LimiterCeiling(CeilingDial::ceiling(*travel)?)
+        }
+        ("master.limiter.ceiling_reset", WriteValue::Trigger) => {
+            HostSettingsChange::LimiterCeiling(CeilingDial::ceiling(CeilingDial::RESET)?)
+        }
+        _ => return None,
+    };
+    Some(Message::AudioOutput(AppCmd::Configure(change)))
 }
 
 fn clock_write(id: &str, value: &WriteValue) -> Option<Message> {

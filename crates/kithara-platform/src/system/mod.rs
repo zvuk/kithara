@@ -1,5 +1,6 @@
 #[cfg(not(any(feature = "flash", feature = "loom")))]
 pub(crate) mod errors;
+pub mod fs;
 #[cfg(feature = "flash")]
 pub(crate) mod lock;
 pub mod logging;

@@ -18,41 +18,37 @@ struct I20 {
 }
 
 impl I20 {
-    const MIN: i32 = -(1 << 19);
     const MAX: i32 = (1 << 19) - 1;
+    const MIN: i32 = -(1 << 19);
 }
 
 impl SampleRepr for I20 {
+    type DefaultPolicy = FullScale;
     type Raw = i32;
     type Storage = Self;
-    type DefaultPolicy = FullScale;
-    const DOMAIN: SampleDomain = SampleDomain::SignedInt;
-    const BIT_DEPTH: u16 = 20;
-    const EQUILIBRIUM: Self = Self { raw: 0 };
     const ALL_RAW_VALID: bool = false;
-
-    fn try_from_raw(raw: i32) -> Result<Self, E> {
-        let ok = (Self::MIN..=Self::MAX).contains(&raw);
-        ok.then_some(Self { raw }).ok_or(E::InvalidRawCarrier)
-    }
-
-    fn to_raw(s: Self) -> i32 {
-        s.raw
-    }
+    const BIT_DEPTH: u16 = 20;
+    const DOMAIN: SampleDomain = SampleDomain::SignedInt;
+    const EQUILIBRIUM: Self = Self { raw: 0 };
 
     fn sanitize_raw(raw: i32) -> Self {
         Self {
             raw: raw.clamp(Self::MIN, Self::MAX),
         }
     }
+
+    fn to_raw(s: Self) -> i32 {
+        s.raw
+    }
+
+    fn try_from_raw(raw: i32) -> Result<Self, E> {
+        let ok = (Self::MIN..=Self::MAX).contains(&raw);
+        ok.then_some(Self { raw }).ok_or(E::InvalidRawCarrier)
+    }
 }
 
 impl SamplePolicy<I20> for FullScale {
     const IS_FULL_SCALE_COMPATIBLE: bool = true;
-
-    fn validate() -> Result<(), E> {
-        Ok(())
-    }
 
     fn check(_: I20) -> Result<(), E> {
         Ok(())
@@ -60,6 +56,10 @@ impl SamplePolicy<I20> for FullScale {
 
     fn clip(s: I20) -> Result<I20, E> {
         Ok(s)
+    }
+
+    fn validate() -> Result<(), E> {
+        Ok(())
     }
 }
 

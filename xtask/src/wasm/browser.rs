@@ -93,6 +93,8 @@ struct LibraryTests {
     #[serde(rename = "default-features")]
     default_features: bool,
     features: Vec<String>,
+    #[serde(default)]
+    tests: Vec<String>,
 }
 
 fn libraries<'a>(
@@ -273,6 +275,9 @@ fn planned_suites(
         if !features.is_empty() {
             selection.extend(["--features", &features]);
         }
+        for test in &settings.tests {
+            selection.extend(["--test", test.as_str()]);
+        }
         run(&format!("wasm library {package}"), &selection)?;
     }
     run(
@@ -446,6 +451,7 @@ mod tests {
             LibraryTests {
                 default_features: true,
                 features: vec!["wasm".to_owned()],
+                tests: Vec::new(),
             },
         )];
         let args = TestArgs {
@@ -519,31 +525,30 @@ mod tests {
         (root, ctx)
     }
 
-    const FIXTURE_MESSAGES: &str = concat!(
-        r#"{"reason":"compiler-artifact","target":{"name":"wasm_bindgen_test","kind":["lib"]},"executable":null}"#,
-        "\n",
-        r#"{"reason":"compiler-artifact","target":{"name":"browser","kind":["test"]},"executable":"/deps/browser-1.wasm"}"#,
-        "\n",
-        r#"{"reason":"compiler-artifact","target":{"name":"worker","kind":["test"]},"executable":"/deps/worker-2.wasm"}"#,
-        "\n",
-        r#"{"reason":"build-finished","success":true}"#,
-    );
+    mod consts {
+        pub(super) const COMPLETE_NIGHTLY: &str = "rustfmt-aarch64-apple-darwin\nclippy-aarch64-apple-darwin\nrust-src\nrust-std-wasm32-unknown-unknown\n";
+        pub(super) const FIXTURE_MESSAGES: &str = concat!(
+            r#"{"reason":"compiler-artifact","target":{"name":"wasm_bindgen_test","kind":["lib"]},"executable":null}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"browser","kind":["test"]},"executable":"/deps/browser-1.wasm"}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"worker","kind":["test"]},"executable":"/deps/worker-2.wasm"}"#,
+            "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+        );
+    }
 
     #[test]
     fn protocol_fixtures_need_both_modes() {
-        let found = fixture_binaries(FIXTURE_MESSAGES).unwrap();
+        let found = fixture_binaries(consts::FIXTURE_MESSAGES).unwrap();
         assert_eq!(found.len(), 2);
-        let browser_only = FIXTURE_MESSAGES
+        let browser_only = consts::FIXTURE_MESSAGES
             .lines()
             .filter(|line| !line.contains("worker-2"))
             .collect::<Vec<_>>()
             .join("\n");
         assert!(fixture_binaries(&browser_only).is_err());
     }
-
-    /// What `rustup component list --installed` prints for a nightly that
-    /// rebuilds `std` for WASM.
-    const COMPLETE_NIGHTLY: &str = "rustfmt-aarch64-apple-darwin\nclippy-aarch64-apple-darwin\nrust-src\nrust-std-wasm32-unknown-unknown\n";
 
     /// `rustup` auto-installs a nightly that a lane names first without the
     /// parts that rebuild `std`. The suite completes the nightly before it
@@ -558,7 +563,10 @@ mod tests {
                     &["rustup", "component", "list", "--installed", "--toolchain"],
                     "rustfmt-aarch64-apple-darwin\n",
                 )
-                .with_reply(&[ctx.config.tools.program("cargo")], FIXTURE_MESSAGES),
+                .with_reply(
+                    &[ctx.config.tools.program("cargo")],
+                    consts::FIXTURE_MESSAGES,
+                ),
         );
         let args = TestArgs {
             browser: Browser::Safari,
@@ -643,7 +651,7 @@ mod tests {
     #[test]
     fn browser_suites_preserve_library_closure_runner_order_and_route_selection() {
         let (root, ctx) = workspace(
-            "[package.metadata.kithara.wasm-lib-tests]\ndefault-features = false\nfeatures = [\"first\", \"second\"]\n",
+            "[package.metadata.kithara.wasm-lib-tests]\ndefault-features = false\nfeatures = [\"first\", \"second\"]\ntests = [\"fixture\"]\n",
         );
         let target = ctx
             .metadata()
@@ -668,9 +676,12 @@ mod tests {
                 Recording::default()
                     .with_reply(
                         &["rustup", "component", "list", "--installed", "--toolchain"],
-                        COMPLETE_NIGHTLY,
+                        consts::COMPLETE_NIGHTLY,
                     )
-                    .with_reply(&[ctx.config.tools.program("cargo")], FIXTURE_MESSAGES),
+                    .with_reply(
+                        &[ctx.config.tools.program("cargo")],
+                        consts::FIXTURE_MESSAGES,
+                    ),
             );
             execute(&args, &ctx, &process).unwrap();
             let recording = process.recorded().unwrap();
@@ -717,6 +728,7 @@ mod tests {
                     .any(|arg| arg == "--no-default-features")
             );
             assert_eq!(values(declared, "--features"), ["first,second"]);
+            assert_eq!(values(declared, "--test"), ["fixture"]);
             let defaults = libs
                 .iter()
                 .find(|step| values(step, "-p") == ["defaults"])

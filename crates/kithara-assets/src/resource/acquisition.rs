@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt::Debug, ops::Range, path::Path};
+use std::{fmt::Debug, io::ErrorKind, ops::Range, path::Path};
 
 use kithara_bufpool::ByteBuffer;
 use kithara_platform::{CancelToken, sync::Arc};
@@ -76,6 +76,24 @@ pub trait ReadSide: Clone + Send + Sync + Debug + 'static {
 
     /// Committed length, if known.
     fn len(&self) -> Option<u64>;
+
+    /// Check the committed length and the current size of any disk backing.
+    ///
+    /// # Errors
+    /// Returns an error if the backing metadata cannot be read.
+    fn has_exact_length(&self, expected: u64) -> StorageResult<bool> {
+        if self.len() != Some(expected) {
+            return Ok(false);
+        }
+        let Some(path) = self.path() else {
+            return Ok(true);
+        };
+        match path.symlink_metadata() {
+            Ok(meta) => Ok(meta.is_file() && meta.len() == expected),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
 
     /// First gap in available data starting at `from`, up to `limit`.
     fn next_gap(&self, from: u64, limit: u64) -> Option<Range<u64>>;
@@ -157,6 +175,10 @@ pub trait ReadSide: Clone + Send + Sync + Debug + 'static {
         range: Range<u64>,
         cancel: &CancelToken,
     ) -> StorageResult<WaitOutcome>;
+}
+
+pub(crate) trait DiscardCoverage {
+    fn discard_coverage(&self);
 }
 
 /// Exclusive non-`Clone` writer consumed by commit or failure; it exposes no read methods.

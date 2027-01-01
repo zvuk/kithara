@@ -18,6 +18,8 @@ Offline analysis disables playback gapless trimming and keeps the decoder's raw 
 The reported media origin maps that axis to track-media seconds.
 The default analysis includes waveform, beat and musical key.
 
+## Usage
+
 Inspect the built analyzer's CLI without reading media or loading a model:
 
 ```sh,doctest
@@ -59,13 +61,28 @@ without no-replace rename, publication uses a hard link and removes the
 temporary name. Cleanup errors can leave an extra temporary hard link to the
 completed file.
 
-Analysis records contain `id`, `src`, `status`, `tool_version`, artifact
-`fingerprint` tags, `source`, `coverage`, `missing`, `beat`, `grid`,
-`grid_unavailable`, `key`, and `waveform`. Markers use source frames; the grid
-uses media seconds. Waveform records include the bucket span and four companded
-band heights per side: low, low_mid, high_mid, and high. Each bucket is
-`[left, right]` with four heights in band order; at 48 kHz a column spans 64
-frames. Absent artifacts are null.
+The decoder uses the platform default. With the `symphonia` feature enabled,
+pass `--symphonia` to select Symphonia for one batch.
+
+### Pop mixing baseline
+
+The [pop mixing guide](../kithara-analyze/docs/pop-mixing.md) describes the public
+controls, private corpus, and independent scoring receipts.
+
+## Key Types
+
+Complete and incomplete records include `id`, `src`, `status`, `tool_version`,
+`decoder_backend`, `fingerprint`, `source`, `coverage`, and `missing`.
+Artifact fields include `beat`, `grid`, `grid_unavailable`, `grid_support`,
+`key`, and `waveform`. Absent artifacts are null.
+
+Markers and half-open `grid_support.clean_spans` use raw source frames.
+The grid uses media seconds. Without a complete drift window,
+`grid_support.phase_drift_seconds` is null.
+
+Waveform records include the bucket span and four companded heights per side.
+Each `[left, right]` bucket lists low, low_mid, high_mid, and high in order.
+At 48 kHz a column spans 64 frames.
 
 Failed records carry `id`, `src`, `status: "failed"` and `error`. Cancelled
 records carry `id`, `src` and `status: "cancelled"`.
@@ -83,6 +100,8 @@ tracks without records.
 Exit codes are 0 for complete/incomplete records, 1 for failure or cancellation,
 and 2 for invalid input or options.
 
+## Features
+
 Default features are `beat-nn-small`, `symphonia` and `fdk-aac`. Alternative beat
 features are `beat-nn-full`, `beat-nn-full-int8` and `beat-dsp`. A server build
 selects the full model explicitly:
@@ -92,6 +111,8 @@ cargo build -p kithara-analyze --release --no-default-features --features beat-n
 ```
 
 The beat fingerprint identifies the selected model.
+
+## Integration
 
 The [kithara-analysis contract](https://github.com/zvuk/kithara/wiki/kithara-analysis)
 owns analysis snapshots, fingerprints and terminal outcomes.

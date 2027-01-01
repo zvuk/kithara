@@ -2,7 +2,7 @@ use firewheel::node::{
     AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig,
     NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
 };
-use kithara_command::{ScopedConfig, ScopedSender, scoped_channel};
+use kithara_command::{ScopeId, ScopedConfig, ScopedSender, scoped_channel};
 use kithara_config::Config;
 use kithara_render::{
     bridge::{DeckProtocol, FxRackSnapshot},
@@ -13,6 +13,7 @@ use kithara_render::{
 use kithara_signal::{OutputContext, SessionFrame};
 use kithara_sync::SessionAnchor;
 use kithara_test_utils::kithara;
+use ringbuf::{HeapProd, HeapRb, traits::Split};
 use triple_buffer::{Output, triple_buffer};
 
 use super::{
@@ -31,6 +32,7 @@ use crate::{
 type InstalledTransport = (
     ScopedSender<HostProtocol, DeckProtocol>,
     Output<TransportObservation>,
+    HeapProd<ScopeId>,
 );
 
 pub(crate) fn install(
@@ -42,6 +44,8 @@ pub(crate) fn install(
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);
     let (channel, inbox) = scoped_channel::<HostProtocol, DeckProtocol>(config);
+    let (abandoned_tx, abandoned_rx) =
+        HeapRb::<ScopeId>::new(usize::from(config.values().scopes.get())).split();
     let store = ctx
         .proc_store_mut()
         .ok_or("session transport store is unavailable while the stream is running")?;
@@ -49,15 +53,17 @@ pub(crate) fn install(
     let capacity = root_capacity.saturating_add(1);
     install_render_context(store, capacity)?;
     install_applied_spans(store, settings, root_capacity)?;
+    let mut transport = TransportState::new(inbox, session_grid);
+    transport.abandoned = Some(abandoned_rx);
     store
-        .insert(TransportState::new(inbox, session_grid))
+        .insert(transport)
         .map_err(|_| "session transport state store slot already exists")?;
     store
         .insert(TransportObservationInput::new(observation_input))
         .map_err(|_| "session transport observation store slot already exists")?;
     ctx.add_node(SessionTransportNode { capacity }, None)
         .map_err(|_| "session transport node was rejected by the audio graph")?;
-    Ok((channel, observation_output))
+    Ok((channel, observation_output, abandoned_tx))
 }
 
 pub(crate) fn install_fx(

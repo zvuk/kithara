@@ -1,5 +1,3 @@
-//! What a document is refused for, asked of the compiler that refuses it.
-
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,
@@ -14,7 +12,6 @@ use kithara_ui::{
 const LAYOUT: &str = "validate.klayout.ron";
 const MODULE: &str = "m.ron";
 
-/// The endpoints the documents below bind, and nothing else.
 fn registry() -> MapEndpoints {
     let mut registry = MapEndpoints::default();
     for (category, id, description) in [
@@ -32,6 +29,16 @@ fn registry() -> MapEndpoints {
             EndpointCategory::Parameter,
             "deck.tempo.rate",
             EndpointDesc::new(ValueKind::Scalar),
+        ),
+        (
+            EndpointCategory::Command,
+            "deck.tempo.rate",
+            EndpointDesc::new(ValueKind::Index),
+        ),
+        (
+            EndpointCategory::Model,
+            "deck.level",
+            EndpointDesc::new(ValueKind::Scalar).with_scope("deck"),
         ),
         (
             EndpointCategory::Model,
@@ -79,7 +86,6 @@ fn registry() -> MapEndpoints {
     registry
 }
 
-/// Compiles a layout whose modules are all the one module written here.
 fn compiled(layout: &str, module: &str) -> Result<CompiledUi, UiDocError> {
     let mut resolver = MemResolver::default();
     resolver.insert(LAYOUT, layout);
@@ -95,7 +101,6 @@ fn compiled(layout: &str, module: &str) -> Result<CompiledUi, UiDocError> {
     )
 }
 
-/// A layout with this root, over a module with nothing to refuse.
 fn layout_root(root: &str) -> Result<CompiledUi, UiDocError> {
     compiled(
         &format!(r#"(schema: "kithara.layout", version: 1, id: "l", root: {root})"#),
@@ -104,7 +109,6 @@ fn layout_root(root: &str) -> Result<CompiledUi, UiDocError> {
     )
 }
 
-/// One module with this id and root, placed once as `instance`.
 fn module_as(instance: &str, id: &str, root: &str) -> Result<CompiledUi, UiDocError> {
     compiled(
         &format!(
@@ -129,6 +133,20 @@ fn refused(result: Result<CompiledUi, UiDocError>) -> UiDocError {
 fn accepted(result: Result<CompiledUi, UiDocError>) {
     if let Err(error) = result {
         panic!("the document must compile: {error}");
+    }
+}
+
+#[kithara::test]
+fn invalid_declarations_fail_before_mount() {
+    use UiDocError::{Curve, InteractionTarget, Press};
+    use kithara_ui_input::{CurveError, PressError};
+    let curve = r#"Fader(id:"level",read:Model(id:"ui.measure"),write:Parameter(id:"player.output.volume")),interactions:{"level":Curved(center:(60.,60.),radius:0.,start_turns:0.,sweep_turns:0.5,clockwise:true,angular:false,top:10.,height:100.,range:(0.,10.),region:Disk(center:(60.,60.),radius:10.))}"#;
+    let press = r#"Pressable(id:"pad",press:Command(id:"ui.press"),child:Spacer(id:"face")),interactions:{"pad":Press(hold_ms:0,tolerance:8.)}"#;
+    assert!(matches!(module_root(curve), Err(Curve {source,..}) if source == CurveError::Radius));
+    assert!(matches!(module_root(press), Err(Press {source,..}) if source == PressError::Hold));
+    for id in ["pad", "missing"] {
+        let root = format!(r#"Spacer(id:"pad"),interactions:{{"{id}":Press(tolerance:0.)}}"#);
+        assert!(matches!(module_root(&root), Err(InteractionTarget { .. })));
     }
 }
 
@@ -334,8 +352,6 @@ fn an_object_may_not_turn_or_scale_a_group(
     );
 }
 
-/// A visualiser paints its own pass, so an object over it would move the
-/// box and leave the picture. Refusing beats drawing the wrong answer.
 #[kithara::test]
 fn an_object_may_not_even_move_a_native_pass() {
     let error = refused(module_root(
@@ -349,8 +365,6 @@ fn an_object_may_not_even_move_a_native_pass() {
     );
 }
 
-/// A still object is the identity, and the identity reaches everything
-/// because it does nothing.
 #[kithara::test]
 fn a_still_object_may_wrap_anything() {
     accepted(module_root(
@@ -358,9 +372,6 @@ fn a_still_object_may_wrap_anything() {
     ));
 }
 
-/// A motion computes the phase, so an object carrying both leaves one pose
-/// with two answers. There is no honest rule for ranking them, and inventing
-/// one is what refusing here avoids.
 #[kithara::test]
 fn an_object_may_not_be_driven_twice() {
     let error = refused(module_root(
@@ -727,6 +738,221 @@ fn a_small_knob_takes_no_label() {
     accepted(module_root(r#"Knob(id: "eq", label: "EQ")"#));
 }
 
+const SIGNED: &str = r#"read: Parameter(id: "deck.tempo.rate"),
+    write: Parameter(id: "deck.tempo.rate")"#;
+
+#[kithara::test]
+fn a_signed_dial_compiles_with_its_press_and_its_codes() {
+    for fields in [
+        "",
+        r#", press: Command(id: "ui.press"), label: "SEND", dot: true, codes: ("LP", "BYP", "HP")"#,
+        ", codes: None, size: (w: Fixed(28.0), h: Fixed(28.0))",
+    ] {
+        accepted(module_root(&format!(
+            r#"BipolarKnob(id: "route", {SIGNED}{fields})"#
+        )));
+    }
+}
+
+#[kithara::test]
+#[case::no_read(r#"write: Parameter(id: "deck.tempo.rate")"#, "read")]
+#[case::no_write(r#"read: Parameter(id: "deck.tempo.rate")"#, "write")]
+fn a_signed_dial_names_the_binding_it_misses(#[case] fields: &str, #[case] missing: &str) {
+    let error = refused(module_root(&format!(
+        r#"BipolarKnob(id: "route", {fields})"#
+    )));
+
+    assert!(
+        matches!(&error, UiDocError::MissingBinding { path, field, .. }
+            if path == "demo/route" && *field == missing),
+        "{error:?}"
+    );
+}
+
+#[kithara::test]
+#[case::text_read(
+    r#"read: Model(id: "library.breadcrumb"), write: Parameter(id: "deck.tempo.rate")"#
+)]
+#[case::trigger_write(r#"read: Parameter(id: "deck.tempo.rate"), write: Command(id: "ui.press")"#)]
+#[case::scalar_press(
+    r#"read: Parameter(id: "deck.tempo.rate"), write: Parameter(id: "deck.tempo.rate"),
+        press: Parameter(id: "player.output.volume")"#
+)]
+fn a_signed_dial_refuses_an_endpoint_of_another_kind(#[case] fields: &str) {
+    let error = refused(module_root(&format!(
+        r#"BipolarKnob(id: "route", {fields})"#
+    )));
+
+    assert!(
+        matches!(&error, UiDocError::BindingType { path, .. } if path == "demo/route"),
+        "{error:?}"
+    );
+}
+
+#[kithara::test]
+#[case::second_amount(r#"amount: Parameter(id: "deck.tempo.rate")"#)]
+#[case::two_codes(r#"codes: ("SND", "INS")"#)]
+fn a_signed_dial_refuses_a_field_it_does_not_know(#[case] field: &str) {
+    let error = refused(module_root(&format!(
+        r#"BipolarKnob(id: "route", {SIGNED}, {field})"#
+    )));
+
+    assert!(matches!(&error, UiDocError::Syntax { .. }), "{error:?}");
+}
+
+fn routed(kind: &str, without: &str, fields: &str) -> Result<CompiledUi, UiDocError> {
+    const ROUTED: [(&str, &str); 5] = [
+        ("read", r#"read: Parameter(id: "deck.tempo.rate")"#),
+        ("write", r#"write: Parameter(id: "deck.tempo.rate")"#),
+        ("mode", r#"mode: Model(id: "ui.measure")"#),
+        (
+            "write_mode",
+            r#"write_mode: Command(id: "library.select_scope")"#,
+        ),
+        ("items", r#"items: ["OFF", "SND", "INS"]"#),
+    ];
+
+    let kept = ROUTED
+        .iter()
+        .filter(|(name, _)| *name != without)
+        .map(|(_, field)| *field)
+        .collect::<Vec<_>>()
+        .join(", ");
+    module_root(&format!(r#"{kind}(id: "route", {kept}, {fields})"#))
+}
+
+#[kithara::test]
+fn a_control_of_a_mode_and_an_amount_compiles() {
+    for (kind, fields) in [
+        ("DualRingKnob", "selector: Step"),
+        (
+            "DualRingKnob",
+            r#"off_index: Some(0), selector: Menu, title: "ROUTE""#,
+        ),
+        (
+            "RouteBar",
+            r#"off_index: Some(2), size: (w: Fill, h: Fixed(16.0))"#,
+        ),
+    ] {
+        accepted(routed(kind, "", fields));
+    }
+}
+
+#[kithara::test]
+#[case::read("read")]
+#[case::write("write")]
+#[case::mode("mode")]
+#[case::write_mode("write_mode")]
+fn a_control_of_a_mode_names_the_binding_it_misses(#[case] missing: &str) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(routed(kind, missing, ""));
+
+        assert!(
+            matches!(&error, UiDocError::MissingBinding { path, field, .. }
+                if path == "demo/route" && *field == missing),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::no_mode("items", "items: []", "items")]
+#[case::off_past_the_end("", "off_index: Some(3)", "off_index")]
+#[case::shared_read("mode", r#"mode: Parameter(id: "deck.tempo.rate")"#, "mode")]
+#[case::shared_write(
+    "write_mode",
+    r#"write_mode: Command(id: "deck.tempo.rate")"#,
+    "write_mode"
+)]
+fn a_control_of_a_mode_refuses_modes_it_cannot_select(
+    #[case] without: &str,
+    #[case] fields: &str,
+    #[case] named: &str,
+) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(routed(kind, without, fields));
+
+        assert!(
+            matches!(&error, UiDocError::InvalidModes { path, field, .. }
+                if path == "demo/route" && *field == named),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::mode_reads_amount_write(
+    r#"read: Parameter(id: "player.output.volume"), write: Parameter(id: "deck.tempo.rate"),
+        mode: Parameter(id: "deck.tempo.rate"), write_mode: Command(id: "library.select_scope")"#,
+    "mode"
+)]
+#[case::mode_writes_amount_read(
+    r#"read: Parameter(id: "deck.tempo.rate"), write: Parameter(id: "player.output.volume"),
+        mode: Model(id: "ui.measure"), write_mode: Command(id: "deck.tempo.rate")"#,
+    "write_mode"
+)]
+fn a_mode_cannot_share_either_amount_endpoint(#[case] fields: &str, #[case] named: &str) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(module_root(&format!(
+            r#"{kind}(id: "route", items: ["OFF", "SND"], {fields})"#
+        )));
+        assert!(
+            matches!(&error, UiDocError::InvalidModes { field, .. } if *field == named),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+fn routing_reads_distinguish_scopes_of_the_same_endpoint() {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let control = |deck: &str| {
+            module_root(&format!(
+                r#"{kind}(id: "route", items: ["OFF", "SND"],
+                    read: Model(id: "deck.level", with: {{"deck": "a"}}),
+                    mode: Model(id: "deck.level", with: {{"deck": "{deck}"}}),
+                    write: Parameter(id: "deck.tempo.rate"),
+                    write_mode: Command(id: "library.select_scope"))"#
+            ))
+        };
+        accepted(control("b"));
+        let error = refused(control("a"));
+        assert!(matches!(
+            error,
+            UiDocError::InvalidModes { field: "mode", .. }
+        ));
+    }
+}
+
+#[kithara::test]
+#[case::text_amount("read", r#"read: Model(id: "library.breadcrumb")"#)]
+#[case::text_mode("mode", r#"mode: Model(id: "library.breadcrumb")"#)]
+#[case::scalar_mode_write("write_mode", r#"write_mode: Parameter(id: "deck.tempo.rate")"#)]
+#[case::trigger_write("write", r#"write: Command(id: "ui.press")"#)]
+fn a_control_of_a_mode_refuses_an_endpoint_of_another_kind(
+    #[case] without: &str,
+    #[case] fields: &str,
+) {
+    for kind in ["DualRingKnob", "RouteBar"] {
+        let error = refused(routed(kind, without, fields));
+
+        assert!(
+            matches!(&error, UiDocError::BindingType { path, .. } if path == "demo/route"),
+            "{kind}: {error:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::another_selector("DualRingKnob", "selector: Wheel")]
+#[case::selector_of_a_bar("RouteBar", "selector: Step")]
+#[case::unknown("RouteBar", "codes: None")]
+fn a_control_of_a_mode_refuses_a_field_it_does_not_know(#[case] kind: &str, #[case] field: &str) {
+    let error = refused(routed(kind, "", field));
+
+    assert!(matches!(&error, UiDocError::Syntax { .. }), "{error:?}");
+}
+
 #[kithara::test]
 fn context_scope_items_require_scope_binding() {
     let error = refused(module_as(
@@ -791,8 +1017,6 @@ fn model_binding_on_write_side_is_direction_error() {
     );
 }
 
-/// A modal over a quiet surface, opening and shutting on state the view
-/// keeps; `close` is what Escape writes.
 fn modal(id: &str, close: &str, content: &str) -> String {
     format!(
         r#"Modal(id: "{id}", open: View(id: "settings"), close: {close},
@@ -822,7 +1046,6 @@ fn a_modal_must_close_through_a_binding_it_can_write() {
     );
 }
 
-/// A popover opening on the same view flag the modal reads.
 fn popover(id: &str, content: &str) -> String {
     format!(
         r#"Popover(id: "{id}", open: View(id: "settings"),
@@ -831,8 +1054,6 @@ fn popover(id: &str, content: &str) -> String {
     )
 }
 
-/// A modal or a popover nested in a modal, or a modal nested in a popover, is
-/// refused at the inner one.
 #[kithara::test]
 fn a_surface_nested_in_a_modal_or_a_modal_in_a_popover_is_refused() {
     for (inner_id, outer) in [

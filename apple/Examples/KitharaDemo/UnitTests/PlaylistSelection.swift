@@ -79,8 +79,8 @@ extension IntegrationRegressionsIOS {
     }
 
     @MainActor
-    @Test("Re-selecting the active catalog leaves queue ids and generation unchanged", arguments: DemoBinding.allCases)
-    func reselectingActiveCatalogIsNoOp(binding: DemoBinding) throws {
+    @Test("Reselecting the active catalog preserves the queue and edits", arguments: DemoBinding.allCases, [false, true])
+    func reselectingActiveCatalogIsNoOp(binding: DemoBinding, edited: Bool) throws {
         let model = makeSelectionModel(binding: binding)
         defer { model.stop() }
         let catalogA = validCatalog(id: "catalog-a", title: "Catalog A", trackIds: ["1001", "1002"])
@@ -88,12 +88,18 @@ extension IntegrationRegressionsIOS {
         model.selectPlaylist(catalogA.id)
         try assertQueuedCatalog(model, catalog: catalogA, previousMaxId: 0)
 
+        if edited {
+            let first = try #require(model.currentTrackId)
+            model.removeTrack(first)
+            #expect(model.currentTrackId != first)
+        }
         let ids = model.playlist.map(\.id)
         let itemIds = model.player.items().map(\.uuid)
         let current = model.currentTrackId
         let selected = model.selectedPlaylistId
         let generation = model.generation
         model.selectPlaylist(catalogA.id)
+        #expect(model.hasQueueEdits == edited)
         #expect(model.playlist.map(\.id) == ids)
         #expect(model.player.items().map(\.uuid) == itemIds)
         #expect(model.currentTrackId == current)

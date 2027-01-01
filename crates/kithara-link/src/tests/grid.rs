@@ -7,7 +7,8 @@ use kithara_sync::{Slew, SlewCause, slew};
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, answer, grid, horizon, load, loaded, position, sounding, source_grid, trajectory,
+    Command, answer, assert_scheduled, grid, horizon, load, loaded, position, sounding,
+    source_grid, trajectory,
 };
 use crate::{GridAnswer, LinkedPlayer, SyncStatus};
 
@@ -253,11 +254,10 @@ fn a_reload_takes_the_item_grid_again() {
     assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
     answer(&mut deck, &mut rig, grid(30_000, 0, None, 480_000));
     assert_eq!(control.commands().len(), 2);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert_eq!(
-        deck.snapshot().sync,
-        SyncStatus::WaitingForGrid {
-            required: position(30_000)
-        }
+        deck.snapshot().as_ref().sync.expect("linked").accepted,
+        None
     );
 }
 
@@ -298,16 +298,13 @@ fn repeating_the_same_grid_does_not_restart_a_correction() {
         actual.as_ref().pending_lane,
         unchanged.as_ref().pending_lane
     );
-    assert_eq!(deck.snapshot().sync, unchanged.sync);
+    assert_scheduled(&deck, at);
     let revised = grid(23_999, 0, Some((4, 0)), 960_000);
     answer(&mut deck, &mut rig, revised.clone());
     assert!(!control.commands().is_empty());
     let pending = control.commands();
     let before = deck.snapshot().sync;
-    assert_eq!(
-        before, unchanged.sync,
-        "revised grid submission remains pending"
-    );
+    assert_scheduled(&deck, at);
     control.clear();
     answer(&mut deck, &mut rig, revised.clone());
     assert!(control.commands().is_empty());
@@ -363,7 +360,7 @@ fn newer_analysis_can_skip_unpublished_revisions() {
         deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
         Some(SessionFrame::new(6_000))
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert!(
         rig.run(|out| deck.apply(
             TrackCommand::Seek {
@@ -414,7 +411,7 @@ fn group_takes_the_item_grid_and_its_refusal() {
     answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
     let seq = control.commands()[0].0;
     rig.apply(&mut deck, seq, 0);
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert_eq!(
         deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
         Some(SessionFrame::new(0))
@@ -482,7 +479,7 @@ fn group_accepts_latest_grid_after_unpublished_revisions() {
         deck.entry(Bound::AtOrAfter(SessionFrame::new(24_001))),
         Some(SessionFrame::new(48_000))
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     rig.run(|out| LinkedPlayer::sync(&mut deck, false, out))
         .expect("off");
     control.clear();

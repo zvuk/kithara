@@ -36,10 +36,7 @@ where
     }
 }
 
-impl<P> MasonryControl for ProjectedLeaf<P>
-where
-    P: Projected,
-{
+impl<P: Projected + 'static> MasonryControl for ProjectedLeaf<P> {
     fn accepts_input(&self) -> bool {
         false
     }

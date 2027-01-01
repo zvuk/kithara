@@ -158,61 +158,54 @@ where
             self.skin.chrome.frame.border_width,
         ));
         let panel = Some(self.skin.rgba(self.skin.chrome.panel_background));
-        match chrome {
-            ChromeStyle::Full if module.collapsed() => MasonryNode::chrome(
+        if chrome == ChromeStyle::Full && module.collapsed() {
+            return MasonryNode::chrome(
                 NodeLayout::Stack,
                 Size::new(Length::Fill, Length::Fixed(self.skin.chrome.header_height)),
                 vec![self.module_header(module)],
                 panel,
                 frame,
-            ),
-            ChromeStyle::Full => {
-                let header = self.module_header(module);
-                let first_line = furniture(
-                    self.skin.chrome.inner_line_width,
-                    Some(self.skin.rgba(self.skin.chrome.inner_line)),
-                );
-                let content =
-                    content.unwrap_or_else(|| MasonryNode::empty(declared(SizeSpec::FILL)));
-                let second_line = furniture(
-                    self.skin.chrome.inner_line_width,
-                    Some(self.skin.rgba(self.skin.chrome.inner_line)),
-                );
-                let footer = self.module_footer(module.take_footer().unwrap_or_default());
-                let children = vec![header, first_line, content, second_line, footer];
-                let layouts = children
-                    .iter()
-                    .map(|child| ChildLayout::natural(child.natural(), None, None))
-                    .collect();
-                MasonryNode::document(
-                    NodeLayout::Flex(Flex::new(
-                        Axis::Vertical,
-                        Length::Fill,
-                        Length::Fill,
-                        Padding::default(),
-                        0.0,
-                        Alignment::Start,
-                        layouts,
-                    )),
-                    Size::new(Length::Fill, Length::Fill),
-                    children,
-                    true,
-                    panel,
-                    frame,
-                )
-            }
-            ChromeStyle::Frame | ChromeStyle::Plain => {
-                let child = content.unwrap_or_else(|| MasonryNode::empty(declared(SizeSpec::FILL)));
-                MasonryNode::document(
-                    NodeLayout::Stack,
-                    Size::new(Length::Fill, Length::Fill),
-                    vec![child],
-                    true,
-                    (chrome == ChromeStyle::Frame).then_some(panel).flatten(),
-                    (chrome == ChromeStyle::Frame).then_some(frame).flatten(),
-                )
-            }
+            );
         }
+        let content = content.unwrap_or_else(|| MasonryNode::empty(declared(SizeSpec::FILL)));
+        let children = if chrome == ChromeStyle::Full {
+            let line = || {
+                furniture(
+                    self.skin.chrome.inner_line_width,
+                    Some(self.skin.rgba(self.skin.chrome.inner_line)),
+                )
+            };
+            vec![
+                self.module_header(module),
+                line(),
+                content,
+                line(),
+                self.module_footer(module.take_footer().unwrap_or_default()),
+            ]
+        } else {
+            vec![content]
+        };
+        let layouts = children
+            .iter()
+            .map(|child| ChildLayout::natural(child.natural(), None, None))
+            .collect();
+        let framed = chrome != ChromeStyle::Plain;
+        MasonryNode::document(
+            NodeLayout::Flex(Flex::new(
+                Axis::Vertical,
+                Length::Fill,
+                Length::Fill,
+                Padding::default(),
+                0.0,
+                Alignment::Start,
+                layouts,
+            )),
+            Size::new(Length::Fill, Length::Fill),
+            children,
+            true,
+            framed.then_some(panel).flatten(),
+            framed.then_some(frame).flatten(),
+        )
     }
 }
 

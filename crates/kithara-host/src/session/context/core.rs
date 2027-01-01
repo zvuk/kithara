@@ -6,6 +6,7 @@ use firewheel::{
     graph::{Edge, EdgeID, PortIdx},
     node::{AudioNode, NodeID, ProcStore},
 };
+use kithara_platform::sync::Arc;
 use kithara_play::{FxRackSnapshot, FxSlotRefusal};
 use kithara_render::rt::{StreamShape, converge_fx_slots};
 use ringbuf::{
@@ -20,6 +21,8 @@ use crate::session::processor::SessionProcessor;
 pub(crate) type FxActivationInit =
     Box<dyn Fn(NonZeroU32) -> Result<FxRackSnapshot, FxSlotRefusal> + Send>;
 
+pub(crate) type OutputReadiness = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Owns every writer of the Host's framework queue, reserving before graph mutation.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -30,6 +33,7 @@ pub(crate) struct SessionGraph {
     pub(super) stop: Option<HeapProd<()>>,
     #[field(get, vis = "pub(crate)")]
     pub(super) output_starting: bool,
+    pub(crate) readiness: Option<OutputReadiness>,
     fx_on_first_activate: Option<FxActivationInit>,
     activated_fx_snapshot: Option<FxRackSnapshot>,
     #[cfg(target_arch = "wasm32")]
@@ -44,6 +48,7 @@ impl SessionGraph {
             reserved: false,
             stop: None,
             output_starting: false,
+            readiness: None,
             fx_on_first_activate: None,
             activated_fx_snapshot: None,
             #[cfg(target_arch = "wasm32")]
@@ -168,13 +173,18 @@ impl SessionGraph {
         }
     }
 
-    fn reserve(&mut self) -> Result<(), GraphError> {
+    pub(crate) fn reserve(&mut self) -> Result<bool, GraphError> {
         self.observe();
-        if !self.reserved && !self.credits.available() {
+        let prior = self.reserved;
+        if !prior && !self.credits.available() {
             return Err(GraphError::Full);
         }
         self.reserved = true;
-        Ok(())
+        Ok(prior)
+    }
+
+    pub(crate) const fn restore_reservation(&mut self, reserved: bool) {
+        self.reserved = reserved;
     }
 
     /// Compiles reserved structural edits; Host settings use their scoped command channel.

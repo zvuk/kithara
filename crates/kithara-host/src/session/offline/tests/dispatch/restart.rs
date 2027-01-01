@@ -184,7 +184,7 @@ fn stream_loss_seen_while_draining_host_commands_restarts_the_stream() {
         1
     );
 
-    let (_postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (_postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
 
     state.stream = None;
     let mut posts = OwnerPosts::new();
@@ -241,7 +241,7 @@ fn empty_host_drain_publishes_a_rendered_transport_commit() {
         render_block(&mut state, clock_samples);
     }
     let before = state.root_view.grid();
-    let (_postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (_postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
 
     let mut posts = OwnerPosts::new();
     state.owner.begin_pass();

@@ -30,9 +30,10 @@ use crate::{
     },
     ids::SourceUri,
     interact::{Hit, Input, Outcome, PointerOwnership, PointerPhase},
+    layout::{Fit, Insets, Viewport as DesignViewport},
     masonry::{
-        retained::{MasonryControl, MasonryNode, custom::HostAction},
-        widgets::mount::{NodeLayout, Viewport},
+        retained::{MasonryControl, MasonryNode, custom::HostAction, node::Node},
+        widgets::mount::{Design, NodeLayout, Viewport},
     },
     render::Skin,
     shaping::FontPolicy,
@@ -203,4 +204,81 @@ fn cancel_reads_the_previous_box_before_it_moves(#[case] keyboard: bool) {
     assert_eq!(root.take_actions(), [original]);
     assert!(bounds.get().y0 < original.y0);
     assert!(root.root.pointer_capture_target().is_none());
+}
+
+#[kithara::test(timeout(Long))]
+fn stashing_a_captured_leaf_submits_its_cancel_action() {
+    let capture = Rc::new(Capture::default());
+    let mut target =
+        MasonryNode::control_leaf(Rc::clone(&capture), Size::new(Length::Fill, Length::Fill));
+    let id = target.widget_id();
+    let bounds = target.geometry();
+    capture
+        .bounds
+        .set(Rc::clone(&bounds))
+        .expect("install bounds");
+    let design = Design {
+        viewport: DesignViewport::new((100.0, 100.0), Fit::Contain, Insets::default()),
+        fit: None,
+    };
+    let mut root = mounted(MasonryNode::document(
+        NodeLayout::Design(design),
+        Size::new(Length::Fill, Length::Fill),
+        vec![target],
+        false,
+        None,
+        None,
+    ));
+    root.root.handle_pointer_event(PointerEvent::Down(press()));
+    assert_eq!(root.root.pointer_capture_target(), Some(id));
+    let original = bounds.get();
+    root.root.edit_base_layer(|mut base| {
+        let mut node = base.downcast::<Node>();
+        node.widget.set_design(design);
+        node.ctx.request_layout();
+    });
+    root.sync().expect("drain actions");
+    assert_eq!(root.take_actions(), [original]);
+}
+
+#[kithara::test]
+#[case::implicit_up(None, 1)]
+#[case::explicit_up(Some(PointerButton::Primary), 1)]
+#[case::implicit_double(None, 2)]
+#[case::explicit_double(Some(PointerButton::Primary), 2)]
+fn native_primary_release_matrix(#[case] initial: Option<PointerButton>, #[case] clicks: u8) {
+    for button in [
+        Some(PointerButton::Secondary),
+        Some(PointerButton::Auxiliary),
+        None,
+        Some(PointerButton::Primary),
+    ] {
+        let node = MasonryNode::control_leaf(
+            Rc::new(Capture::default()),
+            Size::new(Length::Fill, Length::Fill),
+        );
+        let id = node.widget_id();
+        let mut root = mounted(node);
+        let mut down = press();
+        down.button = initial;
+        down.state.count = clicks;
+        root.handle_pointer_event(PointerEvent::Down(down)).unwrap();
+        assert_eq!(root.root.pointer_capture_target(), Some(id));
+        let mut up = press();
+        up.button = button;
+        up.state.count = clicks;
+        if matches!(button, None | Some(PointerButton::Primary)) {
+            up.state.buttons.remove(PointerButton::Primary);
+        }
+        root.handle_pointer_event(PointerEvent::Up(up)).unwrap();
+        let foreign = matches!(
+            button,
+            Some(PointerButton::Secondary | PointerButton::Auxiliary)
+        );
+        assert_eq!(
+            root.root.pointer_capture_target(),
+            foreign.then_some(id),
+            "{button:?}"
+        );
+    }
 }

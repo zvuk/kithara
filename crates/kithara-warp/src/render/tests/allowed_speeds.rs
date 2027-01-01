@@ -107,12 +107,7 @@ fn capture(
     mono
 }
 
-#[kithara::test(timeout(Heavy))]
-#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
-#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
-#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
-#[case::identity(StretchKind::Identity; cfg(feature = "stretch-identity"))]
-fn admitted_rates_keep_pitch_and_exact_source_spans(#[case] backend: StretchKind) {
+fn requested_rates(backend: StretchKind) -> [f32; 10] {
     let mut probe = renderer(
         &WarpConfig::builder()
             .backend(backend)
@@ -135,7 +130,18 @@ fn admitted_rates_keep_pitch_and_exact_source_spans(#[case] backend: StretchKind
         .to_f32()
         .expect("maximum rate");
     assert_eq!(capabilities.functions(), backend.capabilities());
-    for requested in [minimum, 0.8, 0.94, 1.0, 1.07, 1.08, 1.2, 1.25, maximum] {
+    [
+        minimum, 0.75, 0.8, 0.94, 1.0, 1.07, 1.08, 1.2, 1.25, maximum,
+    ]
+}
+
+#[kithara::test(timeout(Heavy))]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+#[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
+#[case::identity(StretchKind::Identity; cfg(feature = "stretch-identity"))]
+fn admitted_rates_keep_pitch_and_exact_source_spans(#[case] backend: StretchKind) {
+    for requested in requested_rates(backend) {
         for keylock in [false, true] {
             let pitch = if keylock {
                 Pitch::HELD
@@ -162,6 +168,9 @@ fn admitted_rates_keep_pitch_and_exact_source_spans(#[case] backend: StretchKind
                 && backend
                     .capabilities()
                     .contains(BackendCapabilities::KEYLOCK);
+            if held {
+                assert_eq!(latency == 0, speed == 1.0, "{backend:?} at {speed}");
+            }
             let second = usize::try_from(spec().sample_rate.get()).expect("sample rate");
             let start = latency + second;
             let mono = capture(&mut fx, speed, start + second, tone);
@@ -199,7 +208,7 @@ fn five_cent_oracle_rejects_a_six_cent_error_and_an_octave() {
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn admitted_extrema_keep_transients_on_the_source_clock(#[case] backend: StretchKind) {
     let second = usize::try_from(spec().sample_rate.get()).expect("sample rate");
-    for requested in [0.05_f32, 0.75, 1.0, 1.25, 4.0] {
+    for requested in requested_rates(backend) {
         for keylock in [false, true] {
             let pitch = if keylock {
                 Pitch::HELD
@@ -390,7 +399,7 @@ fn interrupted_fade_drops_the_old_unity_attack(#[case] backend: StretchKind) {
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn admitted_extrema_bound_terminal_output_and_drain(#[case] backend: StretchKind) {
     const SOURCE_FRAMES: usize = 73;
-    for requested in [0.05_f32, 0.75, 1.0, 1.25, 4.0] {
+    for requested in requested_rates(backend) {
         for keylock in [false, true] {
             let pitch = if keylock {
                 Pitch::HELD

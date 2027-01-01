@@ -4,8 +4,13 @@ use super::{
     palette::{PaletteDoc, parse_color},
     panels::{WavePatch, WaveSkin},
     patch::patch_field,
+    primitives::TextRoleSkin,
 };
-use crate::{error::UiDocError, ids::SourceUri};
+use crate::{
+    error::UiDocError,
+    ids::SourceUri,
+    size::{Dim, SizeSpec},
+};
 
 /// Lightness and chroma factors used to derive one waveform layer tone in OKLCH.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
@@ -17,6 +22,47 @@ pub struct WaveToneSkin {
 }
 
 impl WaveSkin {
+    /// Checks the tones as derived from each band colour, where a band light
+    /// enough to leave sRGB can bring the layers back into one lightness.
+    fn check_derived_band_tones(
+        &self,
+        palette: &PaletteDoc,
+        origin: &SourceUri,
+    ) -> Result<(), UiDocError> {
+        for role in [
+            self.band_low_color,
+            self.band_mid_color,
+            self.band_low_mid_color,
+            self.band_high_mid_color,
+            self.band_high_color,
+        ] {
+            let base_rgba =
+                parse_color(palette.color(role), origin)?.map(|byte| f32::from(byte) / 255.0);
+            let [shape_rgba, line_rgba, hit_rgba] =
+                oklch::derive_band_tones(base_rgba, self.shape_tone, self.line_tone, self.hit_tone);
+            let shape_l = oklch::srgb_to_oklch([shape_rgba[0], shape_rgba[1], shape_rgba[2]]).l;
+            let line_l = oklch::srgb_to_oklch([line_rgba[0], line_rgba[1], line_rgba[2]]).l;
+            let hit_l = oklch::srgb_to_oklch([hit_rgba[0], hit_rgba[1], hit_rgba[2]]).l;
+            if !shape_l.is_finite() || !line_l.is_finite() || shape_l >= line_l {
+                return Err(bad_metric(
+                    "wave.shape_tone.lightness",
+                    shape_l,
+                    "derived shape tone must be darker than line tone",
+                    origin,
+                ));
+            }
+            if !line_l.is_finite() || !hit_l.is_finite() || line_l >= hit_l {
+                return Err(bad_metric(
+                    "wave.hit_tone.lightness",
+                    hit_l,
+                    "derived hit tone must be lighter than line tone",
+                    origin,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Takes every field the patch restates, keeping the rest.
     pub(super) fn patch(&mut self, patch: WavePatch) {
         patch_field(&mut self.background, patch.background);
@@ -96,47 +142,6 @@ impl WaveSkin {
         }
         self.check_derived_band_tones(palette, origin)
     }
-
-    /// Checks the tones as derived from each band colour, where a band light
-    /// enough to leave sRGB can bring the layers back into one lightness.
-    fn check_derived_band_tones(
-        &self,
-        palette: &PaletteDoc,
-        origin: &SourceUri,
-    ) -> Result<(), UiDocError> {
-        for role in [
-            self.band_low_color,
-            self.band_mid_color,
-            self.band_low_mid_color,
-            self.band_high_mid_color,
-            self.band_high_color,
-        ] {
-            let base_rgba =
-                parse_color(palette.color(role), origin)?.map(|byte| f32::from(byte) / 255.0);
-            let [shape_rgba, line_rgba, hit_rgba] =
-                oklch::derive_band_tones(base_rgba, self.shape_tone, self.line_tone, self.hit_tone);
-            let shape_l = oklch::srgb_to_oklch([shape_rgba[0], shape_rgba[1], shape_rgba[2]]).l;
-            let line_l = oklch::srgb_to_oklch([line_rgba[0], line_rgba[1], line_rgba[2]]).l;
-            let hit_l = oklch::srgb_to_oklch([hit_rgba[0], hit_rgba[1], hit_rgba[2]]).l;
-            if !shape_l.is_finite() || !line_l.is_finite() || shape_l >= line_l {
-                return Err(bad_metric(
-                    "wave.shape_tone.lightness",
-                    shape_l,
-                    "derived shape tone must be darker than line tone",
-                    origin,
-                ));
-            }
-            if !line_l.is_finite() || !hit_l.is_finite() || line_l >= hit_l {
-                return Err(bad_metric(
-                    "wave.hit_tone.lightness",
-                    hit_l,
-                    "derived hit tone must be lighter than line tone",
-                    origin,
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 pub(super) fn bad_metric(
@@ -153,7 +158,11 @@ pub(super) fn bad_metric(
     }
 }
 
-fn check_unit_share(field: &'static str, value: f32, origin: &SourceUri) -> Result<(), UiDocError> {
+pub(super) fn check_unit_share(
+    field: &'static str,
+    value: f32,
+    origin: &SourceUri,
+) -> Result<(), UiDocError> {
     if value.is_finite() && (0.0 < value && value <= 1.0) {
         return Ok(());
     }
@@ -172,6 +181,81 @@ pub(super) fn check_non_negative(
         field,
         value,
         "expected finite value >= 0.0",
+        origin,
+    ))
+}
+
+pub(super) fn check_positive(
+    field: &'static str,
+    value: f32,
+    origin: &SourceUri,
+) -> Result<(), UiDocError> {
+    if value.is_finite() && value > 0.0 {
+        return Ok(());
+    }
+    Err(bad_metric(
+        field,
+        value,
+        "expected finite value > 0.0",
+        origin,
+    ))
+}
+
+/// The share must satisfy `least < value < 1`.
+pub(super) fn check_share(
+    field: &'static str,
+    value: f32,
+    least: f32,
+    origin: &SourceUri,
+) -> Result<(), UiDocError> {
+    if value > least && value < 1.0 {
+        return Ok(());
+    }
+    Err(bad_metric(
+        field,
+        value,
+        "out of order or not below 1.0",
+        origin,
+    ))
+}
+
+/// Refuses a box with a side that is negative, empty or unknown.
+pub(super) fn check_box(
+    field: &'static str,
+    size: SizeSpec,
+    origin: &SourceUri,
+) -> Result<(), UiDocError> {
+    for side in [size.w, size.h] {
+        match side {
+            Dim::Fixed(side) => check_positive(field, side, origin)?,
+            Dim::Range { min, max } => {
+                check_non_negative(field, min, origin)?;
+                if let Some(max) = max {
+                    check_positive(field, max, origin)?;
+                    if max < min {
+                        return Err(bad_metric(field, max, "below the minimum", origin));
+                    }
+                }
+            }
+            Dim::Fill | Dim::Shrink => {}
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_text(
+    field: &'static str,
+    text: TextRoleSkin,
+    origin: &SourceUri,
+) -> Result<(), UiDocError> {
+    check_positive(field, text.size, origin)?;
+    if text.spacing.is_finite() {
+        return Ok(());
+    }
+    Err(bad_metric(
+        field,
+        text.spacing,
+        "expected finite spacing",
         origin,
     ))
 }

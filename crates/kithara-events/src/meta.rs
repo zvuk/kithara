@@ -18,7 +18,7 @@ impl ScopeLabel {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EventMeta {
     pub deck: Option<SlotId>,

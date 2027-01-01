@@ -1,9 +1,16 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 
 use super::{notes, tag};
 use crate::{ci::process::Process, config::ReleaseConfig};
+
+#[derive(Deserialize)]
+struct NpmPackage {
+    name: String,
+    version: String,
+}
 
 pub(super) fn verify(process: &Process, cfg: &ReleaseConfig, version: &str) -> Result<()> {
     check_manifests(cfg, version, |file| {
@@ -36,23 +43,16 @@ where
     check_version("Cargo.toml", workspace, version)?;
 
     let swift = read(&cfg.manifest)?;
-    check_version(
-        &cfg.manifest,
-        tag::manifest_field(&swift, "version")?,
-        version,
-    )?;
-    tag::validate_checksum(tag::manifest_field(&swift, "checksum")?)?;
+    let (swift_version, _) = tag::manifest_stamp(&swift)?;
+    check_version(&cfg.manifest, swift_version, version)?;
 
-    let npm: serde_json::Value =
+    let npm: NpmPackage =
         serde_json::from_str(&read("web/package.json")?).context("parsing web/package.json")?;
     ensure!(
-        npm["name"] == "@kithara/player",
+        npm.name == "@kithara/player",
         "expected @kithara/player in web/package.json"
     );
-    let player = npm["version"]
-        .as_str()
-        .context("web/package.json lacks a version")?;
-    check_version("web/package.json", player, version)?;
+    check_version("web/package.json", &npm.version, version)?;
     check_changelog(&read(&cfg.changelog.output)?, version)?;
     Ok(swift)
 }
@@ -132,7 +132,7 @@ mod tests {
     use super::*;
     use crate::{ci::process::Recording, config::ChangelogConfig};
 
-    fn check(changed: &str) -> Result<()> {
+    fn check(changed: &str, npm: Option<&str>) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path();
         let version = |channel: &str| if channel == changed { "1.1.0" } else { "1.0.0" };
@@ -144,11 +144,11 @@ mod tests {
                 version("Cargo.toml")
             ),
         )?;
-        fs::write(
-            root.join("web/package.json"),
-            serde_json::json!({"name": "@kithara/player", "version": version("web/package.json")})
-                .to_string(),
-        )?;
+        let package = serde_json::json!({
+            "name": "@kithara/player", "version": version("web/package.json")
+        })
+        .to_string();
+        fs::write(root.join("web/package.json"), npm.unwrap_or(&package))?;
         fs::write(
             root.join("Package.swift"),
             format!(
@@ -183,7 +183,20 @@ mod tests {
 
     #[test]
     fn release_accepts_matching_channels() -> Result<()> {
-        check("")
+        check("", None)
+    }
+
+    #[test]
+    fn npm_cannot_mask_a_conflicting_release_field() {
+        for package in [
+            r#"{"name":"@kithara/player","version":"2.0.0","version":"1.0.0"}"#,
+            r#"{"name":"other","name":"@kithara/player","version":"1.0.0"}"#,
+        ] {
+            let error = check("", Some(package)).expect_err("ambiguous package");
+            let message = format!("{error:#}");
+            assert!(message.contains("web/package.json"), "{message}");
+            assert!(message.contains("duplicate field"), "{message}");
+        }
     }
 
     #[test]
@@ -196,7 +209,7 @@ mod tests {
             "kithara",
             "kithara-okhttp",
         ] {
-            let error = check(channel).expect_err("version mismatch");
+            let error = check(channel, None).expect_err("version mismatch");
             let message = format!("{error:#}");
             assert!(message.contains(channel), "{message}");
             assert!(message.contains("1.1.0"), "{message}");

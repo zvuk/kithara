@@ -462,6 +462,21 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         } else {
             span
         };
+        kithara::probe_event!(
+            warp_output_mapped,
+            physical_start = output.meta.frame_offset,
+            published_start = published.start(),
+            frames = span.output_frames(),
+            sample_rate = span.sample_rate().get(),
+            unit_geometry = span.is_affine()
+                && span.source_ratio_at(0)
+                    == Some((u128::from(output.meta.frame_offset), NonZeroU128::MIN))
+                && span.source_ratio_at(span.output_frames())
+                    == Some((
+                        u128::from(output.meta.frame_offset) + u128::from(span.output_frames()),
+                        NonZeroU128::MIN,
+                    ))
+        );
         output.meta.frame_offset = published.start();
         output.meta.timestamp = published
             .position_at(0)

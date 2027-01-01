@@ -1,0 +1,18 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-overview-band",
+    root: Row(
+        size: (w: Fill, h: Fill),
+        gap: 0.0,
+        background: BgPanel,
+        children: [
+            Optional(
+                id: "rail-block",
+                hidden: Model(id: "ui.band.rail_hidden"),
+                child: Include(id: "rail", source: "app-overview-band/rail.kmodule.ron"),
+            ),
+            Slot(id: "front", size: (w: Fill, h: Fill), from: "front", select: Model(id: "ui.band.front")),
+        ],
+    ),
+)

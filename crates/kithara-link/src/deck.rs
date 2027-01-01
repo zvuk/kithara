@@ -1,8 +1,10 @@
 use std::task::Waker;
 
+use kithara_bufpool::PoolRegion;
 use kithara_command::Seq;
 use kithara_play::{
-    DeckControl, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, ResourcePrep, TrackReceipt,
+    DeckControl, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PreparedSource, ResourcePrep,
+    TrackReceipt,
 };
 use kithara_render::rt::DeckMixerConfig;
 use kithara_signal::{FrameCount, SessionFrame};
@@ -43,6 +45,11 @@ pub trait LinkedDeck<S>: HostedDeck<S> {
 
     /// Whether this deck follows the Host's tempo.
     fn synced(&self) -> bool;
+
+    /// A grid refusal can suspend playback alignment without clearing intent.
+    fn sync_requested(&self) -> bool {
+        self.synced()
+    }
 }
 
 impl<S, D: HostedDeck<S> + LinkedPlayer> LinkedDeck<S> for D {
@@ -77,6 +84,10 @@ impl<S, D: HostedDeck<S> + LinkedPlayer> LinkedDeck<S> for D {
 
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         LinkedPlayer::sync(self, on, out)
+    }
+
+    fn sync_requested(&self) -> bool {
+        LinkedPlayer::sync_requested(self)
     }
 
     fn synced(&self) -> bool {
@@ -146,6 +157,8 @@ impl<S: 'static> HostedDeck<S> for LinkedHostDeck<S> {
             fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
             fn hold(&mut self, waker: Waker);
             fn release(&mut self);
+            fn source_binding(&mut self) -> Option<&mut kithara_play::SourceBinding>;
+            fn prepare_source(&mut self, shape: kithara_play::StreamShape, pools: &PoolRegion<S>) -> Result<Option<PreparedSource>, PlayError>;
         }
     }
 }

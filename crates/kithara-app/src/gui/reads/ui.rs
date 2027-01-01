@@ -7,13 +7,13 @@ use crate::gui::{
     open_url::OpenUrlState,
     ui::{
         cache::DeckLayout,
-        modules::{Modules, Visibility},
+        modules::{Modules, States, Visibility},
         window::WindowState,
     },
 };
 
 pub(super) struct UiNode<'a> {
-    states: [Visibility; 4],
+    states: States,
     modules: &'a Modules,
     window: &'a WindowState,
     layout: DeckLayout,
@@ -29,7 +29,7 @@ impl<'a> UiNode<'a> {
         modules: &'a Modules,
         window: &'a WindowState,
         config_path: &'a str,
-        states: [Visibility; 4],
+        states: States,
         notice: Option<&'a str>,
         open_url: &'a OpenUrlState,
     ) -> Self {
@@ -64,6 +64,9 @@ impl<'a, 'b: 'a> Node<'a> for &'a UiNode<'b> {
             }),
             "module" => Box::new(ModulesNode {
                 states: this.states,
+                modules: this.modules,
+            }),
+            "band" => Box::new(BandNode {
                 modules: this.modules,
             }),
             "modules" => Box::new(ModuleCountNode {
@@ -168,7 +171,7 @@ impl<'a> Node<'a> for LayoutsNode {
 
 #[derive(Clone, Copy)]
 struct ModulesNode<'a> {
-    states: [Visibility; 4],
+    states: States,
     modules: &'a Modules,
 }
 
@@ -176,25 +179,54 @@ impl_child_node!(ModulesNode<'a>, |this, segment, scope| {
     let value = match segment {
         "state" => {
             let module = scope.get("module")?;
-            let index = ["ov", "mix", "lib", "cpu"]
-                .iter()
-                .position(|key| *key == module)?;
-            ReadValue::Text(this.states[index].label())
+            ReadValue::Text(this.state(module)?.label())
         }
         "on" => ReadValue::Bool(this.is_on(scope)),
-        "hidden" => ReadValue::Bool(!this.is_on(scope)),
+        "hidden" => ReadValue::Bool(this.is_hidden(scope)),
         _ => return None,
     };
     Some(Box::new(Value(value)))
 });
 
 impl ModulesNode<'_> {
+    /// The band draws the overview while MASTER has room, so one of the two
+    /// panes stands.
+    fn is_hidden(self, scope: Scope<'_>) -> bool {
+        let shared = self.state("master") == Some(Visibility::Shown);
+        match scope.get("module") {
+            Some("master") => !shared,
+            Some("ov") if shared => true,
+            _ => !self.is_on(scope),
+        }
+    }
+
     fn is_on(self, scope: Scope<'_>) -> bool {
         scope
             .get("module")
             .is_some_and(|module| self.modules.is_on(module))
     }
+
+    fn state(self, module: &str) -> Option<Visibility> {
+        let index = Modules::ALL.iter().position(|key| *key == module)?;
+        Some(self.states[index])
+    }
 }
+
+#[derive(Clone, Copy)]
+struct BandNode<'a> {
+    modules: &'a Modules,
+}
+
+impl_child_node!(BandNode<'a>, |this, segment, scope| {
+    let front = this.modules.front();
+    let value = match segment {
+        "front" => ReadValue::Text(front),
+        "rail_hidden" => ReadValue::Bool(!this.modules.is_on("ov")),
+        "selected" => ReadValue::Bool(scope.get("module") == Some(front)),
+        _ => return None,
+    };
+    Some(Box::new(Value(value)))
+});
 
 #[derive(Clone, Copy)]
 struct ModuleCountNode<'a> {

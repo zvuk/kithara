@@ -1,0 +1,28 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-master-processor-list",
+    parameters: ["slot"],
+    root: Column(
+        id: "list",
+        size: (w: Fixed(118.0), h: Shrink),
+        gap: 0.0,
+        background: BgPanel,
+        children: [
+            Row(
+                id: "head",
+                size: (w: Fill, h: Fixed(22.0)),
+                gap: 0.0,
+                pad_x: 10.0,
+                frame: (top: false, right: false, bottom: true, left: false),
+                frame_color: LineInner,
+                children: [Text(id: "title", style: MicroLabel, label: "SLOT $slot")],
+            ),
+            Include(id: "sub", source: "processor.kmodule.ron", with: { "slot": "$slot", "choice": "sub" }),
+            Include(id: "eq", source: "processor.kmodule.ron", with: { "slot": "$slot", "choice": "eq" }),
+            Include(id: "glue", source: "processor.kmodule.ron", with: { "slot": "$slot", "choice": "glue" }),
+            Include(id: "drive", source: "processor.kmodule.ron", with: { "slot": "$slot", "choice": "drive" }),
+            Include(id: "empty", source: "processor.kmodule.ron", with: { "slot": "$slot", "choice": "empty" }),
+        ],
+    ),
+)

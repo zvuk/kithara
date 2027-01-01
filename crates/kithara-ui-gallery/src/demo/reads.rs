@@ -23,6 +23,7 @@ use super::{
         menu::{ContextState, MenuState},
         mixer::MixerState,
         pivot::PivotState,
+        routing::RoutingState,
         scene::SceneState,
         stress::StressState,
         transport::DeckTransport,
@@ -78,12 +79,15 @@ pub struct DemoReads {
     showing: Page,
     pivot: PivotState,
     quality: QualityState,
+    routing: RoutingState,
     scene: SceneState,
     snap: ScrollSnap,
     stress: StressState,
     library_query: String,
     /// The one tab of the rail that is open.
     rail: String,
+    /// The processor in the FX slot.
+    fx: String,
     tree_expanded: Vec<bool>,
     tree_rows: Vec<TreeRow<'static>>,
     tree_visible_indices: Vec<usize>,
@@ -93,7 +97,7 @@ pub struct DemoReads {
     table_columns: [bool; 9],
     table_widths: BTreeMap<String, f64>,
     vis_levels: [f32; 2],
-    knobs: [f64; 5],
+    knobs: [f64; consts::KNOBS.len()],
     button_cue: bool,
     button_play: bool,
     button_sync: bool,
@@ -164,15 +168,17 @@ impl Default for DemoReads {
             collapsed: BTreeSet::new(),
             clock: ClockState::default(),
             context: ContextState::default(),
-            knobs: [0.35, 0.5, 0.65, 0.8, 0.6],
+            knobs: [0.35, 0.5, 0.65, 0.8, 0.6, 0.4, 0.5, 0.5, 0.5],
             levels_volume: 0.7,
             library_query: String::new(),
             rail: consts::RAIL_OPEN.to_owned(),
+            fx: "sub".to_owned(),
             library_scope: 0,
             menu: MenuState::default(),
             pivot: PivotState::default(),
             mixer: MixerState::default(),
             quality: QualityState::default(),
+            routing: RoutingState::default(),
             scene: SceneState::default(),
             snap: ScrollSnap::builder()
                 .axis(ScrollAxis::Vertical)
@@ -265,6 +271,23 @@ impl DemoReads {
         })
     }
 
+    fn fx_read(&self, id: &str, scope: Scope<'_>) -> Option<ReadValue<'static>> {
+        Some(match id {
+            "gallery.fx.stands" => ReadValue::Bool(scope.get("choice") == Some(self.fx.as_str())),
+            "gallery.fx.eq.hidden" => ReadValue::Bool(self.fx != "eq"),
+            "gallery.fx.caption" => {
+                ReadValue::Text(if self.fx == "sub" { "MONO" } else { "\u{2014}" })
+            }
+            "demo.fx.mono" if self.fx == "empty" => ReadValue::Scalar(0.5),
+            "gallery.fx.name" => ReadValue::Text(match self.fx.as_str() {
+                "sub" => "SUB",
+                "eq" => "EQ",
+                _ => "\u{2014}",
+            }),
+            _ => return None,
+        })
+    }
+
     fn gallery_write(&mut self, id: &str, scope: Scope<'_>, value: WriteValue) {
         match (id, value) {
             ("gallery.skin.select", WriteValue::Trigger) => {
@@ -287,6 +310,11 @@ impl DemoReads {
             ("gallery.rail.open", WriteValue::Trigger) => {
                 if let Some(tab) = scope.get("tab") {
                     tab.clone_into(&mut self.rail);
+                }
+            }
+            ("gallery.fx.select", WriteValue::Trigger) => {
+                if let Some(choice) = scope.get("choice") {
+                    choice.clone_into(&mut self.fx);
                 }
             }
             ("gallery.table.select_preset", WriteValue::Index(index)) => {
@@ -520,6 +548,7 @@ impl DemoReads {
             (Some("deck"), Some("stream")) => self.quality.write(id, scope, &value),
             (Some("deck"), _) => self.transport.write(id, &value),
             (Some("gallery"), Some("menu")) => self.context.write(id, scope, &value),
+            (Some("gallery"), Some("routing")) => self.routing.write(id, scope, &value),
             (Some("gallery"), Some("scene")) => self.scene.write(id, &value),
             (Some("gallery"), _) => self.gallery_write(id, scope, value),
             (Some("library"), _) => self.library_write(id, value),
@@ -542,6 +571,7 @@ impl Reads for DemoReads {
             .or_else(|| self.quality.get(endpoint))
             .or_else(|| self.clock.get(endpoint))
             .or_else(|| self.pivot.get(endpoint))
+            .or_else(|| self.routing.get(endpoint))
             .or_else(|| self.scene.get(endpoint))
             .or_else(|| self.mixer.get(endpoint))
         {
@@ -663,7 +693,9 @@ impl Reads for DemoReads {
             "demo.cells.segmented" => ReadValue::Scalar(self.segmented_index),
             "gallery.table.preset" => ReadValue::Scalar(self.table_preset.as_()),
             id => {
-                return static_reads::read(id)
+                return self
+                    .fx_read(id, scope)
+                    .or_else(|| static_reads::read(id))
                     .or_else(|| knob(id).map(|knob| ReadValue::Scalar(self.knobs[knob])));
             }
         };

@@ -9,6 +9,7 @@ use crate::{
     module::{HitRegion, MeasureAxis},
     render::{ArtFrame, InputOwner},
     size::SizeSpec,
+    skin::ColorRole,
 };
 
 /// The presses a pressable declares besides its primary one.
@@ -26,6 +27,7 @@ pub struct Presses {
 pub struct About<'a> {
     pub(super) button: Option<&'a ButtonSpec>,
     pub(super) hint: Option<HintSpec>,
+    pub(super) hover: Option<ColorRole>,
 }
 
 impl<'a> About<'a> {
@@ -38,6 +40,12 @@ impl<'a> About<'a> {
     #[must_use]
     pub const fn hint(&self) -> Option<&HintSpec> {
         self.hint.as_ref()
+    }
+
+    /// The fill behind the node while the pointer is over it.
+    #[must_use]
+    pub const fn hover(&self) -> Option<ColorRole> {
+        self.hover
     }
 }
 
@@ -57,6 +65,14 @@ pub trait Host {
     /// without a rebuild. Flows mark block children so retained hosts hide
     /// them like out-of-room children.
     const MOUNTS_HIDDEN: bool = false;
+
+    /// A transformed pressable also places its child in retained widget trees.
+    const TRANSFORMS_PRESS_CHILD: bool = false;
+
+    /// Inserts the isolated paint pass at the last participating slot.
+    fn composite(&mut self, _id: InternId, _count: usize) -> Option<(usize, Self::Output)> {
+        None
+    }
 
     /// Mounts one compiled control leaf.
     ///
@@ -93,6 +109,7 @@ pub trait Host {
         _transform: Transform,
         _region: Option<&HitRegion>,
         _decorative: bool,
+        _hosted: Option<&ExpandedNode>,
     ) -> Self::Output {
         child
     }
@@ -102,8 +119,9 @@ pub trait Host {
         child
     }
 
-    /// Mounts the retained interaction owner around one produced subtree.
-    fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output;
+    /// Mounts the interaction owner with the pose of its subtree.
+    fn hosted(&mut self, node: &ExpandedNode, child: Self::Output, pose: Transform)
+    -> Self::Output;
 
     /// Mounts artwork in the control box. A pressable takes its size from its child.
     fn illustrated(
@@ -115,6 +133,11 @@ pub trait Host {
         _transform: Transform,
     ) -> Option<Self::Output> {
         None
+    }
+
+    /// Routes each keyed subtree through its displayed pose.
+    fn layer(&mut self, child: Self::Output, _path: &str) -> Self::Output {
+        child
     }
 
     /// Mounts the branches of a node that draws whichever one fits its room.
@@ -164,6 +187,7 @@ pub trait Host {
         owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
+        transform: Transform,
     ) -> Self::Output;
 
     /// Mounts a bounded viewport over one taller subtree.

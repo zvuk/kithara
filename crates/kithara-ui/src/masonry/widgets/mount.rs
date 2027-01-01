@@ -38,6 +38,7 @@ use crate::{
     mount::{
         label::text::host::Text,
         panel::{context_bar::host::ContextBar, custom::host::Custom, shader::host::Shader},
+        scalar::fader::host::Fader,
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Measured},
@@ -73,10 +74,27 @@ pub(crate) struct Cx<'a> {
     /// names this path.
     pub(crate) skin: &'a Skin,
     pub(crate) path: &'a str,
+    pub(crate) reading_path: &'a str,
     pub(crate) owner: InputOwner,
     pub(crate) plan: Option<&'a HostedControlPlan<MasonryHostedState>>,
     pub(crate) read: Option<&'a Binding>,
     pub(crate) declared: Size<Length>,
+}
+
+impl NodeControl for Fader {
+    fn leaf<A: std::fmt::Debug + Send + 'static>(
+        &self,
+        host: &MasonryHost<'_, A>,
+        cx: &Cx<'_>,
+    ) -> MasonryNode<A> {
+        drawn(&self.bound(host.ctx.ui, cx.path), host, cx, |_| {
+            let read = cx.read?.clone();
+            Some(Box::new(move |data, ctx| {
+                let value = mount::scalar::fader::host::sample(ctx.read(&read).as_ref());
+                std::mem::replace(&mut data.value, value) != value
+            }))
+        })
+    }
 }
 
 impl NodeControl for mount::Drag {
@@ -140,10 +158,13 @@ impl NodeControl for Custom {
         A: std::fmt::Debug + Send + 'static,
     {
         let kind = host.ctx.ui.resolve(self.kind);
-        let Some(widget) = host.ctx.kinds.and_then(|kinds| kinds.make(kind)) else {
+        let Some(mut widget) = host.ctx.kinds.and_then(|kinds| kinds.make(kind)) else {
             tracing::error!(kind, path = cx.path, "no registered widget for this kind");
             return MasonryNode::empty(cx.declared);
         };
+        if let Some(axes) = host.previous_axes(cx.reading_path) {
+            widget.restore_axes(axes);
+        }
         let map = Rc::clone(&host.map_event);
         host.custom_leaf(
             Box::new(Respoken::new(widget, move |event| map(event))),
@@ -209,7 +230,7 @@ impl NodeControl for Text<'_> {
 /// skin's indicator style for drawing the bar.
 pub(crate) struct Viewport {
     bar: Bar,
-    view: Rc<RefCell<Window>>,
+    pub(in crate::masonry) view: Rc<RefCell<Window>>,
 }
 
 impl Viewport {

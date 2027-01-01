@@ -709,6 +709,10 @@ impl<T, S> AudioRead for LaneAudio<T, S> {
             fn cached_span(&self) -> Duration;
         }
     }
+
+    fn supports_chunks(&self) -> bool {
+        true
+    }
 }
 
 impl<T, S> AudioSession for LaneAudio<T, S> {

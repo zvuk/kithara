@@ -1,7 +1,7 @@
 use std::{marker::PhantomData, num::NonZeroU32};
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
-use kithara_command::{Live, ScopedConfig, mailbox};
+use kithara_command::{Live, ScopedConfig, answering_mailbox};
 use kithara_config::Config;
 use kithara_platform::{
     maybe_send::MaybeSend,
@@ -62,7 +62,7 @@ struct OfflineSessionTask<S, O: HostOwner<S>> {
     position: Arc<AtomicU64>,
     /// Dropped after the owner and cursor publisher, acknowledging their closure.
     shutdown_completion: Option<mpsc::Sender<()>>,
-    posts: OwnerPosts,
+    posts: OwnerPosts<O::Command>,
     max_block_frames: NonZeroU32,
     pools: PoolRegion<S>,
     marker: PhantomData<fn() -> S>,
@@ -170,7 +170,7 @@ where
         channel_config,
     } = config;
     let (cmd_tx, cmd_rx) = mpsc::channel();
-    let (postbox, mailbox) = mailbox();
+    let (postbox, mailbox) = answering_mailbox();
     let position = Arc::new(AtomicU64::new(0));
     let published_position = Arc::downgrade(&position);
     let pending = dispatcher.reserve(task_config).map_err(|error| {

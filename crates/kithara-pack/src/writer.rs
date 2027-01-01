@@ -13,6 +13,7 @@ pub struct Writer<W: Write> {
 
 impl<W: Write> Writer<W> {
     /// Write to caller-owned storage with explicit resource limits.
+    #[must_use]
     pub fn new(output: W, limits: Limits) -> Self {
         Self {
             archive: Builder::new(output),

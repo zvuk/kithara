@@ -7,16 +7,20 @@ use super::{
 };
 use crate::{
     draw::Transform,
-    hosts::controls::{Draws, Grip, Reading},
+    hosts::{
+        controls::{Draws, Grip, Reading},
+        picker::PickerMenu,
+    },
     iced::{
         controls::{Gesture, Paint},
         immediate::{Custom, MiniWave, Text},
         paint::PainterLength,
+        picker::{paint::PickerPaint, picker},
         shader,
         tree::Widget,
         window::WindowSurface,
     },
-    module::TextAlign,
+    module::{DualRingSelector, TextAlign},
     mount,
     mount::{
         badge::deck_tag::host::DeckTag,
@@ -26,7 +30,13 @@ use crate::{
             context_bar::host::ContextBar, lottie::host::Lottie, shader::host::Shader,
             sprite::host::Sprite, table::host::Table, tree::host::Tree,
         },
-        scalar::{crossfader::host::Crossfader, knob::host::Knob},
+        scalar::{
+            bipolar_knob::host::BipolarKnob,
+            crossfader::host::Crossfader,
+            fader::host::Fader,
+            knob::host::Knob,
+            route::host::{DualRingKnob, RouteBar},
+        },
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Ctx},
@@ -45,6 +55,7 @@ pub(crate) trait ViewControl {
 pub(crate) struct Cx<'a, 'ctx, 'value> {
     pub(super) skin: &'a Skin,
     pub(super) path: &'a str,
+    pub(super) slot_path: &'a str,
     pub(super) scope: &'a str,
     pub(super) ctx: Ctx<'a, 'ctx>,
     pub(super) owner: InputOwner,
@@ -78,6 +89,8 @@ impl ViewControl for mount::label::text::host::Text<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::new(
             Text::builder()
+                .transform(cx.transform)
+                .maybe_recording(cx.ctx.presentation.and_then(|p| p.recording(cx.slot_path)))
                 .stretch(cx.stretch)
                 .align(self.align)
                 .hide_when_active(self.hide_when_active)
@@ -116,7 +129,40 @@ impl ViewControl for DeckTag<'_> {
     }
 }
 
+impl ViewControl for Fader {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(&self.bound(cx.ctx.ui, cx.path), cx)
+    }
+}
+
 impl ViewControl for Knob<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(self, cx)
+    }
+}
+
+impl ViewControl for BipolarKnob<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(self, cx)
+    }
+}
+
+impl ViewControl for DualRingKnob<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        let dial = painted(self, cx);
+        if self.selector != DualRingSelector::Menu {
+            return dial;
+        }
+        let ui = cx.ctx.ui;
+        let items = self.route.items.iter().map(|item| ui.resolve(*item));
+        let title = self.title.map(|title| ui.resolve(title).to_owned());
+        let menu = PickerMenu::marked(cx.skin, title);
+        let paint = PickerPaint::new(items.collect(), self.route.selected(cx.ctx), cx.skin, menu);
+        dial.map(|dial| picker(cx.path, paint, InputOwner::Engine, dial, |face| face))
+    }
+}
+
+impl ViewControl for RouteBar<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }
@@ -165,7 +211,11 @@ impl ViewControl for Shader<'_> {
 
 impl ViewControl for mount::panel::custom::host::Custom {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
-        Rendered::leading(Custom::new(cx.ctx.ui.resolve(self.kind), cx.ctx.kinds, cx.skin).into())
+        Rendered::leading(
+            Custom::new(cx.ctx.ui.resolve(self.kind), cx.ctx.kinds, cx.skin)
+                .posed(cx.path, cx.slot_path, cx.transform)
+                .into(),
+        )
     }
 }
 
@@ -218,17 +268,18 @@ where
     };
     let grip = control.grip(cx.skin, &data);
     let index_event = control.index_event();
-    let paint = Paint::pooled(
+    let mut paint = Paint::pooled(
         control.painter(cx.skin),
         data,
         cx.skin,
         &cx.ctx.ui.draw_buffers,
     )
     .stretch(cx.stretch)
+    .recording(cx.ctx.presentation.and_then(|p| p.recording(cx.slot_path)))
     .posed(cx.transform);
+    paint.binding = matches!(&grip, Grip::Drag(_)).then_some(&cx.ctx.ui.views().routes);
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)
-            .map_or_else(Paint::view, Gesture::view)
     } else if !cx.takes_focus && matches!(grip, Grip::None) {
         paint.view()
     } else {

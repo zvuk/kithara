@@ -21,22 +21,22 @@ fn distinct_tones() -> [WaveBandTones; 4] {
     [0.2_f32, 0.4, 0.6, 0.8].map(|r| {
         WaveBandTones::new(
             Rgba {
+                r,
                 a: 1.0,
                 b: 0.1,
                 g: 0.1,
-                r,
             },
             Rgba {
+                r,
                 a: 1.0,
                 b: 0.2,
                 g: 0.5,
-                r,
             },
             Rgba {
+                r,
                 a: 1.0,
                 b: 0.3,
                 g: 0.9,
-                r,
             },
         )
     })
@@ -531,9 +531,12 @@ fn scrolling_by_whole_bars_preserves_shape_heights_peak_lines_and_hit_lines() {
             bounds,
             WindowBars {
                 metrics,
-                position,
+                extent: [0., 1.],
+                viewport: {
+                    let window = window_bounds(position, zoom);
+                    [window.start.into(), window.end.into()]
+                },
                 tones,
-                zoom,
                 bands: WaveBands::Three,
                 buckets: &buckets,
                 played: None,
@@ -763,4 +766,51 @@ fn nan_progress_normalizes_to_zero_without_emitting_nan_geometry() {
     let mut list = DrawListBuilder::default();
     wave.paint(&mut list, &mut text, &data, bounds, false);
     assert_all_finite(&list.finish());
+}
+
+#[kithara::test]
+fn wide_window_matches_overview_across_tile_boundaries() {
+    let mut metrics = builtin::skin().wave;
+    metrics.content_inset = 0.;
+    metrics.bar_width = 2.;
+    metrics.bar_gap = 0.;
+    let buckets: Vec<_> = (0..1024)
+        .map(|i| mono_low(if i % 7 == 0 { 220 } else { 40 }))
+        .collect();
+    let bounds = bounds_for_columns(buckets.len(), metrics);
+    let tones = distinct_tones();
+    let bands = WaveBands::Three;
+    let mut whole = DrawListBuilder::default();
+    let mut window = DrawListBuilder::default();
+    layers::draw_overview(
+        &mut whole,
+        bounds,
+        OverviewWave {
+            metrics,
+            buckets: &buckets,
+            bands,
+            tones,
+            played: None,
+        },
+    );
+    layers::draw_window(
+        &mut window,
+        bounds,
+        WindowBars {
+            metrics,
+            buckets: &buckets,
+            bands,
+            tones,
+            played: None,
+            extent: [0., 1.],
+            viewport: [0., 1.],
+        },
+    );
+    let expected = whole.finish();
+    let actual = window.finish();
+    assert!(!expected.commands().is_empty());
+    assert_eq!(actual.commands().len(), expected.commands().len());
+    for (a, b) in actual.commands().iter().zip(expected.commands()) {
+        assert_eq!(a, b);
+    }
 }

@@ -208,6 +208,18 @@ impl PublicationHarness {
 
     async fn arm_participant(&self, deck: usize, item: TrackId) {
         let id = self.players[deck].id();
+        let mut blocks = 0;
+        while !self.players[deck]
+            .track_snapshot(item)
+            .is_some_and(|snapshot| {
+                matches!(snapshot.track.status, PlayStatus::Playing { .. })
+                    && snapshot.track.consumed_epoch.is_some()
+            })
+        {
+            assert!(blocks < SETTLE_BLOCKS, "deck {deck} has no consumed PCM");
+            let _ = self.render_block().await;
+            blocks += 1;
+        }
         self.host
             .send(LinkedHostCommand::Grid {
                 deck: id,
@@ -222,7 +234,6 @@ impl PublicationHarness {
             .send(LinkedHostCommand::Sync { deck: id, on: true })
             .await
             .expect("sync reaches the linked deck");
-        let mut blocks = 0;
         while !participant_ready(&self.players[deck]) {
             assert!(
                 blocks < SETTLE_BLOCKS,

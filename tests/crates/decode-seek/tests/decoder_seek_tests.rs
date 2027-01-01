@@ -278,7 +278,7 @@ async fn collect_linear_pcm(audio: &mut LaneAudio<Stream<File<TestPools>>, TestP
     }
 }
 
-#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1))]
+#[kithara::test(platform = [default, android], native, tokio, timeout(Long), hang_timeout_secs(1))]
 async fn ape_seek_inside_a_frame_matches_linear_pcm() {
     let asset = SignalAsset::PROFILE_APE_MULTIFRAME_44100_2CH_16BIT;
     let (_server, url) = source(asset).await;

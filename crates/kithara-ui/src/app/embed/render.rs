@@ -1,7 +1,6 @@
 use kithara_ui_draw::{DrawListBuilder, PoolStats, Pt, Rect, Rgba, Transform, replay};
 use kithara_ui_shaping::TextContext;
 use masonry::{
-    core::WidgetId,
     kurbo::{Affine, Point},
     vello::Scene,
 };
@@ -9,16 +8,25 @@ use num_traits::cast::AsPrimitive;
 
 use super::{super::Frame, App, RunError, Skin, Ui, mount::logical_viewport};
 use crate::{
-    backends::VelloBackend,
+    backends::{VelloBackend, affine},
     consts,
     masonry::retained::mount::local_point,
-    render::geometry::{LayoutGeometry, PlacedArea},
+    render::{
+        custom::AxisValue,
+        geometry::{LayoutGeometry, PlacedArea},
+    },
 };
 
 impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
+    /// Accessible readings in keyboard order for a visible pair.
+    #[must_use]
+    pub fn axes(&self, path: &str) -> Option<[AxisValue; 2]> {
+        self.state.axes(self.root.root(), path)
+    }
+
     /// The page a target that has nothing behind it is cleared to.
     ///
     /// A document paints its own panels and leaves the rest of the rectangle to
@@ -36,15 +44,9 @@ where
         self.screens.shown().draw_pool_stats()
     }
 
-    /// Draws the current document, in the physical pixels the caller sized it
-    /// with. The caller prepares [`crate::masonry::shader::ShaderPass`]. It
-    /// binds every [`Frame::external_images`] declaration to its producer's
-    /// texture, rasterises the Vello scene, and sends native declarations
-    /// through [`crate::masonry::vis::VisPass`] on the same target.
-    ///
-    /// The caller runs [`crate::masonry::shader::ShaderPass`], binds
-    /// [`Frame::external_images`], rasterizes the scene, and runs
-    /// [`crate::masonry::vis::VisPass`] on the target.
+    /// Draws the document in physical pixels. Prepare [`crate::masonry::shader::ShaderPass`],
+    /// bind [`Frame::external_images`], run the shaders, rasterize the Vello scene,
+    /// then run [`crate::masonry::vis::VisPass`] on the same target.
     ///
     /// # Errors
     /// Returns [`RunError`] when the paint pass fails.
@@ -77,11 +79,14 @@ where
     pub fn scene(&mut self) -> Result<Scene, RunError> {
         self.render().map(Into::into)
     }
+}
 
+impl<Application: App> Ui<'_, Application> {
     /// The hint text attached to the control at `path`, when it declares one.
     #[must_use]
     pub fn hint_of(&self, path: &str) -> Option<String> {
-        self.root.hint_of(self.visible_widget_id(path)?)
+        self.root
+            .hint_of(self.state.visible_widget_id(self.root.root(), path)?)
     }
 
     /// The visible hint text and pill rect shown under the pointer,
@@ -101,7 +106,8 @@ where
     /// rect: by the path the document gave the control.
     #[cfg(feature = "capture")]
     pub fn ink_of(&self, path: &str) -> Option<Rgba> {
-        self.root.ink_of(self.visible_widget_id(path)?)
+        self.root
+            .ink_of(self.state.visible_widget_id(self.root.root(), path)?)
     }
 
     /// The solved geometry of the mounted document: the viewport this host was
@@ -157,15 +163,29 @@ where
         LayoutGeometry::new(viewport, areas)
     }
 
+    fn displayed(&self, path: &str, layout: Affine) -> Affine {
+        let Some((parent, pose)) = self.presentation.geometry(path) else {
+            return layout;
+        };
+        let parent = affine(parent);
+        parent * affine(pose) * parent.inverse() * layout
+    }
+
     /// Maps a logical window point to the displayed control's local space.
     #[must_use]
     pub fn local_point(&self, path: &str, at: Pt) -> Option<Pt> {
-        let widget = self.root.root().get_widget(self.visible_widget_id(path)?)?;
+        let widget = self
+            .root
+            .root()
+            .get_widget(self.state.visible_widget_id(self.root.root(), path)?)?;
         let ctx = widget.ctx();
         if ctx.is_stashed() {
             return None;
         }
-        local_point(ctx.window_transform(), Point::new(at.x.into(), at.y.into()))
+        local_point(
+            self.displayed(path, ctx.window_transform()),
+            Point::new(at.x.into(), at.y.into()),
+        )
     }
 
     /// Resolves one control's document path to the rect its layout gave it, in
@@ -176,11 +196,10 @@ where
     /// capture photographs it. A control a hidden block stashed takes an empty
     /// box.
     pub fn rect_of(&self, path: &str) -> Option<Rect> {
-        let id = self.visible_widget_id(path)?;
+        let id = self.state.visible_widget_id(self.root.root(), path)?;
         let widget = self.root.root().get_widget(id)?;
-        let bounds = widget
-            .ctx()
-            .window_transform()
+        let bounds = self
+            .displayed(path, widget.ctx().window_transform())
             .transform_rect_bbox(widget.ctx().size().to_rect());
         let corner = Rect {
             x: bounds.x0.as_(),
@@ -196,20 +215,6 @@ where
             h: (bounds.y1 - bounds.y0).as_(),
             ..corner
         })
-    }
-
-    fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {
-        self.state
-            .widget_ids(path)
-            .into_iter()
-            .rev()
-            .find(|id| {
-                self.root
-                    .root()
-                    .get_widget(*id)
-                    .is_some_and(|widget| !widget.ctx().is_stashed())
-            })
-            .or_else(|| self.state.widget_id(path))
     }
 }
 

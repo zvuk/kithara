@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-stress) & test(=output::tests::captures_both_streams_without_changing_exit_status)'"]
     fn emit_child_output() {
         assert_eq!(
             env::var(consts::OUTPUT_CHILD_ENV).as_deref(),
@@ -407,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-stress) & test(=output::tests::stderr_sink_failure_terminates_and_reaps_child)'"]
     fn emit_then_block() {
         assert_eq!(
             env::var(consts::OUTPUT_CHILD_ENV).as_deref(),

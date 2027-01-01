@@ -34,7 +34,7 @@ pub enum FfiBeatGridSource {
     },
 }
 
-/// Applied synchronization state reported by the linked owner.
+/// Only On and Correcting confirm playback of the synchronized program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
@@ -46,6 +46,8 @@ pub enum FfiSyncStatus {
     WaitingForGrid,
     Unsyncable,
     Correcting,
+    Preparing,
+    Scheduled,
 }
 
 /// Synchronization of one physical queue occurrence.

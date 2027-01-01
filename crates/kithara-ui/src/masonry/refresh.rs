@@ -7,8 +7,9 @@ use crate::{
         deck_tag::DeckTagData,
         design::{crossfader::Drawn as CrossfaderDrawn, select::SelectData},
         icon::glyph::GlyphData,
-        knob::KnobData,
+        knob::{BipolarKnobData, KnobData},
         painter::ControlPainter,
+        route::{RouteData, mode_of},
         wave::face::Drawn,
     },
     expand::Binding,
@@ -27,8 +28,10 @@ use crate::{
         label::{glyph::host::Glyph, select::host::Select},
         panel::{lottie::host::Lottie, sprite::host::Sprite},
         scalar::{
+            bipolar_knob::host::{BipolarKnob, position},
             crossfader::host::{Crossfader, Side},
             knob::host::{Knob, sample},
+            route::host::{DualRingKnob, Route, RouteBar, amount},
         },
     },
     render::{ArtFrame, ReadValue, document::Ctx},
@@ -316,6 +319,61 @@ impl Refresh for Knob<'_> {
 }
 
 refreshing_control!(Knob<'_>);
+
+impl Refresh for BipolarKnob<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        binding: Option<&Binding>,
+    ) -> Option<DataRefresh<BipolarKnobData>> {
+        let disabled = self.disabled.cloned();
+        let binding = binding?.clone();
+        Some(Box::new(move |data, ctx| {
+            replace_if_changed(&mut data.disabled, ctx.flag(disabled.as_ref()))
+                | replace_if_changed(&mut data.position, position(ctx.read(&binding).as_ref()))
+        }))
+    }
+}
+
+refreshing_control!(BipolarKnob<'_>);
+
+impl Route<'_> {
+    fn refresh(&self, binding: &Binding) -> DataRefresh<RouteData> {
+        let binding = binding.clone();
+        let disabled = self.disabled.cloned();
+        let mode = self.mode.clone();
+        Box::new(move |data, ctx| {
+            let next = mode_of(ctx.read(&mode).as_ref(), data.items.len());
+            replace_if_changed(&mut data.mode, next)
+                | replace_if_changed(&mut data.amount, amount(ctx.read(&binding).as_ref()))
+                | replace_if_changed(&mut data.disabled, ctx.flag(disabled.as_ref()))
+        })
+    }
+}
+
+impl Refresh for DualRingKnob<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        binding: Option<&Binding>,
+    ) -> Option<DataRefresh<RouteData>> {
+        Some(self.route.refresh(binding?))
+    }
+}
+
+refreshing_control!(DualRingKnob<'_>);
+
+impl Refresh for RouteBar<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        binding: Option<&Binding>,
+    ) -> Option<DataRefresh<RouteData>> {
+        Some(self.route.refresh(binding?))
+    }
+}
+
+refreshing_control!(RouteBar<'_>);
 
 impl Refresh for Crossfader<'_> {
     fn refresh(

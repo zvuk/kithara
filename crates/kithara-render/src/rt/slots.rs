@@ -1,9 +1,9 @@
-use std::{num::NonZeroUsize, ops::ControlFlow};
+use std::ops::ControlFlow;
 
 use kithara_command::Target;
 
 use super::track::PlayerTrack;
-use crate::bridge::Slot;
+use crate::{bridge::Slot, rt::SlotCount};
 
 pub(crate) struct TrackSlots {
     slots: Box<[Option<PlayerTrack>]>,
@@ -11,9 +11,9 @@ pub(crate) struct TrackSlots {
 
 impl TrackSlots {
     /// `capacity` empty slots, allocated once: a mixer never grows them on the audio thread.
-    pub(crate) fn new(capacity: NonZeroUsize) -> Self {
+    pub(crate) fn new(capacity: impl Into<SlotCount>) -> Self {
         Self {
-            slots: (0..capacity.get()).map(|_| None).collect(),
+            slots: (0..capacity.into().get()).map(|_| None).collect(),
         }
     }
 
@@ -73,7 +73,7 @@ fn slot(index: usize) -> Slot {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     use kithara_platform::time::Duration;
     use kithara_signal::AudioSpec;
