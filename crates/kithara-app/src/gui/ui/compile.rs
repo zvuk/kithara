@@ -289,9 +289,6 @@ pub(crate) fn view(state: &Kithara) -> Element<'_, Message> {
             "b" => "deck-b",
             _ => "deck-a",
         }));
-    let ctx = match ui.open.as_ref() {
-        Some(open) => ctx.with_context(open),
-        None => ctx,
-    };
+    let ctx = ui.open.as_ref().map_or(ctx, |open| ctx.with_context(open));
     tree::render(&compiled.root, ctx, skin).map(Message::Ui)
 }
