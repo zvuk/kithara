@@ -892,19 +892,21 @@ impl App for DockApp {
 fn dock_rack() -> MemResolver {
     let mut resolver = page(
         "page",
-        r#"Optional(id: "rack", hidden: Model(id: "fixture.disabled"),
-            child: Scroll(id: "list", size: (w: Fill, h: Fixed(180.0)),
-                child: Adaptive(id: "dock", measure: Read(Model(id: "fixture.mode")),
-                    base: Include(id: "dock0", source: "dock0.kmodule.ron"),
-                    steps: [(from: 1.0, node: Include(id: "dock1", source: "dock1.kmodule.ron"))]),
-                section: Some((
-                    header: Spacer(id: "head", size: (w: Fill, h: Fixed(20.0))),
-                    rows: Column(gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
-                        BipolarKnob(id: "cell", read: Model(id: "fixture.dial"),
-                            write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.show1")),
-                        Spacer(id: "tail", size: (w: Fill, h: Fixed(120.0))),
-                    ]),
-                ))))"#,
+        r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Optional(id: "rack", hidden: Model(id: "fixture.disabled"),
+                child: Scroll(id: "list", size: (w: Fill, h: Fixed(180.0)),
+                    child: Adaptive(id: "dock", measure: Read(Model(id: "fixture.mode")),
+                        base: Include(id: "dock0", source: "dock0.kmodule.ron"),
+                        steps: [(from: 1.0, node: Include(id: "dock1", source: "dock1.kmodule.ron"))]),
+                    section: Some((
+                        header: Spacer(id: "head", size: (w: Fill, h: Fixed(20.0))),
+                        rows: Column(gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
+                            BipolarKnob(id: "cell", read: Model(id: "fixture.dial"),
+                                write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.show1")),
+                            Spacer(id: "tail", size: (w: Fill, h: Fixed(120.0))),
+                        ]),
+                    )))),
+        ])"#,
         false,
     );
     for (file, id, param) in [
