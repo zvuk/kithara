@@ -3,7 +3,7 @@ use std::fmt;
 use kithara_audio::TrackFailureKind;
 use kithara_command::{Batch, Protocol, Seq, Target, When};
 use kithara_derive::Ranged;
-use kithara_effects::{GainDb, eq::EqLayout};
+use kithara_effects::{FxParamChange, GainDb, eq::EqLayout};
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
@@ -302,6 +302,11 @@ pub enum DeckPart {
 /// Owning values travel back in their receipt, never dropped by the mixer.
 pub enum Returned {
     Program(DeckProgram),
+    GainProgram {
+        slot: Slot,
+        binding: SlotBinding,
+        program: SlotGainProgram,
+    },
     Pcm {
         slot: Slot,
         pcm: Box<PcmReceiver>,
@@ -325,6 +330,7 @@ pub enum Returned {
 pub enum DeckEqChange {
     Gain {
         band: usize,
+        layout: super::LayoutRevision,
         gain: GainDb,
     },
     Kill {
@@ -342,10 +348,11 @@ pub enum DeckEqChange {
 #[ranged(min = -1.0, max = 1.0, default = 0.0)]
 pub struct RouteKnob(f32);
 
-/// A route change of one of the deck's FX units, which run in series after its
-/// equaliser, each holding its effect for the deck's lifetime.
+/// A change to one FX unit on this deck. Other decks keep their settings.
 #[derive(Clone, Copy, Debug)]
 pub enum DeckFxChange {
+    /// Set one continuous effect parameter in its native range.
+    Param { unit: usize, change: FxParamChange },
     /// Moves `unit` to `value` over a short linear transition that keeps effect history.
     /// Updates its INSERT gate or mix and its post-fader SEND level.
     Route { unit: usize, value: RouteKnob },
@@ -355,7 +362,7 @@ impl DeckFxChange {
     #[must_use]
     pub const fn unit(&self) -> usize {
         match self {
-            Self::Route { unit, .. } => *unit,
+            Self::Param { unit, .. } | Self::Route { unit, .. } => *unit,
         }
     }
 }
@@ -543,6 +550,16 @@ impl fmt::Debug for Returned {
                 .field("to", to)
                 .field("mark", mark)
                 .field("media_origin", media_origin)
+                .finish(),
+            Self::GainProgram {
+                slot,
+                binding,
+                program,
+            } => formatter
+                .debug_struct("GainProgram")
+                .field("slot", slot)
+                .field("binding", binding)
+                .field("program", program)
                 .finish(),
             Self::Program(program) => formatter.debug_tuple("Program").field(program).finish(),
             Self::Stopped { slot, resume } => formatter

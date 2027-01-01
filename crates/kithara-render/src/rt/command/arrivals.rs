@@ -1,4 +1,4 @@
-use kithara_command::{Due, LevelInbox, Target};
+use kithara_command::{Due, LevelInbox, Seq, Target};
 use kithara_signal::SessionFrame;
 use kithara_sync::SessionAnchor;
 
@@ -9,7 +9,29 @@ use super::{
     },
     state::{Armed, EndAction, RenderClock, shifted_slot},
 };
-use crate::bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Returned, Slot};
+use crate::bridge::{
+    DeckFxChange, DeckParameter, DeckPart, DeckProtocol, DeckRefusal, FxTarget, Returned, Slot,
+};
+
+fn validate_program_starts(commands: &[DeckPart], at: SessionFrame) -> Result<(), DeckRefusal> {
+    let mut result = Ok(());
+    for part in commands {
+        match part {
+            DeckPart::Program { program, .. } if program.start() != at => {
+                return Err(DeckRefusal::ProgramClock {
+                    parameter: program.parameter(),
+                });
+            }
+            DeckPart::GainProgram { slot, program, .. }
+                if result.is_ok() && program.manual_target().is_some() && program.start() != at =>
+            {
+                result = Err(DeckRefusal::Outdated { slot: *slot });
+            }
+            _ => {}
+        }
+    }
+    result
+}
 
 impl Deck {
     pub(crate) fn arrivals(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
@@ -208,7 +230,7 @@ impl Deck {
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
     ) {
-        let musical_anchor = match self.validate_due(due.commands(), due.at(), clock) {
+        let musical_anchor = match self.validate_due(due.commands(), due.seq(), due.at(), clock) {
             Ok(anchor) => anchor,
             Err(reason) => {
                 due.refuse(reason);
@@ -346,6 +368,7 @@ impl Deck {
     fn validate_due(
         &mut self,
         commands: &[DeckPart],
+        seq: Seq,
         at: SessionFrame,
         clock: RenderClock<'_, '_>,
     ) -> Result<Option<SessionAnchor>, DeckRefusal> {
@@ -357,7 +380,8 @@ impl Deck {
             return Err(DeckRefusal::Deferral);
         }
         self.validate(commands)?;
-        Self::validate_program_at(commands, at)?;
+        self.programs.validate_manual(commands, seq)?;
+        validate_program_starts(commands, at)?;
         if !clock.is_valid()
             && commands.iter().any(|part| {
                 matches!(
@@ -375,9 +399,18 @@ impl Deck {
     fn validate_fx(&self, change: &DeckFxChange) -> Result<(), DeckRefusal> {
         let unit = change.unit();
         if unit >= self.render.fx_units() {
-            Err(DeckRefusal::MissingFxUnit { unit })
-        } else {
-            Ok(())
+            return Err(DeckRefusal::MissingFxUnit { unit });
         }
+        if let DeckFxChange::Param { change, .. } = change
+            && !self.accepts_fx_range(unit, change.index, change.value..=change.value)
+        {
+            return Err(DeckRefusal::ParameterUnavailable {
+                parameter: DeckParameter::Fx {
+                    unit,
+                    target: FxTarget::Param(change.index),
+                },
+            });
+        }
+        Ok(())
     }
 }

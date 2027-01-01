@@ -54,9 +54,9 @@ pub use kithara_render::{
         DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxRackSnapshot,
         FxSlotAddress, FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal,
         FxSlotSnapshot, FxTarget, LayoutRevision, MixTapWriter, OutputMeterReport,
-        ParameterCurveError, ParameterKnot, ParameterSnapshot, PlaybackFault, Returned, RouteKnob,
-        RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot, SlotSnapshot,
-        SourceGeneration, TrackClock, Trim,
+        ParameterCurveError, ParameterKnot, ParameterSnapshot, PlaybackFault, ProgramVerdict,
+        Returned, RouteKnob, RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot,
+        SlotSnapshot, SourceGeneration, TrackClock, Trim,
     },
     dispatch,
     rt::{

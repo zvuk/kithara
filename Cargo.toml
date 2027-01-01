@@ -710,7 +710,7 @@ windows-sys = "0.101"
 # already builds this exact version, so it costs no extra compilation.
 winit = "0.30"
 wreq = "=6.0.0-rc.31"
-zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
+zbus = { version = "6.12", default-features = false, features = ["tokio", "service"] }
 
 # Source lint gates run from the cached dev binary and spend most CPU in analysis and parsing.
 [profile.dev.package.kithara-devtools-ratchet]

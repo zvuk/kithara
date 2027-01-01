@@ -204,13 +204,12 @@ impl TrackSlotsSource<'_, '_> {
                 &mut sink,
                 curve,
             );
-            if let Some(seq) = track.poll_output_end(
-                outcome.ended_at(&range),
-                &mut deck.recycle[slot.index()],
-                &mut sink,
-                curve,
-            ) {
-                deck.complete_output(self.level, seq);
+            if let Some(offset) = outcome.ended_at(&range)
+                && track.poll_end(offset, &mut deck.recycle[slot.index()], &mut sink)
+                && let Some(seq) = track.cancel_output()
+            {
+                let until = sink.at(offset);
+                deck.finish_gain(self.level, seq, slot, until);
             }
             sounded = true;
         }
@@ -234,7 +233,7 @@ impl Deck {
             };
             track.interrupt_stop(at);
             let stop = track.take_stop();
-            let output = track.cancel_output(None, at);
+            let output = track.cancel_output();
             track.shut();
             if let Some((seq, resume)) = stop
                 && due.committed_mut(seq).is_some_and(|commands| {

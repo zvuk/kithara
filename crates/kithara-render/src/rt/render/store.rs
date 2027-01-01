@@ -194,15 +194,22 @@ impl FxSlotStore {
         }
     }
 
-    pub(crate) fn value_at(&self, slot: FxSlotAddress, index: usize, offset: usize) -> Option<f64> {
+    pub(super) fn param_at(
+        &self,
+        slot: FxSlotAddress,
+        index: usize,
+        offset: usize,
+    ) -> Option<(Option<Seq>, f64)> {
         let flat = self.flat_index(slot, index)?;
         if !self.has_block_changes {
-            return Some(self.current[flat].1);
+            let ParamCell(seq, value, _) = self.current[flat];
+            return Some((seq, value));
         }
         let found = self.block_changes.iter().rev().find(|e| {
             e.offset <= offset && (e.change.slot, e.change.change.index) == (slot, index)
         });
-        Some(found.map_or(self.before[flat].1, |e| e.change.change.value))
+        let ParamCell(seq, value, _) = self.before[flat];
+        Some(found.map_or((seq, value), |e| (Some(e.seq), e.change.change.value)))
     }
 
     delegate::delegate! {
@@ -213,6 +220,9 @@ impl FxSlotStore {
             #[expr($.map_or(0, |meta| meta.0))]
             #[call(meta)]
             pub(crate) fn slot_revision(&self, slot: FxSlotAddress) -> u64;
+            #[expr($.map(|(_, value)| value))]
+            #[call(param_at)]
+            pub(crate) fn value_at(&self, slot: FxSlotAddress, index: usize, offset: usize) -> Option<f64>;
         }
     }
 

@@ -1,5 +1,6 @@
 mod core;
 mod fx;
+mod output;
 mod send;
 mod store;
 #[cfg(test)]
