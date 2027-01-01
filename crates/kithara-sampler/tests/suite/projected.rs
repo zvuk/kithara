@@ -38,7 +38,7 @@ fn live_owns_the_last_voice_before_a_cycle_at_the_same_frame() {
         .expect("stereo");
     let receipt: Outcome<Voices> = live.receipts().next().expect("receipt").into();
     assert!(matches!(receipt, Outcome::Applied { .. }));
-    assert_eq!(report.last_failure(), Some((0, Refusal::Voices)));
+    assert_eq!(report.last_failure().copied(), Some((0, Refusal::Voices)));
     assert_eq!(report.refusals(), 1);
     assert_eq!(report.active_buses(), 1);
     assert_eq!(left, [0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5]);
@@ -70,7 +70,7 @@ fn invalid_group_rolls_back_before_the_next_cycle() {
         )
         .expect("stereo");
     assert_eq!(
-        report.last_failure(),
+        report.last_failure().copied(),
         Some((0, Refusal::Unbound(SlotId(1))))
     );
     assert_eq!(report.active_voices(), 1);

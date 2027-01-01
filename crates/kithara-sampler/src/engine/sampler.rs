@@ -211,8 +211,8 @@ impl Sampler {
             control,
             render: SamplerRender {
                 channels,
-                next_cycle: crate::consts::CYCLE_VOICE,
-                consumed: crate::consts::CYCLE_VOICE - 1,
+                next_cycle: consts::CYCLE_VOICE,
+                consumed: consts::CYCLE_VOICE - 1,
                 engine,
                 inbox,
             },
@@ -526,7 +526,7 @@ impl SamplerRender {
         for event in events {
             let id = event.voice;
             if id.scope != Some(self.engine.state.bus_scope)
-                || !(crate::consts::CYCLE_VOICE..self.next_cycle).contains(&id.serial)
+                || !(consts::CYCLE_VOICE..self.next_cycle).contains(&id.serial)
             {
                 return Err(RenderError::Identity);
             }

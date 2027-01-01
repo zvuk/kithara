@@ -53,7 +53,7 @@ impl Projection {
     }
 
     pub(super) fn observe(&mut self, report: RenderReport, publish: &mut Input<SamplerFailures>) {
-        if let Some((index, reason)) = report.last_failure() {
+        if let Some((index, reason)) = report.last_failure().copied() {
             self.failures.count = self
                 .failures
                 .count
