@@ -18,7 +18,8 @@ pub use control::{
     ZeroRateMode,
 };
 pub use engine::{
-    RenderError, RenderReport, Sampler, SamplerConfig, SamplerError, SamplerRender, SamplerResult,
+    BlockRange, Projected, RenderError, RenderReport, Sampler, SamplerConfig, SamplerError,
+    SamplerRender, SamplerResult,
 };
 pub use kithara_command::{Outcome, Rejection, Seq, When};
 pub use kithara_dsp::{

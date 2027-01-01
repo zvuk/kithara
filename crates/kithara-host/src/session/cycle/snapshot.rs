@@ -32,10 +32,12 @@ impl CycleSnapshot {
             .enumerate()
             .map(|(index, timed)| prepare(index, *timed, &note_ons, &mut note_offs))
             .collect();
-        Ok(Self {
-            period,
-            events: compiled?,
-        })
+        let mut events = compiled?;
+        for event in &mut events {
+            event.is_gated =
+                matches!(event.event, MusicalEvent::NoteOn { id, .. } if note_offs.contains(&id));
+        }
+        Ok(Self { period, events })
     }
 
     /// The compiled events, ordered by offset.

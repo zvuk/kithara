@@ -68,6 +68,7 @@ impl CycleRuntime {
                 ordinal: u16::try_from(sequence.index).map_err(|_| CycleFault::Capacity)?,
                 event: event.event(),
                 pairing: event.pairing(),
+                is_gated: event.is_gated,
                 pending: slot.outputs,
             });
         }

@@ -1,5 +1,6 @@
 use std::num::NonZeroUsize;
 
+pub(crate) const CYCLE_VOICE: u64 = 1 << 63;
 pub(crate) const MAX_CHANNELS: usize = 8;
 pub(crate) const MAX_BUSES: usize = 32;
 pub(crate) const VOICE_CHUNK: usize = 64;

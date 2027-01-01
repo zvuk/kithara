@@ -141,6 +141,7 @@ pub struct PreparedEvent {
     pub(crate) offset: f64,
     pub(crate) event: MusicalEvent,
     pub(crate) pairing: Pairing,
+    pub(crate) is_gated: bool,
 }
 
 impl PreparedEvent {
@@ -149,6 +150,7 @@ impl PreparedEvent {
             offset,
             event,
             pairing,
+            is_gated: false,
         }
     }
 
@@ -201,6 +203,8 @@ pub struct ScheduledEvent<E = MusicalEvent> {
     pub target_frame: SessionFrame,
     pub dispatch_frame: SessionFrame,
     pub pairing: Pairing,
+    /// A note-off in the snapshot owns this attack.
+    pub is_gated: bool,
     pub event: E,
 }
 
