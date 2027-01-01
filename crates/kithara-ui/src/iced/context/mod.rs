@@ -4,5 +4,5 @@ mod focus;
 mod host;
 mod overlay;
 
-use host::Held;
-pub(crate) use host::mount;
+pub(crate) use focus::prepare;
+pub(crate) use host::{Held, layer};

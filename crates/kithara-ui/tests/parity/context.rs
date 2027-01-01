@@ -69,12 +69,7 @@ fn popover_menu_hit_enablement_and_keyboard_agree() {
     let frame = builtin::skin().pop.frame.border_width;
     let top = frame + builtin::skin().pop.cap_height;
     assert_eq!(
-        (
-            retained.x - frame,
-            retained.y - top,
-            immediate.x - frame,
-            immediate.y - top
-        ),
+        (retained.x, retained.y - top, immediate.x, immediate.y - top),
         (EQ_AT.x, EQ_AT.y, EQ_AT.x, EQ_AT.y),
     );
     let (mut ui, mut iced) = both(ZONES, &["inner", "outer"], Board::default());

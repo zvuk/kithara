@@ -90,7 +90,7 @@ fn grapheme_boundaries(query: &str) -> impl Iterator<Item = usize> + '_ {
 fn grapheme_boundary_at_or_after(query: &str, index: usize) -> usize {
     grapheme_boundaries(query)
         .find(|candidate| *candidate >= index)
-        .unwrap_or_else(|| query.len())
+        .unwrap_or(query.len())
 }
 
 fn next_grapheme(query: &str, index: usize) -> usize {

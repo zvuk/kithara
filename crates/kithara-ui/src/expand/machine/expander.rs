@@ -4,17 +4,18 @@ use serde::de::DeserializeOwned;
 
 use super::{
     super::{
-        BlockSpec, Budget, ButtonSpec, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
-        ExpandedModule, ExpandedNode, HintSpec, MagnetSpec, MeasureSpec, SlotWrites,
+        BlockSpec, Budget, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
+        ExpandedModule, ExpandedNode, MagnetSpec, MeasureSpec, SlotWrites,
         binding_subst::{
             intern_binding, intern_module_text, intern_module_text_opt, intern_optional_binding,
-            intern_text, resolve_optional_param, resolve_param, substitute_binding,
+            resolve_optional_param, resolve_param, substitute_binding,
         },
         site::{ControlFields, ExtraBindingRefs, ExtraBindings, substituted},
-        spec::{control_spec, intern_hint},
+        spec::control_spec,
         structural::{expand_include, walk_child, walk_children},
     },
     container::{context_zone, expand_column, expand_row},
+    press::pressable_about,
     slot::expand_slot,
 };
 use crate::{
@@ -632,19 +633,6 @@ impl Presses<'_> {
     }
 }
 
-fn pressable_about(
-    context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    declared: &Presses<'_>,
-    extra: &ExtraBindings,
-    path: &str,
-) -> Result<(Option<ButtonSpec>, Option<HintSpec>), UiDocError> {
-    Ok((
-        intern_button(context, machine, declared.name, extra.active.as_ref(), path)?,
-        intern_hint(context, machine, extra.hint.as_ref(), path)?,
-    ))
-}
-
 fn expand_pressable(
     context: &Context<'_>,
     node: &ControlNode,
@@ -691,7 +679,7 @@ fn expand_pressable(
         },
         &context.origin,
     )?;
-    let (button, hint) = pressable_about(context, machine, declared, &extra, &path)?;
+    let (button, hint) = pressable_about(context, machine, declared.name, &extra, &path)?;
     Ok(ExpandedNode::Pressable {
         art,
         path: machine
@@ -706,22 +694,6 @@ fn expand_pressable(
         hover_background: declared.hover_background,
         child: boxed_child(context, child, depth, machine)?,
     })
-}
-
-fn intern_button(
-    context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    name: Option<&str>,
-    active: Option<&BindingRef>,
-    path: &str,
-) -> Result<Option<ButtonSpec>, UiDocError> {
-    name.map(|name| {
-        Ok(ButtonSpec {
-            active: intern_optional_binding(machine.interner, active, &context.origin)?,
-            name: intern_text(context, machine.interner, name, path, &context.origin)?,
-        })
-    })
-    .transpose()
 }
 
 #[derive(Clone, Copy)]

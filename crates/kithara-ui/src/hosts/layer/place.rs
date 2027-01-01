@@ -13,11 +13,12 @@ pub(crate) fn place_popover(
 ) -> Pt {
     const FRAME_OVERHANG: f32 = 1.0;
 
-    if let Some(point) = pointer {
-        return place_context_menu(point, surface, viewport);
-    }
-
-    let from = anchor;
+    let from = pointer.map_or(anchor, |point| Rect {
+        x: point.x,
+        y: point.y,
+        w: 0.0,
+        h: 0.0,
+    });
     let below = from.y + from.h;
     let y = if surface.height <= viewport.height - below {
         below
@@ -229,7 +230,10 @@ mod tests {
         let point = Pt { x: 120.0, y: 60.0 };
         let shrunk = solve::Size::new(150.0, 100.0);
 
-        assert_eq!(place_context_menu(point, MENU, WINDOW), point);
+        assert_eq!(
+            place_context_menu(point, MENU, solve::Size::new(240.0, 140.0)),
+            point
+        );
         let moved = place_context_menu(point, MENU, shrunk);
         assert_eq!(moved, Pt { x: 20.0, y: 0.0 });
         assert!(moved.x >= 0.0 && moved.y >= 0.0);

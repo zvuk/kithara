@@ -11,7 +11,6 @@ use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Rect, Unsupported},
     iced::{
-        context::mount,
         tree::Widget,
         window::{TitleBar, WindowControls},
     },
@@ -40,9 +39,9 @@ pub fn render<'a>(node: &CompiledNode, ctx: Ctx<'a, '_>, skin: &'a Skin) -> Elem
         tracing::error!(%error, "Iced refused the initial document");
         let child = widget::text(error.to_string()).into();
         if ctx.presentation.is_none() {
-            return mount(child, ctx, skin);
+            return child;
         }
-        mount(frame_root(child, skin, None, true, Some(ctx)), ctx, skin)
+        frame_root(child, skin, None, true, Some(ctx))
     })
 }
 
@@ -64,11 +63,7 @@ pub fn try_render<'a>(
     }
     admit(ctx.ui)?;
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
-    Ok(mount(
-        frame_root(child, skin, None, false, Some(ctx)),
-        ctx,
-        skin,
-    ))
+    Ok(frame_root(child, skin, None, false, Some(ctx)))
 }
 
 pub(super) fn titlebar<'a>(
@@ -193,9 +188,5 @@ pub fn try_present<'a>(
     let ctx = ctx.with_presentation(presentation);
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
     let active = (automatic || !presentation.matches("")).then_some(presentation);
-    Ok(mount(
-        frame_root(child, skin, active, automatic, Some(ctx)),
-        ctx,
-        skin,
-    ))
+    Ok(frame_root(child, skin, active, automatic, Some(ctx)))
 }

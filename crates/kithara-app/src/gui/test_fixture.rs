@@ -442,9 +442,11 @@ pub(super) mod retained {
             settings,
         );
         let package = Rc::clone(&boot.ui.package);
+        let ui_config = boot.ui_config.clone();
         let mut ui = Ui::new(
             Studio::new(boot),
             Config::builder()
+                .settings(&ui_config)
                 .endpoints(package.registry())
                 .resolver(package.resolver())
                 .text(package.text())

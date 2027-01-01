@@ -1831,6 +1831,7 @@ mod tests {
             "library2",
             "stress",
             "menu",
+            "context",
             "modal",
             "fill",
             "clock",

@@ -91,18 +91,17 @@ fn offsets(tree: &Tree, result: &mut BTreeMap<String, f32>) {
     }
 }
 
-pub(super) fn prepare(
+pub(crate) fn prepare(
     child: &mut Element<'_, Published>,
     tree: &mut Tree,
     layout: Layout<'_>,
     renderer: &Renderer,
     held: &Held,
     mut snapshot: Snapshot,
-    viewport: crate::draw::Rect,
 ) {
     let mut scrolls = BTreeMap::new();
     offsets(tree, &mut scrolls);
-    snapshot.apply_scrolls(viewport, &scrolls);
+    snapshot.apply_scrolls(layout.bounds().into(), &scrolls);
     let mut focus = operation(&snapshot);
     child
         .as_widget_mut()
@@ -110,7 +109,7 @@ pub(super) fn prepare(
     *held.focus.borrow_mut() = focus.focused;
     let mut surface = held.surface.borrow_mut();
     if !surface.sync(snapshot.clone()) {
-        surface.close();
+        held.closed.set(surface.close() || held.closed.get());
     }
     if let Some(open) = snapshot.open {
         if surface.session.accepts(&open.request, &surface.snapshot)
@@ -122,11 +121,15 @@ pub(super) fn prepare(
             surface.show(open.request, open.menu);
         }
     } else if surface.open.is_some() {
-        surface.close();
+        held.closed.set(surface.close() || held.closed.get());
+    }
+    drop(surface);
+    if held.fresh.replace(false) {
+        restore(child, tree, layout, renderer, held);
     }
 }
 
-pub(super) fn restore(
+fn restore(
     child: &mut Element<'_, Published>,
     tree: &mut Tree,
     layout: Layout<'_>,

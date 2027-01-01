@@ -37,11 +37,15 @@ impl Surface {
         valid
     }
 
-    pub(crate) fn close(&mut self) {
+    pub(crate) fn close(&mut self) -> bool {
         self.session.close();
+        self.dismiss()
+    }
+
+    pub(crate) fn dismiss(&mut self) -> bool {
         self.state.reset();
-        self.open = None;
         self.layers.clear();
+        self.open.take().is_some()
     }
 
     pub(crate) fn show(&mut self, request: ContextRequest, menu: kithara_ui_menu::Menu) {

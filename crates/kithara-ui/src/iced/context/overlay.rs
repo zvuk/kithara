@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use iced::{
     Event, Renderer, Size, Theme,
@@ -19,23 +19,27 @@ use crate::{
 };
 
 pub(super) struct Menu<'skin, 'state> {
-    pub(super) held: &'state Held,
+    pub(super) held: Rc<Held>,
     pub(super) skin: &'skin Skin,
     pub(super) child: RefCell<Option<Nested<'state, Published, Theme, Renderer>>>,
 }
 
 fn close(held: &Held, shell: &mut Shell<'_, Published>) {
-    held.surface.borrow_mut().close();
-    shell.publish(Published::Host(UiEvent::ContextClosed));
+    if held.surface.borrow_mut().close() {
+        shell.publish(Published::Host(UiEvent::ContextClosed));
+    }
     shell.request_redraw();
 }
 
 impl Menu<'_, '_> {
     fn drive(&mut self, event: &Event, pointer: Cursor, shell: &mut Shell<'_, Published>) {
+        if self.held.closed.replace(false) {
+            shell.publish(Published::Host(UiEvent::ContextClosed));
+        }
         match event {
             Event::Window(iced::window::Event::Unfocused) => {
                 self.held.surface.borrow_mut().session.focused = false;
-                close(self.held, shell);
+                close(&self.held, shell);
                 return;
             }
             Event::Window(iced::window::Event::Focused) => {
@@ -52,6 +56,7 @@ impl Menu<'_, '_> {
         let request = self.held.surface.borrow_mut().drain(inclusive);
         if let Some(request) = request {
             self.held.cancel.set(true);
+            shell.capture_event();
             shell.publish(Published::Host(UiEvent::Context(request)));
             shell.request_redraw();
         }
@@ -78,24 +83,23 @@ impl Menu<'_, '_> {
                             value: WriteValue::Trigger,
                         }));
                     }
-                    close(self.held, shell);
+                    close(&self.held, shell);
                 }
-                MenuOutcome::Dismiss => close(self.held, shell),
+                MenuOutcome::Dismiss => close(&self.held, shell),
                 MenuOutcome::Idle => {}
             }
         }
         match drive {
             Drive::Open(request) => {
                 let mut s = self.held.surface.borrow_mut();
-                s.state.reset();
-                s.open = None;
-                s.layers.clear();
-                shell.publish(Published::Host(UiEvent::ContextClosed));
+                if s.dismiss() {
+                    shell.publish(Published::Host(UiEvent::ContextClosed));
+                }
                 shell.publish(Published::Host(UiEvent::Context(request)));
                 shell.capture_event();
             }
             Drive::Close => {
-                close(self.held, shell);
+                close(&self.held, shell);
                 shell.capture_event();
             }
             Drive::Capture => shell.capture_event(),

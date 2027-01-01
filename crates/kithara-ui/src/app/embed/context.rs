@@ -112,6 +112,9 @@ impl<Application: App> Ui<'_, Application> {
     }
 
     fn open_context(&mut self, request: ContextRequest) {
+        if self.state.context.surface.borrow_mut().dismiss() {
+            self.app.update(UiEvent::ContextClosed);
+        }
         self.app.update(UiEvent::Context(request.clone()));
         if let Some(menu) = self.app.context_menu(&request).filter(|m| !m.is_empty()) {
             self.sync_context();
@@ -126,8 +129,9 @@ impl<Application: App> Ui<'_, Application> {
     }
 
     pub(super) fn close_context(&mut self) {
-        self.state.context.surface.borrow_mut().close();
-        self.app.update(UiEvent::ContextClosed);
+        if self.state.context.surface.borrow_mut().close() {
+            self.app.update(UiEvent::ContextClosed);
+        }
         self.refresh();
         self.sync_context();
         self.root.paint_context(self.state.context.layer_id());
