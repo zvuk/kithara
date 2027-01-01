@@ -20,7 +20,7 @@ use crate::{
         CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES,
         CYCLE_MAX_DESTINATIONS, CYCLE_MAX_EVENTS, CYCLE_OUTSTANDING_EVENTS,
     },
-    rt::AppliedSpans,
+    rt::{AppliedSpans, Span},
     session::{
         queue::{HostPart, HostProtocol},
         transport::{TransportProcessError, TransportState},
@@ -210,6 +210,15 @@ type Project = fn(
     SessionEpoch,
 );
 
+pub(crate) type Finish = fn(
+    &mut CycleRuntime,
+    &mut LevelInbox<'_, HostProtocol>,
+    &[Span],
+    Span,
+    Range<SessionFrame>,
+    SessionEpoch,
+);
+
 #[derive(Clone, Copy)]
 pub(super) struct PendingLaunch {
     pub(super) seq: Seq,
@@ -349,16 +358,43 @@ impl CycleRuntime {
         }
     }
 
-    pub(crate) fn park_launch<'inbox>(
+    pub(crate) fn dispatch_due<'inbox>(
         &mut self,
         due: Due<'inbox, HostProtocol>,
+        epoch: SessionEpoch,
         revision: TransportRevision,
+        finish: &mut Option<Finish>,
     ) -> Option<Due<'inbox, HostProtocol>> {
-        let Some((header, _)) = decode(due.commands()) else {
+        if !due
+            .commands()
+            .iter()
+            .any(|part| matches!(part, HostPart::Cycle(_)))
+        {
             return Some(due);
+        }
+        let Some((header, execute)) = decode(due.commands()) else {
+            due.refuse(TransportProcessError::CycleEdit);
+            return None;
         };
+        if let Some(next) = execute(self, due, header, epoch, revision) {
+            *finish = Some(next);
+        }
+        None
+    }
+
+    pub(super) fn execute(
+        &mut self,
+        due: Due<'_, HostProtocol>,
+        header: EditHeader,
+        epoch: SessionEpoch,
+        revision: TransportRevision,
+    ) -> Option<Finish> {
         if header.operation != Operation::Install {
-            return Some(due);
+            match self.apply_due(&due, epoch) {
+                Ok(()) => due.apply(revision),
+                Err(error) => due.refuse(error),
+            }
+            return None;
         }
         if self.pending_launches.len() == self.pending_launches.capacity() {
             due.refuse(TransportProcessError::CycleCapacity);
@@ -373,10 +409,10 @@ impl CycleRuntime {
             origin: header.origin,
             revision,
         });
-        None
+        Some(Self::finish_launches)
     }
 
-    pub(crate) fn apply_due(
+    pub(super) fn apply_due(
         &mut self,
         due: &Due<'_, HostProtocol>,
         epoch: SessionEpoch,
@@ -385,15 +421,15 @@ impl CycleRuntime {
         if !parts.iter().any(|part| matches!(part, HostPart::Cycle(_))) {
             return Ok(());
         }
-        let (header, apply) = decode(parts).ok_or(TransportProcessError::CycleEdit)?;
+        let (header, _) = decode(parts).ok_or(TransportProcessError::CycleEdit)?;
         if header.operation != Operation::Ack && (header.epoch != epoch || header.target < due.at())
         {
             return Err(TransportProcessError::CycleEdit);
         }
-        apply(self, header, parts)
+        self.apply(header, parts)
     }
 
-    pub(super) fn apply(
+    fn apply(
         &mut self,
         header: EditHeader,
         parts: &[HostPart],

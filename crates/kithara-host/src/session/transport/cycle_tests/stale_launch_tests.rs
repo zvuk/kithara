@@ -130,3 +130,52 @@ fn launch_validation_respects_publication(#[case] committed: bool, #[case] stale
         assert_eq!(publication.state(), PublicationState::Published);
     }
 }
+
+#[kithara::test]
+#[case::stale_first(true)]
+#[case::valid_first(false)]
+fn launch_finisher_survives_an_ordinary_batch(#[case] stale_first: bool) {
+    let (mut state, bus, mut events) = ses();
+    let valid_route = (1, 48);
+    let valid_origin = 94_000.0 / 24_000.0;
+    let valid_routes = [valid_route];
+    let stale_routes = [LEAD];
+    let first = if stale_first {
+        (1.0, NOTE, &stale_routes[..], 4.0)
+    } else {
+        (1.0, NOTE, &valid_routes[..], valid_origin)
+    };
+    let second = if stale_first {
+        (1.0, NOTE, &valid_routes[..], valid_origin)
+    } else {
+        (1.0, NOTE, &stale_routes[..], 4.0)
+    };
+    let first_cycle = launch(&mut state, &mut events, &bus, first);
+    raw_step(&mut state, 120.0, 93_952);
+    let second_cycle = launch(&mut state, &mut events, &bus, second);
+    begin_pass_at(&mut state, bf(1));
+    state
+        .exec(step(90.0), at(95_000), &mut ())
+        .expect("tempo change admitted");
+    let (valid, stale) = if stale_first {
+        (second_cycle, first_cycle)
+    } else {
+        (first_cycle, second_cycle)
+    };
+    let hits = run(&mut state, 1, 195, &[valid_route, LEAD]);
+    let applied = take(&mut events);
+    assert_eq!(settled_all(&applied, valid), [Ok(frame(94_000))]);
+    assert_eq!(
+        settled_all(&applied, stale),
+        [Err(CycleReject::StaleProjection)]
+    );
+    assert_eq!(faulted(&applied, valid), None);
+    assert_eq!(faulted(&applied, stale), None);
+    assert_eq!(hit(&hits, valid_route, valid), [frame(94_000)]);
+    assert!(hit(&hits, LEAD, stale).is_empty());
+    assert_eq!(state.cycles.demand(), 1);
+    run(&mut state, 196, 1, &[valid_route, LEAD]);
+    let after = take(&mut events);
+    assert!(settled_all(&after, valid).is_empty());
+    assert!(settled_all(&after, stale).is_empty());
+}

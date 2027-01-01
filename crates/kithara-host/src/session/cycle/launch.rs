@@ -133,7 +133,7 @@ pub(crate) fn lead_frames(lead: u32) -> FrameCount {
 }
 
 impl CycleRuntime {
-    pub(crate) fn finish_launches(
+    pub(super) fn finish_launches(
         &mut self,
         root: &mut LevelInbox<'_, HostProtocol>,
         closed: &[Span],

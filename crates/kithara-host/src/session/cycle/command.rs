@@ -1,18 +1,16 @@
-use kithara_command::Batch;
+use kithara_command::{Batch, Due};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::{
     event::{Binding, CycleId, CycleReject, CycleRevision, PreparedEvent},
     launch::lead_frames,
-    runtime::CycleRuntime,
+    runtime::{CycleRuntime, Finish},
     snapshot::CycleSnapshot,
 };
 use crate::{
+    api::TransportRevision,
     consts::{CYCLE_MAX_BINDINGS, CYCLE_MAX_EVENTS},
-    session::{
-        queue::{HostPart, HostProtocol},
-        transport::TransportProcessError,
-    },
+    session::queue::{HostPart, HostProtocol},
 };
 
 /// Generations below `interrupted` stop. Those below `retired` need no acknowledgement.
@@ -76,11 +74,17 @@ impl EditHeader {
     }
 }
 
-type Apply = fn(&mut CycleRuntime, EditHeader, &[HostPart]) -> Result<(), TransportProcessError>;
+type Execute = fn(
+    &mut CycleRuntime,
+    Due<'_, HostProtocol>,
+    EditHeader,
+    SessionEpoch,
+    TransportRevision,
+) -> Option<Finish>;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CyclePart {
-    Header(EditHeader, Apply),
+    Header(EditHeader, Execute),
     Event(PreparedEvent),
     Binding(Binding),
 }
@@ -98,7 +102,7 @@ pub(crate) fn encode(
     let bindings: &[Binding] = if snapshot.is_some() { bindings } else { &[] };
     let events: &[PreparedEvent] = snapshot.map_or(&[], CycleSnapshot::events);
     let mut commands: Vec<HostPart> = Vec::with_capacity(1 + events.len() + bindings.len());
-    let first = CyclePart::Header(header, CycleRuntime::apply);
+    let first = CyclePart::Header(header, CycleRuntime::execute);
     commands.push(HostPart::Cycle(first));
     for &event in events {
         commands.push(HostPart::Cycle(CyclePart::Event(event)));
@@ -112,8 +116,12 @@ pub(crate) fn encode(
     }
 }
 
-pub(super) fn decode(parts: &[HostPart]) -> Option<(EditHeader, Apply)> {
-    let [HostPart::Cycle(CyclePart::Header(header, apply)), rest @ ..] = parts else {
+pub(super) fn decode(parts: &[HostPart]) -> Option<(EditHeader, Execute)> {
+    let [
+        HostPart::Cycle(CyclePart::Header(header, execute)),
+        rest @ ..,
+    ] = parts
+    else {
         return None;
     };
     let events = usize::from(header.events);

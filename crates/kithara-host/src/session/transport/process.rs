@@ -235,6 +235,7 @@ impl TransportState {
             .root();
         let start = SessionFrame::new(info.clock_samples.0);
         cycles.interrupt(&mut root, start);
+        let mut finish = None;
         while let Some(due) = root.next_due(start, info.frames) {
             let valid = due
                 .commands()
@@ -253,13 +254,11 @@ impl TransportState {
                 });
             match staged {
                 Ok((staged, next, grid)) => {
-                    let Some(due) = cycles.park_launch(due, next) else {
+                    let Some(due) =
+                        cycles.dispatch_due(due, session_grid.epoch(), next, &mut finish)
+                    else {
                         continue;
                     };
-                    if let Err(error) = cycles.apply_due(&due, session_grid.epoch()) {
-                        due.refuse(error);
-                        continue;
-                    }
                     commit_due(&due, &staged, (closed, current), fx.as_deref_mut());
                     *revision = next;
                     if let Some(grid) = grid {
@@ -270,13 +269,16 @@ impl TransportState {
                 Err(error) => due.refuse(error),
             }
         }
-        cycles.finish_launches(
-            &mut root,
-            closed,
-            *current,
-            start..start + FrameCount::new(info.frames),
-            session_grid.epoch(),
-        );
+        if let Some(finish) = finish {
+            finish(
+                cycles,
+                &mut root,
+                closed,
+                *current,
+                start..start + FrameCount::new(info.frames),
+                session_grid.epoch(),
+            );
+        }
         Ok(())
     }
 
