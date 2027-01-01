@@ -139,7 +139,20 @@ where
                 | QueueCommand::Pause { .. }
         );
         let standing = self.target.map(|target| target.to);
-        let result = match command {
+        let result = self.dispatch_command(command, output, out);
+        if supersedes && (result.is_ok() || self.target.map(|target| target.to) != standing) {
+            self.material.clear();
+        }
+        result
+    }
+
+    fn dispatch_command(
+        &mut self,
+        command: QueueCommand<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        match command {
             command @ (QueueCommand::Append { .. }
             | QueueCommand::Insert { .. }
             | QueueCommand::ReplaceAt { .. }
@@ -255,11 +268,17 @@ where
                 self.deck.suspended = out.notify_interruption(kind)?;
                 Ok(None)
             }
-        };
-        if supersedes && (result.is_ok() || self.target.map(|target| target.to) != standing) {
-            self.material.clear();
         }
-        result
+    }
+
+    fn id_in_use(&self, id: TrackId, replacing: bool) -> bool {
+        self.tracks.records().iter().any(|entry| entry.id == id)
+            || self.has_queued_material(id)
+            || self.current == Some(id)
+                && (replacing
+                    || self.target.is_some()
+                    || self.pending_handover.is_some()
+                    || !self.material.is_empty())
     }
 
     pub(super) fn validate_command(&self, command: &QueueCommand<S>) -> Result<(), QueueError> {
@@ -273,13 +292,7 @@ where
         if let QueueCommand::Append { id, .. }
         | QueueCommand::Insert { id, .. }
         | QueueCommand::ReplaceAt { id, .. } = command
-            && (self.tracks.records().iter().any(|entry| entry.id == *id)
-                || self.has_queued_material(*id)
-                || self.current == Some(*id)
-                    && (matches!(command, QueueCommand::ReplaceAt { .. })
-                        || self.target.is_some()
-                        || self.pending_handover.is_some()
-                        || !self.material.is_empty()))
+            && self.id_in_use(*id, matches!(command, QueueCommand::ReplaceAt { .. }))
         {
             return Err(QueueError::DuplicateTrackId(*id));
         }

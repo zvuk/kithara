@@ -193,8 +193,7 @@ impl Rig {
             let _next = append_source_loaded(&rig.harness, &rig.queue, source).await;
         }
         let transition = Transition::None;
-        rig.admit(vec![QueueCommand::Select { id, transition }])
-            .await;
+        rig.admit(vec![Command::Select { id, transition }]).await;
         for _ in 0..8 {
             rig.harness.render(512).await;
             rig.settle().await;
@@ -427,12 +426,7 @@ async fn unloading_fades_out(
     assert_eq!(rig.queue.current().map(|row| row.id), expected);
     assert_eq!(rig.witnesses.len(), 1 + usize::from(neighbor));
     let slots = rig.seen.lock().deck.slots.clone();
-    assert_eq!(
-        slots
-            .iter()
-            .filter(|slot| slot.state == SlotState::Playing)
-            .count(),
-        usize::from(neighbor)
-    );
+    let playing = slots.iter().filter(|slot| slot.state == SlotState::Playing);
+    assert_eq!(playing.count(), usize::from(neighbor));
     rig.close().await;
 }

@@ -18,9 +18,9 @@ pub const MATERIAL_CUT_SECONDS: f32 = 0.004;
 
 /// Linear envelope used for material cuts.
 pub const MATERIAL_CUT: crate::CrossfadeSettings = crate::CrossfadeSettings {
-    duration: crate::CrossfadeLength::Seconds(MATERIAL_CUT_SECONDS),
     curve: crate::CrossfadeCurve::Linear,
     depth: 0.0,
+    duration: crate::CrossfadeLength::Seconds(MATERIAL_CUT_SECONDS),
     position: 0.5,
 };
 

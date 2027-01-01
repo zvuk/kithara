@@ -270,8 +270,8 @@ impl Material {
 
     fn entry_at(&self, id: TrackId, name: &str) -> Command {
         Command::ReplaceAt {
-            id,
             index: 0,
+            id,
             source: self.uri(name).into(),
         }
     }
@@ -815,7 +815,7 @@ async fn transport_and_navigation_drop_queued_replacements(
     let transition = Transition::None;
     rig.submit(match command {
         0 => Command::Pause { at },
-        1 => Command::Select { transition, id },
+        1 => Command::Select { id, transition },
         2 => Command::Next { transition, at },
         3 => Command::Previous(transition),
         _ => Command::Remove(rig.first),

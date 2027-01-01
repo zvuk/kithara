@@ -47,8 +47,8 @@ impl PcmCapture {
         Self {
             player,
             spec,
-            start,
             pcm: Vec::new(),
+            start,
         }
     }
 

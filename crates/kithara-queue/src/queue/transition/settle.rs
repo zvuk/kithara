@@ -407,7 +407,7 @@ where
                 return Ok(());
             }
         }
-        if !applied || !paused || !enters(target, continued) {
+        if !applied || !enters(target, continued, paused) {
             return Ok(());
         }
         self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
@@ -497,10 +497,9 @@ fn settled_continuation(target: Target, seq: Seq) -> Option<Continuation> {
     }
 }
 
-/// Whether an applied, held receipt enters the target: its own settled
-/// continuation does, and a paused target recomputing after a stale receipt.
-fn enters(target: Target, continued: Option<Continuation>) -> bool {
-    continued.is_some() || !target.playing && target.stale.is_some()
+/// A paused seat can enter on its receipt or after a stale pause.
+fn enters(target: Target, continued: Option<Continuation>, paused: bool) -> bool {
+    paused && (continued.is_some() || !target.playing && target.stale.is_some())
 }
 
 fn timing_rejection<R>(reason: &Rejection<R>) -> bool {

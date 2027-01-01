@@ -46,9 +46,9 @@ fn assert_crossfade_blend(pcm: &[f32]) {
     const BLEND_MIN: f32 = 0.25;
     const BLEND_MAX: f32 = 0.70;
     const MIN_BLEND_WINDOWS: usize = 8;
-    let width = BLOCK_FRAMES * usize::from(CHANNELS);
+    const WIDTH: usize = BLOCK_FRAMES * CHANNELS as usize;
     let mut blend_windows = 0usize;
-    for window in pcm.chunks_exact(width) {
+    for window in pcm.as_chunks::<WIDTH>().0 {
         let level = rms(window);
         assert!(level > ACTIVE_RMS);
         if level > BLEND_MIN && level < BLEND_MAX {

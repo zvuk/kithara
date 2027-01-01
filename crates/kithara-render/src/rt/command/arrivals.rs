@@ -73,25 +73,7 @@ impl Deck {
         context_valid: bool,
         read_pcm: ReadPcm,
     ) {
-        loop {
-            let next = self
-                .armed
-                .iter()
-                .enumerate()
-                .filter_map(|(index, armed)| {
-                    let armed = (*armed)?;
-                    let from = Slot::new(u16::try_from(index).ok()?);
-                    (!matches!(
-                        armed.action,
-                        EndAction::ContinueSource { .. } | EndAction::MaterialCut { .. }
-                    ) && self
-                        .tracks
-                        .at(from)
-                        .is_some_and(|track| track.state() == crate::bridge::SlotState::Ended))
-                    .then_some((index, armed))
-                })
-                .min_by_key(|(_, armed)| armed.seq);
-            let Some((index, armed)) = next else { break };
+        while let Some((index, armed)) = self.next_ended() {
             self.armed[index] = None;
             let Some(mut due) = level.resume(armed.seq, start, at) else {
                 continue;
@@ -121,21 +103,6 @@ impl Deck {
             }
             due.apply(());
             self.resolve_armed(level, start, at);
-        }
-    }
-
-    pub(in crate::rt) fn release_armed(&mut self, level: &LevelInbox<'_, DeckProtocol>) {
-        for (index, entry) in self.armed.iter_mut().enumerate() {
-            if let Some(armed) = entry.filter(|armed| !level.is_parked(armed.seq)) {
-                if matches!(armed.action, EndAction::MaterialCut { .. })
-                    && let Some(track) = self
-                        .tracks
-                        .at_mut(Slot::new(u16::try_from(index).unwrap_or(u16::MAX)))
-                {
-                    track.recover_material();
-                }
-                *entry = None;
-            }
         }
     }
 
@@ -237,7 +204,7 @@ impl Deck {
 
     pub(super) fn take_due_with_prefix(
         &mut self,
-        mut due: Due<'_, DeckProtocol>,
+        due: Due<'_, DeckProtocol>,
         clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
@@ -257,41 +224,9 @@ impl Deck {
         if matches!(due.commands(), [DeckPart::SwapSource { .. }]) {
             return self.swap_due(due);
         }
-        if let Some(DeckPart::MaterialCut { from, entry }) = due.commands().first() {
-            let (from, entry) = (*from, *entry);
-            if self.armed[from.index()].is_some() {
-                due.refuse(DeckRefusal::Occupied { slot: from });
-                return false;
-            }
-            due.commands_mut().remove(0);
-            let frames = kithara_signal::FrameCount::for_seconds(
-                crate::bridge::protocol::MATERIAL_CUT_SECONDS,
-                self.sample_rate,
-            );
-            if entry != due.at() + frames {
-                due.refuse(DeckRefusal::AxisRestarted);
-                return false;
-            }
-            let playing = self
-                .tracks
-                .at(from)
-                .is_some_and(|track| track.state() == crate::bridge::SlotState::Playing);
-            self.tails[from.index()].limit(frames.get());
-            if frames.get() > 0 {
-                if playing && let Some(track) = self.tracks.at_mut(from) {
-                    track.material_cut();
-                }
-                self.armed[from.index()] = Some(Armed {
-                    seq: due.defer(),
-                    action: EndAction::MaterialCut {
-                        deadline: entry,
-                        epoch: self.epoch,
-                    },
-                });
-                return false;
-            }
-            self.tails[from.index()].clear();
-        }
+        let Some(mut due) = self.start_material_cut(due) else {
+            return false;
+        };
         let context_valid = clock.is_valid();
         let cut = match self.prepare_continuation(&mut due, context_valid, prefix) {
             Ok(super::continuation::Preparation::Ready(cut)) => cut,
@@ -436,17 +371,7 @@ impl Deck {
             return Err(DeckRefusal::Deferral);
         }
         self.validate(commands)?;
-        if commands
-            .iter()
-            .skip(1)
-            .any(|part| matches!(part, DeckPart::MaterialCut { .. }))
-            || (matches!(commands.first(), Some(DeckPart::MaterialCut { .. }))
-                && commands
-                    .iter()
-                    .any(|part| matches!(part, DeckPart::ContinueSource { .. })))
-        {
-            return Err(DeckRefusal::Deferral);
-        }
+        super::material::validate_cuts(commands)?;
         self.programs.validate_manual(commands, seq)?;
         validate_program_starts(commands, at)?;
         if !clock.is_valid()

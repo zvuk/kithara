@@ -10,14 +10,14 @@ use tracing::warn;
 
 use super::{
     super::{
-        Queue, Transition,
+        Queue,
         command::play_error,
         slots::Role,
         types::{MaterialEntry, Placement, Target},
     },
     TransitionRequest,
 };
-use crate::{AdvanceReason, QueueError, QueueEvent, TrackSource, consts, track::failure_of};
+use crate::{QueueError, QueueEvent, TrackSource, consts, track::failure_of};
 
 pub(in crate::queue) struct PendingMaterial<S>
 where
@@ -129,9 +129,9 @@ where
         self.check_material_room(ahead)?;
         self.material.push_back(PendingMaterial {
             source,
+            entry: None,
             replaces,
             id,
-            entry: None,
         });
         Ok(None)
     }
@@ -144,27 +144,13 @@ where
         if self.material_owner().is_none() {
             return Ok(false);
         }
-        let entry = self.material.back().map_or_else(
-            || self.target?.material?.position(),
-            |pending| pending.entry,
-        );
-        if entry.is_some() {
-            return Err(PlayError::Full("material entry").into());
-        }
-        if self.material.is_empty() && self.target.is_some_and(|target| target.playing) {
-            self.check_material_room(0)?;
-        }
-        self.refuse_material_custody()?;
-        if self.pending_handover.is_some() && self.material.is_empty() {
+        self.check_material_seek()?;
+        if let Some(pending) = self.pending_handover.filter(|_| self.material.is_empty()) {
             let target = self.target.ok_or(PlayError::NotReady)?;
             let index = self.incoming_index(target.to).ok_or(PlayError::NotReady)?;
-            self.active
-                .get_mut(index)
-                .ok_or(PlayError::NoActiveSlot)?
-                .track
-                .apply(TrackCommand::Supersede, out)?;
-            self.target.as_mut().ok_or(PlayError::NotReady)?.stale =
-                self.pending_handover.map(|pending| pending.seq);
+            let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+            active.track.apply(TrackCommand::Supersede, out)?;
+            self.target.as_mut().ok_or(PlayError::NotReady)?.stale = Some(pending.seq);
         }
         if let Some(pending) = self.material.back_mut() {
             pending.entry = Some(to);
@@ -177,7 +163,17 @@ where
         Ok(true)
     }
 
-    fn refuse_material_custody(&mut self) -> Result<(), PlayError> {
+    fn check_material_seek(&mut self) -> Result<(), PlayError> {
+        let entry = self.material.back().map_or_else(
+            || self.target?.material?.position(),
+            |pending| pending.entry,
+        );
+        if entry.is_some() {
+            return Err(PlayError::Full("material entry"));
+        }
+        if self.material.is_empty() && self.target.is_some_and(|target| target.playing) {
+            self.check_material_room(0)?;
+        }
         let incoming = self
             .active_material()
             .and_then(|target| self.incoming_index(target.to));
@@ -190,6 +186,25 @@ where
             return Err(PlayError::NotReady);
         }
         Ok(())
+    }
+
+    pub(super) fn resume_material_seek(
+        &mut self,
+        to: Position,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        match self.seek_to(to, out) {
+            Ok(seq) => {
+                self.target.as_mut().ok_or(PlayError::NotReady)?.material =
+                    Some(MaterialEntry::Bound(to));
+                Ok(seq)
+            }
+            Err(QueueError::Play(PlayError::NotReady | PlayError::Full(_))) => Ok(None),
+            Err(error) => {
+                self.target = None;
+                Err(play_error(error))
+            }
+        }
     }
 
     pub(in crate::queue) fn start_material(
@@ -237,22 +252,19 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) {
-        if self.material.is_empty() || self.shutdown.is_cancelled() {
+        if self.material.is_empty() || output.is_none() || self.shutdown.is_cancelled() {
             return;
         }
+        let full = |out: &Outbox<'_>| out.deck_available() == 0 || out.dispatcher_available() == 0;
         for _ in 0..self.material.len() {
-            if output.is_none()
-                || out.deck_available() == 0
-                || out.dispatcher_available() == 0
-                || self.material_busy()
-            {
+            if full(out) || self.material_busy() {
                 return;
             }
             if let Err(error) = self.cancel_auto(out) {
                 tracing::debug!(%error, "material preparation waits for dispatcher room");
                 return;
             }
-            if out.dispatcher_available() == 0 || out.deck_available() == 0 {
+            if full(out) {
                 return;
             }
             if let Some(pending) = self.material.pop_front() {
@@ -292,18 +304,7 @@ where
         };
         self.remove_record(index, old, Some(id));
         self.insert_entry(id, source, Position::ZERO, Placement::At(index));
-        self.request_transition(
-            TransitionRequest {
-                at: When::Next,
-                id,
-                transition: Transition::None,
-                reason: AdvanceReason::RemovedCurrent,
-                auto: false,
-                playing,
-            },
-            output,
-            out,
-        )
+        self.request_transition(TransitionRequest::replacement(id, playing), output, out)
     }
 
     pub(super) fn material_floor(&self, earliest: SessionFrame) -> SessionFrame {
@@ -326,11 +327,8 @@ where
             return Ok(true);
         };
         let earliest = self.earliest()?;
-        let track = &mut self
-            .active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .track;
+        let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+        let track = &mut active.track;
         if let Some(to) = target.material.and_then(MaterialEntry::held) {
             if !Self::holds_position(track, to) {
                 match track.seek(to, out) {
@@ -348,7 +346,6 @@ where
         } else if !target.needs_cut() {
             return Ok(true);
         }
-        let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;
         Ok(target.playing
             || track.follows_host()
             || track.entry(Bound::AtOrAfter(earliest)).is_some())

@@ -60,12 +60,12 @@ fn sub_full_scale_click_marks_only_the_damaged_channel_at_the_seam() {
     let pcm: Vec<_> = crossfade().into_iter().flat_map(|x| [x, -x]).collect();
     ContinuityOracle::check(STRICT, &pcm, 2, RATE).assert_clean("100 ms equal-power fade");
     for width in 1..=5 {
-        let mut damaged = pcm.clone();
-        for frame in damaged.chunks_exact_mut(2).skip(SEAM).take(width) {
-            frame[1] += 0.5;
+        let mut pcm = pcm.clone();
+        for [_, right] in pcm.as_chunks_mut::<2>().0.iter_mut().skip(SEAM).take(width) {
+            *right += 0.5;
         }
-        assert!(damaged.iter().all(|sample| sample.abs() < 1.0));
-        let report = ContinuityOracle::check(STRICT, &damaged, 2, RATE);
+        assert!(pcm.iter().all(|sample| sample.abs() < 1.0));
+        let report = ContinuityOracle::check(STRICT, &pcm, 2, RATE);
         let click = matching(&report, ContinuityArtifactKind::StepClick, SEAM, 1);
         assert!(click.magnitude > 0.4);
         assert!(report.artifacts.iter().all(|hit| hit.channel == 1));
@@ -284,8 +284,8 @@ fn two_ms_dropout_in_one_channel_uses_strict_silence_amplitude() {
         .flat_map(|sample| [sample, sample])
         .collect();
     for value in [-0.5e-7, 0.0, 1e-7] {
-        for frame in pcm.chunks_exact_mut(2).skip(SEAM).take(96) {
-            frame[1] = value;
+        for [_, right] in pcm.as_chunks_mut::<2>().0.iter_mut().skip(SEAM).take(96) {
+            *right = value;
         }
         let report = ContinuityOracle::check(STREAMING, &pcm, 2, RATE);
         if value.abs() < 1e-7 {
@@ -318,7 +318,7 @@ fn one_sample_at_the_silence_limit_splits_two_short_runs() {
 fn report_orders_simultaneous_and_staggered_dropouts_by_frame_then_channel() {
     let mut pcm = vec![0.03125; 3 * (2 * CONTEXT + 144)];
     for (channel, start) in [(0, CONTEXT + 72), (1, CONTEXT + 72), (2, CONTEXT)] {
-        for frame in pcm.chunks_exact_mut(3).skip(start).take(72) {
+        for frame in pcm.as_chunks_mut::<3>().0.iter_mut().skip(start).take(72) {
             frame[channel] = 0.0;
         }
     }
@@ -333,22 +333,20 @@ fn report_orders_simultaneous_and_staggered_dropouts_by_frame_then_channel() {
 
 #[kithara::test]
 fn dropout_needs_two_complete_active_windows() {
-    let mut pcm = vec![0.017_782_8; 2 * CONTEXT + 48];
-    pcm[CONTEXT..CONTEXT + 48].fill(0.0);
-    let report = ContinuityOracle::check(STRICT, &pcm, 1, RATE);
-    matching(&report, ContinuityArtifactKind::DigitalDropout, CONTEXT, 0);
-    for clipped in [
-        &pcm[1..],
-        &pcm[..pcm.len() - 1],
-        &pcm[..CONTEXT + 48],
-        &pcm[CONTEXT..],
-    ] {
-        ContinuityOracle::check(STRICT, clipped, 1, RATE).assert_clean("missing context");
+    let (rate, flank, gap) = (8_000, 240, 8);
+    let end = flank + gap;
+    let mut pcm = vec![0.017_782_8; end + flank];
+    pcm[flank..end].fill(0.0);
+    let check = |samples: &[f32]| ContinuityOracle::check(STRICT, samples, 1, rate);
+    let report = check(&pcm);
+    matching(&report, ContinuityArtifactKind::DigitalDropout, flank, 0);
+    for clipped in [&pcm[1..], &pcm[..pcm.len() - 1], &pcm[..end], &pcm[flank..]] {
+        check(clipped).assert_clean("missing context");
     }
-    for start in [0, CONTEXT + 48] {
+    for start in [0, end] {
         let mut quiet = pcm.clone();
-        quiet[start..start + CONTEXT].fill(0.017_782_79);
-        ContinuityOracle::check(STRICT, &quiet, 1, RATE).assert_clean("one quiet flank");
+        quiet[start..start + flank].fill(0.017_782_79);
+        check(&quiet).assert_clean("one quiet flank");
     }
 }
 
@@ -427,8 +425,8 @@ fn zero_dc_window_is_invalid() {
 #[should_panic(expected = "invalid step bound")]
 fn invalid_bounds(#[case] step_floor: f64, #[case] envelope_ratio: f64) {
     let config = OracleConfig {
-        step_floor,
         envelope_ratio,
+        step_floor,
         ..OracleConfig::from(STRICT)
     };
     ContinuityOracle::check(config, &[0.0, 0.5], 1, RATE).assert_clean("bounds");

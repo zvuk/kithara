@@ -1,4 +1,4 @@
-use kithara_command::Seq;
+use kithara_command::{LevelInbox, Seq, Target};
 use kithara_signal::{SegmentId, SessionEpoch, SessionFrame};
 use kithara_sync::SessionAnchor;
 use kithara_warp::RenderContext;
@@ -6,7 +6,8 @@ use kithara_warp::RenderContext;
 use super::super::track::{CutPrefix, PlayerTrack};
 use crate::{
     CrossfadeEnvelope,
-    bridge::{DeckPart, DeckRefusal, Fade, Returned, Slot, SlotMark},
+    bridge::{DeckPart, DeckProtocol, DeckRefusal, Fade, Returned, Slot, SlotMark, SlotState},
+    rt::processor::Deck,
 };
 
 #[derive(Clone, Copy)]
@@ -116,6 +117,37 @@ pub(in crate::rt) enum EndAction {
 pub(in crate::rt) struct Armed {
     pub(in crate::rt) seq: Seq,
     pub(in crate::rt) action: EndAction,
+}
+
+impl Deck {
+    pub(super) fn next_ended(&self) -> Option<(usize, Armed)> {
+        self.tracks
+            .slots()
+            .filter_map(|slot| {
+                let armed = self.armed[slot.index()]?;
+                let on_end = matches!(
+                    armed.action,
+                    EndAction::Chain { .. } | EndAction::Adopt { .. }
+                );
+                let ended = on_end && self.tracks.at(slot)?.state() == SlotState::Ended;
+                ended.then_some((slot.index(), armed))
+            })
+            .min_by_key(|(_, armed)| armed.seq)
+    }
+
+    pub(in crate::rt) fn release_armed(&mut self, level: &LevelInbox<'_, DeckProtocol>) {
+        for (slot, entry) in self.tracks.slots().zip(&mut self.armed) {
+            let Some(armed) = entry.filter(|armed| !level.is_parked(armed.seq)) else {
+                continue;
+            };
+            if matches!(armed.action, EndAction::MaterialCut { .. })
+                && let Some(track) = self.tracks.at_mut(slot)
+            {
+                track.recover_material();
+            }
+            *entry = None;
+        }
+    }
 }
 
 pub(in crate::rt) fn shifted_slot(part: &DeckPart) -> Option<Slot> {

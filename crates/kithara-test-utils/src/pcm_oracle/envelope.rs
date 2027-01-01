@@ -70,9 +70,11 @@ impl Envelope {
     pub(super) fn predict(&self, after: &Self, pcm: &[f64], at: usize) -> (Prediction, Prediction) {
         let left = self.frames.len();
         let right = after.frames.len();
-        let past = self.trend.prediction(left);
-        let future = after.trend.prediction(right);
-        if matches!(past.model, Model::Pair { .. }) || matches!(future.model, Model::Pair { .. }) {
+        let mut past = self.trend.prediction(left);
+        let mut future = after.trend.prediction(right);
+        let left_pair = matches!(past.model, Model::Pair { .. });
+        let right_pair = matches!(future.model, Model::Pair { .. });
+        if left_pair || right_pair {
             let span = &pcm[self.frames.start..after.frames.end];
             let gap = left.saturating_sub(1)..span.len() - right;
             if let Some((lag, noise)) = repeated_period(span, gap, self.slope + after.slope) {
@@ -80,10 +82,12 @@ impl Envelope {
                     model: Model::Cycle(lag),
                     noise,
                 };
-                return (
-                    if at >= lag { cycle } else { past },
-                    if pcm.len() - at >= lag { cycle } else { future },
-                );
+                if left_pair && at >= lag {
+                    past = cycle;
+                }
+                if right_pair && pcm.len() - at >= lag {
+                    future = cycle;
+                }
             }
         }
         (past, future)

@@ -183,6 +183,19 @@ where
         Ok(())
     }
 
+    fn check_retarget(&mut self, request: TransitionRequest) -> Result<(), PlayError> {
+        if matches!(request.at, When::At(_)) {
+            if self.target.is_some_and(|target| target.material.is_some()) {
+                return Err(PlayError::NotReady);
+            }
+            self.refuse_exact_under_custody(request.id)
+        } else if request.playing {
+            self.check_material_play(request.at)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Rewrites the armed transition a request names again. An exact entry is
     /// admitted before the rewrite replaces anything: its refusal, or an entry
     /// that cannot proceed now, restores the transition as it stood. Replacing
@@ -206,14 +219,7 @@ where
         let withdrawn = self
             .pending_handover
             .is_some_and(|pending| pending.item == id);
-        if matches!(at, When::At(_)) {
-            if standing.is_some_and(|target| target.material.is_some()) {
-                return Err(PlayError::NotReady.into());
-            }
-            self.refuse_exact_under_custody(id)?;
-        } else if playing {
-            self.check_material_play(at)?;
-        }
+        self.check_retarget(request)?;
         let replace_pending_manual =
             matches!(at, When::At(frame) if self.same_frame_pending_manual(id, frame));
         if self.target.is_some_and(|target| target.auto)

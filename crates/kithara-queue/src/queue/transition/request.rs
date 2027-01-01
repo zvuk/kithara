@@ -30,6 +30,19 @@ pub(in crate::queue) struct TransitionRequest {
     pub(in crate::queue) playing: bool,
 }
 
+impl TransitionRequest {
+    pub(in crate::queue) fn replacement(id: TrackId, playing: bool) -> Self {
+        Self {
+            at: When::Next,
+            id,
+            transition: Transition::None,
+            reason: AdvanceReason::RemovedCurrent,
+            auto: false,
+            playing,
+        }
+    }
+}
+
 impl<S, F> Queue<S, F>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -527,18 +540,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         if let Some(to) = target.material.and_then(MaterialEntry::held) {
-            match self.seek_to(to, out) {
-                Ok(seq) => {
-                    self.target.as_mut().ok_or(PlayError::NotReady)?.material =
-                        Some(MaterialEntry::Bound(to));
-                    return Ok(seq);
-                }
-                Err(QueueError::Play(PlayError::NotReady | PlayError::Full(_))) => return Ok(None),
-                Err(error) => {
-                    self.target = None;
-                    return Err(play_error(error));
-                }
-            }
+            return self.resume_material_seek(to, out);
         }
         if target.material.is_some()
             && let Some(SeekPosition::Pending { segment, .. }) = self.held_position

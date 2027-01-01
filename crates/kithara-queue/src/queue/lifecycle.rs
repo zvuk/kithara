@@ -111,6 +111,14 @@ where
         self.evict_entry(index, id, None, output, out)
     }
 
+    fn replacement_playing(&self, id: TrackId, has_successor: bool) -> Result<bool, PlayError> {
+        let playing = self.is_entry_playing(id);
+        if playing && has_successor {
+            self.check_material_room(0)?;
+        }
+        Ok(playing)
+    }
+
     fn evict_entry(
         &mut self,
         index: usize,
@@ -132,10 +140,7 @@ where
             })
             .flatten();
         let replaced = incoming.is_some();
-        let playing = self.is_entry_playing(id);
-        if playing && replacement.is_some() {
-            self.check_material_room(0)?;
-        }
+        let playing = self.replacement_playing(id, replacement.is_some())?;
         let shifted = !replaced && self.current_index().is_some_and(|current| current > index);
         if self.target.is_some_and(|target| target.to == id) {
             self.cancel_target(out)?;
@@ -152,18 +157,8 @@ where
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
         }
         if let Some(replacement) = replacement.filter(|_| current || removal_seq.is_some()) {
-            let entry = self.request_transition(
-                TransitionRequest {
-                    at: When::Next,
-                    id: replacement,
-                    transition: Transition::None,
-                    reason: AdvanceReason::RemovedCurrent,
-                    auto: false,
-                    playing,
-                },
-                output,
-                out,
-            )?;
+            let request = TransitionRequest::replacement(replacement, playing);
+            let entry = self.request_transition(request, output, out)?;
             if let (Some(pending), Some(seq), Some(target)) =
                 (pending, removal_seq, &mut self.target)
             {
