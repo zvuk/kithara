@@ -1,26 +1,34 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
+use std::num::NonZeroUsize;
+
 use kithara::{
     abr::AbrMode,
+    assets::{AssetStore, StorageBackend},
     events::TrackId,
     platform::{
         time,
         time::{Duration, sleep},
         tokio::sync::broadcast::error::RecvError,
     },
-    play::{ResourceConfig, ResourceSrc},
+    play::{CrossfadeLength, CrossfadeSettings, ResourceConfig, ResourceSrc},
     queue::{QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
 };
 use kithara_integration_tests::{
-    HlsFixtureBuilder, TestServerHelper, event::TestEvent, fixture_protocol::DelayRule,
-    hls_server::aes128_encryption, kithara, offline::DiskQueue,
+    HlsFixtureBuilder, TestServerHelper,
+    event::TestEvent,
+    fixture_protocol::DelayRule,
+    hls_fixture::create_test_downloader,
+    hls_server::aes128_encryption,
+    kithara,
+    offline::{DiskQueue, QueueTicker, open_paced_queue},
 };
 use kithara_test_fixtures::SignalAsset;
 use kithara_test_utils::{temp_dir, wait::POLL_TICK};
 use url::Url;
 
-use crate::bufpool_ext::TestPools;
+use crate::bufpool_ext::{TestPools, pools};
 
 mod consts {
     use super::Duration;
@@ -28,6 +36,7 @@ mod consts {
     pub(super) const SEGMENT_DELAY_MS: u64 = 20;
     pub(super) const SEGMENT_COUNT: usize = 4;
     pub(super) const SEGMENT_DURATION_S: f64 = 2.0;
+    pub(super) const REPLAY_CACHE_CAPACITY: usize = 32;
     pub(super) const LOAD_DEADLINE: Duration = Duration::from_secs(20);
 }
 
@@ -281,17 +290,26 @@ async fn switch_back_to_mp3_restarts_audio_not_just_ui(
 ) {
     let (_helper, url_a, url_b) = mp3_hls_pair;
 
-    let temp = temp_dir();
-    let DiskQueue {
-        queue,
-        downloader,
-        store,
-        ticker: mut tick_handle,
-        ..
-    } = DiskQueue::builder(temp.path())
-        .crossfade_seconds(crossfade_seconds)
-        .open()
-        .await;
+    let pools = pools();
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Memory)
+        .cache_capacity(
+            NonZeroUsize::new(consts::REPLAY_CACHE_CAPACITY)
+                .expect("retain the MP3 and the full HLS fixture"),
+        )
+        .build();
+    let downloader = create_test_downloader();
+    let queue = open_paced_queue(pools, store.clone()).await;
+    queue
+        .run(move |q| {
+            q.set_crossfade_settings(CrossfadeSettings {
+                duration: CrossfadeLength::Seconds(crossfade_seconds),
+                ..CrossfadeSettings::default()
+            })
+        })
+        .await
+        .expect("valid replay crossfade settings");
+    let mut tick_handle = QueueTicker::spawn(queue.control(), Duration::from_millis(50));
 
     let mk_cfg = |url: &Url| {
         ResourceConfig::for_src(ResourceSrc::parse(url.as_str()).expect("valid fixture URL"))
