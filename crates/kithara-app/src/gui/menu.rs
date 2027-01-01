@@ -106,14 +106,14 @@ mod tests {
     }
 
     fn radios(menu: &Menu) -> (&Radio, &Radio) {
-        match menu.items() {
+        match menu.as_slice() {
             [Item::Header(_), Item::Radio(three), Item::Radio(four)] => (three, four),
             _ => panic!("the eq menu holds a header and two radio rows"),
         }
     }
 
     fn only_command(menu: &Menu) -> &Command {
-        match menu.items() {
+        match menu.as_slice() {
             [Item::Command(command)] => command,
             _ => panic!("the menu holds one command"),
         }

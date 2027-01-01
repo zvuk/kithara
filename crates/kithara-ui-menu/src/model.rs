@@ -58,44 +58,7 @@ pub enum Item {
 }
 
 /// The items a context menu holds, in drawing order.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Menu {
-    items: Vec<Item>,
-}
-
-impl Menu {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { items: Vec::new() }
-    }
-
-    pub fn push(&mut self, item: Item) {
-        self.items.push(item);
-    }
-
-    #[must_use]
-    pub fn items(&self) -> &[Item] {
-        &self.items
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-}
-
-impl FromIterator<Item> for Menu {
-    fn from_iter<T: IntoIterator<Item = Item>>(iter: T) -> Self {
-        Self {
-            items: iter.into_iter().collect(),
-        }
-    }
-}
+pub type Menu = Vec<Item>;
 
 #[cfg(test)]
 mod tests {

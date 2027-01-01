@@ -69,7 +69,7 @@ impl<'document> MenuPresenter<'document> {
         }];
         let mut menu = self.menu;
         for (depth, &(index, _)) in self.state.path.iter().enumerate() {
-            let Some(Item::Submenu(submenu)) = menu.items().get(index) else {
+            let Some(Item::Submenu(submenu)) = menu.get(index) else {
                 break;
             };
             let Some(parent) = surfaces.last() else { break };
@@ -114,7 +114,7 @@ impl<'document> MenuPresenter<'document> {
         if in_place {
             width = width.max(label_width(text, self.skin, "Back", false));
         }
-        for item in menu.items() {
+        for item in menu {
             height += item_height(item, item_h);
             width = width.max(item_width(text, self.skin, item));
         }
@@ -183,7 +183,6 @@ fn hit_of(menu: &Menu, slot: Slot, depth: usize) -> Option<MenuHit> {
     match slot {
         Slot::Back => Some(MenuHit::new(depth, HitKind::Back)),
         Slot::Item(index) => menu
-            .items()
             .get(index)
             .filter(|item| reachable(item))
             .map(|_| MenuHit::new(depth, HitKind::Row(index))),

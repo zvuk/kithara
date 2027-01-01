@@ -144,7 +144,7 @@ impl MenuState {
     pub(super) fn level(&self) -> Option<&Menu> {
         let mut menu = self.menu.as_ref()?;
         for &(index, _) in &self.path {
-            match menu.items().get(index)? {
+            match menu.get(index)? {
                 Item::Submenu(submenu) => menu = &submenu.menu,
                 Item::Command(_)
                 | Item::Check(_)
@@ -254,7 +254,7 @@ impl MenuState {
     }
 
     fn item(&self, index: usize) -> Option<&Item> {
-        self.level()?.items().get(index)
+        self.level()?.get(index)
     }
 }
 
@@ -275,5 +275,5 @@ pub(super) fn reachable(item: &Item) -> bool {
 }
 
 pub(super) fn first_selectable(menu: Option<&Menu>) -> Option<usize> {
-    menu?.items().iter().position(reachable)
+    menu?.iter().position(reachable)
 }

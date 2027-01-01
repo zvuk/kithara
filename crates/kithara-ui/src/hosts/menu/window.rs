@@ -24,7 +24,7 @@ pub(super) fn rows(menu: Option<&Menu>, in_place: bool, item_h: f32) -> Vec<(Slo
         .into_iter()
         .chain(
             menu.into_iter()
-                .flat_map(Menu::items)
+                .flat_map(Menu::as_slice)
                 .enumerate()
                 .map(|(index, item)| (Slot::Item(index), item_height(item, item_h))),
         )

@@ -167,14 +167,6 @@ fn descriptors<'a>(targets: impl Iterator<Item = &'a EngineTarget>) -> Vec<Descr
 }
 
 impl HostedEngine {
-    pub(crate) fn focused_path(&self) -> Option<String> {
-        self.engine.borrow().focused_path().map(str::to_owned)
-    }
-
-    pub(crate) fn focus_path(&self, path: Option<&str>) -> bool {
-        self.engine.borrow_mut().focus_path(path)
-    }
-
     pub(crate) fn new(
         owner: WidgetId,
         targets: Vec<Within<EngineTarget>>,
@@ -642,10 +634,13 @@ impl HostedEngine {
 
     delegate::delegate! {
         to self.engine.borrow() {
+            #[expr($.map(str::to_owned))]
+            pub(crate) fn focused_path(&self) -> Option<String>;
             #[expr($.map(|(at, path)| (at, path.to_owned())))]
             pub(crate) fn deadline(&self) -> Option<(Duration, String)>;
         }
         to self.engine.borrow_mut() {
+            pub(crate) fn focus_path(&self, path: Option<&str>) -> bool;
             pub(crate) fn fire_press(&self, path: &str);
             pub(crate) fn set_press_time(&self, now: Duration);
             pub(crate) fn retire_presses(&self);

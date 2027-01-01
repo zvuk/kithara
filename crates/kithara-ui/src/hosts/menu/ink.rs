@@ -68,7 +68,7 @@ impl MenuPresenter<'_> {
                 );
             }
             Slot::Item(index) => {
-                let Some(item) = surface.menu.items().get(index) else {
+                let Some(item) = surface.menu.get(index) else {
                     return;
                 };
                 let lit = surface.highlight == Some(index);
