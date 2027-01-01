@@ -55,10 +55,12 @@ impl SearchBudget {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Candidate {
     line: TempoLine,
-    support: f64,
     error: f64,
+    resultant: f64,
+    inliers: usize,
 }
 
 impl Candidate {
@@ -74,19 +76,39 @@ impl Candidate {
             period,
         };
         let (inliers, error) = line.score(markers);
-        let support = inliers.to_f64().expect("invariant: marker count fits f64") * sin.hypot(cos);
         Self {
             line,
-            support,
             error,
+            resultant: sin.hypot(cos),
+            inliers,
         }
     }
 
     fn outranks(&self, other: &Self) -> bool {
-        self.support
-            .total_cmp(&other.support)
+        self.inliers
+            .cmp(&other.inliers)
             .then_with(|| other.error.total_cmp(&self.error))
             .is_gt()
+    }
+
+    fn weighted_support(&self) -> f64 {
+        self.inliers
+            .to_f64()
+            .expect("invariant: marker count fits f64")
+            * self.resultant
+    }
+
+    fn outweighs(&self, other: &Self) -> bool {
+        self.weighted_support()
+            .total_cmp(&other.weighted_support())
+            .then_with(|| other.error.total_cmp(&self.error))
+            .is_gt()
+    }
+
+    /// The squared resultant minus the marker count sums the dot products
+    /// of all distinct ordered pairs of unit phase vectors.
+    const fn phases_agree(&self, count: f64) -> bool {
+        self.resultant * self.resultant > count
     }
 }
 
@@ -133,6 +155,7 @@ pub(super) fn search(
         return None;
     }
     let mut best = Candidate::new(markers, seed);
+    let mut weighted = best;
     let span = markers[markers.len() - 1].1.at - markers[0].1.at;
     if span > 0.0 {
         let step = consts::STEADY_TOLERANCE_SECONDS * seed / span * SEARCH_DRIFT_FRACTION;
@@ -145,12 +168,19 @@ pub(super) fn search(
             if candidate.outranks(&best) {
                 best = candidate;
             }
+            if candidate.outweighs(&weighted) {
+                weighted = candidate;
+            }
             let next = period + step;
             if next <= period {
                 break;
             }
             period = next;
         }
+    }
+    let count = markers.len().to_f64()?;
+    if !best.phases_agree(count) && weighted.phases_agree(count) {
+        best = weighted;
     }
     Some(refine(best.line, markers))
 }
@@ -160,8 +190,25 @@ mod tests {
     use kithara_beat::GridBeat;
     use kithara_test_utils::kithara;
 
-    use super::super::place;
+    use super::{super::place, SearchBudget, search};
     use crate::consts;
+
+    #[kithara::test]
+    fn coherent_inlier_ties_keep_the_least_error_cue() {
+        const MARKERS_MS: [u32; 11] = [
+            400, 1_000, 1_500, 2_000, 2_500, 3_000, 3_500, 4_000, 4_500, 5_000, 5_600,
+        ];
+        const MS_PER_SECOND: u32 = 1_000;
+        const PERIOD: f64 = 0.5;
+
+        let markers = MARKERS_MS.map(|ms| {
+            let at = f64::from(ms) / f64::from(MS_PER_SECOND);
+            (u64::from(ms), GridBeat { at, ordinal: 0 })
+        });
+        let mut budget = SearchBudget::new(Some(consts::ARCHIVE_WITNESS_MAX_FIT_EVALS));
+        let line = search(&markers, PERIOD, &mut budget).expect("bounded search");
+        assert_eq!(line.at(1), Some(1.0));
+    }
 
     #[kithara::test]
     fn alternating_half_cycles_do_not_discard_every_other_phrase() {
