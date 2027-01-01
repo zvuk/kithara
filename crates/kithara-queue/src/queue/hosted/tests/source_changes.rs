@@ -354,10 +354,8 @@ impl Material {
     }
 
     fn handover(&mut self) -> Vec<Receipt<DeckProtocol>> {
-        let seq = match self.queue.pending_handover {
-            Some(pending) => pending.seq,
-            None => self.seat(),
-        };
+        let handover = self.queue.pending_handover;
+        let seq = handover.map_or_else(|| self.seat(), |pending| pending.seq);
         let mut receipts = Vec::new();
         loop {
             self.deck.ring.publish().expect("publish handover");
@@ -445,9 +443,7 @@ impl Material {
 
     fn enter_continued(&mut self) {
         let receipts = self.handover();
-        let mut parts = receipts
-            .iter()
-            .flat_map(|receipt| &receipt.batch().commands);
+        let mut parts = receipts.iter().flat_map(|r| &r.batch().commands);
         assert!(parts.clone().any(is_continuation));
         assert!(!parts.any(|part| matches!(part, DeckPart::MaterialCut { .. })));
         self.settle(receipts);

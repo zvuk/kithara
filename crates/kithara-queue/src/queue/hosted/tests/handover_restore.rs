@@ -4708,13 +4708,11 @@ async fn a_withdrawn_replacement_recovers_paused_in_either_receipt_order(
     );
     let mut initial_receipts = Some(receipts);
     for at in [128, 256, 384, 512] {
-        let receipts = match initial_receipts.take() {
-            Some(receipts) => receipts,
-            None => rig
-                .deck
+        let receipts = initial_receipts.take().unwrap_or_else(|| {
+            rig.deck
                 .block(SessionFrame::new(at), 7.0)
-                .expect("paused reseat resolves"),
-        };
+                .expect("paused reseat resolves")
+        });
         for receipt in receipts {
             let seq = receipt.seq();
             let (outcome, mut batch) = receipt.into();
