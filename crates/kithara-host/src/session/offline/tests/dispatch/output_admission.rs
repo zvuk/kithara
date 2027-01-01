@@ -1,11 +1,18 @@
 use std::task::Poll;
 
 use kithara_command::{Refused, Seq};
+use kithara_events::EventBus;
 use kithara_platform::time::Instant;
 use kithara_play::{DeckPass, Outbox};
 use kithara_signal::SessionFrame;
 
-use super::*;
+use super::{
+    BeatGridId, Command, HostOwner, HostSettingsChange, HostSettingsExec, NonZeroU32, Ordering,
+    OutputPhase, OwnerPosts, PlayError, Queue, RouteLossProbe, SessionError, Tempo, TestPools,
+    TestState, When, answering_mailbox, kithara, registration, route_loss, start_route_loss_stream,
+    test_state,
+};
+use crate::{CycleEvent, api::CycleEnvelope, session::transport::cycle_tests::wake_requests};
 
 struct PreparingOwner {
     inner: TestState,
@@ -130,6 +137,32 @@ fn a_failed_output_answers_each_held_post_with_the_typed_start_error() {
         ));
     }
     assert!(untouched, "a refused start must not execute registration");
+}
+
+#[kithara::test]
+fn failed_output_refuses_deferred_cycle_posts_without_tickets() {
+    let mut owner = PreparingOwner {
+        inner: test_state(start_route_loss_stream),
+        preparation: Poll::Pending,
+        blocked: None,
+    };
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
+    let mut posts = OwnerPosts::new();
+    let bus = EventBus::default();
+    let mut events = bus.subscribe::<CycleEvent>();
+    let expected = wake_requests(&bus).map(|(refusal, request)| {
+        let command = Command::Cycle(CycleEnvelope::new(request));
+        drop(postbox.post(command).expect("post cycle"));
+        refusal
+    });
+    posts.drain(&mut owner, &mut mailbox);
+    assert!(events.try_recv().is_err());
+    owner.preparation = Poll::Ready(Err(PlayError::NotReady));
+    posts.drain(&mut owner, &mut mailbox);
+    for refusal in expected {
+        assert_eq!(events.try_recv().expect("refusal").event, refusal);
+    }
+    assert!(events.try_recv().is_err());
 }
 
 #[kithara::test]
