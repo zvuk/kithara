@@ -3,8 +3,8 @@ use wasm_bindgen::JsValue;
 
 use super::marshal::{
     consts::{FAILURE, KIND},
-    set_bool, set_f64, set_failure, set_js, set_opt_f64, set_opt_str, set_opt_u64_f64,
-    set_retry_after, set_str, set_u64_f64,
+    set_bool, set_f64, set_failure, set_js, set_opt_f64, set_opt_str, set_opt_u64_f64, set_str,
+    set_u64_f64, set_u64_or_null,
 };
 use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
@@ -477,7 +477,7 @@ fn set_decode_kind(obj: &Object, kind: FfiDecodeErrorKind) {
     } = kind
     {
         set_f64(obj, "decode_status", f64::from(status));
-        set_retry_after(obj, "decode_retry_after_secs", retry_after_secs);
+        set_u64_or_null(obj, "decode_retry_after_secs", retry_after_secs);
     }
 }
 

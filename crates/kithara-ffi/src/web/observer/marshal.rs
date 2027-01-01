@@ -84,9 +84,9 @@ pub(crate) fn set_js(obj: &Object, key: &str, val: &JsValue) {
 }
 
 #[inline(never)]
-pub(super) fn set_retry_after(obj: &Object, key: &str, seconds: Option<u64>) {
-    match seconds {
-        Some(secs) => set_u64(obj, key, secs),
+pub(super) fn set_u64_or_null(obj: &Object, key: &str, val: Option<u64>) {
+    match val {
+        Some(val) => set_u64(obj, key, val),
         None => set_js(obj, key, &JsValue::NULL),
     }
 }
@@ -171,14 +171,14 @@ pub(crate) fn encode_crossfade_duration(
 }
 
 /// Set `key` to a failure's wire shape: `{ kind, detail }`, plus
-/// `retry_after_secs` as a number or `null` when the kind is rate limited.
+/// `retry_after_secs` as a `BigInt` or `null` when the kind is rate limited.
 #[inline(never)]
 pub(crate) fn set_failure(obj: &Object, key: &str, failure: &FfiSourceFailure) {
     let wire = Object::new();
     set_str(&wire, consts::KIND, source_failure_kind_str(failure.kind));
     set_str(&wire, consts::DETAIL, &failure.detail);
     if let FfiSourceFailureKind::RateLimited { retry_after_secs } = failure.kind {
-        set_retry_after(&wire, consts::RETRY_AFTER_SECS, retry_after_secs);
+        set_u64_or_null(&wire, consts::RETRY_AFTER_SECS, retry_after_secs);
     }
     set_js(obj, key, &wire);
 }
