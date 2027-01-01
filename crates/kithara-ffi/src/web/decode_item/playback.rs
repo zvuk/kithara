@@ -76,16 +76,16 @@ pub(super) fn decoder_changed(data: &JsValue) -> Option<FfiItemEvent> {
         codec: get_str(data, "codec").map(|value| ItemDecode::decode_audio_codec_kind(Some(value))),
         container: get_str(data, "container")
             .map(|value| ItemDecode::decode_container_kind(Some(value))),
-        sample_rate: ItemDecode::narrow_u32(get_f64(data, "sample_rate")?),
-        channels: ItemDecode::narrow_u16(get_f64(data, "channels")?),
-        bit_depth: get_f64(data, "bit_depth").map(ItemDecode::narrow_u16),
-        bitrate: get_f64(data, "bitrate").map(ItemDecode::narrow_u32),
+        sample_rate: ItemDecode::number_u32(data, "sample_rate")?,
+        channels: ItemDecode::number_u16(data, "channels")?,
+        bit_depth: ItemDecode::number_u16(data, "bit_depth"),
+        bitrate: ItemDecode::number_u32(data, "bitrate"),
         cause: ItemDecode::decode_decoder_change_cause(get_str(data, "cause")),
-        variant: get_f64(data, "variant").map(ItemDecode::narrow_u32),
-        base_offset: ItemDecode::narrow_u64(get_f64(data, "base_offset")?),
+        variant: ItemDecode::number_u32(data, "variant"),
+        base_offset: ItemDecode::number_u64(data, "base_offset")?,
         duration_seconds: get_f64(data, "duration_seconds"),
-        gapless_leading: ItemDecode::narrow_u64(get_f64(data, "gapless_leading")?),
-        gapless_trailing: ItemDecode::narrow_u64(get_f64(data, "gapless_trailing")?),
+        gapless_leading: ItemDecode::number_u64(data, "gapless_leading")?,
+        gapless_trailing: ItemDecode::number_u64(data, "gapless_trailing")?,
         has_gapless: get_bool(data, "has_gapless")?,
     })
 }
@@ -101,43 +101,43 @@ pub(super) fn decode_error(data: &JsValue) -> Option<FfiItemEvent> {
 
 pub(super) fn gapless_resolved(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::GaplessResolved {
-        leading_frames: ItemDecode::narrow_u64(get_f64(data, "leading_frames")?),
-        trailing_frames: ItemDecode::narrow_u64(get_f64(data, "trailing_frames")?),
+        leading_frames: ItemDecode::number_u64(data, "leading_frames")?,
+        trailing_frames: ItemDecode::number_u64(data, "trailing_frames")?,
         domain: ItemDecode::decode_frame_domain(get_str(data, "domain")),
         codec: get_str(data, "codec").map(|value| ItemDecode::decode_audio_codec_kind(Some(value))),
-        sample_rate: ItemDecode::narrow_u32(get_f64(data, "sample_rate")?),
+        sample_rate: ItemDecode::number_u32(data, "sample_rate")?,
     })
 }
 
 pub(super) fn decoder_ready(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::DecoderReady {
-        base_offset: ItemDecode::narrow_u64(get_f64(data, "base_offset")?),
-        variant: get_f64(data, "variant").map(ItemDecode::narrow_u32),
+        base_offset: ItemDecode::number_u64(data, "base_offset")?,
+        variant: ItemDecode::number_u32(data, "variant"),
     })
 }
 
 pub(super) fn audio_format_detected(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::AudioFormatDetected {
-        channels: ItemDecode::narrow_u16(get_f64(data, "channels")?),
-        sample_rate: ItemDecode::narrow_u32(get_f64(data, "sample_rate")?),
+        channels: ItemDecode::number_u16(data, "channels")?,
+        sample_rate: ItemDecode::number_u32(data, "sample_rate")?,
     })
 }
 
 pub(super) fn audio_format_changed(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::AudioFormatChanged {
-        old_channels: ItemDecode::narrow_u16(get_f64(data, "old_channels")?),
-        old_sample_rate: ItemDecode::narrow_u32(get_f64(data, "old_sample_rate")?),
-        new_channels: ItemDecode::narrow_u16(get_f64(data, "new_channels")?),
-        new_sample_rate: ItemDecode::narrow_u32(get_f64(data, "new_sample_rate")?),
+        old_channels: ItemDecode::number_u16(data, "old_channels")?,
+        old_sample_rate: ItemDecode::number_u32(data, "old_sample_rate")?,
+        new_channels: ItemDecode::number_u16(data, "new_channels")?,
+        new_sample_rate: ItemDecode::number_u32(data, "new_sample_rate")?,
     })
 }
 
 pub(super) fn resampler_configured(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::ResamplerConfigured {
         backend: ItemDecode::decode_resampler_kind(get_str(data, "backend")),
-        input_rate: ItemDecode::narrow_u32(get_f64(data, "input_rate")?),
-        output_rate: ItemDecode::narrow_u32(get_f64(data, "output_rate")?),
-        channels: ItemDecode::narrow_u16(get_f64(data, "channels")?),
+        input_rate: ItemDecode::number_u32(data, "input_rate")?,
+        output_rate: ItemDecode::number_u32(data, "output_rate")?,
+        channels: ItemDecode::number_u16(data, "channels")?,
         bypassed: get_bool(data, "bypassed")?,
     })
 }
@@ -145,28 +145,28 @@ pub(super) fn resampler_configured(data: &JsValue) -> Option<FfiItemEvent> {
 pub(super) fn playback_resampler_configured(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::PlaybackResamplerConfigured {
         backend: ItemDecode::decode_playback_resampler_kind(get_str(data, "backend")),
-        host_sample_rate: ItemDecode::narrow_u32(get_f64(data, "host_sample_rate")?),
-        source_sample_rate: ItemDecode::narrow_u32(get_f64(data, "source_sample_rate")?),
+        host_sample_rate: ItemDecode::number_u32(data, "host_sample_rate")?,
+        source_sample_rate: ItemDecode::number_u32(data, "source_sample_rate")?,
         active: get_bool(data, "active")?,
     })
 }
 
 pub(super) fn underrun_started(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::UnderrunStarted {
-        position_ms: ItemDecode::narrow_u64(get_f64(data, "position_ms")?),
+        position_ms: ItemDecode::number_u64(data, "position_ms")?,
     })
 }
 
 pub(super) fn underrun_ended(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::UnderrunEnded {
-        position_ms: ItemDecode::narrow_u64(get_f64(data, "position_ms")?),
+        position_ms: ItemDecode::number_u64(data, "position_ms")?,
     })
 }
 
 pub(super) fn buffer_health(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::BufferHealth {
-        buffered_ms: ItemDecode::narrow_u64(get_f64(data, "buffered_ms")?),
-        decoded_frontier_ms: ItemDecode::narrow_u64(get_f64(data, "decoded_frontier_ms")?),
+        buffered_ms: ItemDecode::number_u64(data, "buffered_ms")?,
+        decoded_frontier_ms: ItemDecode::number_u64(data, "decoded_frontier_ms")?,
     })
 }
 
