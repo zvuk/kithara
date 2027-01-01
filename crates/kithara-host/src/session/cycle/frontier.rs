@@ -67,7 +67,7 @@ impl Frontier {
     pub(super) fn seal(
         &mut self,
         root: &mut LevelInbox<'_, HostProtocol>,
-        mut current: Span,
+        current: Span,
         end: SessionFrame,
         lead: u32,
         epoch: SessionEpoch,
@@ -77,6 +77,24 @@ impl Frontier {
         self.sealed_anchor = current.anchor();
         mem::swap(&mut self.laws, &mut self.sealed);
         self.laws.clear();
+        Self::collect(root, current, bound, epoch, &mut self.laws)?;
+        let drifted = self
+            .sealed_until
+            .is_some_and(|until| self.drifts(end, until.min(bound)));
+        self.sealed_until = Some(bound);
+        if drifted {
+            return Err(CycleFault::SealedTempo);
+        }
+        Ok(())
+    }
+
+    pub(super) fn collect(
+        root: &LevelInbox<'_, HostProtocol>,
+        mut current: Span,
+        bound: SessionFrame,
+        epoch: SessionEpoch,
+        laws: &mut Vec<(SessionFrame, SessionAnchor)>,
+    ) -> Result<(), CycleFault> {
         for (when, committed, commands) in root.scheduled() {
             let When::At(at) = when else {
                 continue;
@@ -98,23 +116,16 @@ impl Frontier {
                 continue;
             }
             let anchor = staged.anchor.ok_or(CycleFault::Timing)?;
-            if let Some((frame, previous)) = self.laws.last_mut()
+            if let Some((frame, previous)) = laws.last_mut()
                 && *frame == at
             {
                 *previous = anchor;
                 continue;
             }
-            if self.laws.len() == self.laws.capacity() {
+            if laws.len() == laws.capacity() {
                 return Err(CycleFault::Capacity);
             }
-            self.laws.push((at, anchor));
-        }
-        let drifted = self
-            .sealed_until
-            .is_some_and(|until| self.drifts(end, until.min(bound)));
-        self.sealed_until = Some(bound);
-        if drifted {
-            return Err(CycleFault::SealedTempo);
+            laws.push((at, anchor));
         }
         Ok(())
     }

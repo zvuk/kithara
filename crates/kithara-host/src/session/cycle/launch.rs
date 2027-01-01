@@ -1,14 +1,22 @@
 use std::ops::Range;
 
-use kithara_signal::{FrameCount, SessionFrame};
+use kithara_command::LevelInbox;
+use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_sync::{SessionBeat, TempoTrajectory};
 use num_traits::{FromPrimitive, cast::ToPrimitive};
 
 use super::{
     capacity::CycleLimits,
-    event::{Binding, CycleReject},
+    command::decode,
+    event::{Binding, CycleFault, CycleReject},
+    frontier::Frontier,
+    runtime::CycleRuntime,
 };
-use crate::consts::{CYCLE_LAUNCH_POINTS_PER_FRAME, CYCLE_MAX_BINDINGS};
+use crate::{
+    consts::{CYCLE_LAUNCH_POINTS_PER_FRAME, CYCLE_MAX_BINDINGS},
+    rt::{AppliedSpans, Span},
+    session::{queue::HostProtocol, transport::TransportProcessError},
+};
 
 /// A quantized launch resolved on the committed tempo map.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,4 +130,85 @@ pub(crate) fn validate_bindings(bindings: &[Binding]) -> Result<(), CycleReject>
 
 pub(crate) fn lead_frames(lead: u32) -> FrameCount {
     FrameCount::new(usize::try_from(lead).unwrap_or(usize::MAX))
+}
+
+impl CycleRuntime {
+    pub(super) fn finish_launches(
+        &mut self,
+        root: &mut LevelInbox<'_, HostProtocol>,
+        spans: &AppliedSpans,
+        frames: Range<SessionFrame>,
+        epoch: SessionEpoch,
+    ) {
+        let Some(target) = self
+            .pending_launches
+            .iter()
+            .map(|pending| pending.target)
+            .max()
+        else {
+            return;
+        };
+        let Range { start, end } = frames;
+        let bound = end.max(target + FrameCount::new(1));
+        self.collect_applied(&spans.closed, spans.current, start);
+        let mut ready = self.collect_pending(root, spans.current, bound, epoch);
+        if ready.is_ok() {
+            let accepted = self
+                .pending_launches
+                .iter()
+                .filter(|pending| self.verify_launch(pending.origin, pending.target).is_ok());
+            if let Some(target) = accepted.map(|pending| pending.target).max() {
+                root.abort_undecided(target + FrameCount::new(1));
+                self.collect_applied(&spans.closed, spans.current, start);
+                ready = self.collect_pending(root, spans.current, bound, epoch);
+            }
+        }
+        for index in 0..self.pending_launches.len() {
+            let pending = self.pending_launches[index];
+            let Some(due) = root.resume(pending.seq, start, pending.at) else {
+                continue;
+            };
+            let valid = ready.and_then(|()| {
+                let (header, _) = decode(due.commands()).ok_or(TransportProcessError::CycleEdit)?;
+                self.verify_launch(header.origin, header.target)
+            });
+            match valid.and_then(|()| self.apply_due(&due, epoch)) {
+                Ok(()) => due.apply(pending.revision),
+                Err(error) => due.refuse(error),
+            }
+        }
+        self.pending_launches.clear();
+    }
+
+    fn collect_pending(
+        &mut self,
+        root: &LevelInbox<'_, HostProtocol>,
+        current: Span,
+        bound: SessionFrame,
+        epoch: SessionEpoch,
+    ) -> Result<(), TransportProcessError> {
+        Frontier::collect(root, current, bound, epoch, &mut self.laws).map_err(
+            |fault| match fault {
+                CycleFault::Capacity => TransportProcessError::CycleCapacity,
+                _ => TransportProcessError::InvalidBeatRange,
+            },
+        )
+    }
+
+    fn verify_launch(
+        &self,
+        origin: f64,
+        target: SessionFrame,
+    ) -> Result<(), TransportProcessError> {
+        if self.laws.is_empty() {
+            return Err(TransportProcessError::InvalidBeatRange);
+        }
+        let frame = self
+            .frame_at(origin)
+            .map_err(|_| TransportProcessError::InvalidBeatRange)?;
+        if frame != target {
+            return Err(TransportProcessError::CycleStaleProjection);
+        }
+        Ok(())
+    }
 }

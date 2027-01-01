@@ -70,7 +70,7 @@ fn snap(period: f64, notes: &[(f64, u8, u16)]) -> CycleSnapshot {
     CycleSnapshot::compile(period, &notes).expect("invariant: the snapshot compiles")
 }
 
-fn channel(state: &mut Session) -> &mut ScopedSender<HostProtocol, DeckProtocol> {
+pub(super) fn channel(state: &mut Session) -> &mut ScopedSender<HostProtocol, DeckProtocol> {
     state.channel.as_mut().expect("owner channel")
 }
 
@@ -156,7 +156,7 @@ pub(super) fn rev() -> Revision {
     Revision::first()
 }
 
-fn step(bpm: f64) -> HostSettingsChange {
+pub(super) fn step(bpm: f64) -> HostSettingsChange {
     HostSettingsChange::Tempo(tempo(bpm))
 }
 
@@ -402,7 +402,7 @@ fn projection_is_partition_invariant() {
     }
 }
 
-fn root_batch(commands: Vec<HostPart>) -> Batch<HostProtocol> {
+pub(super) fn root_batch(commands: Vec<HostPart>) -> Batch<HostProtocol> {
     Batch {
         commands,
         basis: Vec::new(),
@@ -429,7 +429,7 @@ fn proposal(state: &mut Session, bpm: f64, staged: bool) -> Publication {
     decision
 }
 
-fn raw_step(state: &mut Session, bpm: f64, at: i64) {
+pub(super) fn raw_step(state: &mut Session, bpm: f64, at: i64) {
     let batch = root_batch(vec![HostPart::Settings(step(bpm))]);
     channel(state)
         .send(When::At(frame(at)), batch)

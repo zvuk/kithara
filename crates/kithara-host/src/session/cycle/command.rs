@@ -1,13 +1,14 @@
-use kithara_command::Batch;
+use kithara_command::{Batch, Due, LevelInbox};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::{
     event::{Binding, CycleId, CycleReject, CycleRevision, PreparedEvent},
     launch::lead_frames,
-    runtime::CycleRuntime,
+    runtime::{CycleRuntime, Finish},
     snapshot::CycleSnapshot,
 };
 use crate::{
+    api::TransportRevision,
     consts::{CYCLE_MAX_BINDINGS, CYCLE_MAX_EVENTS},
     session::{
         queue::{HostPart, HostProtocol},
@@ -20,7 +21,10 @@ use crate::{
 pub(crate) struct Cutoff {
     pub(crate) interrupted: u32,
     pub(crate) retired: u32,
+    pub(crate) interrupt: Option<Interrupt>,
 }
+
+type Interrupt = fn(&mut CycleRuntime, &mut LevelInbox<'_, HostProtocol>, SessionFrame, Cutoff);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
@@ -76,11 +80,12 @@ impl EditHeader {
     }
 }
 
-type Apply = fn(&mut CycleRuntime, EditHeader, &[HostPart]) -> Result<(), TransportProcessError>;
+type Execute =
+    fn(&mut CycleRuntime, Due<'_, HostProtocol>, SessionEpoch, TransportRevision) -> Option<Finish>;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CyclePart {
-    Header(EditHeader, Apply),
+    Header(EditHeader, Execute),
     Event(PreparedEvent),
     Binding(Binding),
 }
@@ -98,7 +103,7 @@ pub(crate) fn encode(
     let bindings: &[Binding] = if snapshot.is_some() { bindings } else { &[] };
     let events: &[PreparedEvent] = snapshot.map_or(&[], CycleSnapshot::events);
     let mut commands: Vec<HostPart> = Vec::with_capacity(1 + events.len() + bindings.len());
-    let first = CyclePart::Header(header, CycleRuntime::apply);
+    let first = CyclePart::Header(header, CycleRuntime::execute);
     commands.push(HostPart::Cycle(first));
     for &event in events {
         commands.push(HostPart::Cycle(CyclePart::Event(event)));
@@ -112,8 +117,22 @@ pub(crate) fn encode(
     }
 }
 
-pub(super) fn decode(parts: &[HostPart]) -> Option<(EditHeader, Apply)> {
-    let [HostPart::Cycle(CyclePart::Header(header, apply)), rest @ ..] = parts else {
+pub(crate) fn handler(parts: &[HostPart]) -> Result<Option<Execute>, TransportProcessError> {
+    match parts.first() {
+        Some(HostPart::Cycle(CyclePart::Header(_, execute))) => Ok(Some(*execute)),
+        _ if parts.iter().any(|part| matches!(part, HostPart::Cycle(_))) => {
+            Err(TransportProcessError::CycleEdit)
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn decode(parts: &[HostPart]) -> Option<(EditHeader, Execute)> {
+    let [
+        HostPart::Cycle(CyclePart::Header(header, execute)),
+        rest @ ..,
+    ] = parts
+    else {
         return None;
     };
     let events = usize::from(header.events);
@@ -134,5 +153,5 @@ pub(super) fn decode(parts: &[HostPart]) -> Option<(EditHeader, Apply)> {
         Operation::Replace => events > 0 && bindings == 0,
         _ => events == 0 && bindings == 0,
     };
-    (shaped && counted).then_some((*header, *apply))
+    (shaped && counted).then_some((*header, *execute))
 }

@@ -18,6 +18,7 @@ use super::{
         CycleRevision as Revision, CycleState,
     },
     launch::{launch_window, resolve_launch, validate_bindings},
+    runtime::CycleRuntime,
     snapshot::CycleSnapshot,
 };
 use crate::{
@@ -326,6 +327,9 @@ fn rejected(reason: Rejection<TransportProcessError>) -> CycleReject {
             required: 1,
             available: 0,
         },
+        Rejection::Refused(TransportProcessError::CycleStaleProjection) => {
+            CycleReject::StaleProjection
+        }
         Rejection::Refused(_) => CycleReject::Refused,
         Rejection::Stale => CycleReject::StaleRevision,
     }
@@ -650,6 +654,7 @@ impl CyclePass<'_> {
             cutoff.write(Cutoff {
                 interrupted: self.cycles.next_generation,
                 retired: self.cycles.retired,
+                interrupt: Some(CycleRuntime::interrupt_pending),
             });
         }
     }

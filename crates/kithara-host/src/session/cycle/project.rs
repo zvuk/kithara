@@ -11,7 +11,11 @@ use super::{
     launch::lead_frames,
     runtime::{CycleRuntime, Occurrence, Sequence, SlotState, Staged},
 };
-use crate::{consts::CYCLE_OUTSTANDING_EVENTS, rt::AppliedSpans, session::queue::HostProtocol};
+use crate::{
+    consts::CYCLE_OUTSTANDING_EVENTS,
+    rt::{AppliedSpans, Span},
+    session::queue::HostProtocol,
+};
 
 fn push_law(
     laws: &mut Vec<(SessionFrame, SessionAnchor)>,
@@ -82,11 +86,18 @@ impl CycleRuntime {
     }
 
     fn collect_laws(&mut self, spans: &AppliedSpans, start: SessionFrame) -> bool {
+        self.collect_applied(&spans.closed, spans.current, start);
+        for &(frame, anchor) in &self.frontier.laws {
+            push_law(&mut self.laws, frame, anchor);
+        }
+        self.laws.is_empty()
+    }
+
+    pub(super) fn collect_applied(&mut self, closed: &[Span], current: Span, start: SessionFrame) {
         self.laws.clear();
-        let applied = spans
-            .closed
+        let applied = closed
             .iter()
-            .chain(std::iter::once(&spans.current))
+            .chain(std::iter::once(&current))
             .filter_map(|span| {
                 span.anchor
                     .map(|anchor| (start + FrameCount::new(span.offset), anchor))
@@ -94,10 +105,6 @@ impl CycleRuntime {
         for (frame, anchor) in applied {
             push_law(&mut self.laws, frame, anchor);
         }
-        for &(frame, anchor) in &self.frontier.laws {
-            push_law(&mut self.laws, frame, anchor);
-        }
-        self.laws.is_empty()
     }
 
     fn cursor_at(
@@ -151,7 +158,7 @@ impl CycleRuntime {
         Ok(cursor)
     }
 
-    fn frame_at(&self, beats: f64) -> Result<SessionFrame, CycleFault> {
+    pub(super) fn frame_at(&self, beats: f64) -> Result<SessionFrame, CycleFault> {
         let beat = SessionBeat::new(beats).map_err(|_| CycleFault::Timing)?;
         let law = self
             .laws
@@ -284,6 +291,9 @@ impl CycleRuntime {
         frames: Range<SessionFrame>,
         epoch: SessionEpoch,
     ) {
+        if self.is_empty() {
+            return;
+        }
         for output in &mut self.outputs {
             output.scheduled.clear();
             output.releases.clear();
@@ -298,11 +308,7 @@ impl CycleRuntime {
         }
         self.block = Some((epoch, frames));
         for index in 0..self.slots.len() {
-            let fault = sealed.err().or_else(|| {
-                self.verify(index)
-                    .and_then(|()| self.generate(index, end))
-                    .err()
-            });
+            let fault = sealed.err().or_else(|| self.generate(index, end).err());
             if self.slots[index].taken()
                 && let Some(fault) = fault
             {
@@ -392,17 +398,5 @@ impl CycleRuntime {
         } else {
             (cursor.0.checked_add(1).ok_or(CycleFault::Timing)?, 0)
         })
-    }
-
-    fn verify(&mut self, index: usize) -> Result<(), CycleFault> {
-        if !self.slots[index].verify {
-            return Ok(());
-        }
-        self.slots[index].verify = false;
-        let slot = &self.slots[index];
-        if self.frame_at(slot.origin)? != slot.frame {
-            return Err(CycleFault::StaleProjection);
-        }
-        Ok(())
     }
 }
