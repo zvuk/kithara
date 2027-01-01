@@ -53,6 +53,15 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         }
     }
 
+    pub(in crate::masonry) fn cancel_child(&mut self) -> Result<(), MasonryRootError> {
+        if let Some(contact) = self.contact.take() {
+            self.reset_pointers = true;
+            self.route_pointer(PointerEvent::Cancel(contact.info), None)?;
+            self.flush_presses();
+        }
+        Ok(())
+    }
+
     pub(super) fn cancel_owner(&mut self) -> Result<(), MasonryRootError> {
         if let Some(Contact { info, .. }) = self.contact.take() {
             self.cancelled = Some(info);
@@ -70,6 +79,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
                     engine.item.retain_visible_input(&[]);
                 }
             }
+            self.flush_presses();
         }
         Ok(())
     }
@@ -203,6 +213,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
             }
         }
         let result = self.dispatch_pointer(event);
+        self.flush_presses();
         if pressed {
             if let Some(press) = press {
                 self.contact = self.capture(info, press);

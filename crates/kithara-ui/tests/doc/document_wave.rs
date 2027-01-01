@@ -105,7 +105,7 @@ impl Host for WaveHost<'_> {
         flatten(children.into_iter().map(|cell| cell.output))
     }
 
-    fn hosted(&mut self, _node: &ExpandedNode, child: Self::Output) -> Self::Output {
+    fn hosted(&mut self, _: &ExpandedNode, child: Self::Output, _: Transform) -> Self::Output {
         child
     }
 

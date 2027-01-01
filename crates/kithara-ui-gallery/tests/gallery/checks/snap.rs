@@ -1,9 +1,10 @@
-#[path = "../../../../kithara-ui/tests/embedded/column.rs"]
+#[path = "../../../../kithara-ui/tests/support/column.rs"]
 mod column;
 
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
+    self as ui,
     app::{App, Config, Ui},
     builtin,
     draw::Pt,

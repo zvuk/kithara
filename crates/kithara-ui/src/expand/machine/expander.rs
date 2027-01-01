@@ -17,14 +17,12 @@ use super::{
     container::{expand_column, expand_row},
     slot::expand_slot,
 };
-#[cfg(feature = "render")]
-use crate::expand::art::presentation;
 use crate::{
     error::UiDocError,
-    ids::{Interner, NodeId, SourceUri},
+    ids::{Interner, NodeId, SourceUri, control_route},
     module::{
-        AdaptiveStep, BindingRef, ControlNode, HitRegion, Magnet, Measure, Motion, PopoverAlign,
-        PopoverAt, PopoverDismiss, Pose, TableColumn,
+        AdaptiveStep, Behavior, BindingRef, ControlNode, HitRegion, Interaction, Magnet, Measure,
+        Motion, PopoverAlign, PopoverAt, PopoverDismiss, Pose, TableColumn,
     },
     param::Param,
     registry::EndpointRegistry,
@@ -35,6 +33,8 @@ use crate::{
     text::TextDoc,
     validate,
 };
+#[cfg(feature = "render")]
+use crate::{expand::art::presentation, ids::InternId};
 
 pub(in crate::expand) struct Context<'a> {
     pub(in crate::expand) set: &'a ModuleSet,
@@ -98,14 +98,13 @@ pub(crate) struct Expander<'m, 'v> {
     pub(in crate::expand) includes: Vec<ExpandedInclude>,
     pub(super) budget: &'m mut Budget,
     pub(super) visitor: &'m mut ControlVisitor<'v>,
+    declarations: BTreeMap<String, Option<Interaction>>,
+    pub(crate) interactions: BTreeMap<String, Behavior>,
     text: &'m TextDoc,
-    /// The surface whose content expands.
     surface: Option<Surface>,
     max_depth: usize,
 }
 
-/// A surface whose content expands: a popover with its open and close controls,
-/// or a modal.
 enum Surface {
     Popover(BindingRef, PopoverDismiss),
     Modal,
@@ -129,6 +128,8 @@ impl<'m, 'v> Expander<'m, 'v> {
             interner,
             text,
             visitor,
+            declarations: BTreeMap::new(),
+            interactions: BTreeMap::new(),
             surface: None,
             address: Vec::new(),
             includes: Vec::new(),
@@ -212,6 +213,15 @@ impl<'m, 'v> Expander<'m, 'v> {
             _ => None,
         };
         let occurrence = (self.visitor)(ControlSite { shuts, ..site }, origin)?;
+        if let Some(declaration) = self.declarations.get_mut(site.path) {
+            let invalid = || UiDocError::interaction_target(origin, site.path.to_owned());
+            let interaction = declaration.take().ok_or_else(invalid)?;
+            let behavior = interaction.bind(site.control, origin, site.path)?;
+            let route = control_route(site.path, occurrence.unwrap_or_default());
+            if self.interactions.insert(route, behavior).is_some() {
+                return Err(invalid());
+            }
+        }
         Ok((occurrence, site.art_index(occurrence)))
     }
 }
@@ -255,7 +265,17 @@ pub(in crate::expand) fn expand_at<'a>(
         text: machine.text,
         origin: uri.clone(),
     };
-    walk(&context, &doc.root, depth, machine)
+    let outer = std::mem::take(&mut machine.declarations);
+    for (key, value) in &doc.interactions {
+        let path = child_path(&context.prefix, &NodeId(key.clone()));
+        machine.declarations.insert(path, Some(value.clone()));
+    }
+    let root = walk(&context, &doc.root, depth, machine)?;
+    let checked = std::mem::replace(&mut machine.declarations, outer);
+    if let Some((path, _)) = checked.into_iter().find(|(_, value)| value.is_some()) {
+        return Err(UiDocError::interaction_target(uri, path));
+    }
+    Ok(root)
 }
 
 pub(in crate::expand) fn child_path(prefix: &str, id: &NodeId) -> String {
@@ -387,15 +407,8 @@ fn expand_control(
     let Some(spec) = control_spec(context, control, &extra, &path, machine)? else {
         return walk(context, control, depth, machine);
     };
-    finish_control(
-        context,
-        control,
-        fields,
-        &path,
-        extra.as_refs(),
-        spec,
-        machine,
-    )
+    let bindings = extra.as_refs();
+    finish_control(context, control, fields, &path, bindings, spec, machine)
 }
 
 fn expand_adaptive(
@@ -483,7 +496,6 @@ fn expand_reveal(
     })
 }
 
-/// Refuses a surface of kind `inner` opening inside the surface being expanded.
 fn refuse_nested(
     context: &Context<'_>,
     path: &str,
@@ -534,6 +546,23 @@ fn expand_popover(
     machine.surface = Some(Surface::Popover(open.clone(), dismiss));
     let content = walk_child(context, content, 1, depth, machine);
     machine.surface = None;
+    let content = content?;
+    #[cfg(feature = "render")]
+    if dismiss == PopoverDismiss::OnAnyAction {
+        let mut rows: Vec<InternId> = Vec::new();
+        let count = content.choice_rows(|path, _| {
+            rows.push(path);
+            true
+        });
+        if count.is_some() {
+            for path in rows {
+                let behavior = machine.interactions.get_mut(machine.interner.route(path));
+                if let Some(Behavior::Press { choice, .. }) = behavior {
+                    *choice = true;
+                }
+            }
+        }
+    }
     Ok(ExpandedNode::Popover {
         at,
         align,
@@ -542,7 +571,7 @@ fn expand_popover(
             .control_path(&path, occurrence, &context.origin)?,
         open: intern_binding(machine.interner, &open, &context.origin)?,
         anchor: Box::new(anchor),
-        content: Box::new(content?),
+        content: Box::new(content),
     })
 }
 
@@ -679,7 +708,6 @@ fn intern_button(
     .transpose()
 }
 
-/// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
     layer: Option<&'a str>,
@@ -741,7 +769,6 @@ fn expand_object(
     })
 }
 
-/// A placement keeps its point, endpoints, and magnet through expansion.
 /// Position resolves per frame, and the owning stage resolves which placements
 /// accept it.
 fn expand_placed(
@@ -893,16 +920,9 @@ pub(in crate::expand) fn walk(
             anchor,
             content,
         } => {
+            let declared = (open, *at, *align, *dismiss);
             let subtrees = (anchor.as_ref(), content.as_ref());
-            expand_popover(
-                context,
-                node,
-                id,
-                (open, *at, *align, *dismiss),
-                subtrees,
-                depth,
-                machine,
-            )
+            expand_popover(context, node, id, declared, subtrees, depth, machine)
         }
         ControlNode::Modal {
             id,

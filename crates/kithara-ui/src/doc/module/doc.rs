@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{binding::BindingRef, node::ControlNode};
+use super::{Interaction, binding::BindingRef, node::ControlNode};
 use crate::{
     envelope::{self, DocKind},
     error::UiDocError,
@@ -15,6 +15,8 @@ use crate::{
 pub struct ModuleDoc {
     #[serde(default)]
     pub chrome: ChromeStyle,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub interactions: BTreeMap<String, Interaction>,
     pub root: ControlNode,
     pub id: DocId,
     #[serde(default)]
@@ -46,6 +48,7 @@ impl ModuleDoc {
     pub fn new(id: DocId, root: ControlNode) -> Self {
         Self {
             id,
+            interactions: BTreeMap::new(),
             root,
             chrome: ChromeStyle::Plain,
             chip: None,

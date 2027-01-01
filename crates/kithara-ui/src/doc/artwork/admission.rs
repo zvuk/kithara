@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use super::{Assets, ControlArt};
 use crate::{
+    compile::CompiledUi,
     draw::{Caps, StopsError, SvgError, Unsupported},
     error::UiDocError,
     expand::ControlSite,
@@ -89,6 +90,17 @@ pub enum ArtFailure {
 pub(crate) struct ArtLibrary {
     pub(crate) assets: Assets,
     pub(crate) controls: BTreeMap<String, Vec<Option<Arc<ControlArt>>>>,
+}
+
+impl CompiledUi {
+    /// The admitted images and names if the path identifies one control.
+    #[must_use]
+    pub fn control_art(&self, path: &str) -> Option<&Arc<ControlArt>> {
+        match self.art.controls.get(path)?.as_slice() {
+            [Some(control)] => Some(control),
+            _ => None,
+        }
+    }
 }
 
 impl ArtLibrary {

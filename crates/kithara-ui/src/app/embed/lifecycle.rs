@@ -41,6 +41,7 @@ pub struct Ui<'config, Application> {
     /// bound to it animates without the application having to keep a timer.
     #[field(get(copy), vis = "pub")]
     pub(super) clock: Clock,
+    pub(super) unframed: Duration,
     config: Config<'config>,
     pub(super) root: MasonryRoot<Published>,
     pub(super) state: MasonryState,
@@ -120,6 +121,7 @@ where
             size,
             state,
             view,
+            unframed: Duration::ZERO,
             access_tree: false,
             commands: Vec::new(),
             pointers: Pointers::default(),
@@ -244,6 +246,7 @@ where
         let (app, config) = (&self.app, &self.config);
         let mut next = mount(app, config, &state, (ui, skin), options, self.clock, stage)?;
         next.handle_window_event(WindowEvent::Resize(self.size))?;
+        next.press_time(self.clock.elapsed);
         if self.access_tree {
             std::mem::swap(&mut self.root, &mut next);
             let access = self.set_access_tree(true);
@@ -253,7 +256,7 @@ where
         let keep = self.rule().is_some() || (ui.has_layers && !self.replaced());
         let transfer = keep.then_some((&self.state, &state));
         self.root.replace_with(next, transfer)?;
-        if self.root.take_pointer_reset() {
+        if self.root.take_pointer_reset() || !keep {
             self.pointers.retire();
         }
         self.presentation = presentation;
@@ -265,7 +268,7 @@ where
 
     fn change(&mut self, old: ViewState) -> Result<(), RunError> {
         self.turn().inspect_err(|_| self.view = old)?;
-        self.app.turned(&self.view);
+        self.settle();
         Ok(())
     }
 
@@ -386,8 +389,7 @@ where
         self.change(old)
     }
 
-    /// Apply source actions even when the last candidate failed.
-    pub(super) fn settle(&mut self) {
+    fn settle_action(&mut self) -> Result<bool, RunError> {
         let old = self.view.clone();
         let acted = self.apply_actions();
         let result = if !self.rejected() && self.replaced() {
@@ -395,12 +397,20 @@ where
         } else if acted {
             self.turn()
         } else {
-            Ok(())
+            return Ok(false);
         };
-        if let Err(error) = result {
-            self.view = old;
-            self.reject(error);
-            return;
+        result.inspect_err(|_| self.view = old)?;
+        Ok(true)
+    }
+
+    /// Apply source actions even when the last candidate failed.
+    pub(super) fn settle(&mut self) {
+        loop {
+            match self.settle_action() {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => return self.reject(error),
+            }
         }
         if self.root.take_pointer_reset() {
             self.pointers.retire();

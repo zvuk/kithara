@@ -28,3 +28,5 @@ pub use self::{
         VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
 };
+pub(crate) use super::interaction::{Behavior, BoundPress};
+pub use super::interaction::{DetentSpec, Interaction, StageSpec};

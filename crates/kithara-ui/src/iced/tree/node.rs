@@ -16,7 +16,7 @@ use crate::{
     draw::Transform,
     engine::Presses,
     expand::{Binding, ControlSpec, ExpandedNode, header_path},
-    hosts::{controls::declared_box, solve, surface::entry_value},
+    hosts::{controls::declared_box, hosted::HostedControlPlan, solve, surface::entry_value},
     iced::{
         controls::{Gesture, Paint},
         hover::hover_filled,
@@ -46,6 +46,24 @@ pub(super) struct IcedHost<'a, 'r> {
 }
 
 impl<'a, 'r> IcedHost<'a, 'r> {
+    fn activation(
+        &self,
+        path: InternId,
+        plan: HostedControlPlan<()>,
+        child: Element<'a, Published>,
+        transform: Transform,
+    ) -> Element<'a, Published> {
+        let path = self.ctx.ui.resolve(path);
+        let recording = self.ctx.presentation.and_then(|p| p.recording(path));
+        let layout = HostedLayout::pressable(plan);
+        let layout = match recording {
+            Some(r) => HostedLayout::Layer(r, Box::new(layout)),
+            None if transform.is_identity() => layout,
+            None => HostedLayout::Transformed(transform, Box::new(layout)),
+        };
+        host::hosted(child, layout, self.skin.at(path))
+    }
+
     pub(super) const fn new(ctx: Ctx<'a, 'r>, skin: &'a Skin) -> Self {
         Self { skin, ctx }
     }
@@ -154,13 +172,17 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     fn hit_region(
         &mut self,
         child: Self::Output,
-        _: InternId,
+        path: InternId,
         pose: Transform,
         region: Option<&crate::module::HitRegion>,
         decorative: bool,
+        hosted: Option<&ExpandedNode>,
     ) -> Self::Output {
+        if !decorative && region.is_none() {
+            return child;
+        }
         if let Some(p) = self.ctx.presentation
-            && (decorative || region.is_some())
+            && p.recording(self.ctx.ui.resolve(path)).is_some()
         {
             return Element::new(crate::iced::layer::Masked {
                 child,
@@ -169,11 +191,22 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 region: region.filter(|_| !decorative).cloned(),
             });
         }
-        child
+        let mask = region.filter(|_| !decorative).cloned().map(Box::new);
+        let layout = hosted.map(|node| Box::new(HostedLayout::new(node, self.ctx, self.skin)));
+        host::hosted(child, HostedLayout::Mask(pose, mask, layout), self.skin)
     }
 
-    fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
-        host::host(child, node, self.ctx, self.skin)
+    fn hosted(
+        &mut self,
+        node: &ExpandedNode,
+        child: Self::Output,
+        pose: Transform,
+    ) -> Self::Output {
+        if pose.is_identity() {
+            return host::host(child, node, self.ctx, self.skin);
+        }
+        let layout = Box::new(HostedLayout::new(node, self.ctx, self.skin));
+        host::hosted(child, HostedLayout::Transformed(pose, layout), self.skin)
     }
 
     fn illustrated(
@@ -185,14 +218,19 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Option<Self::Output> {
         let route = self.ctx.ui.route(path);
-        let path = self.ctx.ui.resolve(path);
-        let skin = self.skin.at(path);
-        let painter = Illustrated::new(skin, spec, size);
+        let name = self.ctx.ui.resolve(path);
+        let skin = self.skin.at(name);
+        let mut painter = Illustrated::new(skin, spec, size);
+        let policy = self.ctx.ui.press_policy(route);
+        let plan = policy.map(|p| HostedControlPlan::illustrated(route, p, &frame, &mut painter));
         let (grip, event) = Illustrated::input(&frame);
         let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
-            .recording(self.ctx.presentation.and_then(|p| p.recording(path)))
+            .recording(self.ctx.presentation.and_then(|p| p.recording(name)))
             .posed(transform);
-        Some(Gesture::with_grip(route, paint, grip, event))
+        Some(match plan {
+            Some(plan) => self.activation(path, plan, paint.view(), transform),
+            None => Gesture::with_grip(route, paint, grip, event),
+        })
     }
 
     fn measured(&mut self, plan: MeasuredPlan, branches: Vec<Self::Output>) -> Self::Output {
@@ -323,14 +361,15 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
+        transform: Transform,
     ) -> Self::Output {
-        let element = if owner == InputOwner::Engine {
+        let element = if owner == InputOwner::Engine && !self.ctx.ui.delegates_input(path) {
             widget::mouse_area(child)
                 .interaction(Interaction::Pointer)
                 .into()
         } else {
-            let layout = HostedLayout::pressable(self.ctx.ui.route(path), presses);
-            host::hosted(child, layout, self.skin)
+            let plan = HostedControlPlan::pressable(self.ctx, path, presses);
+            self.activation(path, plan, child, transform)
         };
         apply_size(Rendered::leading(element), size)
     }

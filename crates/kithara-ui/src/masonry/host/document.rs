@@ -68,7 +68,7 @@ pub struct MasonryHost<'a, Action = Published> {
     pub(crate) ctx: Ctx<'a, 'a>,
     pub(crate) map_event: Rc<dyn Fn(Published) -> HostAction>,
     custom: BTreeMap<String, Box<dyn CustomWidget<Action = HostAction>>>,
-    state: MasonryState,
+    pub(super) state: MasonryState,
     action: std::marker::PhantomData<fn() -> Action>,
 }
 
@@ -458,6 +458,15 @@ where
         }
     }
 
+    fn place(&self, node: &mut MasonryNode<Action>, id: InternId, pose: Transform, path: &str) {
+        node.record(self.ctx, path);
+        node.place(pose);
+        if self.ctx.ui.driven {
+            node.watch_placement(id);
+        }
+        self.state.tag_path(path, node.widget_id());
+    }
+
     pub(crate) fn previous_axes(&self, path: &str) -> Option<[AxisValue; 2]> {
         self.state.axes.borrow().get(path).copied()
     }
@@ -565,6 +574,7 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
 
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
+    const TRANSFORMS_PRESS_CHILD: bool = true;
 
     fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
         let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
@@ -621,12 +631,7 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
             || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
-        output.record(ctx, path);
-        output.place(transform);
-        if self.ctx.ui.driven {
-            output.watch_placement(path_id);
-        }
-        self.state.tag_path(path, output.widget_id());
+        self.place(&mut output, path_id, transform, path);
         if custom_installed {
             output.add_engine_control(HostedControlPlan::native(path), false);
             return output;
@@ -639,7 +644,9 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
                 | ControlSpec::Tree { .. }
         ) {
             output.watch_snapshot();
-        } else if let Some(read) = read {
+        } else if let Some(read) = read
+            && !matches!(spec, ControlSpec::Fader { .. })
+        {
             output.watch(read);
         }
         if owns_pointer == InputOwner::Leaf {
@@ -682,13 +689,14 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
         transform: Transform,
         region: Option<&HitRegion>,
         decorative: bool,
+        _hosted: Option<&ExpandedNode>,
     ) -> Self::Output {
         let driven = self.ctx.ui.driven.then_some(path);
         child.constrain_input(region, decorative, transform, driven);
         child
     }
 
-    fn hosted(&mut self, _node: &ExpandedNode, mut child: Self::Output) -> Self::Output {
+    fn hosted(&mut self, _: &ExpandedNode, mut child: Self::Output, _: Transform) -> Self::Output {
         child.host_engine(Rc::clone(&self.map_event), self.skin);
         child
     }
@@ -703,21 +711,25 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
     ) -> Option<Self::Output> {
         let name = self.ctx.ui.resolve(path);
         let skin = self.skin.at(name);
-        let painter = Illustrated::new(skin, spec, size);
+        let mut painter = Illustrated::new(skin, spec, size);
         let declared = painter.length();
         let (grip, event) = Illustrated::input(&frame);
         let route = self.ctx.ui.route(path).to_owned();
-        let leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
-            .interactive(grip, route, Rc::clone(&self.map_event), event)
+        let policy = self.ctx.ui.press_policy(&route);
+        let plan = policy
+            .map(|policy| HostedControlPlan::illustrated(&route, policy, &frame, &mut painter));
+        let mut leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
             .refreshing(refresh::illustrated(name.to_owned()));
-        let mut output = MasonryNode::control_leaf(leaf, declared);
-        output.record(self.ctx, name);
-        output.place(transform);
-        output.watch_snapshot();
-        if self.ctx.ui.driven {
-            output.watch_placement(path);
+        if plan.is_none() {
+            leaf = leaf.interactive(grip, route, Rc::clone(&self.map_event), event);
         }
-        self.state.tag_path(name, output.widget_id());
+        let mut output = MasonryNode::control_leaf(leaf, declared);
+        self.place(&mut output, path, transform, name);
+        if let Some(plan) = plan {
+            output.add_engine_control(plan, true);
+            output.host_engine(Rc::clone(&self.map_event), skin);
+        }
+        output.watch_snapshot();
         Some(output)
     }
 
@@ -781,7 +793,6 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
         output
     }
 
-    /// Place the child at its bound point and attach the grip for writable positions.
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         let declared = child.declared();
         let mut output =
@@ -831,15 +842,13 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
         owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
+        transform: Transform,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
-        let name = self.ctx.ui.resolve(path);
-        output.record(self.ctx, name);
-        self.state.tag_path(name, output.widget_id());
-        let path = self.ctx.ui.route(path).to_owned();
-        output.add_engine_control(HostedControlPlan::Activation { path, presses }, true);
+        self.place(&mut output, path, transform, self.ctx.ui.resolve(path));
+        output.add_engine_control(HostedControlPlan::pressable(self.ctx, path, presses), true);
         if owner == InputOwner::Leaf {
             output.host_engine(Rc::clone(&self.map_event), self.skin);
         }

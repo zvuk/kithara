@@ -81,7 +81,7 @@ impl ScalarComponent {
     ) -> Outcome<EngineEvent> {
         let holds = self.state.captures_pointer();
         if let Input::Pointer(pointer) = input {
-            if pointer.phase == PointerPhase::Cancel && held {
+            if pointer.phase == PointerPhase::Cancel && held && !holds {
                 return self.before.take().map_or(Outcome::IGNORED, |value| {
                     Outcome::set(EngineEvent::Scalar(value))
                 });

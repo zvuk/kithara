@@ -19,8 +19,10 @@ use iced::{
     time::Instant,
     window::Event::RedrawRequested,
 };
+use kithara_platform::{sync::Arc, time::Duration};
 
 use super::{
+    event::PressClock,
     geometry::{Pick, Probe},
     host::{Zone, blur_skipped},
 };
@@ -30,20 +32,22 @@ use crate::{
         window::DragGhost,
     },
     iced::{
-        immediate::{
-            Admission, Pressed, Release, Retired, cancel_captures, captured, reconcile_captures,
-        },
+        immediate::{Admission, Pressed, Release, Retired, cancel_captures, captured},
         layer::draw_host_layer,
         table::carried,
     },
     interact::{
-        Input, LeadPointer, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
+        Input, LeadPointer, PointerButton, PointerInput, PointerPhase, PressKind::Cancel,
+        iced as iced_interact,
     },
     render::{Published, Skin, UiEvent, presentation::Presentation},
     shaping::TextContext,
+    view::Routes,
 };
 
 struct DragRoot<'a> {
+    routes: Arc<Routes>,
+    elapsed: Duration,
     child: Element<'a, Published>,
     skin: &'a Skin,
     presentation: Option<Presentation>,
@@ -52,11 +56,12 @@ struct DragRoot<'a> {
     skipped: usize,
 }
 
+#[cfg(test)]
 pub(super) fn drag_root<'a>(
     child: Element<'a, Published>,
     skin: &'a Skin,
 ) -> Element<'a, Published> {
-    frame_root(child, skin, None, false)
+    frame_root(child, skin, None, false, None)
 }
 
 pub(super) fn frame_root<'a>(
@@ -64,8 +69,11 @@ pub(super) fn frame_root<'a>(
     skin: &'a Skin,
     presentation: Option<&Presentation>,
     automatic: bool,
+    ctx: Option<crate::render::Ctx<'_, '_>>,
 ) -> Element<'a, Published> {
     Element::new(DragRoot {
+        routes: ctx.map_or_else(Arc::default, |ctx| Arc::clone(&ctx.ui.views().routes)),
+        elapsed: ctx.map_or(Duration::ZERO, |ctx| ctx.clock.elapsed),
         child,
         skin,
         presentation: presentation.cloned(),
@@ -76,13 +84,13 @@ pub(super) fn frame_root<'a>(
 }
 
 pub(super) struct Root {
+    clock: PressClock,
     pub(super) session: DragSession,
     ghost: DragGhost,
     hovered: Option<String>,
     lead: LeadPointer,
     origin: Point,
     pending: Vec<Published>,
-    deferred: Vec<(Event, Cursor)>,
     refused: bool,
     presentation: Option<Presentation>,
     modifiers: Modifiers,
@@ -157,7 +165,10 @@ impl Root {
                 *last = Some(*position);
                 return Cursor::Available(*position);
             }
-            (Event::Mouse(mouse::Event::ButtonPressed(_)), Cursor::Available(_)) => {
+            (
+                Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_)),
+                Cursor::Available(_),
+            ) => {
                 return last.map_or(cursor, Cursor::Available);
             }
             (Event::Mouse(mouse::Event::CursorLeft | mouse::Event::CursorEntered), _)
@@ -194,6 +205,12 @@ impl Root {
             if matches!(&event, Published::Host(UiEvent::Window(command)) if command.takes_pointer())
             {
                 self.lead.admits(PointerInput::cancel_every());
+            }
+            if let Published::Host(UiEvent::Press { event: p, .. }) = &event
+                && p.kind == Cancel
+            {
+                let up = PointerInput::new(p.contact, Some(p.button), PointerPhase::Up, None, 1);
+                self.lead.routes(up);
             }
             if !matches!(event, Published::Carry { .. }) {
                 shell.publish(event);
@@ -232,6 +249,7 @@ impl Root {
 }
 
 struct DragOverlay<'a> {
+    nested: bool,
     pending: bool,
     skipped: Option<&'a mut usize>,
     overlay: overlay::Element<'a, Published, Theme, Renderer>,
@@ -259,6 +277,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
             pending: self.pending,
             skipped: None,
             root: &mut *self.root,
+            nested: true,
         })))
     }
 
@@ -279,17 +298,21 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         }
         self.root.flush(shell);
         let cursor = Root::event_cursor(&mut self.root.overlay_mouse, event, cursor);
-        let overlay = self.overlay.as_overlay_mut();
-        if !DragRoot::mapped(event, cursor, shell, self.root, |probe| {
-            overlay.operate(layout, renderer, probe);
-        }) {
+        self.root.clock.advance(event, true);
+        let overlay = RefCell::new(self.overlay.as_overlay_mut());
+        let operate = |operation: &mut dyn Operation| {
+            overlay.borrow_mut().operate(layout, renderer, operation);
+        };
+        self.root.clock.timers(event, shell, false, operate);
+        if !DragRoot::mapped(event, cursor, shell, self.root, operate) {
+            self.root.clock.timers(event, shell, true, operate);
             return;
         }
         let Some((cursor, before)) = self.root.dispatch(event, cursor, false, shell) else {
+            self.root.clock.timers(event, shell, true, operate);
             shell.capture_event();
             return;
         };
-        let overlay = RefCell::new(&mut self.overlay);
         self.root.follow(
             event,
             shell,
@@ -297,47 +320,28 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
                 for event in before.iter().chain([event]) {
                     overlay
                         .borrow_mut()
-                        .as_overlay_mut()
                         .update(event, layout, cursor, renderer, clipboard, local);
                 }
             },
-            |operation| {
-                overlay
-                    .borrow_mut()
-                    .as_overlay_mut()
-                    .operate(layout, renderer, operation);
-            },
+            operate,
         );
-        if shell.is_event_captured() && matches!(event, Event::Mouse(_)) {
+        self.root.clock.timers(event, shell, true, operate);
+        if !shell.is_event_captured() {
+            self.root.clock.forward(self.nested);
+        } else if matches!(event, Event::Mouse(_)) {
             self.root.mouse = None;
         }
     }
 
     delegate::delegate! {
         to self.overlay.as_overlay_mut() {
-            fn operate(
-                &mut self,
-                layout: Layout<'_>,
-                renderer: &Renderer,
-                operation: &mut dyn Operation,
-            );
+            fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation);
         }
         to self.overlay.as_overlay() {
-            fn draw(
-                &self,
-                renderer: &mut Renderer,
-                theme: &Theme,
-                style: &renderer::Style,
-                layout: Layout<'_>,
-                cursor: Cursor,
-            );
+            fn draw(&self, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style,
+                layout: Layout<'_>, cursor: Cursor);
             #[expr(if self.pending { mouse::Interaction::None } else { $ })]
-            fn mouse_interaction(
-                &self,
-                layout: Layout<'_>,
-                cursor: Cursor,
-                renderer: &Renderer,
-            ) -> mouse::Interaction;
+            fn mouse_interaction(&self, layout: Layout<'_>, cursor: Cursor, renderer: &Renderer) -> mouse::Interaction;
             fn index(&self) -> f32;
         }
     }
@@ -455,17 +459,20 @@ impl DragRoot<'_> {
                 && !matches!(event, Event::Window(RedrawRequested(_)))
             {
                 let root = prior.state.downcast_mut::<Root>();
-                root.deferred.push((event.clone(), cursor));
+                let arrival = Some(Instant::now());
+                root.clock.deferred.push((event.clone(), cursor, arrival));
             }
             return true;
         }
-        let mut events = std::mem::take(&mut tree.state.downcast_mut::<Root>().deferred);
+        let mut events = std::mem::take(&mut tree.state.downcast_mut::<Root>().clock.deferred);
         let remaining = std::mem::take(&mut self.skipped);
         let current = events.len();
         if staged || current > 0 {
-            events.push((event.clone(), cursor));
+            events.push((event.clone(), cursor, None));
         }
-        for (i, (input, at)) in events.into_iter().enumerate() {
+        for (i, (input, at, arrival)) in events.into_iter().enumerate() {
+            let root = tree.state.downcast_mut::<Root>();
+            root.clock.replay(arrival, self.elapsed);
             let mut messages = Vec::new();
             let mut local = Shell::new(&mut messages);
             if let Some(overlay) = self.overlay(tree, layout, renderer, viewport, Vector::ZERO) {
@@ -543,7 +550,11 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         root.refused = false;
         root.presentation.clone_from(&self.presentation);
         root.ghost = DragGhost::new(root.session.label(), self.skin);
-        root.retire(reconcile_captures(&mut tree.children[0], &self.child));
+        let child = &mut tree.children[0];
+        let binding = (self.elapsed, &self.routes);
+        let clock = &mut root.clock;
+        let retired = clock.reconcile(child, &self.child, binding, &mut root.pending);
+        root.retire(retired);
     }
 
     fn draw(
@@ -678,7 +689,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             state, children, ..
         } = tree;
         let root = state.downcast_mut::<Root>();
-        let pending = self.pending() || children.len() > 1 || !root.deferred.is_empty();
+        let pending = self.pending() || children.len() > 1 || !root.clock.deferred.is_empty();
         let Some(overlay) = self.child.as_widget_mut().overlay(
             &mut children[0],
             layout,
@@ -695,18 +706,19 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             skipped: Some(&mut self.skipped),
             overlay,
             root,
+            nested: false,
         })))
     }
 
     fn state(&self) -> State {
         State::new(Root {
+            clock: PressClock::new(self.elapsed, &self.routes),
             session: DragSession::default(),
             ghost: DragGhost::new(None, self.skin),
             hovered: None,
             lead: LeadPointer::default(),
             origin: Point::ORIGIN,
             pending: Vec::new(),
-            deferred: Vec::new(),
             refused: false,
             presentation: self.presentation.clone(),
             modifiers: Modifiers::default(),
@@ -748,6 +760,10 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             root.retire(release.0);
         }
         root.flush(shell);
+        root.clock.advance(event, false);
+        root.clock.timers(event, shell, false, |op| {
+            child.operate(&mut children[0], layout, renderer, op);
+        });
         let cursor = Root::event_cursor(&mut root.mouse, event, cursor);
         if !Self::mapped(event, cursor, shell, root, |probe| {
             child.operate(&mut children[0], layout, renderer, probe);
@@ -803,6 +819,10 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                     .operate(tree, layout, renderer, operation);
             },
         );
+        root.clock.timers(event, shell, true, |op| {
+            let (child, tree) = &mut *child.borrow_mut();
+            child.as_widget_mut().operate(tree, layout, renderer, op);
+        });
         if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
             let mut lost = Vec::new();
             let (_, tree) = &mut *child.borrow_mut();
@@ -825,11 +845,8 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
     }
 }
 
-/// What the document pre-pass did with one event.
 enum Routed {
-    /// The pre-pass took the event, so the document must not hear it.
     Consumed,
-    /// The event goes on, on its own or through the lead.
     Open {
         independent: bool,
         preserve_focus: Option<widget::Id>,
@@ -837,7 +854,6 @@ enum Routed {
 }
 
 impl Routed {
-    /// The event goes on through the lead, which is what every other event does.
     fn open() -> Self {
         Self::Open {
             independent: false,
@@ -846,7 +862,6 @@ impl Routed {
     }
 }
 
-/// The traversal one pre-pass walks.
 struct Walk<'a, 'widget> {
     child: &'a mut (dyn IcedWidget<Published, Theme, Renderer> + 'widget),
     children: &'a mut [Tree],
@@ -855,7 +870,6 @@ struct Walk<'a, 'widget> {
     viewport: &'a Rectangle,
 }
 
-/// Offers the pointer to every window before the document routes it.
 fn admit(
     root: &mut Root,
     walk: &mut Walk<'_, '_>,
@@ -902,7 +916,6 @@ fn admit(
     pick_and_start(walk, pointer, &mut admission)
 }
 
-/// Picks the destination of a primary press and starts its contact.
 fn pick_and_start(
     walk: &mut Walk<'_, '_>,
     pointer: PointerInput,
@@ -941,7 +954,6 @@ fn pick_and_start(
     }
 }
 
-/// Gives a started contact the focus it owns and ends the event.
 fn settle_started(
     walk: &mut Walk<'_, '_>,
     pointer: PointerInput,

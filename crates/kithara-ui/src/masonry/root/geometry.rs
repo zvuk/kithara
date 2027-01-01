@@ -1,3 +1,4 @@
+use kithara_platform::sync::Arc;
 use masonry::{
     accesskit::ActionRequest,
     core::{Handled, PointerEvent, WidgetId, WindowEvent},
@@ -8,12 +9,15 @@ use masonry::{
 
 use super::{MasonryRoot, MasonryRootError};
 use crate::{
-    interact::{PointerId, masonry::masonry_pointer_id},
+    interact::{PointerId, PressState, masonry::masonry_pointer_id},
     layout::{GeometryError, Insets},
     masonry::{
         retained::{MasonryState, node::Node, picker},
+        scroll::AlignedWindow,
         widgets::{built::Within, mount::Design},
     },
+    module::BoundPress,
+    render::presentation::Recording,
 };
 
 pub(super) struct Contact {
@@ -92,12 +96,16 @@ where
     }
 
     /// Dispatches a window event and reflows positioned layers after resize.
+    /// Each animation interval starts at the preceding frame. Refresh and
+    /// input timestamps inside that interval do not extend it.
     ///
     /// # Errors
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn handle_window_event(&mut self, event: WindowEvent) -> Result<Handled, MasonryRootError> {
         if let WindowEvent::AnimFrame(elapsed) = &event {
+            self.frame_time = self.frame_time.saturating_add(*elapsed);
+            while self.fire_due(self.frame_time, true) {}
             self.scroll_frame(*elapsed, true)?;
         }
         match event {
@@ -133,14 +141,27 @@ where
             next.root.handle_pointer_event(c.press.clone());
         } else if !self.engines.iter().any(|old| {
             old.item.captures_pointer()
-                && next
-                    .engines
-                    .iter()
-                    .any(|new| new.within.shown() && picker::inherit_capture(&new.item, &old.item))
+                && next.engines.iter().any(|new| {
+                    new.within.shown()
+                        && picker::inherit_capture(&new.item, &old.item, |held, target| {
+                            self.slots(held) == next.slots(target)
+                        })
+                })
         }) {
             return None;
         }
         next.capture(c.info, c.press.clone())
+    }
+
+    pub(in crate::masonry) fn enclosing(
+        &self,
+        id: WidgetId,
+    ) -> impl Iterator<Item = &AlignedWindow> {
+        self.aligned.iter().filter(move |w| {
+            self.root
+                .get_widget(w.target.node)
+                .is_some_and(|node| node.find_widget_by_id(id).is_some())
+        })
     }
 
     pub(in crate::masonry) fn has_contact(&self) -> bool {
@@ -191,7 +212,15 @@ where
         mut next: Self,
         transition: Option<(&MasonryState, &MasonryState)>,
     ) -> Result<(), MasonryRootError> {
+        type TapOwner = (Vec<(String, u64)>, String, Option<Recording>);
         next.set_insets(self.reserved, Insets::default())?;
+        let mut taps: Vec<(TapOwner, BoundPress, PressState)> = Vec::new();
+        picker::visit_taps(&self.engines, true, |target, timer| {
+            let path = target.plan.path().to_owned();
+            let owner = (self.slots(target), path, target.recording.clone());
+            let state = std::mem::take(&mut timer.state);
+            taps.push((owner, Arc::clone(&timer.policy), state));
+        });
         for index in 0..self.aligned.len() {
             let old = &self.aligned[index];
             let Some(id) = old.view.borrow().contact() else {
@@ -208,11 +237,27 @@ where
                     id,
                     ..crate::interact::PointerInput::cancel_every()
                 })?;
+                if self.owns_contact(id) {
+                    self.cancel_owner()?;
+                }
             }
         }
         next.contact = transition.and_then(|states| self.handoff(&mut next, states));
+        self.retire_presses();
         if next.contact.is_none() {
             self.cancel_owner()?;
+        }
+        if !taps.is_empty() {
+            picker::visit_taps(&next.engines, false, |target, timer| {
+                if let Some(i) = taps.iter().position(|((slots, path, layer), policy, _)| {
+                    Arc::ptr_eq(policy, &timer.policy)
+                        && path == target.plan.path()
+                        && *slots == next.slots(target)
+                        && Recording::same_owner(layer.as_ref(), target.recording.as_ref())
+                }) {
+                    timer.state = taps.swap_remove(i).2;
+                }
+            });
         }
         next.cancelled = self.cancelled;
         next.reset_pointers |= self.reset_pointers;
@@ -250,6 +295,12 @@ where
         self.reserved = reserved;
         self.sync_popovers();
         self.sync()
+    }
+
+    fn slots(&self, target: &picker::EngineTarget) -> Vec<(String, u64)> {
+        self.enclosing(target.stood.node)
+            .filter_map(|w| w.view.borrow().slot_identity(target.plan.path()))
+            .collect()
     }
 
     pub(crate) fn suspended(&self) -> bool {

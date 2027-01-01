@@ -3,7 +3,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use kithara_platform::time::Instant;
+use kithara_platform::time::{Duration, Instant};
 use masonry::{
     app::RenderRoot,
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
@@ -20,7 +20,7 @@ use super::{
 use crate::{
     atoms::table::face::Drawn,
     draw::{Pt, Rect, Rgba},
-    engine::{Descriptor, Engine, PickerSnapshot, Target, TextInputSnapshot},
+    engine::{Descriptor, Engine, PickerSnapshot, Target, TextInputSnapshot, component::Timed},
     hosts::{
         drag::Carried,
         hosted::{HostedControlPlan, SearchPlan, TablePlan, TreePlan},
@@ -128,6 +128,7 @@ enum Face {
     Tree(Option<TreeDrawn>),
     Search(Option<TextInputSnapshot>),
     Picker(Option<PickerSnapshot>),
+    Pressed(bool),
     Unread,
 }
 
@@ -299,6 +300,10 @@ impl HostedEngine {
                 let target = &target.item;
                 let point = point.and_then(|pointer| pointer.local(&target.stood));
                 match &target.plan {
+                    HostedControlPlan::Activation { .. } => target
+                        .plan
+                        .project_press(engine)
+                        .map_or(Face::Unread, Face::Pressed),
                     HostedControlPlan::Table(plan) => {
                         Face::Table(plan.view(engine, point, target_bounds(target)))
                     }
@@ -412,6 +417,27 @@ pub(crate) struct Routed {
 }
 
 impl HostedEngine {
+    pub(crate) fn pending_press(&self, path: &str) -> bool {
+        self.engine.borrow().pending_press() == Some(path)
+    }
+
+    pub(crate) fn press_actions(&self, root: &mut RenderRoot) -> Vec<HostAction> {
+        let events = self.engine.borrow_mut().take_presses();
+        let mut actions: Vec<HostAction> = Vec::new();
+        for (key, event) in events {
+            if event.kind == crate::interact::PressKind::Cancel {
+                let targets = self.all().filter(|t| {
+                    t.plan.path() == key && t.plan.project_press(&self.engine.borrow()).is_some()
+                });
+                for target in targets {
+                    root.edit_widget(target.stood.node, |mut w| w.ctx.request_paint_only());
+                }
+            }
+            crate::hosts::event::press_events(key, event, |e| actions.push(self.action(e)));
+        }
+        actions
+    }
+
     pub(super) fn press_target(&self, child: WidgetId) -> WidgetId {
         if self.activation().is_some() {
             self.owner
@@ -600,8 +626,21 @@ impl HostedEngine {
         targets
     }
 
+    pub(crate) fn timed_slot(&self, path: &str, id: WidgetId) -> bool {
+        self.standing()
+            .any(|t| t.stood.node == id && t.plan.path() == path)
+            && self.engine.borrow().timed_press(path)
+    }
+
     delegate::delegate! {
+        to self.engine.borrow() {
+            #[expr($.map(|(at, path)| (at, path.to_owned())))]
+            pub(crate) fn deadline(&self) -> Option<(Duration, String)>;
+        }
         to self.engine.borrow_mut() {
+            pub(crate) fn fire_press(&self, path: &str);
+            pub(crate) fn set_press_time(&self, now: Duration);
+            pub(crate) fn retire_presses(&self);
             pub(crate) fn clear_focus(&self);
             pub(crate) fn retain_visible_input(&self, targets: &[Target<'_>]);
         }
@@ -615,7 +654,29 @@ pub(crate) fn crossing_node(engine: &HostedEngine) -> Option<WidgetId> {
         .map(|target| target.stood.node)
 }
 
-pub(in crate::masonry) fn inherit_capture(next: &HostedEngine, old: &HostedEngine) -> bool {
+pub(in crate::masonry) fn visit_taps(
+    engines: &[Within<Rc<HostedEngine>>],
+    pending: bool,
+    mut visit: impl FnMut(&EngineTarget, &mut Timed),
+) {
+    for entry in engines.iter().filter(|e| e.within.shown()) {
+        let host = &entry.item;
+        for (path, timer) in host.engine.borrow_mut().timers() {
+            if !timer.state.is_pressed()
+                && timer.state.next_deadline().is_some() == pending
+                && let Some(target) = host.mounted().find(|t| t.plan.path() == path)
+            {
+                visit(target, timer);
+            }
+        }
+    }
+}
+
+pub(in crate::masonry) fn inherit_capture<F: Fn(&EngineTarget, &EngineTarget) -> bool>(
+    next: &HostedEngine,
+    old: &HostedEngine,
+    same_slots: F,
+) -> bool {
     let Some(held) = old
         .mounted()
         .find(|t| old.engine.borrow().captures(t.plan.path()))
@@ -627,6 +688,7 @@ pub(in crate::masonry) fn inherit_capture(next: &HostedEngine, old: &HostedEngin
             && t.plan.path() == held.plan.path()
             && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
             && t.stood.shown() == held.stood.shown()
+            && same_slots(held, t)
     };
     if !next.mounted().any(same) {
         return false;
