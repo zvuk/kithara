@@ -1,0 +1,38 @@
+use crate::{
+    atoms::vu::StereoMeter,
+    hosts::controls::{Drag, Draws, Grip, Reading},
+    interact::{CursorShape, recognizers::Track},
+    module::VuStereoStyle,
+    render::{Skin, StereoLevels},
+};
+
+pub(crate) struct VuStereo {
+    pub(crate) style: VuStereoStyle,
+}
+
+impl Draws for VuStereo {
+    type Painter = StereoMeter;
+
+    fn data(&self, read: Reading<'_>) -> Option<StereoLevels> {
+        super::super::vu_vertical::stereo_levels(read.value)
+    }
+
+    fn grip(&self, _skin: &Skin, _data: &StereoLevels) -> Grip {
+        match self.style {
+            VuStereoStyle::Recorder => Grip::None,
+            VuStereoStyle::Main => Grip::Drag(
+                Drag::builder()
+                    .cursor(CursorShape::ResizeH)
+                    .track(Track::AbsoluteHorizontal)
+                    .build(),
+            ),
+        }
+    }
+
+    fn painter(&self, skin: &Skin) -> StereoMeter {
+        match self.style {
+            VuStereoStyle::Recorder => StereoMeter::recorder(skin),
+            VuStereoStyle::Main => StereoMeter::new(skin),
+        }
+    }
+}

@@ -247,7 +247,7 @@ macro_rules! controls {
             Meter {} {} => painted $crate::mount::Meter;
             VuStereo { style } {} => painted
                 $crate::mount::VuStereo { style: *style },
-                $crate::mount::scalar::vu_stereo::host::VuStereo;
+                $crate::mount::scalar::vu_stereo::host::VuStereo { style: *style };
             VuVertical { style } { ticks } => painted
                 $crate::mount::VuVertical { style: *style },
                 $crate::mount::scalar::vu_vertical::host::VuVertical::builder().ticks(*ticks).build();

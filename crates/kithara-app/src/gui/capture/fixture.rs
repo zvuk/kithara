@@ -69,6 +69,7 @@ impl Fixture {
                 | "deck.eq.three_band"
                 | "deck.stream.quality_ready"
                 | "deck.stream.error_hidden"
+                | "recording.idle"
                 | "master.limiter.enabled"
         )
     }
@@ -159,6 +160,9 @@ impl Reads for Fixture {
             ValueKind::Bool => ReadValue::Bool(Self::on(base)),
             ValueKind::Scalar if base == "master.limiter.ceiling" => ReadValue::Scalar(0.975),
             ValueKind::Scalar => ReadValue::Scalar(Self::SCALAR),
+            ValueKind::Stereo if base == "recording.levels" => {
+                ReadValue::Stereo(StereoLevels::default())
+            }
             ValueKind::Stereo => ReadValue::Stereo(Self::LEVELS),
             ValueKind::Text => ReadValue::Text(text(base)),
             ValueKind::Waveform => ReadValue::Waveform(WaveformView {
@@ -221,10 +225,20 @@ fn text(endpoint: &str) -> &'static str {
         "deck.signal_path.verdict" => "SHARED",
         "deck.signal_path.summary" => "Transparent path via shared OS mixer",
         "broadcast.url" => "OFF AIR",
-        "broadcast.segments" | "broadcast.dropped_samples" | "broadcast.active_listeners" => "0",
-        "broadcast.last_error" | "broadcast.qr" | "recording.last_error" => "",
+        "broadcast.segments"
+        | "broadcast.dropped_samples"
+        | "broadcast.active_listeners"
+        | "recording.bytes" => "0",
+        "broadcast.last_error"
+        | "broadcast.qr"
+        | "recording.last_error"
+        | "recording.bar_timer" => "",
         "recording.elapsed" => "00:00:00",
-        "recording.bytes" => "0",
+        "recording.timer" => "—",
+        "recording.action" => "REC",
+        "recording.title" => "Record the master",
+        "recording.size" => "— MB",
+        "recording.gain_caption" => "0 dB",
         "clock.bpm" => "124.00",
         "master.limiter.caption" => "\u{2212}0.3 dB",
         "master.limiter.caption_title" => "Ceiling",

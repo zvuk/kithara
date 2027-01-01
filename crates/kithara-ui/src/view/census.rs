@@ -75,6 +75,11 @@ pub struct ViewWrites {
 }
 
 impl ViewWrites {
+    #[cfg(feature = "iced")]
+    pub(crate) fn popover_open(&self, view: &ViewState) -> bool {
+        self.popovers.keys().any(|key| view.flag(key))
+    }
+
     pub(crate) fn declares(&self, key: &str) -> bool {
         self.routes
             .0
@@ -135,6 +140,14 @@ impl ViewWrites {
 }
 
 impl Routes {
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn selects_page(&self, path: &str) -> bool {
+        matches!(
+            self.target(path, Gesture::Press),
+            Some(Target::View(_, Write::Page(_)))
+        )
+    }
+
     pub(super) fn target(&self, path: &str, gesture: Gesture) -> Option<&Target> {
         self.0.get(path)?.get(&gesture)
     }

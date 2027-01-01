@@ -6,6 +6,8 @@ pub(crate) enum Shape {
     Switch,
     Choice(&'static [Leaf]),
     Integer,
+    #[cfg(feature = "broadcast")]
+    Text,
 }
 
 /// One document value, as the document spells it.

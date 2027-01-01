@@ -28,7 +28,7 @@ mod tests {
         draw::Pt,
         expand::{Binding, BindingKind, ControlSpec, ExpandedNode},
         lottie::builtin_artwork,
-        module::{ButtonStyle, ChromeStyle, IconName, Motion, Pose, WaveStyle},
+        module::{ButtonStyle, ChromeStyle, IconName, Motion, Pose, VuStereoStyle, WaveStyle},
         registry::SECONDS,
         render::{ControlAction, Ctx, ReadValue, Reads},
         source::SourceResolver,
@@ -223,13 +223,35 @@ mod tests {
     }
 
     #[kithara::test(timeout(Long))]
+    fn recorder_displays_the_demo_levels_without_a_volume_write() {
+        let ui = page("atoms");
+        let mut found = false;
+        each_control_site(&ui, &mut |path, spec, read, write| {
+            if path == "atoms/meters/recorder" {
+                assert!(matches!(
+                    spec,
+                    ControlSpec::VuStereo {
+                        style: VuStereoStyle::Recorder
+                    }
+                ));
+                assert_eq!(
+                    read.map(|binding| ui.resolve(binding.key)),
+                    Some("demo.levels")
+                );
+                assert!(write.is_none());
+                found = true;
+            }
+        });
+        assert!(found);
+    }
+
+    #[kithara::test(timeout(Long))]
     #[case::meters(
         "atoms",
         "meters",
         |path| path.contains("/meters/"),
         &[
             ("atoms/meters/stereo", "stereo-meter"),
-            ("atoms/meters/recorder", "stereo-meter"),
             ("atoms/meters/vertical-120", "vertical-vu"),
             ("atoms/meters/vertical-64", "vertical-vu"),
         ],
@@ -461,7 +483,9 @@ mod tests {
             ControlSpec::DualRingKnob { .. } => &["route"],
             ControlSpec::Segmented { .. } => &["segmented"],
             ControlSpec::Table { .. } => &["track-list"],
-            ControlSpec::VuStereo { .. } => &["stereo-meter"],
+            ControlSpec::VuStereo {
+                style: VuStereoStyle::Main,
+            } => &["stereo-meter"],
             ControlSpec::VuVertical { .. } => &["vertical-vu"],
             ControlSpec::Tree { .. } => &["scroll", "text-input"],
             ControlSpec::Search => &["text-input"],

@@ -29,7 +29,7 @@ use crate::{
     },
     ids::InternId,
     interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
-    module::{FaderStyle, TableColumn, WaveStyle},
+    module::{FaderStyle, TableColumn, VuStereoStyle, WaveStyle},
     mount::{
         panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
         scalar::fader::host::sample as fader_sample,
@@ -565,7 +565,12 @@ impl<S: HostedState> HostedControlPlan<S> {
                     path: path.to_owned(),
                 })
             }
-            (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
+            (
+                ControlSpec::VuStereo {
+                    style: VuStereoStyle::Main,
+                },
+                Some(ReadValue::Stereo(_)),
+            ) => Some(Self::StereoMeter {
                 path: path.to_owned(),
             }),
             (ControlSpec::VuVertical { .. }, Some(ReadValue::Stereo(_))) => {

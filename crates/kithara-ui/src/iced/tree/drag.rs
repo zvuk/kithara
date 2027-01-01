@@ -45,6 +45,7 @@ use crate::{
 };
 
 struct DragRoot<'a> {
+    popover_open: bool,
     routes: Arc<Routes>,
     elapsed: Duration,
     child: Element<'a, Published>,
@@ -72,6 +73,7 @@ pub(super) fn frame_root<'a>(
     ctx: Option<crate::render::Ctx<'_, '_>>,
 ) -> Element<'a, Published> {
     Element::new(DragRoot {
+        popover_open: ctx.is_some_and(|ctx| ctx.ui.views().popover_open(ctx.view)),
         routes: ctx.map_or_else(Arc::default, |ctx| Arc::clone(&ctx.ui.views().routes)),
         elapsed: ctx.map_or(Duration::ZERO, |ctx| ctx.clock.elapsed),
         child,
@@ -738,7 +740,14 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             renderer,
             viewport,
         };
-        let (independent, preserve_focus) = match admit(root, &mut walk, event, cursor, shell) {
+        let (independent, preserve_focus) = match admit(
+            root,
+            &mut walk,
+            event,
+            cursor,
+            shell,
+            self.popover_open.then_some(self.routes.as_ref()),
+        ) {
             Routed::Consumed => return,
             Routed::Open {
                 independent,
@@ -837,10 +846,27 @@ fn admit(
     event: &Event,
     cursor: Cursor,
     shell: &mut Shell<'_, Published>,
+    choices: Option<&Routes>,
 ) -> Routed {
     let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
         return Routed::open();
     };
+    if let Some(routes) = choices
+        && Pick::dismiss_choice(
+            Probe {
+                pointer,
+                clip: *walk.viewport,
+            },
+            routes,
+            shell,
+            |pick| {
+                walk.child
+                    .operate(&mut walk.children[0], walk.layout, walk.renderer, pick);
+            },
+        )
+    {
+        return Routed::Consumed;
+    }
     if pointer.is_other_button()
         || !matches!(
             pointer.phase,

@@ -126,9 +126,27 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
         if self.window_owns(point) || popover.owns_press(&self.root, point, anchor) {
             return Ok(false);
         }
+        let page = if matches!(
+            popover.state.kind(),
+            SurfaceKind::Popover {
+                choices: Some(_),
+                ..
+            }
+        ) && let Some(at) = picker::pressed_at(event)
+        {
+            let picked = self.picked(at, None);
+            self.routers(None)
+                .iter()
+                .find_map(|engine| engine.page_at(at, picked, &popover.routes))
+        } else {
+            None
+        };
         let action = (popover.dismiss)();
         self.root.focus_on(None);
         self.push_action(Box::new(action))?;
+        if let Some(page) = page {
+            self.push_action(Box::new(page))?;
+        }
         Ok(true)
     }
 
