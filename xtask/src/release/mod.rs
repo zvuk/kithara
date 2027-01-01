@@ -7,7 +7,6 @@
 
 mod app;
 mod artifact;
-mod changelog;
 mod coherence;
 mod command;
 mod git;

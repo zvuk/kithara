@@ -1,16 +1,18 @@
-use std::{env, fs};
+use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
-use super::{input, post_edit, pre_bash};
-use crate::config::{HookEvent, HookHandler, HookToolKind, KitharaExt};
+use super::{
+    config::{AgentHookConfig, HookEvent, HookHandler, HookToolKind},
+    input, post_edit, pre_bash,
+};
 
-pub(crate) fn run() -> Result<()> {
-    let root = env::current_dir().context("resolve agent hook working directory")?;
-    let root = fs::canonicalize(&root)
-        .with_context(|| format!("resolve agent hook root {}", root.display()))?;
-    let ext = KitharaExt::load(&root)?;
-    let config = ext.agent_hook()?;
+/// Read one hook payload from stdin and dispatch it using `config`.
+///
+/// # Errors
+/// Returns an error if reading or parsing the payload fails or if the matched
+/// handler fails.
+pub fn run(root: &Path, config: &AgentHookConfig) -> Result<()> {
     let input = input::read()?;
 
     let Some(event) = normalize_event(&input.hook_event_name) else {
@@ -34,7 +36,7 @@ pub(crate) fn run() -> Result<()> {
             input.has_field("timeout")?,
             &config.destructive_git_override_env,
         ),
-        HookHandler::FormatEditedPaths => post_edit::run(&input, &root),
+        HookHandler::FormatEditedPaths => post_edit::run(&input, root),
     }
 }
 
@@ -56,8 +58,10 @@ fn normalize_tool(name: &str) -> Option<HookToolKind> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_event, normalize_tool};
-    use crate::config::{HookEvent, HookToolKind};
+    use super::{
+        super::config::{HookEvent, HookToolKind},
+        normalize_event, normalize_tool,
+    };
 
     #[test]
     fn normalizes_supported_provider_discriminators() {

@@ -1,11 +1,11 @@
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use kithara_devtools::common::tools::ToolsConfig;
+use kithara_devtools::{changelog, common::tools::ToolsConfig};
 
 use super::{
     artifact::sha256,
-    changelog, coherence,
+    coherence,
     git::{Remote, command, committer, git, output, token},
     github, gitlab,
 };

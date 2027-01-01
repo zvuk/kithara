@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use kithara_devtools::common::shell::is_env_assignment;
+use crate::common::shell::is_env_assignment;
 
 pub(super) enum NormalizedCommand {
     Args(Vec<String>),

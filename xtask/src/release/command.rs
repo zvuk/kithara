@@ -5,18 +5,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools::{Ctx, common::tools::ToolsConfig};
+use kithara_devtools::{Ctx, changelog, common::tools::ToolsConfig, publish};
 
 use super::{
     artifact::{file_name, sha256},
-    changelog, coherence,
+    coherence,
     git::{Remote, git},
     github, gitlab, notes, site, swift, tag,
 };
 use crate::{
     ci::process::Process,
     config::{KitharaExt, ReleaseConfig},
-    publish,
 };
 
 /// Render and check local release artifacts.
@@ -116,7 +115,7 @@ pub(crate) fn tag_release(
         source,
         version,
         artifacts,
-        || publish::registered(ctx, crates, version),
+        || publish::registered(&ext.publish, crates, version),
     )
 }
 

@@ -2,13 +2,22 @@ use std::{fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::semver::Version;
-use kithara_devtools::common::tools::ToolsConfig;
+use serde::Deserialize;
 
-use super::{git::git, tag::tag_of};
-use crate::config::ChangelogConfig;
+use crate::common::tools::ToolsConfig;
 
-/// One git-cliff render: the commits in `range`, named `tag` when no release
-/// tag closes the range.
+/// The git-cliff render of `CHANGELOG.md`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChangelogConfig {
+    /// Workspace-relative git-cliff configuration.
+    pub config: String,
+    /// Workspace-relative file the render is written to.
+    pub output: String,
+    /// Release tag the rendered history starts after.
+    pub base: String,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Section {
     range: String,
@@ -16,7 +25,10 @@ struct Section {
 }
 
 /// Render the changelog at `head` and write it to the configured output.
-pub(super) fn write(
+///
+/// # Errors
+/// Returns an error if rendering fails or writing the output file fails.
+pub fn write(
     root: &Path,
     cfg: &ChangelogConfig,
     tools: &ToolsConfig,
@@ -32,7 +44,11 @@ pub(super) fn write(
 /// history. One range over branch history never meets it and folds releases
 /// together. `version` names the commits after the last release tag as that
 /// release.
-pub(super) fn render(
+///
+/// # Errors
+/// Returns an error if git tag inspection, version admission, or `git-cliff`
+/// fails.
+pub fn render(
     root: &Path,
     cfg: &ChangelogConfig,
     tools: &ToolsConfig,
@@ -40,7 +56,11 @@ pub(super) fn render(
     version: Option<&str>,
     superseded: Option<&str>,
 ) -> Result<String> {
-    let listing = git(root, &["tag", "--list", "v[0-9]*", "--contains", &cfg.base])?;
+    let listing = git(
+        root,
+        tools,
+        &["tag", "--list", "v[0-9]*", "--contains", &cfg.base],
+    )?;
     let tags = release_tags(&listing, &cfg.base, superseded)?;
     if let Some(version) = version {
         admit(version, &cfg.base, &tags)?;
@@ -48,7 +68,7 @@ pub(super) fn render(
     let mut sections = sections(&cfg.base, &tags, head, version);
     if version.is_none()
         && sections.len() > 1
-        && git(root, &["rev-list", "--count", &sections[0].range])? == "0"
+        && git(root, tools, &["rev-list", "--count", &sections[0].range])? == "0"
     {
         sections.remove(0);
     }
@@ -67,7 +87,21 @@ pub(super) fn render(
     Ok(out)
 }
 
-/// Release tags after `base`, oldest first.
+fn tag_of(version: &str) -> String {
+    format!("v{version}")
+}
+
+fn git(root: &Path, tools: &ToolsConfig, args: &[&str]) -> Result<String> {
+    let output = crate::common::git::command(root, tools)
+        .current_dir(root)
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
 fn release_tags(listing: &str, base: &str, superseded: Option<&str>) -> Result<Vec<String>> {
     let base_version = tag_version(base)?;
     let mut tags = Vec::new();
@@ -88,7 +122,6 @@ fn tag_version(tag: &str) -> Result<Version> {
     Version::parse(version).with_context(|| format!("release tag {tag} is not a semantic version"))
 }
 
-/// A named release follows every tagged one and is not tagged itself.
 fn admit(version: &str, base: &str, tags: &[String]) -> Result<()> {
     let tag = tag_of(version);
     let last = tags.last().map_or(base, String::as_str);
@@ -98,7 +131,6 @@ fn admit(version: &str, base: &str, tags: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Ranges from `base` through every tag to `head`, newest first.
 fn sections(base: &str, tags: &[String], head: &str, version: Option<&str>) -> Vec<Section> {
     let mut sections = Vec::with_capacity(tags.len() + 1);
     let mut previous = base;
@@ -117,8 +149,6 @@ fn sections(base: &str, tags: &[String], head: &str, version: Option<&str>) -> V
     sections
 }
 
-/// The newest render carries the header and the oldest the footer, so the
-/// joined renders read as one git-cliff render of the whole history.
 const fn strip(index: usize, count: usize) -> Option<&'static str> {
     match (index == 0, index + 1 == count) {
         (true, true) => None,

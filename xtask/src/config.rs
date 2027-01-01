@@ -8,6 +8,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{Ctx, common::project::ProjectConfig};
+pub(crate) use kithara_devtools::{
+    agent_hook::AgentHookConfig, changelog::ChangelogConfig, publish::PublishConfig,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{ci::PipelineKind, consts};
@@ -792,7 +795,7 @@ impl KitharaExt {
             .agent_hook
             .as_ref()
             .context("ext.agent_hook is not set in .config/xtask.toml")?;
-        config.validate()?;
+        config.validate_with_prefix("ext.agent_hook")?;
         Ok(config)
     }
 }
@@ -864,84 +867,6 @@ impl XtaskCacheConfig {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AgentHookConfig {
-    pub(crate) destructive_git_override_env: String,
-    pub(crate) routes: Vec<HookRoute>,
-}
-
-impl AgentHookConfig {
-    fn validate(&self) -> Result<()> {
-        if self.destructive_git_override_env.is_empty() {
-            bail!("ext.agent_hook.destructive_git_override_env must not be empty");
-        }
-        if self.routes.is_empty() {
-            bail!("ext.agent_hook.routes must not be empty");
-        }
-        let mut routes = BTreeSet::new();
-        for route in &self.routes {
-            let compatible = matches!(
-                (route.event, route.tool_kind, route.handler),
-                (
-                    HookEvent::PreToolUse,
-                    HookToolKind::Shell,
-                    HookHandler::CommandGuard
-                ) | (
-                    HookEvent::PostToolUse,
-                    HookToolKind::FileEdit,
-                    HookHandler::FormatEditedPaths
-                )
-            );
-            if !compatible {
-                bail!(
-                    "ext.agent_hook route {:?}/{:?} is incompatible with handler {:?}",
-                    route.event,
-                    route.tool_kind,
-                    route.handler
-                );
-            }
-            if !routes.insert((route.event, route.tool_kind)) {
-                bail!(
-                    "ext.agent_hook.routes contains a duplicate {:?}/{:?} route",
-                    route.event,
-                    route.tool_kind
-                );
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum HookEvent {
-    PreToolUse,
-    PostToolUse,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum HookToolKind {
-    Shell,
-    FileEdit,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum HookHandler {
-    CommandGuard,
-    FormatEditedPaths,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HookRoute {
-    pub(crate) event: HookEvent,
-    pub(crate) tool_kind: HookToolKind,
-    pub(crate) handler: HookHandler,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1093,19 +1018,6 @@ pub(crate) struct DocsChannel {
     pub(crate) entry: String,
 }
 
-/// The git-cliff render of `CHANGELOG.md`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct ChangelogConfig {
-    /// Workspace-relative git-cliff configuration.
-    pub(crate) config: String,
-    /// Workspace-relative file the render is written to.
-    pub(crate) output: String,
-    /// Release tag the rendered history starts after; everything before it is
-    /// hand-written in the configuration's footer.
-    pub(crate) base: String,
-}
-
 /// One packaged artifact, named by what it carries rather than by file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1147,24 +1059,6 @@ pub(crate) struct ChannelProfile {
     pub(crate) require_all_assets: bool,
     pub(crate) tokens: Vec<String>,
     pub(crate) steps: Vec<PublishStep>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct PublishConfig {
-    /// Generated workspace-hack crate, stripped from published manifests.
-    pub(crate) workspace_hack_crate: String,
-    /// Delay in seconds between crate uploads when `--delay` is omitted.
-    pub(crate) delay_secs: Option<u64>,
-    /// New crates crates.io registers for one uploader at once.
-    pub(crate) new_crate_burst: Option<usize>,
-    /// Seconds crates.io makes one uploader wait between new crates once the
-    /// burst is spent.
-    pub(crate) new_crate_interval_secs: Option<u64>,
-    /// Seconds before crates.io availability checks time out.
-    pub(crate) http_timeout_secs: Option<u64>,
-    /// User-agent sent to the registry when checking crate availability.
-    pub(crate) user_agent: String,
 }
 
 #[derive(Debug, Default, Deserialize)]

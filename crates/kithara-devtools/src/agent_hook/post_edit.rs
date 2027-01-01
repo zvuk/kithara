@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 
 use super::input::HookInput;
-use crate::consts;
+use crate::consts::{AGENT_HOOK_PATCH_BYTES, AGENT_HOOK_PATCH_OPERATIONS, AGENT_HOOK_PATH_BYTES};
 
 pub(super) fn run(input: &HookInput, root: &Path) -> Result<()> {
     let paths = match input.tool_name.as_str() {
@@ -17,21 +17,21 @@ pub(super) fn run(input: &HookInput, root: &Path) -> Result<()> {
         name => bail!("unsupported file-edit hook tool `{name}`"),
     };
 
-    let project = kithara_devtools::common::project::ProjectConfig::load(root)
+    let project = crate::common::project::ProjectConfig::load(root)
         .with_context(|| format!("loading the project config under {}", root.display()))?;
 
     for path in paths {
-        kithara_devtools::format::format_path(root, &path, &project.tools)
+        crate::format::format_path(root, &path, &project.tools)
             .with_context(|| format!("format edited path {}", path.display()))?;
     }
     Ok(())
 }
 
 fn patch_paths(patch: &str) -> Result<Vec<PathBuf>> {
-    if patch.len() > consts::PATCH_BYTES {
+    if patch.len() > AGENT_HOOK_PATCH_BYTES {
         bail!(
             "apply_patch input exceeds {} byte hook limit",
-            consts::PATCH_BYTES
+            AGENT_HOOK_PATCH_BYTES
         );
     }
 
@@ -114,13 +114,13 @@ struct PathCollector {
 impl PathCollector {
     fn validate(&mut self, raw: &str) -> Result<PathBuf> {
         self.operations += 1;
-        if self.operations > consts::PATCH_OPERATIONS {
+        if self.operations > AGENT_HOOK_PATCH_OPERATIONS {
             bail!(
                 "apply_patch input exceeds {} file operation hook limit",
-                consts::PATCH_OPERATIONS
+                AGENT_HOOK_PATCH_OPERATIONS
             );
         }
-        if raw.is_empty() || raw.len() > consts::PATH_BYTES || raw.contains('\0') {
+        if raw.is_empty() || raw.len() > AGENT_HOOK_PATH_BYTES || raw.contains('\0') {
             bail!("invalid apply_patch path");
         }
         let path = Path::new(raw);
