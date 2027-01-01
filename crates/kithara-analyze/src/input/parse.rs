@@ -6,7 +6,7 @@ use std::{
 };
 
 use clap::{Error, Parser, ValueEnum, error::ErrorKind};
-use kithara::{decode::DecoderBackend, play::ResourceSrc};
+use kithara::{analysis::JsonFields, decode::DecoderBackend, play::ResourceSrc};
 use serde::Deserialize;
 
 /// Command-line options for one batch.
@@ -20,6 +20,9 @@ pub struct Args {
     /// Native waveform columns folded into each bucket.
     #[arg(long, default_value = "1")]
     pub(crate) waveform_fold: NonZeroU32,
+    /// Energy step in milliseconds, snapped to a multiple of 64 ms.
+    #[arg(long, default_value = "250")]
+    pub(crate) energy_step_ms: NonZeroU32,
     /// Maximum concurrent source loads and analysis passes.
     #[arg(long)]
     pub(crate) jobs: Option<NonZeroUsize>,
@@ -34,9 +37,27 @@ pub struct Args {
         long,
         value_enum,
         value_delimiter = ',',
-        default_value = "waveform,beat,key"
+        default_value = "waveform,beat,key,energy,loudness,bounds"
     )]
     pub(crate) artifacts: Vec<Artifact>,
+    /// Keep detector beat markers in a binary record.
+    #[arg(long)]
+    pub(crate) include_raw_beats: bool,
+    /// Beat detector runtime.
+    #[arg(long, value_enum, default_value = "cpu")]
+    pub(crate) beat_backend: BeatBackendArg,
+    /// CUDA device index.
+    #[arg(long, default_value = "0")]
+    pub(crate) cuda_device: u32,
+    /// Native GPU ONNX Runtime library path.
+    #[arg(long)]
+    pub(crate) ort_library: Option<PathBuf>,
+    /// CUDA inference batch size.
+    #[arg(long, default_value = "8")]
+    pub(crate) cuda_batch_size: NonZeroUsize,
+    /// Enable CUDA TF32 tensor cores.
+    #[arg(long)]
+    pub(crate) cuda_tf32: bool,
     /// Local paths, HTTP(S) URLs, or '-' for NDJSON on stdin.
     #[arg(required = true)]
     sources: Vec<String>,
@@ -61,6 +82,15 @@ pub(crate) enum Artifact {
     Waveform,
     Beat,
     Key,
+    Energy,
+    Loudness,
+    Bounds,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum BeatBackendArg {
+    Cpu,
+    Cuda,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -91,6 +121,16 @@ impl Batch {
     /// # Errors
     /// Returns a usage error for malformed records or duplicate identifiers.
     pub fn try_new<R: BufRead>(args: Args, mut input: R) -> Result<Self, Error> {
+        if args.artifacts.is_empty() {
+            return Err(usage("artifacts must be a non-empty subset".to_owned()));
+        }
+        #[cfg(not(feature = "beat-cuda"))]
+        if args.beat_backend == BeatBackendArg::Cuda {
+            return Err(usage(
+                "CUDA beat backend requires building kithara-analyze with the beat-cuda feature"
+                    .to_owned(),
+            ));
+        }
         let mut tracks: Vec<Track> = Vec::new();
         for src in &args.sources {
             if src == "-" {
@@ -145,6 +185,26 @@ pub(crate) fn source(src: &str) -> Result<ResourceSrc, String> {
             .map(ResourceSrc::Path)
             .map_err(|error| format!("{src}: {error}"))
     }
+}
+
+pub(crate) fn energy_windows(step_ms: NonZeroU32) -> NonZeroU32 {
+    let windows = ((step_ms.get() + 32) / 64).max(1);
+    NonZeroU32::new(windows).unwrap_or(NonZeroU32::MIN)
+}
+
+pub(crate) fn json_fields(artifacts: &[Artifact]) -> JsonFields {
+    let mut fields = JsonFields::PROVENANCE;
+    for artifact in artifacts {
+        fields |= match artifact {
+            Artifact::Waveform => JsonFields::WAVEFORM,
+            Artifact::Beat => JsonFields::GRID | JsonFields::BEAT_CONFIDENCE,
+            Artifact::Key => JsonFields::KEY,
+            Artifact::Energy => JsonFields::ENERGY,
+            Artifact::Loudness => JsonFields::LOUDNESS,
+            Artifact::Bounds => JsonFields::BOUNDS,
+        };
+    }
+    fields
 }
 
 fn stem(path: &Path) -> Result<String, Error> {

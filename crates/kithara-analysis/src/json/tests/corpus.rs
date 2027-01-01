@@ -115,7 +115,10 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
         .with_energy()
         .with_loudness();
     let mut detector: Detector = Arc::new(RepeatedWindowDetector {
-        detector: builder.take_detector().expect("production beat detector"),
+        detector: builder
+            .take_detector()
+            .expect("the production detector builds")
+            .expect("production beat detector"),
         previous: Mutex::new(None),
     });
     let mut pass = builder

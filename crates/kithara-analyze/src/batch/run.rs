@@ -70,10 +70,12 @@ impl Batch {
         writer: W,
     ) -> Result<(bool, W), RunError> {
         let format = self.args.format;
+        let fields = input::json_fields(&self.args.artifacts);
+        let include_raw_beats = self.args.include_raw_beats;
         let sink = Sink::try_new(self.args.out.clone(), writer)?;
         let jobs = analysis::jobs(&self.args)?;
         let (output, records) = mpsc::channel(jobs.get());
-        let writer = task::spawn(sink.consume(records, format, input::decoder_backend(&self.args)));
+        let writer = task::spawn(sink.consume(records, format, fields, include_raw_beats));
         let analyzed = self.analyze(jobs, cancel.clone(), output).await;
         let (success, writer) = writer.await??;
         analyzed?;

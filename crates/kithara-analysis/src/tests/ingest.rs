@@ -37,7 +37,9 @@ fn a_range_the_beat_pass_turned_down_is_told_apart_from_one_it_has(analysis_pcm:
     let step = u64::try_from(second).unwrap_or(1);
     let pools = pools();
     let mut builder = builder(&pools);
-    let mut detector = builder.take_detector();
+    let mut detector = builder
+        .take_detector()
+        .expect("the fixture detector builds");
     let mut extent = Extent::default();
     let mut pass = builder
         .build(

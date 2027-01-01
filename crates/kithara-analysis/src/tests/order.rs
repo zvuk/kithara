@@ -17,7 +17,9 @@ fn analyse(samples: &[f32], blocks: &[(u64, usize, usize)]) -> Artifacts {
     let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
         .with_waveform(consts::HOLD_FOLD)
         .with_beat_detector(beat_detector(), GridParams::default());
-    let mut beat = builder.take_detector();
+    let mut beat = builder
+        .take_detector()
+        .expect("the fixture detector builds");
     let mut extent = Extent::default();
     let mut analyzers = builder
         .build(

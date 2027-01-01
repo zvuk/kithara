@@ -151,7 +151,7 @@ fn analyse_pcm(pcm: &[f32], rate: u32, ch: usize, chunks: &[(usize, usize)]) -> 
         )
         .with_beat_detector(Box::new(EmptyDetector), GridParams::default());
     let (mut det, layout) = (
-        b.take_detector(),
+        b.take_detector().expect("the fixture detector builds"),
         if ch == 1 {
             ChannelLayout::MONO
         } else {

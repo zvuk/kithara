@@ -268,7 +268,16 @@ where
         publish_seconds: NonZeroU32,
         task_completion: Option<Sender<()>>,
     ) -> Self {
-        let detector = builder.take_detector();
+        let detector = match builder.take_detector() {
+            Ok(detector) => detector,
+            Err(error) => {
+                warn!(
+                    ?error,
+                    "analysis: beat detector is unavailable for this pass"
+                );
+                None
+            }
+        };
         let detector_state = if detector.is_some() {
             DetectorState::Idle
         } else {

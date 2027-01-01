@@ -44,6 +44,8 @@ all = [
     "beat",
     "analysis-beat",
     "analysis-waveform",
+    "analysis-energy",
+    "analysis-loudness",
     "assets",
     "audio",
     "backend-cpal",
@@ -285,6 +287,8 @@ resample-rubato = [
 ]
 analysis-beat = ["analysis", "beat", "kithara-analysis/analysis-beat"]
 analysis-waveform = ["analysis", "kithara-analysis/analysis-waveform", "kithara-waveform/dsp"]
+analysis-energy = ["analysis", "kithara-analysis/analysis-energy"]
+analysis-loudness = ["analysis", "kithara-analysis/analysis-loudness"]
 # Warp requires an explicit backend. Native stretchers and Glide provide DSP;
 # Identity preserves samples without rate or keylock support.
 stretch-signalsmith = [
@@ -336,6 +340,7 @@ beat-nn-full-int8 = ["analysis", "beat", "kithara-analysis/beat-nn-full-int8"]
 # Signal-processing beat detector, no model bytes. Independent of `beat-nn`;
 # a build carrying both uses the network.
 beat-dsp = ["analysis", "beat", "kithara-analysis/beat-dsp"]
+beat-cuda = ["analysis", "beat", "kithara-analysis/beat-cuda"]
 ui-capture = ["ui", "kithara-ui/capture"]
 ui-iced = ["ui", "kithara-ui/iced"]
 ui-masonry = ["ui", "kithara-ui/masonry"]

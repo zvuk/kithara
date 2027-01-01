@@ -18,6 +18,21 @@ impl TrackAnalysis {
     /// # Errors
     /// Rejects a body exceeding the decoded size ceiling or a length the format cannot hold.
     pub fn write_to(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
+        self.write_with_fields(out, crate::JsonFields::all(), true)
+    }
+
+    /// Append the bounded v1 snapshot document with only the sections `fields`
+    /// selects. `include_raw_beats` carries the raw beat marks and their
+    /// evidence; without it the document states the grid and nothing more.
+    ///
+    /// # Errors
+    /// Rejects a body exceeding the decoded size ceiling or a length the format cannot hold.
+    pub fn write_with_fields(
+        &self,
+        out: &mut Vec<u8>,
+        fields: crate::JsonFields,
+        include_raw_beats: bool,
+    ) -> Result<(), BlobError> {
         let mut body = Vec::new();
         let mut writer = Writer::new(&mut body);
         writer.write_varint(self.token().as_str().len() as u64);
@@ -35,7 +50,7 @@ impl TrackAnalysis {
         writer.write_varint(self.revision());
         writer.write_bool(self.is_settled());
         write_ranges(&mut writer, self.coverage().len(), self.coverage().iter());
-        Sections::write(&mut body, self)?;
+        Sections::write_selected(&mut body, self, fields, include_raw_beats)?;
         write_frame(out, *b"KAD\0", &body)
     }
 }
@@ -139,8 +154,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, Bucket, KeyEstimate, Mode,
-        MusicalKey, PitchClass, Waveform, artifact::FitRegion, consts,
+        AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, Bucket, JsonFields,
+        KeyEstimate, Mode, MusicalKey, PitchClass, Waveform, artifact::FitRegion, consts,
     };
 
     fn fingerprint(wave: &str, beat: &str) -> AnalysisFingerprint {
@@ -230,6 +245,58 @@ mod tests {
         let mut bytes = Vec::new();
         analysis.write_to(&mut bytes).expect("encodes");
         bytes
+    }
+
+    fn field_doc() -> TrackAnalysis {
+        let source = analysis(Some(steady_grid()), None, 8 * consts::PERIOD_44_1);
+        TrackAnalysis::builder()
+            .media_origin(Duration::ZERO)
+            .token(consts::TRACK_TOKEN.into())
+            .revision(3)
+            .source_sample_rate(rate())
+            .extent(8 * consts::PERIOD_44_1)
+            .settled(true)
+            .coverage(std::iter::once(0..8 * consts::PERIOD_44_1).collect())
+            .fingerprint(active())
+            .grid(source.grid().expect("the fixture states a grid").clone())
+            .grid_confidence(0.875)
+            .beat(
+                source
+                    .beat()
+                    .expect("the fixture carries beat marks")
+                    .clone(),
+            )
+            .build()
+    }
+
+    #[kithara::test]
+    fn field_filtering_drops_the_raw_beats_and_keeps_the_grid() {
+        let want = field_doc();
+        let mut without = Vec::new();
+        want.write_with_fields(&mut without, JsonFields::all(), false)
+            .expect("encodes");
+        let got = decode(&without).expect("decodes");
+        assert!(got.beat().is_none(), "the raw beat marks are not written");
+        assert_eq!(got.grid(), want.grid());
+        assert_eq!(got.grid_confidence(), want.grid_confidence());
+        assert_eq!(got.fingerprint().beat(), want.fingerprint().beat());
+
+        let mut with = Vec::new();
+        want.write_with_fields(&mut with, JsonFields::all(), true)
+            .expect("encodes");
+        let got = decode(&with).expect("decodes");
+        assert_eq!(
+            got.beat().map(BeatSnapshot::artifact),
+            want.beat().map(BeatSnapshot::artifact)
+        );
+        assert_eq!(
+            got.beat().map(BeatSnapshot::state),
+            want.beat().map(BeatSnapshot::state)
+        );
+        assert_eq!(
+            got.beat().map(BeatSnapshot::unanalysed),
+            want.beat().map(BeatSnapshot::unanalysed)
+        );
     }
 
     #[kithara::test]

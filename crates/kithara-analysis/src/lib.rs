@@ -40,6 +40,10 @@ pub use artifact::{
     WeightedPreparation,
 };
 pub use json::{AnalysisJsonError, JsonFields};
+/// Why a beat detector could not be built or could not produce marks,
+/// re-exported from its owner so a consumer can name what the analysis worker
+/// refuses with.
+pub use kithara_beat::BeatDetectError;
 pub use kithara_blob::BlobError;
 /// The key result, re-exported from its owner so a consumer can name what
 /// [`TrackAnalysis::key`] hands it.

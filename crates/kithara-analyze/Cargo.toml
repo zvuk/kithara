@@ -18,13 +18,14 @@ beat-nn-small = ["kithara/beat-nn-small"]
 beat-nn-full = ["kithara/beat-nn-full"]
 beat-nn-full-int8 = ["kithara/beat-nn-full-int8"]
 beat-dsp = ["kithara/beat-dsp"]
+beat-cuda = ["kithara/beat-cuda"]
 symphonia = ["kithara/symphonia"]
 fdk-aac = ["kithara/fdk-aac"]
 client-wreq = ["kithara/client-wreq"]
 flash = ["kithara/flash"]
 
 [dependencies]
-kithara = { workspace = true, features = ["audio", "decode", "analysis", "analysis-waveform", "analysis-beat", "play", "file", "hls", "download", "platform", "signal", "bufpool", "resampler", "resample-rubato", "stretch-identity", "client-reqwest", "tls-rustls"] }
+kithara = { workspace = true, features = ["audio", "decode", "analysis", "analysis-waveform", "analysis-beat", "analysis-energy", "analysis-loudness", "play", "file", "hls", "download", "platform", "signal", "bufpool", "resampler", "resample-rubato", "stretch-identity", "client-reqwest", "tls-rustls"] }
 
 clap = { workspace = true }
 serde = { workspace = true }

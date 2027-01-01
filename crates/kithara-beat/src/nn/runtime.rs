@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
-use rten::{Model as RtenGraph, NodeId, ValueOrView, ValueView};
+use rten::{Model as RtenGraph, NodeId, ThreadPool, ValueOrView, ValueView};
 use rten_tensor::{AsView, Layout};
 use smallvec::SmallVec;
 
@@ -18,12 +18,23 @@ pub(crate) struct RtenModel {
     output_names: HashMap<NodeId, String>,
     model: RtenGraph,
     output_ids: Vec<NodeId>,
+    thread_pool: Option<Arc<ThreadPool>>,
 }
 
 impl TryFrom<(&'static str, &[u8])> for RtenModel {
     type Error = BeatError;
 
     fn try_from((name, bytes): (&'static str, &[u8])) -> Result<Self, BeatError> {
+        Self::with_threads(name, bytes, None)
+    }
+}
+
+impl RtenModel {
+    pub(crate) fn with_threads(
+        name: &'static str,
+        bytes: &[u8],
+        threads: Option<NonZeroUsize>,
+    ) -> Result<Self, BeatError> {
         let model = RtenGraph::load(bytes.to_vec()).map_err(|e| BeatError::ModelLoad {
             model: name,
             reason: e.to_string(),
@@ -50,17 +61,17 @@ impl TryFrom<(&'static str, &[u8])> for RtenModel {
             .collect();
 
         let output_ids: Vec<NodeId> = model.output_ids().to_vec();
+        let thread_pool = threads.map(|count| Arc::new(ThreadPool::with_num_threads(count.get())));
 
         Ok(Self {
             input_map,
             output_names,
             model,
             output_ids,
+            thread_pool,
         })
     }
-}
 
-impl RtenModel {
     pub(crate) fn run<S>(
         &self,
         inputs: &[(&str, &Tensor)],
@@ -86,9 +97,13 @@ impl RtenModel {
             })
             .collect::<Result<Vec<_>, BeatError>>()?;
 
+        let run_options = self
+            .thread_pool
+            .as_ref()
+            .map(|pool| rten::RunOptions::default().with_thread_pool(Some(Arc::clone(pool))));
         let outputs = self
             .model
-            .run(rten_inputs, &self.output_ids, None)
+            .run(rten_inputs, &self.output_ids, run_options)
             .map_err(|e| BeatError::Inference {
                 reason: format!("rten: model run failed: {e}"),
             })?;

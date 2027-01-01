@@ -1,5 +1,6 @@
 use std::num::NonZeroU32;
 
+use kithara_beat::BeatDetectError;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
@@ -69,21 +70,32 @@ where
         }
     }
 
-    pub(crate) fn take_detector<S>(&mut self, pools: &PoolRegion<S>) -> Option<Detector>
+    pub(crate) fn take_detector<S>(
+        &mut self,
+        pools: &PoolRegion<S>,
+    ) -> Result<Option<Detector>, BeatDetectError>
     where
         S: HasPool<f32> + Send + Sync + 'static,
     {
-        let config = self.0.as_ref()?;
-        let detector = match config.detector.clone()? {
-            DetectorConfig::Default => default_beat_detector(&config.resampler, pools),
+        let Some(config) = self.0.as_ref() else {
+            return Ok(None);
+        };
+        let Some(state) = config.detector.clone() else {
+            return Ok(None);
+        };
+        let detector = match state {
+            DetectorConfig::Default => default_beat_detector(&config.resampler, pools)?,
             DetectorConfig::Ready(detector) => Some(detector),
         };
-        if let Some(detector) = &detector {
-            self.0.as_mut()?.detector = Some(DetectorConfig::Ready(detector.clone()));
-        } else {
-            self.0 = None;
+        match &detector {
+            Some(detector) => {
+                if let Some(config) = self.0.as_mut() {
+                    config.detector = Some(DetectorConfig::Ready(detector.clone()));
+                }
+            }
+            None => self.0 = None,
         }
-        detector
+        Ok(detector)
     }
 
     pub(crate) fn with_default(&mut self, resampler: BeatAnalysisConfig<B>) {

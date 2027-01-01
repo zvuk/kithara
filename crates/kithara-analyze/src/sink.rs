@@ -4,7 +4,10 @@ use std::{
     path::PathBuf,
 };
 
-use kithara::{analysis::AnalysisOutcome, decode::DecoderBackend, platform::tokio::sync::mpsc};
+use kithara::{
+    analysis::{AnalysisOutcome, JsonFields},
+    platform::tokio::sync::mpsc,
+};
 use tempfile::NamedTempFile;
 
 use crate::{RunError, batch::TrackResult, encode, input::OutputFormat};
@@ -19,7 +22,8 @@ impl<W: Write> Sink<W> {
         mut self,
         mut records: mpsc::Receiver<TrackResult>,
         format: OutputFormat,
-        backend: DecoderBackend,
+        fields: JsonFields,
+        include_raw_beats: bool,
     ) -> Result<(bool, W), RunError> {
         let mut success = true;
         while let Some((track, outcome)) = records.recv().await {
@@ -28,9 +32,16 @@ impl<W: Write> Sink<W> {
                 Ok(AnalysisOutcome::Complete(_) | AnalysisOutcome::Incomplete(_))
             );
             let record = match format {
-                OutputFormat::Json => Some(("json", encode::json(&track, &outcome, backend)?)),
+                OutputFormat::Json => {
+                    if self.directory.is_some() {
+                        encode::json_file(&track, &outcome, fields)?.map(|bytes| ("json", bytes))
+                    } else {
+                        Some(("json", encode::json_line(&track, &outcome, fields)?))
+                    }
+                }
                 OutputFormat::Binary => {
-                    encode::binary(&track, &outcome)?.map(|bytes| ("analysis", bytes))
+                    encode::binary(&track, &outcome, fields, include_raw_beats)?
+                        .map(|bytes| ("analysis", bytes))
                 }
             };
             let Some((extension, bytes)) = record else {

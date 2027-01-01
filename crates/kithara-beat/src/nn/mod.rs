@@ -11,7 +11,7 @@ mod models;
 mod postprocess;
 mod runtime;
 
-pub use api::{BeatError, BeatThis};
+pub use api::{BeatError, BeatThis, PreparedMelLayout, PreparedMelWindow};
 pub use backend::BeatBackend;
 pub use config::{BeatConfig, BeatConfigPatch};
 #[cfg(feature = "embed-model")]

@@ -39,11 +39,14 @@ where
 
     pub(crate) fn set_resampler(&mut self, _resampler: BeatAnalysisConfig<B>) {}
 
-    pub(crate) fn take_detector<S>(&mut self, _pools: &PoolRegion<S>) -> Option<Detector>
+    pub(crate) fn take_detector<S>(
+        &mut self,
+        _pools: &PoolRegion<S>,
+    ) -> Result<Option<Detector>, kithara_beat::BeatDetectError>
     where
         S: HasPool<f32> + Send + Sync + 'static,
     {
-        None
+        Ok(None)
     }
 
     pub(crate) fn with_default(&mut self, _resampler: BeatAnalysisConfig<B>) {}

@@ -20,7 +20,10 @@ pub use mark::{BeatMark, RawBeats};
 #[cfg(feature = "embed-model")]
 pub use nn::{BEAT_MODEL_BYTES, BEAT_MODEL_TAG, MEL_MODEL_BYTES};
 #[cfg(feature = "nn")]
-pub use nn::{BeatBackend, BeatConfig, BeatConfigPatch, BeatError, BeatThis};
+pub use nn::{
+    BeatBackend, BeatConfig, BeatConfigPatch, BeatError, BeatThis, PreparedMelLayout,
+    PreparedMelWindow,
+};
 #[cfg(feature = "cuda")]
 pub use ort;
 mod consts;

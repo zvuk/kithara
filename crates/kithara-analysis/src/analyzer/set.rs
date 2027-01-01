@@ -215,13 +215,15 @@ where
         }
     }
 
-    pub(crate) fn take_detector(&mut self) -> Option<beat::Detector> {
+    pub(crate) fn take_detector(
+        &mut self,
+    ) -> Result<Option<beat::Detector>, kithara_beat::BeatDetectError> {
         let beat_enabled = !self.beat.is_empty();
-        let detector = self.beat.take_detector(&self.pools);
+        let detector = self.beat.take_detector(&self.pools)?;
         if beat_enabled && detector.is_none() {
             self.beat_config = None;
         }
-        detector
+        Ok(detector)
     }
 
     /// Set the crossover boundaries and band layout (four or five bands) of the
@@ -438,7 +440,9 @@ mod tests {
         let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
             .with_waveform(NonZeroU32::MIN)
             .with_beat_detector(beat_detector(), GridParams::default());
-        let mut detector = builder.take_detector();
+        let mut detector = builder
+            .take_detector()
+            .expect("the fixture detector is configured");
         let mut analyzers = builder
             .build(spec().sample_rate, "track-a".into(), 0, AnalysisDemand::ALL)
             .expect("analysis buffers fit the test region");
@@ -847,7 +851,9 @@ mod tests {
         let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
             .with_waveform(NonZeroU32::MIN)
             .with_beat_detector(beat_detector(), GridParams::default());
-        let mut detector = builder.take_detector();
+        let mut detector = builder
+            .take_detector()
+            .expect("the fixture detector is configured");
         let mut analyzers = builder
             .build(spec().sample_rate, "track-a".into(), 0, AnalysisDemand::ALL)
             .expect("analysis buffers fit the test region");
@@ -930,7 +936,9 @@ mod tests {
         let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
             .with_waveform(NonZeroU32::MIN)
             .with_beat_detector(steady_detector(), GridParams::default());
-        let mut detector = builder.take_detector();
+        let mut detector = builder
+            .take_detector()
+            .expect("the fixture detector is configured");
         let mut analyzers = builder
             .build(spec().sample_rate, "track-a".into(), 0, AnalysisDemand::ALL)
             .expect("analysis buffers fit the test region");

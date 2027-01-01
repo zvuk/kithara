@@ -86,7 +86,19 @@ impl AnalysisPass {
 }
 
 impl AnalysisWorker {
-    pub fn new<B, S>(config: AnalysisWorkerConfig<B, S>) -> Self
+    /// Open a dispatcher over `config` after proving the beat detector builds.
+    ///
+    /// The detector is constructed before any worker or dispatcher thread
+    /// starts, so a backend the caller cannot run is refused at the door
+    /// instead of silently narrowing the pass to no beat analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`kithara_beat::BeatDetectError`] when the configured beat
+    /// detector cannot be built.
+    pub fn try_new<B, S>(
+        config: AnalysisWorkerConfig<B, S>,
+    ) -> Result<Self, kithara_beat::BeatDetectError>
     where
         B: ResamplerBackend,
         S: HasPool<f32> + Send + Sync + 'static,
@@ -107,6 +119,7 @@ impl AnalysisWorker {
             wait_timeout,
             worker,
         } = config;
+        builder.take_detector()?;
         let scope = CancelScope::new(cancel.clone());
         let (base, dispatcher_cancel) = if let Some(worker) = worker {
             (worker, cancel.clone().map(CancelGroup::from))
@@ -134,7 +147,6 @@ impl AnalysisWorker {
             .maybe_cancel(dispatcher_cancel)
             .build();
         let dispatcher = base.dispatcher(dispatcher_config);
-        let _ = builder.take_detector();
         let fingerprint = builder.fingerprint();
         let active = !builder.is_empty();
         let resume_shape = builder.resume_shape();
@@ -172,7 +184,7 @@ impl AnalysisWorker {
             })
         });
 
-        Self {
+        Ok(Self {
             active,
             chunk_seconds,
             dispatcher,
@@ -183,7 +195,22 @@ impl AnalysisWorker {
             start_job,
             tasks: Mutex::new(Vec::new()),
             _base: base,
-        }
+        })
+    }
+
+    /// Open a dispatcher over `config`, treating a detector that cannot be
+    /// built as a configuration fault.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the configured beat detector cannot be built. Use
+    /// [`Self::try_new`] to handle that refusal.
+    pub fn new<B, S>(config: AnalysisWorkerConfig<B, S>) -> Self
+    where
+        B: ResamplerBackend,
+        S: HasPool<f32> + Send + Sync + 'static,
+    {
+        Self::try_new(config).expect("beat detector initialization failed")
     }
 
     /// Open a pass on `rate`, the axis its ranges are measured on; a chunk on
