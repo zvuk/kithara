@@ -16,12 +16,7 @@ pub(crate) fn place_popover(
     }
     const FRAME_OVERHANG: f32 = 1.0;
 
-    let from = pointer.map_or(anchor, |point| Rect {
-        x: point.x,
-        y: point.y,
-        w: 0.0,
-        h: 0.0,
-    });
+    let from = anchor;
     let below = from.y + from.h;
     let y = if surface.height <= viewport.height - below {
         below

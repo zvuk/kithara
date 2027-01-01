@@ -1,3 +1,4 @@
+use super::session::Anchor;
 use crate::{
     draw::{Pt, Rect},
     render::{Clock, ContextRequest, ContextZoneHit, OpenContext, document::Ctx},
@@ -21,6 +22,50 @@ impl Snapshot {
         }
     }
 
+    #[cfg(feature = "iced")]
+    pub(crate) fn apply_scrolls(
+        &mut self,
+        viewport: Rect,
+        offsets: &std::collections::BTreeMap<String, f32>,
+    ) {
+        self.viewport = viewport;
+        self.zones.retain_mut(|zone| {
+            let mut clip = viewport;
+            let mut shift = Pt { x: 0.0, y: 0.0 };
+            for (path, rect, axis) in &zone.scrolls {
+                let rect = Rect {
+                    x: rect.x - shift.x,
+                    y: rect.y - shift.y,
+                    ..*rect
+                };
+                let Some(next) = clip.intersect(rect) else {
+                    return false;
+                };
+                clip = next;
+                let offset = offsets.get(path).copied().unwrap_or_default();
+                match axis {
+                    crate::interact::ScrollAxis::Horizontal => shift.x += offset,
+                    crate::interact::ScrollAxis::Vertical => shift.y += offset,
+                }
+            }
+            let Some(bounds) = (Rect {
+                x: zone.bounds.x - shift.x,
+                y: zone.bounds.y - shift.y,
+                ..zone.bounds
+            })
+            .intersect(clip) else {
+                return false;
+            };
+            zone.geometry.1 = zone.geometry.1.then(crate::draw::Transform::translate(Pt {
+                x: -shift.x,
+                y: -shift.y,
+            }));
+            zone.bounds = bounds;
+            zone.scrolls.clear();
+            true
+        });
+    }
+
     pub(crate) fn at(&self, at: Pt) -> Option<&ContextZoneHit> {
         self.zones
             .iter()
@@ -42,19 +87,18 @@ impl Snapshot {
 }
 
 pub(crate) fn surviving_key(
-    request: &ContextRequest,
+    anchor: &Anchor,
     snapshot: &Snapshot,
     mut eligible: impl FnMut(&str) -> bool,
 ) -> Option<String> {
-    let mut at = request.key.as_str();
-    if snapshot.accepts(request) && eligible(at) {
-        return Some(at.to_owned());
+    let request = &anchor.request;
+    if snapshot.accepts(request) && eligible(&request.key) {
+        return Some(request.key.clone());
     }
-    while let Some((parent, _)) = at.rsplit_once('/') {
-        if eligible(parent) {
-            return Some(parent.to_owned());
-        }
-        at = parent;
-    }
-    None
+    anchor
+        .ancestors
+        .iter()
+        .rev()
+        .find(|key| eligible(key))
+        .cloned()
 }

@@ -283,13 +283,13 @@ impl MenuState {
 
 pub(crate) struct ContextState {
     action: String,
-    selected: usize,
+    is_selected: usize,
 }
 
 impl Default for ContextState {
     fn default() -> Self {
         Self {
-            selected: 0,
+            is_selected: 0,
             action: "—".to_owned(),
         }
     }
@@ -337,7 +337,7 @@ impl ContextState {
 }
 
 fn row_index(number: &str) -> Option<usize> {
-    number.parse::<usize>().ok()?.checked_sub(1)
+    number.parse::<usize>().ok()?.is_checked_sub(1)
 }
 
 fn module_index_of(key: &str) -> Option<usize> {
@@ -366,16 +366,16 @@ fn item_menu(scope: &BTreeMap<String, String>) -> Menu {
         Item::Header("ITEM".to_owned()),
         Item::Check(Check {
             command: command("Follow", "gallery.menu.queue", scope.clone(), true),
-            checked: true,
+            is_checked: true,
         }),
         Item::Radio(Radio {
             command: command("Send A", "gallery.menu.load", with_deck(scope, "a"), true),
-            selected: true,
+            is_selected: true,
         }),
         Item::Submenu(Submenu {
             title: "Load".to_owned(),
             icon: None,
-            enabled: true,
+            is_enabled: true,
             menu: load,
         }),
         Item::Separator,
@@ -390,7 +390,7 @@ fn item_menu(scope: &BTreeMap<String, String>) -> Menu {
     .collect()
 }
 
-fn command(title: &str, id: &str, scope: BTreeMap<String, String>, enabled: bool) -> Command {
+fn command(title: &str, id: &str, scope: BTreeMap<String, String>, is_enabled: bool) -> Command {
     Command {
         title: title.to_owned(),
         write: Write {
@@ -399,7 +399,7 @@ fn command(title: &str, id: &str, scope: BTreeMap<String, String>, enabled: bool
         },
         icon: None,
         shortcut: None,
-        enabled,
+        is_enabled,
     }
 }
 

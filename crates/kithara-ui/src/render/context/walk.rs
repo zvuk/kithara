@@ -31,6 +31,7 @@ pub(crate) fn collect(
             offset,
             hits: &mut hits,
             clipped,
+            ancestors: Vec::<String>::new(),
         }
         .visit(root, room, viewport, Transform::IDENTITY, &[]);
     }
@@ -42,6 +43,7 @@ struct Walk<'source, 'reads, 'output> {
     offset: &'output mut dyn FnMut(&str) -> f32,
     hits: &'output mut Vec<ContextZoneHit>,
     clipped: bool,
+    ancestors: Vec<String>,
 }
 
 impl Walk<'_, '_, '_> {
@@ -63,6 +65,7 @@ impl Walk<'_, '_, '_> {
                 return;
             };
             let mut found = hit(zone, room, transform, scrolls, &identity);
+            found.ancestors.clone_from(&self.ancestors);
             if !self.clipped || found.bounds.intersect(clip).is_some() {
                 if self.clipped {
                     found.bounds = found.bounds.intersect(clip).unwrap_or_default();
@@ -70,6 +73,36 @@ impl Walk<'_, '_, '_> {
                 self.hits.push(found);
             }
         }
+        let mark = self.ancestors.len();
+        let path = match node {
+            ExpandedNode::Pressable { path, .. } => Some(*path),
+            ExpandedNode::Row {
+                surface: Some(surface),
+                ..
+            }
+            | ExpandedNode::Column {
+                surface: Some(surface),
+                ..
+            } => Some(surface.path),
+            _ => None,
+        };
+        if let Some(path) = path {
+            self.ancestors.push(ctx.ui.resolve(path).to_owned());
+        }
+        self.children(node, room, clip, transform, scrolls);
+        self.ancestors.truncate(mark);
+    }
+
+    fn children(
+        &mut self,
+        node: &ExpandedNode,
+        room: Rect,
+        clip: Rect,
+        transform: Transform,
+        scrolls: &[(String, Rect, ScrollAxis)],
+    ) {
+        let ctx = self.ctx;
+        let snapshot: &dyn Snapshot = &ctx;
         match node {
             ExpandedNode::Row { .. } | ExpandedNode::Column { .. } | ExpandedNode::Slot { .. } => {
                 let Some(rooms) = ctx.flow_rooms(node, room) else {
@@ -175,6 +208,7 @@ fn hit(
         geometry: (room, transform),
         hold_ms: zone.hold_ms,
         identity: identity.to_vec(),
+        ancestors: Vec::<String>::new(),
         scrolls: scrolls.to_vec(),
     }
 }
@@ -186,20 +220,21 @@ fn identity(
 ) -> Option<Vec<(String, u64)>> {
     let mut identity = Vec::<(String, u64)>::new();
     for (scroll, _, _) in scrolls {
-        if let Some(snap) = ctx.scroll(scroll) {
-            let slot = snap
-                .slots
-                .keys()
-                .filter(|slot| {
-                    key == slot.as_str()
-                        || key
-                            .strip_prefix(slot.as_str())
-                            .is_some_and(|tail| tail.starts_with('/'))
-                })
-                .max_by_key(|slot| slot.len());
-            if let Some(slot) = slot {
-                identity.push((scroll.clone(), snap.slot_key(slot)?));
-            }
+        let Some(snap) = ctx.scroll(scroll) else {
+            continue;
+        };
+        let slot = snap
+            .slots
+            .keys()
+            .filter(|slot| {
+                key == slot.as_str()
+                    || key
+                        .strip_prefix(slot.as_str())
+                        .is_some_and(|tail| tail.starts_with('/'))
+            })
+            .max_by_key(|slot| slot.len());
+        if let Some(slot) = slot {
+            identity.push((scroll.clone(), snap.slot_key(slot)?));
         }
     }
     Some(identity)

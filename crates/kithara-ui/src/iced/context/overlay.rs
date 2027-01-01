@@ -40,6 +40,7 @@ impl Menu<'_, '_> {
             }
             Event::Window(iced::window::Event::Focused) => {
                 self.held.surface.borrow_mut().session.focused = true;
+                self.held.fresh.set(true);
                 shell.request_redraw();
             }
             _ => {}
@@ -86,7 +87,7 @@ impl Menu<'_, '_> {
         match drive {
             Drive::Open(request) => {
                 let mut s = self.held.surface.borrow_mut();
-                s.state.close();
+                s.state.reset();
                 s.open = None;
                 s.layers.clear();
                 shell.publish(Published::Host(UiEvent::ContextClosed));

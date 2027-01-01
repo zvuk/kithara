@@ -4,14 +4,15 @@ use super::{
     consts::{
         ARROW, ARROW_TIP, CHECK_END, CHECK_STEP, CHEVRON, CHEVRON_HALF, HAIR, MARK, PAD, PEN,
     },
-    paint::{MenuPresenter, Slot, Surface, pt, rect},
+    paint::{MenuPresenter, Surface, pt, rect},
     state::{HitKind, MenuHit, command_of},
+    window::Slot,
 };
 use crate::{
     atoms::icon::mark::Marked,
     doc::artwork::Vector,
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
-    hosts::layer::LayerHit,
+    hosts::{layer::LayerHit, solve::Size},
     interact::CursorShape,
     module::IconName,
     render::Skin,
@@ -62,8 +63,8 @@ impl MenuPresenter<'_> {
                 let lit = surface.highlight == Some(index);
                 if let Some(command) = command_of(item) {
                     let lead = match item {
-                        Item::Check(check) if check.checked => Lead::Check,
-                        Item::Radio(radio) if radio.selected => Lead::Dot,
+                        Item::Check(check) if check.is_checked => Lead::Check,
+                        Item::Radio(radio) if radio.is_selected => Lead::Dot,
                         _ => Lead::None,
                     };
                     let hint = command.shortcut.as_ref().map(|value| value.0.as_str());
@@ -77,7 +78,7 @@ impl MenuPresenter<'_> {
                         command.icon.as_ref(),
                         lead,
                         lit,
-                        command.enabled,
+                        command.is_enabled,
                     );
                     return;
                 }
@@ -93,10 +94,8 @@ impl MenuPresenter<'_> {
                     }
                     Item::Separator => list.fill_rect(
                         rect(
-                            row.x + PAD,
-                            row.y + (row.h - HAIR) / 2.0,
-                            (row.w - 2.0 * PAD).max(0.0),
-                            HAIR,
+                            pt(row.x + PAD, row.y + (row.h - HAIR) / 2.0),
+                            Size::new((row.w - 2.0 * PAD).max(0.0), HAIR),
                         ),
                         self.skin.rgba(self.skin.dual_ring_knob.menu_rule),
                     ),
@@ -110,7 +109,7 @@ impl MenuPresenter<'_> {
                         submenu.icon.as_ref(),
                         Lead::Next,
                         lit,
-                        submenu.enabled,
+                        submenu.is_enabled,
                     ),
                     Item::Command(_) | Item::Check(_) | Item::Radio(_) => {}
                 }
@@ -119,8 +118,8 @@ impl MenuPresenter<'_> {
     }
 }
 
-fn row_color(skin: &Skin, enabled: bool, lit: bool) -> Rgba {
-    if !enabled {
+fn row_color(skin: &Skin, is_enabled: bool, lit: bool) -> Rgba {
+    if !is_enabled {
         skin.rgba(ColorRole::Disabled)
     } else if lit {
         skin.rgba(skin.tree.scope_selected_text)
@@ -139,12 +138,12 @@ fn paint_ink(
     icon: Option<&IconId>,
     lead: Lead,
     lit: bool,
-    enabled: bool,
+    is_enabled: bool,
 ) {
     if lit {
         list.fill_rect(row, skin.rgba(skin.tree.scope_selected_background));
     }
-    let color = row_color(skin, enabled, lit);
+    let color = row_color(skin, is_enabled, lit);
     match lead {
         Lead::None => {
             if let Some(icon) = icon {
@@ -197,7 +196,10 @@ fn paint_icon(
     color: Rgba,
 ) {
     let size = skin.menu.icon_size.min(MARK);
-    let box_ = rect(row.x + PAD, row.y + (row.h - size) / 2.0, size, size);
+    let box_ = rect(
+        pt(row.x + PAD, row.y + (row.h - size) / 2.0),
+        Size::new(size, size),
+    );
     if let Some(vector) = skin_icon(skin, &icon.0) {
         vector.draw(list, box_);
         return;
@@ -265,7 +267,7 @@ pub(super) fn arrow(
     stroke(list, pt(cx - CHEVRON_HALF, near), pt(cx, far), color);
     stroke(list, pt(cx, far), pt(cx + CHEVRON_HALF, near), color);
     LayerHit::new(
-        rect(bounds.x, bounds.y + y, bounds.w, ARROW),
+        rect(pt(bounds.x, bounds.y + y), Size::new(bounds.w, ARROW)),
         CursorShape::Pointer,
         MenuHit::new(depth, if up { HitKind::Up } else { HitKind::Down }),
     )

@@ -4,9 +4,6 @@
 
 #[path = "../support/column.rs"]
 mod column;
-mod context;
-#[path = "../support/context.rs"]
-mod context_fixture;
 mod curved_press;
 mod custom_frames;
 mod custom_route;

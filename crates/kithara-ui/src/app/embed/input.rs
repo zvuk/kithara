@@ -119,14 +119,13 @@ where
         if self.root.suspended() {
             return Handled::No;
         }
-        self.state.context.surface.borrow_mut().session.focused = true;
-        self.restore_context_focus();
-        if self.context_input(input) {
+        let cancelled = matches!(input, Input::Pointer(p) if p == PointerInput::cancel_every());
+        if cancelled {
+            self.root.retire_presses();
+        }
+        if self.context_input(input) && !cancelled {
             self.settle();
             return Handled::Yes;
-        }
-        if matches!(input,Input::Pointer(p) if p==PointerInput::cancel_every()) {
-            self.root.retire_presses();
         }
         if self.root.take_pointer_reset() {
             self.pointers.retire();

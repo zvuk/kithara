@@ -69,14 +69,8 @@ impl Operation for Focus {
 fn operation(snapshot: &Snapshot) -> Focus {
     let mut candidates = BTreeSet::new();
     for zone in &snapshot.zones {
-        let mut path = zone.key.as_str();
-        loop {
-            candidates.insert(path.to_owned());
-            let Some((parent, _)) = path.rsplit_once('/') else {
-                break;
-            };
-            path = parent;
-        }
+        candidates.insert(zone.key.clone());
+        candidates.extend(zone.ancestors.iter().cloned());
     }
     Focus {
         candidates: candidates.into_iter().collect(),
@@ -106,35 +100,7 @@ pub(super) fn prepare(
 ) {
     let mut scrolls = BTreeMap::new();
     offsets(tree, &mut scrolls);
-    snapshot.viewport = viewport;
-    for zone in &mut snapshot.zones {
-        let mut clip = viewport;
-        let mut shift = crate::draw::Pt { x: 0.0, y: 0.0 };
-        for (path, rect, axis) in &zone.scrolls {
-            let rect = crate::draw::Rect {
-                x: rect.x - shift.x,
-                y: rect.y - shift.y,
-                ..*rect
-            };
-            clip = clip.intersect(rect).unwrap_or_default();
-            let offset = scrolls.get(path).copied().unwrap_or_default();
-            match axis {
-                crate::interact::ScrollAxis::Horizontal => shift.x += offset,
-                crate::interact::ScrollAxis::Vertical => shift.y += offset,
-            }
-        }
-        zone.geometry.1 =
-            zone.geometry
-                .1
-                .then(crate::draw::Transform::translate(crate::draw::Pt {
-                    x: -shift.x,
-                    y: -shift.y,
-                }));
-        zone.bounds.x -= shift.x;
-        zone.bounds.y -= shift.y;
-        zone.bounds = zone.bounds.intersect(clip).unwrap_or_default();
-        zone.scrolls.clear();
-    }
+    snapshot.apply_scrolls(viewport, &scrolls);
     let mut focus = operation(&snapshot);
     child
         .as_widget_mut()

@@ -141,15 +141,10 @@ pub enum OsFileEvent {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ContextRequest {
-    /// Which gesture this is, so a late answer can be told from the live one.
     pub token: u64,
-    /// Keyed scroll slots that own the initiating zone.
     pub identity: Vec<(String, u64)>,
-    /// The menu id the zone declared.
     pub menu: String,
-    /// The scope the zone resolved to.
     pub scope: BTreeMap<String, String>,
-    /// The document path of the zone that answered.
     pub key: String,
     /// Where the gesture landed, in window points.
     pub at: Pt,

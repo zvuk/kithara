@@ -30,12 +30,17 @@ struct Hold {
     at: Pt,
 }
 
+pub(crate) struct Anchor {
+    pub(crate) request: ContextRequest,
+    pub(crate) ancestors: Vec<String>,
+}
+
 pub(crate) struct Session {
     serial: u64,
     pending: Option<ContextRequest>,
     hold: Option<Hold>,
     release: Option<PointerId>,
-    pub(crate) restore: Option<ContextRequest>,
+    pub(crate) restore: Option<Anchor>,
     pub(crate) focused: bool,
     modifiers: Modifiers,
 }
@@ -67,6 +72,10 @@ impl Session {
         self.serial = self.serial.saturating_add(1);
         self.pending = None;
         self.hold = None;
+    }
+
+    pub(crate) fn consume_release(&mut self, id: PointerId) {
+        self.release = Some(id);
     }
 
     pub(crate) fn cancel_hold(&mut self) {
@@ -125,7 +134,10 @@ impl Session {
             at,
         };
         self.pending = Some(request.clone());
-        self.restore = Some(request.clone());
+        self.restore = Some(Anchor {
+            request: request.clone(),
+            ancestors: zone.ancestors.clone(),
+        });
         request
     }
 
@@ -140,9 +152,9 @@ impl Session {
             Input::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             Input::Wheel(_) => self.cancel_hold(),
             Input::KeyPressed { key, modifiers, .. } if opens_key(key, modifiers) => {
-                return focused
-                    .and_then(|key| snapshot.of(key))
-                    .map_or(Drive::Capture, |zone| {
+                return focused.and_then(|key| snapshot.of(key)).map_or(
+                    if open { Drive::Close } else { Drive::Pass },
+                    |zone| {
                         Drive::Open(self.issue(
                             zone,
                             Pt {
@@ -150,7 +162,8 @@ impl Session {
                                 y: zone.bounds.y,
                             },
                         ))
-                    });
+                    },
+                );
             }
             Input::Pointer(pointer) => {
                 if self.release == Some(pointer.id)
@@ -170,7 +183,7 @@ impl Session {
                         .at
                         .and_then(|at| snapshot.at(at).map(|zone| (zone, at)))
                         .map_or(
-                            if open { Drive::Close } else { Drive::Capture },
+                            if open { Drive::Close } else { Drive::Pass },
                             |(zone, at)| {
                                 self.release = Some(pointer.id);
                                 Drive::Open(self.issue(zone, at))

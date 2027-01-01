@@ -15,7 +15,9 @@ use iced::{
     },
 };
 
-use super::{browser, focus, overlay};
+#[cfg(target_arch = "wasm32")]
+use super::browser;
+use super::{focus, overlay};
 use crate::{
     hosts::context::{Snapshot, Surface},
     render::{Published, Skin, document::Ctx},
@@ -32,9 +34,24 @@ pub(super) struct Held {
     pub(super) surface: RefCell<Surface>,
     pub(super) focus: RefCell<Option<String>>,
     pub(super) cancel: std::cell::Cell<bool>,
-    fresh: std::cell::Cell<bool>,
+    pub(super) fresh: std::cell::Cell<bool>,
     #[cfg(target_arch = "wasm32")]
     browser: RefCell<Option<browser::Suppression>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Held {
+    fn attach_browser(&self) {
+        let mut browser = self.browser.borrow_mut();
+        if browser.is_none() {
+            *browser = browser::attach();
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Held {
+    fn attach_browser(&self) {}
 }
 
 pub(crate) fn mount<'document>(
@@ -141,13 +158,7 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
         translation: Vector,
     ) -> Option<overlays::Element<'b, Published, Theme, Renderer>> {
         let child_layout = layout.children().next()?;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut browser = tree.state.downcast_ref::<Held>().browser.borrow_mut();
-            if browser.is_none() {
-                *browser = browser::attach();
-            }
-        }
+        tree.state.downcast_ref::<Held>().attach_browser();
         focus::prepare(
             &mut self.child,
             &mut tree.children[0],

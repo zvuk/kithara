@@ -7,15 +7,19 @@ use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,
-    draw::{Pt, Rect},
+    capture::Offscreen,
+    draw::Pt,
     interact::{Input, Key, Modifiers, PointerId, PointerInput, PointerPhase as P},
     render::{Clock, OpenContext},
 };
+use num_traits::cast::AsPrimitive;
+use vello::peniko::color::palette::css::BLACK;
 
 use super::{
     context_fixture::{
-        BARE, Board, EQ, EQ_AT, HOLD, INNER, KEYS, OUTER, WINDOW, ZONES, answer, click, compiled,
-        finger, item_at, key, keyed, mount, paint, reordered, requests, secondary, slotted, writes,
+        BARE, Board, EQ, EQ_AT, HOLD, INNER, KEYS, OUTER, PARENT, WINDOW, ZONES, answer, click,
+        compiled, finger, item_at, key, keyed, mount, paint, reordered, requests, secondary,
+        slotted, try_compile, writes,
     },
     immediate::Immediate,
 };
@@ -51,7 +55,7 @@ fn tick(iced: &mut Immediate<'_, Board>, at: Pt, ms: u64) {
     iced.window_at(at, RedrawRequested(Instant::now()));
 }
 
-#[kithara::test]
+#[kithara::test(native, timeout(Long))]
 fn popover_menu_hit_enablement_and_keyboard_agree() {
     let (mut ui, mut iced) = both(EQ, &[], Board::default());
     click(&mut ui, EQ_AT);
@@ -74,13 +78,66 @@ fn popover_menu_hit_enablement_and_keyboard_agree() {
         (EQ_AT.x, EQ_AT.y, EQ_AT.x, EQ_AT.y),
     );
     let (mut ui, mut iced) = both(ZONES, &["inner", "outer"], Board::default());
+    let mut camera = Offscreen::new(WINDOW.0, WINDOW.1).unwrap();
+    let mut capture = |ui: &mut kithara_ui::app::Ui<'_, Board>| {
+        let mut bytes = Vec::<u8>::new();
+        camera
+            .rasterise(&ui.render().unwrap(), 1.0, BLACK, &mut bytes)
+            .unwrap();
+        ui.complete_frame();
+        bytes
+    };
+    let before = capture(&mut ui);
     secondary(&mut ui, INNER);
     iced.secondary_at(INNER);
-    iced.draw();
-    assert!(iced.quads().iter().any(|(_, quad, _)| {
-        let bounds = Rect::from(quad.bounds);
-        bounds.x == INNER.x && bounds.y == INNER.y
-    }));
+    let after = capture(&mut ui);
+    let (left, top, right, bottom) = before
+        .chunks_exact(4)
+        .zip(after.chunks_exact(4))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| {
+            (
+                u32::try_from(i).unwrap() % WINDOW.0,
+                u32::try_from(i).unwrap() / WINDOW.0,
+            )
+        })
+        .fold((WINDOW.0, WINDOW.1, 0, 0), |(l, t, r, b), (x, y)| {
+            (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1))
+        });
+    assert!(
+        left < right && top < bottom,
+        "menu changes the rendered scene"
+    );
+    let retained: [f32; 4] = [
+        left.as_(),
+        top.as_(),
+        (right - left).as_(),
+        (bottom - top).as_(),
+    ];
+    let drawn = iced.draw();
+    let immediate = drawn
+        .layers()
+        .iter()
+        .flat_map(|l| {
+            l.quads
+                .iter()
+                .map(|(q, _)| q.bounds)
+                .chain(l.primitives.iter().flat_map(|p| {
+                    p.as_slice()
+                        .iter()
+                        .map(move |v| v.visible_bounds() * p.transformation())
+                }))
+        })
+        .find(|b| b.x == INNER.x && b.y == INNER.y && b.width > 100.0)
+        .expect("drawn menu surface");
+    for (a, b) in
+        retained
+            .into_iter()
+            .zip([immediate.x, immediate.y, immediate.width, immediate.height])
+    {
+        assert!((a - b).abs() <= 1.0, "menu geometry {a} versus {b}");
+    }
     assert_eq!(requests(ui.app())[0].menu, "inner");
     assert_eq!(
         requests(ui.app())[0].scope.get("deck").map(String::as_str),
@@ -223,4 +280,72 @@ fn hold_scroll_reorder_reuse_and_late_answer_agree() {
     iced.open = Some(OpenContext::new(first, answer("inner")));
     iced.click_at(item_at(INNER, 0));
     assert!(!writes(iced.app()).contains(&"pick"));
+}
+
+#[kithara::test]
+fn declarations_reject_unknown_ids_and_zero_hold() {
+    use kithara_ui::error::UiDocError;
+
+    assert!(matches!(
+        try_compile(ZONES, &[]),
+        Err(UiDocError::UnknownContextMenu { .. })
+    ));
+    assert!(matches!(
+        try_compile(&HOLD.replace("Some(600)", "Some(0)"), &["row"]),
+        Err(UiDocError::InvalidContextHold { .. })
+    ));
+}
+
+#[kithara::test]
+fn blur_waits_for_focus_and_removed_children_return_to_the_parent() {
+    let (mut ui, mut iced) = both(KEYS, &["row"], keyed(10, Some(20)));
+    secondary(&mut ui, INNER);
+    iced.secondary_at(INNER);
+    ui.blur();
+    iced.window_at(INNER, iced::window::Event::Unfocused);
+    ui.input(Input::Pointer(PointerInput::cancel_every()));
+    iced.hover_at(INNER);
+    key(&mut ui, Key::Enter, Modifiers::default());
+    iced.key_at(INNER, iced::keyboard::Key::Named(Named::Enter), Code::Enter);
+    assert!(writes(ui.app()).is_empty() && writes(iced.app()).is_empty());
+    ui.focus();
+    iced.window_at(INNER, iced::window::Event::Focused);
+    key(&mut ui, Key::Enter, Modifiers::default());
+    iced.key_at(INNER, iced::keyboard::Key::Named(Named::Enter), Code::Enter);
+    assert_eq!(
+        (writes(ui.app()), writes(iced.app())),
+        (vec!["tap-a"], vec!["tap-a"])
+    );
+    let (mut ui, mut iced) = both(PARENT, &["row"], Board::default());
+    secondary(&mut ui, INNER);
+    iced.secondary_at(INNER);
+    ui.app().open.set(true);
+    iced.app().open.set(true);
+    paint(&mut ui);
+    tick(&mut iced, INNER, 16);
+    key(&mut ui, Key::Enter, Modifiers::default());
+    iced.key_at(INNER, iced::keyboard::Key::Named(Named::Enter), Code::Enter);
+    assert_eq!(
+        (writes(ui.app()), writes(iced.app())),
+        (vec!["tap-parent"], vec!["tap-parent"])
+    );
+}
+
+#[kithara::test]
+fn retained_retires_stale_answers_and_cancels_captured_presses() {
+    let mut ui = mount(keyed(10, Some(20)), KEYS, &["row"]);
+    ui.app().rebind(slotted(20, None));
+    secondary(&mut ui, INNER);
+    assert_eq!(
+        requests(ui.app())[0].identity,
+        [("demo/list".to_owned(), 10)]
+    );
+    key(&mut ui, Key::Enter, Modifiers::default());
+    assert!(writes(ui.app()).is_empty());
+    let mut ui = mount(keyed(10, Some(20)), KEYS, &["row"]);
+    finger(&mut ui, P::Down, INNER);
+    secondary(&mut ui, INNER);
+    ui.input(Input::Pointer(PointerInput::cancel_every()));
+    finger(&mut ui, P::Up, INNER);
+    assert!(writes(ui.app()).is_empty());
 }

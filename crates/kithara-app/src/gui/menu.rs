@@ -48,7 +48,7 @@ fn eq_menu(state: &Kithara, scope: &BTreeMap<String, String>) -> Option<Menu> {
 fn eq_radio(scope: &BTreeMap<String, String>, title: &str, bands: &str, selected: &str) -> Item {
     Item::Radio(Radio {
         command: command(title, "deck.eq.mode", with_pair(scope, "bands", bands)),
-        selected: bands == selected,
+        is_selected: bands == selected,
     })
 }
 
@@ -80,7 +80,7 @@ fn command(title: &str, id: &str, scope: BTreeMap<String, String>) -> Command {
         },
         icon: None,
         shortcut: None,
-        enabled: true,
+        is_enabled: true,
     }
 }
 
@@ -144,8 +144,8 @@ mod tests {
         let three = answer(&state, "eq", &request).expect("a deck scope answers the eq menu");
         let (three_band, four_band) = radios(&three);
         assert_eq!(state.snapshot.eq_mode, EqMode::ThreeBand);
-        assert!(three_band.selected);
-        assert!(!four_band.selected);
+        assert!(three_band.is_selected);
+        assert!(!four_band.is_selected);
         assert_eq!(three_band.command.write.id, "deck.eq.mode");
         assert_eq!(
             three_band.command.write.scope,
@@ -155,8 +155,8 @@ mod tests {
         Arc::make_mut(&mut state.snapshot).eq_mode = EqMode::FourBand;
         let four = answer(&state, "eq", &request).expect("a deck scope answers the eq menu");
         let (three_band, four_band) = radios(&four);
-        assert!(!three_band.selected);
-        assert!(four_band.selected);
+        assert!(!three_band.is_selected);
+        assert!(four_band.is_selected);
         assert!(answer(&state, "eq", &BTreeMap::new()).is_none());
     }
 

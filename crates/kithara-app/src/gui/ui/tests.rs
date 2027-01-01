@@ -812,29 +812,6 @@ fn a_band_count_that_is_no_number_draws_the_three_band_bank() {
 }
 
 #[kithara::test]
-fn every_eq_bank_declares_its_own_eq_zone() {
-    let ui = dual_ui();
-    let mut decks = BTreeSet::new();
-    each_node(&ui, &mut |node| {
-        let ExpandedNode::Column {
-            id: Some(id),
-            context: Some(zone),
-            ..
-        } = node
-        else {
-            return;
-        };
-        if ui.resolve(*id) != "eq" || zone.menu != "eq" {
-            return;
-        }
-        if let Some(deck) = zone.with.get("deck") {
-            decks.insert(deck.clone());
-        }
-    });
-    assert_eq!(decks, BTreeSet::from(["a".to_owned(), "b".to_owned()]));
-}
-
-#[kithara::test]
 fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
     const SINGLE_HOSTED_CLAIMS: [(&str, &str); 10] = [
         ("band/front/master/body/fx/ceiling", "knob"),

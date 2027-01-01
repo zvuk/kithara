@@ -17,40 +17,35 @@ pub struct Shortcut(pub String);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IconId(pub String);
 
-/// One item that delivers a write when it is chosen.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Command {
     pub title: String,
     pub write: Write,
     pub icon: Option<IconId>,
     pub shortcut: Option<Shortcut>,
-    pub enabled: bool,
+    pub is_enabled: bool,
 }
 
-/// One item that shows a check mark and delivers a write.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Check {
     pub command: Command,
-    pub checked: bool,
+    pub is_checked: bool,
 }
 
-/// One item of a group where one choice is selected.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Radio {
     pub command: Command,
-    pub selected: bool,
+    pub is_selected: bool,
 }
 
-/// One item that opens another menu.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Submenu {
     pub title: String,
     pub icon: Option<IconId>,
-    pub enabled: bool,
+    pub is_enabled: bool,
     pub menu: Menu,
 }
 
-/// One row of a menu.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Item {
     Command(Command),
@@ -119,7 +114,7 @@ mod tests {
             },
             icon: None,
             shortcut: None,
-            enabled: true,
+            is_enabled: true,
         }
     }
 
@@ -129,23 +124,17 @@ mod tests {
             Item::Separator,
             Item::Header("Deck".to_owned()),
             Item::Command(command("EQ", "deck.eq.mode")),
+            Item::Check(Check {
+                command: command("Loop", "deck.loop"),
+                is_checked: true,
+            }),
         ];
         let mut menu = Menu::new();
         for item in rows.clone() {
             menu.push(item);
         }
         assert_eq!(Menu::from_iter(rows), menu);
-        assert_eq!(menu.len(), 3);
+        assert_eq!(menu.len(), 4);
         assert!(!menu.is_empty());
-    }
-
-    #[kithara::test]
-    fn every_item_kind_clones_equal() {
-        let item = Item::Check(Check {
-            command: command("Loop", "deck.loop"),
-            checked: true,
-        });
-        assert_eq!(item.clone(), item);
-        assert_eq!(Item::Separator.clone(), Item::Separator);
     }
 }
