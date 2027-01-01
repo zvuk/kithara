@@ -7,6 +7,7 @@ use super::{
     window::{Slot, item_height, rows, window_of},
 };
 use crate::{
+    atoms::design::quad::border,
     draw::{DrawListBuilder, Pt, Rect},
     hosts::{
         layer::{
@@ -160,8 +161,7 @@ impl<'document> MenuPresenter<'document> {
         if window.end < laid.len() {
             hits.push(arrow(&mut list, self.skin, bounds, surface.depth, false));
         }
-        let border = self.skin.rgba(frame.border);
-        list.stroke_rounded_rect(local, frame.radius, border, frame.border_width);
+        border(&mut list, local, frame, self.skin.rgba(frame.border));
         HostLayer::new(bounds, list.finish(), hits)
     }
 }
