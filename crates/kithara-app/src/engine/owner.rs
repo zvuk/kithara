@@ -342,12 +342,16 @@ impl Engine {
                 h.fx_snapshot(),
             )
         };
-        self.unsettled.retain(|(_, deck, edit)| match deck {
-            None => unsettled.contains(edit),
-            Some(id) => deck_views
-                .iter()
-                .find(|(deck_id, _)| deck_id == id)
-                .is_some_and(|(_, view)| view.edit_pending(*edit)),
+        self.unsettled.retain(|(_, deck, edit)| {
+            deck.map_or_else(
+                || unsettled.contains(edit),
+                |id| {
+                    deck_views
+                        .iter()
+                        .find(|(deck_id, _)| *deck_id == id)
+                        .is_some_and(|(_, view)| view.edit_pending(*edit))
+                },
+            )
         });
         if !host_settings.limiter_enabled() {
             self.limiter_reduction = 0.0;
@@ -357,16 +361,16 @@ impl Engine {
         let decks = self.session.snapshots(deck_views, &sig_out);
         EngineSnapshot {
             output_device,
+            host_settings,
+            fx,
+            decks,
             output_devices: self.output_devices.clone(),
             track_facts: Arc::clone(&self.analysis.track_facts()),
-            decks,
             broadcast: BroadcastPhase::new(&self.broadcast),
             recording: self.recording.snapshot(),
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
-            host_settings,
             output_rate: rate.output(),
-            fx,
             limiter_reduction: self.limiter_reduction,
             offline: self
                 .offline

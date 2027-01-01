@@ -41,7 +41,7 @@ pub type AppResourceConfig<B = PlaybackResamplerBackend> = ResourceConfig<AppPoo
 pub type AppQueue = Queue<AppPools, LinkedFactory<PlayerFactory>>;
 
 pub type AppQueueControl = QueueControl<AppPools>;
-pub type AppQueueSnapshot = QueueSnapshot<AppPools>;
+pub(crate) type AppQueueSnapshot = QueueSnapshot<AppPools>;
 pub type AppTrackSource = TrackSource<AppPools>;
 
 /// Builds the application's audio host.

@@ -1,3 +1,5 @@
+use std::array;
+
 use kithara::{
     abr::{AbrHandle, AbrMode},
     effects::{GainDb, eq::EqBandConfig},
@@ -61,12 +63,10 @@ impl ZeroPosition {
         }
     }
 
-    fn resolve(
-        &mut self,
-        authority: Option<Seq>,
-        amount: RouteKnob,
-        pending: impl Fn(Seq) -> bool,
-    ) -> f32 {
+    fn resolve<P>(&mut self, authority: Option<Seq>, amount: RouteKnob, pending: P) -> f32
+    where
+        P: Fn(Seq) -> bool,
+    {
         if let Some(seq) = authority
             && let Some(&(_, position)) = self.admitted.iter().rev().find(|(edit, _)| *edit == seq)
         {
@@ -78,14 +78,9 @@ impl ZeroPosition {
             self.confirmed = None;
         }
         self.admitted.retain(|(seq, _)| pending(*seq));
-        if f32::from(amount) == 0.0
-            && let Some((seq, position)) = self.confirmed
-            && authority == Some(seq)
-        {
-            position
-        } else {
-            0.0
-        }
+        self.confirmed
+            .filter(|&(seq, _)| f32::from(amount) == 0.0 && authority == Some(seq))
+            .map_or(0.0, |(_, position)| position)
     }
 }
 
@@ -202,7 +197,7 @@ impl DeckRecord {
             controller,
             catalogue: Catalog::default(),
             media_seq: MediaSeq::default(),
-            zero_positions: std::array::from_fn(|_| ZeroPosition::default()),
+            zero_positions: Default::default(),
             tempo: TempoPercent::DEFAULT,
             synced: false,
         })
@@ -333,7 +328,7 @@ impl DeckRecord {
         mut signal_output: SignalOutputContext,
     ) -> DeckSnapshot {
         let mut zero_positions = [0.0; 4];
-        let routes = std::array::from_fn(|unit| {
+        let routes = array::from_fn(|unit| {
             let route = published.fx_route(unit)?;
             let amount = RouteKnob::checked(route.value()?.to_f32()?)?;
             zero_positions[unit] =
