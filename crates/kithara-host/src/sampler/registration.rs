@@ -1,6 +1,7 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use arc_swap::ArcSwap;
+use firewheel::node::NodeID;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{ScopeId, Seq};
 use kithara_config::ConfigOwner;
@@ -22,9 +23,9 @@ use crate::{
     consts::{MAX_SAMPLER_BUSES, STEREO_CHANNELS},
     session::{
         SessionError,
-        context::OutputReadiness,
+        context::{OutputReadiness, SessionGraph},
         protocol::HostTicket,
-        state::{OutputPhase, SessionState},
+        state::{OutputPhase, SessionState, add_graph_node},
     },
 };
 
@@ -380,6 +381,8 @@ impl AttachedSampler {
 pub struct SamplerRegistration {
     pub(crate) id: DeckId,
     pub(crate) bus_count: usize,
+    /// Only direct registrations link the resident sampler processor.
+    pub(crate) install_node: fn(&mut SessionGraph, SamplerNode) -> Result<NodeID, SessionError>,
     bus_outputs: Box<[BusTapRoute]>,
     render: SamplerRender,
     publish: Input<Option<Applied>>,
@@ -493,6 +496,7 @@ impl SamplerRegistration {
         let registration = Self {
             id,
             bus_count,
+            install_node: add_graph_node::<SamplerNode>,
             bus_outputs,
             render,
             publish,
