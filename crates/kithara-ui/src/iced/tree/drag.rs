@@ -933,7 +933,7 @@ fn settle_started(
     }
     blur_skipped(&mut walk.children[0], admission.shell);
     if let Some(target) = &admission.target
-        && target.kind == crate::interact::PressKind::Activation
+        && target.kind == super::geometry::PressKind::Activation
         && let Some(path) = target.route.as_deref()
     {
         let mut focus =
