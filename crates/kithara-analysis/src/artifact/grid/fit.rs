@@ -3,6 +3,7 @@ use std::ops::Range;
 use kithara_beat::GridBeat;
 use num_traits::ToPrimitive;
 
+#[path = "search.rs"]
 mod search;
 
 use self::search::{SearchBudget, refine, search};
