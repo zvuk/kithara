@@ -16,7 +16,6 @@ use crate::{
     render::Skin,
 };
 
-/// The open context menu, drawn above the tree that raised it.
 pub(crate) struct ContextMenuLayer {
     host: ContextMenuHost,
     skin: Skin,

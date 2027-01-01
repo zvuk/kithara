@@ -20,7 +20,6 @@ use crate::{
     shaping::TextContext,
 };
 
-/// One drawn context menu.
 pub(crate) struct MenuPresenter<'document> {
     pub(super) menu: &'document Menu,
     pub(super) skin: &'document Skin,
