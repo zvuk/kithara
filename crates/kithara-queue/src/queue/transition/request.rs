@@ -12,7 +12,7 @@ use super::super::{
     Queue, Transition,
     command::play_error,
     slots::{Active, LoadState, Role},
-    types::{Continuation, SeekPosition, Target, TargetBound},
+    types::{Continuation, MaterialEntry, SeekPosition, Target, TargetBound},
 };
 use crate::{
     AdvanceReason,
@@ -28,6 +28,19 @@ pub(in crate::queue) struct TransitionRequest {
     pub(in crate::queue) reason: AdvanceReason,
     pub(in crate::queue) auto: bool,
     pub(in crate::queue) playing: bool,
+}
+
+impl TransitionRequest {
+    pub(in crate::queue) fn replacement(id: TrackId, playing: bool) -> Self {
+        Self {
+            id,
+            playing,
+            at: When::Next,
+            transition: Transition::None,
+            reason: AdvanceReason::RemovedCurrent,
+            auto: false,
+        }
+    }
 }
 
 impl<S, F> Queue<S, F>
@@ -343,6 +356,11 @@ where
             continued: None,
             repeat: None,
             chained: false,
+            material: self
+                .starting_material
+                .take_if(|(item, _)| *item == id)
+                .map(|(_, entry)| entry)
+                .or_else(|| MaterialEntry::for_reason(reason)),
         };
         if matches!(bound, Some(TargetBound::At(_))) {
             return self.enter_exact(target, auto, output, out);
@@ -483,7 +501,7 @@ where
         if !self.prepare_target(index, target, out)? {
             return Ok(None);
         }
-        if !target.playing {
+        if !target.playing || target.awaits_seat() {
             return self.pause_target(index, target, out);
         }
         let Some(bound) = self.target_entry_bound(target, out)? else {
@@ -521,6 +539,21 @@ where
         target: Target,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
+        if let Some(to) = target.material.and_then(MaterialEntry::held) {
+            return self.resume_material_seek(to, out);
+        }
+        if target.material.is_some()
+            && let Some(SeekPosition::Pending { segment, .. }) = self.held_position
+        {
+            let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;
+            let snapshot = track.snapshot();
+            if segment != Some(snapshot.as_ref().segment)
+                || snapshot.as_ref().pending_lane
+                || track.entry(Bound::AtOrAfter(self.earliest()?)).is_none()
+            {
+                return Ok(None);
+            }
+        }
         let command = if target.playing {
             let at = match target.bound {
                 Some(bound @ TargetBound::At(_)) => self
@@ -582,7 +615,7 @@ where
         if let Some(to) = seek {
             self.seek_to(to, out).map_err(play_error)?;
         }
-        Ok(true)
+        self.prepare_material(index, out)
     }
 
     fn preparing_target(&self, index: usize) -> Option<&Active<F::Track>> {
@@ -734,11 +767,19 @@ where
             }
         };
         let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
-        if self.tracks.is_changing_source(active.item)
+        if self.continues_source(active.item)
             && let Bound::AtOrAfter(frame) = bound
         {
             return Ok(Some(frame.max(earliest)));
         }
+        let (bound, earliest) = if self.material_cut_slot().is_some()
+            && let Bound::AtOrAfter(frame) = bound
+        {
+            let floor = self.material_floor(earliest) + self.material_ramp_frames()?;
+            (Bound::AtOrAfter(frame.max(floor)), floor)
+        } else {
+            (bound, earliest)
+        };
         let Some(frame) = active.track.entry(bound) else {
             return Ok(None);
         };
@@ -799,11 +840,12 @@ where
     pub(in crate::queue) fn finish_load(&mut self, index: usize) -> Result<bool, PlayError> {
         let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
         active.load = None;
-        Ok(self
-            .tracks
-            .records()
-            .iter()
-            .any(|record| record.id == active.item && record.status != TrackStatus::Cancelled))
+        Ok(match self.tracks.status(active.item) {
+            Some(status) => *status != TrackStatus::Cancelled,
+            None => self
+                .target
+                .is_some_and(|target| target.to == active.item && target.material.is_some()),
+        })
     }
 
     pub(super) fn load_settled(

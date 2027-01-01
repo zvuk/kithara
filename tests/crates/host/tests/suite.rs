@@ -15,6 +15,8 @@ mod fx_programs;
 #[cfg(not(target_arch = "wasm32"))]
 mod linked_ask;
 #[cfg(not(target_arch = "wasm32"))]
+mod material_cut;
+#[cfg(not(target_arch = "wasm32"))]
 mod mix_tap;
 mod mixing;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]

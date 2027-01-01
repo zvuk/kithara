@@ -16,14 +16,52 @@ use kithara_integration_tests::{
     usdt_trace,
 };
 use kithara_test_fixtures::{assets, signal::rms};
+use kithara_test_utils::pcm_oracle::{ContinuityOracle, OracleProfile};
 use num_traits::AsPrimitive;
 
 use crate::bufpool_ext::{TestPools, pools};
 
 const SAMPLE_RATE: u32 = 44_100;
+const CHANNELS: u16 = 2;
 const BLOCK_FRAMES: usize = 512;
 /// Blocks in one second of output at [`SAMPLE_RATE`], rounded up.
 const BLOCKS_PER_SECOND: usize = (SAMPLE_RATE as usize).div_ceil(BLOCK_FRAMES);
+const EDGE_FRAMES: usize = 4_410;
+
+fn assert_continuity(pcm: &[f32], label: &str) {
+    ContinuityOracle::check(OracleProfile::StrictUnit, pcm, CHANNELS, SAMPLE_RATE)
+        .assert_clean(label);
+}
+
+fn assert_fixture_plateau(pcm: &[f32], min: f32, max: f32, label: &str) {
+    let level = rms(&pcm[pcm.len() - EDGE_FRAMES * usize::from(CHANNELS)..]);
+    assert!(
+        level > min && level < max,
+        "{label}: rms {level} outside ({min}, {max})"
+    );
+}
+
+fn assert_crossfade_blend(pcm: &[f32]) {
+    const ACTIVE_RMS: f32 = 0.05;
+    const BLEND_MIN: f32 = 0.25;
+    const BLEND_MAX: f32 = 0.70;
+    const MIN_BLEND_WINDOWS: usize = 8;
+    const WIDTH: usize = BLOCK_FRAMES * CHANNELS as usize;
+    let mut blend_windows = 0usize;
+    for window in pcm.as_chunks::<WIDTH>().0 {
+        let level = rms(window);
+        assert!(level > ACTIVE_RMS);
+        if level > BLEND_MIN && level < BLEND_MAX {
+            blend_windows += 1;
+        }
+    }
+    assert!(blend_windows >= MIN_BLEND_WINDOWS);
+}
+
+struct Capture {
+    taps: Option<(AudioArtifactTap, TapProbe)>,
+    pcm: Vec<f32>,
+}
 
 /// Renders `blocks` output blocks, giving the queue an owner pass before each
 /// one the way the app's engine tick does, and returns the last block.
@@ -32,7 +70,7 @@ async fn render(
     harness: &OfflinePlayer,
     queue: &QueueControl<TestPools>,
     blocks: usize,
-    mut capture: Option<&mut (AudioArtifactTap, TapProbe)>,
+    mut capture: Option<&mut Capture>,
 ) -> Vec<f32> {
     let mut last = Vec::new();
     for block_index in 0..blocks {
@@ -42,7 +80,7 @@ async fn render(
             .await
             .expect("the queue takes its owner pass");
         last = harness.render(BLOCK_FRAMES).await;
-        if let Some((artifact, master)) = capture.as_deref_mut() {
+        if let Some((artifact, master)) = capture.as_mut().and_then(|c| c.taps.as_mut()) {
             artifact.push(&last);
             last = master.drain();
             assert_eq!(master.drops(), 0, "the master tap keeps every frame");
@@ -51,6 +89,9 @@ async fn render(
                 BLOCK_FRAMES * 2,
                 "the master tap sees the complete block"
             );
+        }
+        if let Some(audio) = capture.as_deref_mut() {
+            audio.pcm.extend_from_slice(&last);
         }
         hang_reset!();
     }
@@ -66,7 +107,7 @@ async fn render_until(
     what: &str,
     within: Duration,
     mut done: impl FnMut(&QueueControl<TestPools>) -> bool,
-    mut capture: Option<&mut (AudioArtifactTap, TapProbe)>,
+    mut capture: Option<&mut Capture>,
 ) {
     let deadline = time::Instant::now() + within;
     loop {
@@ -132,7 +173,7 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
         session,
     )
     .await;
-    let mut capture = match artifact {
+    let taps = match artifact {
         Some(mut artifact) => {
             artifact.evidence(
                 "capture_origin_session_frame",
@@ -156,6 +197,10 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
         None => None,
     };
     let queue = harness.player().clone();
+    let mut audio = Capture {
+        taps,
+        pcm: Vec::new(),
+    };
     let quiet = asset_source(&assets::constant_wav_quiet_30s());
     let loud = asset_source(&assets::constant_wav_loud_30s());
     let outgoing = harness
@@ -185,13 +230,15 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
         "the first track plays",
         Duration::from_secs(10),
         |q| q.is_playing() && q.position_seconds().is_some_and(|seconds| seconds > 1.0),
-        capture.as_mut(),
+        Some(&mut audio),
     )
     .await;
     assert_eq!(queue.current().map(|track| track.id), Some(outgoing));
+    assert_fixture_plateau(&audio.pcm, 0.05, 0.25, "quiet outgoing plateau");
+    let fade_from = audio.pcm.len();
 
     let mut events: EventReceiver<QueueEvent> = queue.subscribe();
-    if let Some((artifact, _)) = capture.as_mut() {
+    if let Some((artifact, _)) = audio.taps.as_mut() {
         artifact.mark("Next requested");
     }
     harness
@@ -208,11 +255,11 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
             handed_over |= current_changed_to(&mut events, incoming);
             handed_over
         },
-        capture.as_mut(),
+        Some(&mut audio),
     )
     .await;
     assert_eq!(queue.current().map(|track| track.id), Some(incoming));
-    if let Some((artifact, _)) = capture.as_mut() {
+    if let Some((artifact, _)) = audio.taps.as_mut() {
         artifact.mark("CurrentTrackChanged observed for incoming track");
         artifact.evidence(
             "handover_observed_session_frame",
@@ -225,15 +272,27 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
         &harness,
         &queue,
         (fade_seconds + 1) * BLOCKS_PER_SECOND,
-        capture.as_mut(),
+        Some(&mut audio),
     )
     .await;
+    let pcm = &audio.pcm;
+    let seam_samples = pcm.len();
+    assert!(!pcm.is_empty(), "the crossfade capture keeps every block");
+    assert_eq!(
+        seam_samples % (BLOCK_FRAMES * usize::from(CHANNELS)),
+        0,
+        "partial block"
+    );
+    assert_fixture_plateau(pcm, 0.50, 0.98, "loud incoming plateau");
+    assert_crossfade_blend(&pcm[fade_from..]);
+    assert_continuity(pcm, "crossfade_seam");
 
-    if let Some((artifact, _)) = capture.as_mut() {
+    if let Some((artifact, _)) = audio.taps.as_mut() {
         artifact.mark("Pause requested");
     }
     harness.run(&queue, QueueControl::pause).await;
-    render(&harness, &queue, BLOCKS_PER_SECOND / 2, capture.as_mut()).await;
+    render(&harness, &queue, BLOCKS_PER_SECOND / 2, Some(&mut audio)).await;
+    let fade_samples = audio.pcm.len();
     assert!(
         !queue.is_playing(),
         "Pause reaches the track that now sounds"
@@ -241,7 +300,9 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
     let held = queue
         .position_seconds()
         .expect("the paused track keeps a position");
-    let paused = render(&harness, &queue, BLOCKS_PER_SECOND, capture.as_mut()).await;
+    let paused = render(&harness, &queue, BLOCKS_PER_SECOND, Some(&mut audio)).await;
+    let pcm = &audio.pcm;
+    let silent_samples = pcm.len();
     let after = queue
         .position_seconds()
         .expect("the paused track keeps a position");
@@ -254,12 +315,22 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
         "the paused deck is silent: rms {}",
         rms(&paused)
     );
+    assert!(
+        rms(&pcm[fade_samples..silent_samples]) < 1e-4,
+        "the commanded pause interior is silent: rms {}",
+        rms(&pcm[fade_samples..silent_samples])
+    );
+    let edge_samples = EDGE_FRAMES * usize::from(CHANNELS);
+    let pause_from = seam_samples.saturating_sub(edge_samples);
+    assert_continuity(&pcm[pause_from..fade_samples], "pause_resume");
 
-    if let Some((artifact, _)) = capture.as_mut() {
+    if let Some((artifact, _)) = audio.taps.as_mut() {
         artifact.mark("Play requested after pause");
     }
     harness.run(&queue, QueueControl::play).await;
-    let resumed = render(&harness, &queue, BLOCKS_PER_SECOND, capture.as_mut()).await;
+    let resumed = render(&harness, &queue, BLOCKS_PER_SECOND, Some(&mut audio)).await;
+    let resume_from = silent_samples.saturating_sub(edge_samples);
+    assert_continuity(&audio.pcm[resume_from..], "pause_resume");
     assert!(queue.is_playing(), "Play reaches the track that now sounds");
     assert_eq!(queue.current().map(|track| track.id), Some(incoming));
     let moved = queue
@@ -275,10 +346,10 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
         rms(&resumed)
     );
 
-    if let Some((artifact, _)) = capture.as_mut() {
+    if let Some((artifact, _)) = audio.taps.as_mut() {
         artifact.mark("incoming track resumed; all transport assertions passed");
     }
-    drop(capture);
+    drop(audio);
     drop(events);
     drop(queue);
     harness.close().await;
@@ -334,12 +405,12 @@ async fn a_track_at_a_set_tempo_keeps_sounding_through_an_offline_render() {
         .expect("the playing track has a position");
     for window in 0..WINDOWS {
         hang_tick!(format!("tempo render window {window}"));
-        let pcm = render(&harness, &queue, window_blocks, None).await;
+        let block = render(&harness, &queue, window_blocks, None).await;
         hang_reset!();
         assert!(
-            rms(&pcm) > 0.05,
+            rms(&block) > 0.05,
             "window {window} sounds: rms {}",
-            rms(&pcm)
+            rms(&block)
         );
     }
     let moved = queue

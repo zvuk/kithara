@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use kithara_assets::AssetStore;
 use kithara_bufpool::HasPool;
 use kithara_command::mailbox;
@@ -13,7 +15,8 @@ use super::{
     command::{QueueMailbox, QueuePostbox},
     meter::MeterReaders,
     slots::{Role, Slots},
-    types::{PendingHandover, SeekPosition, Target},
+    transition::PendingMaterial,
+    types::{MaterialEntry, PendingHandover, SeekPosition, Target},
     view::{DeckObservation, QueueView},
 };
 use crate::{QueueConfig, QueueEvent, loader::Loader, navigation::NavigationState, track::Tracks};
@@ -54,6 +57,8 @@ where
     pub(super) held_position: Option<SeekPosition>,
     pub(super) target: Option<Target>,
     pub(super) pending_handover: Option<PendingHandover>,
+    pub(super) material: VecDeque<PendingMaterial<S>>,
+    pub(super) starting_material: Option<(TrackId, MaterialEntry)>,
     pub(super) active: Slots<F::Track>,
     pub(super) postbox: QueuePostbox<S>,
     pub(super) mailbox: QueueMailbox<S>,
@@ -115,6 +120,8 @@ where
             held_position: None,
             target: None,
             pending_handover: None,
+            material: VecDeque::new(),
+            starting_material: None,
             postbox,
             mailbox,
             view,
@@ -374,7 +381,7 @@ pub(crate) mod tests {
 
     use super::{
         super::{QueueCommand, types::Placement},
-        *,
+        PendingHandover, PlayerEvent, Queue, QueueConfig, Role, RuntimeHandle,
     };
     use crate::{
         CrossfadeLength::Seconds,
@@ -407,9 +414,14 @@ pub(crate) mod tests {
             .build()
     }
 
+    pub(in crate::queue) const fn fixture_clock() -> (SessionFrame, FrameCount) {
+        const DELIVERY: usize = 128;
+        (SessionFrame::new(0), FrameCount::new(DELIVERY))
+    }
+
     pub(in crate::queue) fn make_queue(worker: &Worker) -> (Queue<TestPools>, DeckRig<TestPools>) {
         let mut queue = Queue::new(queue_config(worker));
-        queue.clock = Some((SessionFrame::new(0), FrameCount::new(128)));
+        queue.clock = Some(fixture_clock());
         queue.deck.mixer.sample_rate = mock::SAMPLE_RATE.get();
         let audio_thread = DeckRig::new(DeckMixerConfig::default()).expect("deck scope");
         (queue, audio_thread)
@@ -482,13 +494,15 @@ pub(crate) mod tests {
         run: impl FnOnce(&mut Queue<TestPools>, DeckPass<'_>, &mut Outbox<'_>) -> Value,
     ) -> Value {
         let output = mock::output(None).get();
-        let deck = queue.deck.mixer.clone();
+        let mut deck = queue.deck.mixer.clone();
+        deck.metrics = rig.mixer.metrics();
+        let (now, delivery) = queue.clock.unwrap_or_else(fixture_clock);
         let pass = DeckPass {
             mix: queue.deck.mix,
             suspended: false,
-            now: SessionFrame::new(0),
-            delivery: FrameCount::new(128),
-            deck_delivery: FrameCount::new(128),
+            now,
+            delivery,
+            deck_delivery: delivery,
             output: &output,
             deck: &deck,
             planned_tempo: &mock::planned_tempo(),
@@ -1068,17 +1082,19 @@ pub(crate) mod tests {
 
     #[kithara::test]
     fn cached_position_round_trips_through_queue(#[by_ref] worker_owner: &WorkerOwner) {
+        const SECONDS: f64 = 12.5;
         let (mut queue, mut rig) = make_queue(&worker_owner.0);
-        apply(
-            &mut queue,
-            &mut rig,
-            QueueCommand::Seek {
-                to: Position::try_from_secs_f64(12.5).expect("finite position"),
-            },
-        )
-        .expect("seek to held position");
-        queue.publish();
-        assert_eq!(queue.control().position_seconds(), Some(12.5));
+        let empty = queue.control().snapshot();
+        apply(&mut queue, &mut rig, empty.seek_command(SECONDS).unwrap()).unwrap();
+        assert_eq!(queue.control().position_seconds(), Some(SECONDS));
+        let id = TrackId::allocate();
+        let source = "file:///track.wav".into();
+        let stale = empty.seek_command(1.0).unwrap();
+        queue.insert_entry(id, source, Position::ZERO, Placement::Append);
+        queue.tracks.set_status(id, TrackStatus::Consumed);
+        let reply = apply(&mut queue, &mut rig, stale);
+        assert!(matches!(reply, Err(PlayError::NotReady)));
+        assert_eq!(queue.control().position_seconds(), Some(SECONDS));
     }
 
     #[kithara::test]

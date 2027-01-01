@@ -12,7 +12,7 @@ use super::super::{
     Queue,
     command::play_error,
     slots::Role,
-    types::{Continuation, SeekPosition, Target, TargetBound},
+    types::{Continuation, MaterialEntry, SeekPosition, Target, TargetBound},
 };
 use crate::{AdvanceReason, CrossfadeLength::Seconds, QueueEvent, TrackStatus};
 
@@ -41,6 +41,7 @@ where
     ) -> Result<(), PlayError> {
         self.transition_applied(seq, index, at)?;
         if let Some(target) = self.target.filter(|target| !target.auto)
+            && self.current != Some(target.to)
             && self.incoming_index(target.to).is_none()
             && let Some(requested) = self
                 .active
@@ -98,7 +99,9 @@ where
                 settings: target.settings,
             });
         }
-        self.target = None;
+        self.target = self
+            .target
+            .filter(|target| target.material.and_then(MaterialEntry::held).is_some());
         if !source_changed {
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
             self.announce(QueueEvent::CurrentTrackAdvance {
@@ -173,9 +176,7 @@ where
         reason: &Rejection<PlayError>,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
-        if matches!(reason, Rejection::Stale)
-            && self.target.is_some_and(|target| target.stale == Some(seq))
-        {
+        if timing_rejection(reason) && self.target.is_some_and(|target| target.stale == Some(seq)) {
             self.target.as_mut().ok_or(PlayError::NotReady)?.chained = false;
             if self.target.is_some_and(|target| !target.playing) {
                 return self.recover_paused_withdrawal(index);
@@ -186,7 +187,7 @@ where
             target.continued = Some(Continuation::Entry(seq));
             return Ok(());
         }
-        if matches!(reason, Rejection::Late | Rejection::Stale)
+        if timing_rejection(reason)
             && !self
                 .target
                 .is_some_and(|target| matches!(target.bound, Some(TargetBound::At(_))))
@@ -373,18 +374,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    fn continuation_rejected(
-        &mut self,
-        reason: &Rejection<PlayError>,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        if outlives(reason) {
-            Ok(())
-        } else {
-            self.cancel_target(out).map_err(play_error)
-        }
-    }
-
     fn pause_settled(
         &mut self,
         index: usize,
@@ -408,17 +397,22 @@ where
                 PlayingStatus::Paused { .. }
             );
         if continued.is_some() {
-            self.target.as_mut().ok_or(PlayError::NotReady)?.continued = None;
+            let current = self.target.as_mut().ok_or(PlayError::NotReady)?;
+            current.continued = None;
             if let Settled::Rejected { reason, .. } = settled {
-                return self.continuation_rejected(reason, out);
+                if !timing_rejection(reason) {
+                    return self.cancel_target(out).map_err(play_error);
+                }
+                current.continued = seated.then_some(Continuation::RetrySeat(seq));
+                return Ok(());
             }
         }
-        if !applied || !paused || !enters(target, continued) {
+        if !applied || !enters(target, continued, paused) {
             return Ok(());
         }
         self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
         self.enter_target(index, self.earliest()?, target.reason)?;
-        if target.playing {
+        if let (true, None) = (target.playing, self.target) {
             let at = match target.bound {
                 Some(TargetBound::At(frame)) => When::At(frame),
                 _ => When::Next,
@@ -503,13 +497,11 @@ fn settled_continuation(target: Target, seq: Seq) -> Option<Continuation> {
     }
 }
 
-/// Whether an applied, held receipt enters the target: its own settled
-/// continuation does, and a paused target recomputing after a stale receipt.
-fn enters(target: Target, continued: Option<Continuation>) -> bool {
-    continued.is_some() || !target.playing && target.stale.is_some()
+/// A paused seat can enter on its receipt or after a stale pause.
+fn enters(target: Target, continued: Option<Continuation>, paused: bool) -> bool {
+    paused && (continued.is_some() || !target.playing && target.stale.is_some())
 }
 
-/// Whether a paused target survives a timing rejection of its continuation.
-fn outlives<R>(reason: &Rejection<R>) -> bool {
+fn timing_rejection<R>(reason: &Rejection<R>) -> bool {
     matches!(reason, Rejection::Late | Rejection::Stale)
 }

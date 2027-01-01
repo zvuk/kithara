@@ -339,13 +339,12 @@ impl PlayerImpl {
     pub(super) fn reserved_ready(&mut self) {
         if !self.preparation_closed()
             && self.seat.slot().is_none()
-            && self.segment.ready
-            && self
-                .loading
-                .as_ref()
-                .is_some_and(|loading| loading.opened.is_some())
+            && let Some(pcm) = self.loading.as_mut().and_then(|load| load.opened.as_mut())
         {
-            self.status = TrackStatus::Loaded;
+            pcm.recycle_before(self.segment.id);
+            if self.segment.ready {
+                self.status = TrackStatus::Loaded;
+            }
         }
     }
 

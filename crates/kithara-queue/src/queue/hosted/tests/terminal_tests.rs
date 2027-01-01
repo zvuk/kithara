@@ -15,7 +15,10 @@ use kithara_render::{LaneFrame, bridge::SlotMark};
 use kithara_signal::{AudioSpec, FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
 
-use super::*;
+use super::{
+    ActionAtItemEnd, DeckMixerConfig, Queue, QueueCommand, QueueError, QueueEvent, Role,
+    TrackStatus,
+};
 use crate::{
     CrossfadeLength::Seconds,
     CrossfadeSettings, ItemEvent, PlaybackOrder, QueueConfig, QueueSettings, TrackSource,
@@ -336,6 +339,7 @@ fn entry_preparation_preserves_the_queue_target_before_any_transition_part(#[cas
         continued: None,
         repeat: None,
         chained: false,
+        material: None,
     });
     let (mut deck, mut inbox) = channel(ChannelConfig::builder().build());
     let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
@@ -497,6 +501,7 @@ fn a_speed_change_on_the_current_track_withdraws_a_sent_automatic_transition(#[c
         continued: None,
         repeat: None,
         chained: false,
+        material: None,
     });
     let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
     let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
@@ -1289,6 +1294,7 @@ fn should_arm_crossfade_cases(
             continued: None,
             repeat: None,
             chained: false,
+            material: None,
         });
     } else if armed_for_current == Some(false) {
         assert!(
@@ -1367,6 +1373,7 @@ fn only_a_failed_private_receiver_ends_its_source_change(#[case] fault: Option<P
         continued: None,
         repeat: None,
         chained: false,
+        material: None,
     });
     queue.clock = Some((SessionFrame::new(64), FrameCount::new(128)));
     let mut events = queue.subscribe::<QueueEvent>();
@@ -1461,6 +1468,7 @@ fn an_applied_seat_hands_the_slot_to_its_replacement(#[case] fault: Option<Playb
         continued: Some(Continuation::Seat(seat)),
         repeat: None,
         chained: false,
+        material: None,
     });
     queue.clock = Some((SessionFrame::new(8), FrameCount::new(128)));
     queue.deck.mixer.sample_rate = 48_000;
@@ -1513,8 +1521,8 @@ fn an_applied_seat_hands_the_slot_to_its_replacement(#[case] fault: Option<Playb
 #[kithara::test]
 #[case::submitted_seat(true)]
 #[case::unsubmitted(false)]
-fn a_seek_waits_for_a_submitted_paused_replacement_seat(#[case] submitted: bool) {
-    use super::super::super::types::{Continuation, Target};
+fn a_seek_binds_to_a_paused_replacement_seat(#[case] submitted: bool) {
+    use super::super::super::types::{Continuation, MaterialEntry, Target};
 
     let (mut queue, first, current) = selected_second();
     for id in [first, current] {
@@ -1565,25 +1573,20 @@ fn a_seek_waits_for_a_submitted_paused_replacement_seat(#[case] submitted: bool)
         continued: submitted.then(|| Continuation::Seat(fixture_seq())),
         repeat: None,
         chained: false,
+        material: Some(MaterialEntry::Unbound),
     });
     let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
     let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
 
-    let result = queue.seek_to(
-        Duration::from_secs(5),
-        &mut Outbox::new(&mut deck, &mut dispatcher),
-    );
-
-    assert_eq!(
-        (
-            matches!(result, Err(QueueError::NotReady(id)) if id == current),
-            queue.target.is_some(),
-            queue.tracks.is_changing_source(current),
-            queue.incoming_index(current).is_some(),
-        ),
-        (submitted, submitted, submitted, submitted),
-        "only an unsubmitted replacement yields to the seek: {result:?}"
-    );
+    let to = Duration::from_secs(5);
+    let mut out = Outbox::new(&mut deck, &mut dispatcher);
+    let result = queue.apply_command(QueueCommand::Seek { to }, None, &mut out);
+    assert!(matches!(result, Ok(None)), "{result:?}");
+    let target = queue.target.expect("paused replacement");
+    assert_eq!(target.material, Some(MaterialEntry::Held(to)));
+    assert!(queue.tracks.is_changing_source(current));
+    assert!(queue.incoming_index(current).is_some());
+    assert!(queue.held_position.is_none());
 }
 
 #[kithara::test]
@@ -1652,6 +1655,7 @@ fn a_submitted_paused_seat_only_blocks_cancellation_of_its_current_slot(
         continued: Some(Continuation::Seat(fixture_seq())),
         repeat: None,
         chained: false,
+        material: None,
     });
     let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
     let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
@@ -1739,6 +1743,7 @@ fn a_replacement_keeps_its_target_until_the_previous_receiver_finishes_leaving(
         continued: None,
         repeat: None,
         chained: false,
+        material: None,
     });
     queue.current = None;
     queue.clock = Some((SessionFrame::new(8), FrameCount::new(128)));
@@ -1992,6 +1997,7 @@ fn a_current_zero_cost_move_still_consumes_the_withdrawal_slot() {
         continued: None,
         repeat: None,
         chained: false,
+        material: None,
     });
     let (mut deck, _deck_inbox) = channel(
         ChannelConfig::builder()

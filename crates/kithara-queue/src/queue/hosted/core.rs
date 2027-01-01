@@ -105,13 +105,16 @@ where
                         Settled::Rejected { seq: answered, .. } if answered == *caller => {
                             self.held_position = None;
                         }
-                        Settled::Applied { seq: answered, .. } if answered == *caller => {
-                            *segment = batch.commands.iter().find_map(|part| match part {
+                        Settled::Applied { seq: answered, .. }
+                            if answered == *caller || segment.is_some() =>
+                        {
+                            let adopted = batch.commands.iter().find_map(|part| match part {
                                 DeckPart::Adopt { slot, segment } if *slot == active.slot => {
                                     Some(*segment)
                                 }
                                 _ => None,
                             });
+                            *segment = (*segment).max(adopted);
                         }
                         _ => {}
                     }
@@ -349,6 +352,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         let result = self.apply_command(command, output, out).map_err(play_error);
+        self.advance_material(output, out);
         self.pump_loads(output, out);
         self.publish();
         result
@@ -421,6 +425,7 @@ where
             warn_queue(&error, "outgoing queue track could not release");
         }
         self.enter_and_reap(out);
+        self.advance_material(output, out);
         self.publish();
         result
     }
@@ -585,6 +590,7 @@ where
     fn wants_output(&self) -> bool {
         self.target.is_some()
             || self.pending_handover.is_some()
+            || !self.material.is_empty()
             || self.active.tracks().any(Track::wants_output)
             || self.initial_load_pending()
     }

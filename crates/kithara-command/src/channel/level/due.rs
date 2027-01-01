@@ -21,6 +21,7 @@ pub struct Due<'inbox, P: Protocol> {
     pub(in crate::channel) at: P::Clock,
     pub(in crate::channel) publication: Option<crate::Participant>,
     pub(in crate::channel) outcome: Option<Outcome<P>>,
+    pub(in crate::channel) projection: When<P::Clock>,
     #[field(get(copy))]
     pub(in crate::channel) seq: Seq,
     #[field(get)]
@@ -59,6 +60,7 @@ impl<P: Protocol> Due<'_, P> {
                 publication: self.publication.take(),
                 seq: self.seq,
                 when: When::At(self.at),
+                projection: self.projection,
                 batch: Batch {
                     basis: mem::take(&mut self.basis),
                     commands: mem::take(&mut self.commands),
@@ -76,6 +78,7 @@ impl<P: Protocol> Due<'_, P> {
             publication: self.publication.take(),
             seq: self.seq,
             when: When::Deferred,
+            projection: self.projection,
             batch: Batch {
                 basis: mem::take(&mut self.basis),
                 commands: mem::take(&mut self.commands),

@@ -6,7 +6,7 @@ use kithara_platform::{
     sync::{Arc, ThreadGate, WaitGate, Weak},
     time::Duration,
 };
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioSpec, SegmentId};
 use kithara_worker::Wake;
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
@@ -182,6 +182,16 @@ impl PcmReceiver {
         let result = self.reverse.try_push(packet);
         self.wake.defer();
         result
+    }
+
+    /// Return queued PCM from older segments. Keep failures and the selected segment.
+    pub fn recycle_before(&mut self, segment: SegmentId) {
+        for _ in 0..self.forward.occupied_len() {
+            let head = self.next_chunk_info();
+            if head.is_none_or(|info| info.segment >= segment) || !self.recycle_head() {
+                break;
+            }
+        }
     }
 
     pub(crate) fn recycle_head(&mut self) -> bool {

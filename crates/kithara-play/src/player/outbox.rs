@@ -1,4 +1,4 @@
-use std::task::Waker;
+use std::{num::NonZeroU32, task::Waker};
 
 use kithara_command::{
     Batch, Live, LiveError, Outcome, Participant, Port, Receipt, Rejection, SendError, Sender, Seq,
@@ -11,7 +11,7 @@ use kithara_render::{
     bridge::{DeckEvent, DeckPart, DeckProtocol, Returned, Slot, SourceGeneration},
 };
 pub use kithara_signal::Bound;
-use kithara_signal::SessionFrame;
+use kithara_signal::{FrameCount, SessionFrame};
 
 use crate::{
     DeckEqChange, DeckFxChange, DeckMixSettings, DeckMixSettingsChange, DeckPass, InterruptionKind,
@@ -78,6 +78,7 @@ pub struct Outbox<'a> {
 
 struct Group {
     at: When<SessionFrame>,
+    dispatch: When<SessionFrame>,
     basis: Vec<(Slot, Option<Seq>)>,
     parts: Vec<DeckPart>,
 }
@@ -250,7 +251,7 @@ impl<'a> Outbox<'a> {
         &mut self,
         pools: &kithara_bufpool::PoolRegion<S>,
         bands: &[crate::EqBandConfig],
-        rate: std::num::NonZeroU32,
+        rate: NonZeroU32,
     ) -> Result<Option<Seq>, PlayError>
     where
         S: kithara_bufpool::HasPool<f32>,
@@ -337,6 +338,25 @@ impl<'a> Outbox<'a> {
         let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
         let window = self.pass().ok_or(PlayError::Untimed)?.deck_delivery;
         self.deck(at, vec![DeckPart::ContinueSource { from, to, window }])?;
+        Ok(())
+    }
+
+    /// Fades the outgoing material before the current timed batch enters.
+    /// # Errors
+    /// Requires a timed group and an outgoing slot.
+    pub fn material_cut(&mut self, from: Slot) -> Result<(), PlayError> {
+        let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
+        let When::At(entry) = at else {
+            return Err(PlayError::Untimed);
+        };
+        let pass = self.pass().ok_or(PlayError::Untimed)?;
+        let rate = NonZeroU32::new(pass.output.sample_rate.output()).ok_or(PlayError::Untimed)?;
+        let frames =
+            FrameCount::for_seconds(kithara_render::bridge::protocol::MATERIAL_CUT_SECONDS, rate);
+        let dispatch = When::At(entry - frames);
+        self.check_when(dispatch)?;
+        self.group.as_mut().ok_or(PlayError::Untimed)?.dispatch = dispatch;
+        self.deck(at, vec![DeckPart::MaterialCut { from, entry }])?;
         Ok(())
     }
 
@@ -600,6 +620,7 @@ impl<'a> Outbox<'a> {
         }
         self.group = Some(Group {
             at,
+            dispatch: at,
             basis: Vec::new(),
             parts: Vec::new(),
         });
@@ -611,15 +632,23 @@ impl<'a> Outbox<'a> {
         };
         let Some(Group {
             at,
+            dispatch,
             basis,
             mut parts,
         }) = group.filter(|group| !group.parts.is_empty() || !group.basis.is_empty())
         else {
             return Ok((value, None));
         };
+        if dispatch != at
+            && basis
+                .iter()
+                .any(|&(slot, expected)| self.deck.basis(slot, dispatch) != expected)
+        {
+            return Err((PlayError::NotReady, parts));
+        }
         guard_source(&mut parts, self.generation);
         let seq = deck_sent_owned(self.send_deck(
-            at,
+            dispatch,
             Batch {
                 basis,
                 commands: parts,
@@ -652,7 +681,8 @@ impl<'a> Outbox<'a> {
 
 pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
     let (first, second) = match *part {
-        DeckPart::Attach { slot, .. }
+        DeckPart::MaterialCut { from: slot, .. }
+        | DeckPart::Attach { slot, .. }
         | DeckPart::Detach { slot }
         | DeckPart::Start { slot, .. }
         | DeckPart::Stop { slot, .. }

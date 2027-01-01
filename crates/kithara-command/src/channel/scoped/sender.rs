@@ -291,13 +291,15 @@ fn push<R: Protocol, M: Protocol, P: Protocol>(
     }
     let seq = *next;
     let basis = batch.basis.clone();
+    let projected = P::projection_when(when, &batch.commands);
     staged.push(wrap(Sent {
         batch,
         seq,
         when,
+        projection: projected,
         publication: None,
     }));
-    book.spend(when, seq, &basis, None);
+    book.spend(projected, seq, &basis, None);
     *next = seq.next();
     Ok(seq)
 }

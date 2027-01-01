@@ -37,6 +37,8 @@ pub mod mock;
 pub mod no_block;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod off_thread;
+#[cfg(feature = "test")]
+pub mod pcm_oracle;
 #[cfg(not(target_arch = "wasm32"))]
 mod platform;
 #[cfg(not(target_arch = "wasm32"))]

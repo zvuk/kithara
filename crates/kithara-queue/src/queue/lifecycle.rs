@@ -12,7 +12,9 @@ use super::{
     Queue, Transition,
     slots::{LoadState, Parked, Role},
     transition::TransitionRequest,
-    types::{Continuation, PendingHandover, Placement, SeekPosition, extract_track_name},
+    types::{
+        Continuation, MaterialEntry, PendingHandover, Placement, SeekPosition, extract_track_name,
+    },
 };
 use crate::{
     AdvanceReason, NavigationState, QueueError, QueueEvent, TrackSource, TrackStatus, consts,
@@ -86,7 +88,12 @@ where
                 len: self.tracks.records().len(),
             })?
             .id;
-        self.evict_entry(index, old, Some((id, source)), output, out)
+        if self.listed_material() == Some(old) {
+            return self.queue_material(id, source, self.material_owner());
+        }
+        self.start_material((id, MaterialEntry::Origin), |queue| {
+            queue.evict_entry(index, old, Some((id, source)), output, out)
+        })
     }
 
     pub(super) fn remove_entry(
@@ -102,6 +109,14 @@ where
             .position(|record| record.id == id)
             .ok_or(QueueError::UnknownTrackId(id))?;
         self.evict_entry(index, id, None, output, out)
+    }
+
+    fn replacement_playing(&self, id: TrackId, has_successor: bool) -> Result<bool, PlayError> {
+        let playing = self.is_entry_playing(id);
+        if playing && has_successor {
+            self.check_material_room(0)?;
+        }
+        Ok(playing)
     }
 
     fn evict_entry(
@@ -125,12 +140,15 @@ where
             })
             .flatten();
         let replaced = incoming.is_some();
-        let playing = self.is_entry_playing(id);
+        let playing = self.replacement_playing(id, replacement.is_some())?;
         let shifted = !replaced && self.current_index().is_some_and(|current| current > index);
         if self.target.is_some_and(|target| target.to == id) {
             self.cancel_target(out)?;
         }
         let (sent, removal_seq) = self.release_removed_item(id, replacement, pending, out)?;
+        if !replaced && self.depends_on_material(id) {
+            self.material.clear();
+        }
         self.remove_record(index, id, replacement);
         if let Some((new_id, source)) = incoming {
             self.insert_entry(new_id, source, Position::ZERO, Placement::At(index));
@@ -139,21 +157,10 @@ where
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
         }
         if let Some(replacement) = replacement.filter(|_| current || removal_seq.is_some()) {
-            let entry = self.request_transition(
-                TransitionRequest {
-                    at: When::Next,
-                    id: replacement,
-                    transition: Transition::None,
-                    reason: AdvanceReason::RemovedCurrent,
-                    auto: false,
-                    playing,
-                },
-                output,
-                out,
-            )?;
-            if let Some(pending) = pending
-                && let Some(seq) = removal_seq
-                && let Some(target) = &mut self.target
+            let request = TransitionRequest::replacement(replacement, playing);
+            let entry = self.request_transition(request, output, out)?;
+            if let (Some(pending), Some(seq), Some(target)) =
+                (pending, removal_seq, &mut self.target)
             {
                 target.continued = Some(Continuation::Removal {
                     seq,
@@ -171,7 +178,12 @@ where
         Ok(sent)
     }
 
-    fn remove_record(&mut self, index: usize, id: TrackId, replacement: Option<TrackId>) {
+    pub(super) fn remove_record(
+        &mut self,
+        index: usize,
+        id: TrackId,
+        replacement: Option<TrackId>,
+    ) {
         drop(self.tracks.remove(index));
         if self.current == Some(id) && replacement.is_none() {
             self.current = None;
@@ -194,7 +206,7 @@ where
             .map(|record| record.id)
     }
 
-    fn is_entry_playing(&self, id: TrackId) -> bool {
+    pub(super) fn is_entry_playing(&self, id: TrackId) -> bool {
         if let Some(target) = self.target.filter(|target| target.to == id) {
             return target.playing;
         }
@@ -249,6 +261,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let sent = self.release_all(out)?;
+        self.material.clear();
         self.target = None;
         self.current = None;
         self.held_position = None;
@@ -290,13 +303,10 @@ where
             id,
         } = request;
         let Some(mut parked) = taken else {
-            let opened = self.open_track(
-                id,
-                seat_slot,
-                self.held_position.and_then(SeekPosition::held),
-                output,
-                out,
-            )?;
+            let entry = self
+                .take_load_entry(id)
+                .or_else(|| self.held_position.and_then(SeekPosition::held));
+            let opened = self.open_track(id, seat_slot, entry, output, out)?;
             if matches!(self.held_position, Some(SeekPosition::Held(_))) {
                 self.held_position = None;
             }
@@ -619,6 +629,7 @@ where
 
     pub(super) fn close_tracks(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         let sent = self.release_all(out)?;
+        self.material.clear();
         self.target = None;
         self.shutdown.cancel();
         self.deck.meter_activation = None;
@@ -1481,7 +1492,7 @@ mod analysis_tests {
     struct Latch(watch::Sender<bool>);
 
     impl Latch {
-        fn new() -> Self {
+        fn closed() -> Self {
             Self(watch::channel(false).0)
         }
 
@@ -1511,7 +1522,7 @@ mod analysis_tests {
     impl Served {
         async fn new() -> Self {
             let seen: Arc<Mutex<Vec<&'static str>>> = Arc::default();
-            let (arrived, release) = (Latch::new(), Latch::new());
+            let (arrived, release) = (Latch::closed(), Latch::closed());
             let at_once = |name: &'static str, revision: u64| {
                 let seen = Arc::clone(&seen);
                 get(move || {
@@ -1563,10 +1574,6 @@ mod analysis_tests {
                 .iter()
                 .filter(|seen| **seen == name)
                 .count()
-        }
-
-        async fn arrived(&self) {
-            self.arrived.opened().await;
         }
     }
 
@@ -1800,7 +1807,7 @@ mod analysis_tests {
             Position::ZERO,
             Placement::Append,
         );
-        served.arrived().await;
+        served.arrived.opened().await;
         drop(analysis_changes(&mut queue, &mut events));
 
         with_outbox(&mut queue, &mut rig, |queue, _, out| {
@@ -1847,7 +1854,7 @@ mod analysis_tests {
             Position::ZERO,
             Placement::Append,
         );
-        served.arrived().await;
+        served.arrived.opened().await;
         drop(analysis_changes(&mut queue, &mut events));
 
         with_outbox(&mut queue, &mut rig, |queue, _, out| {
@@ -1879,7 +1886,7 @@ mod analysis_tests {
             Position::ZERO,
             Placement::Append,
         );
-        served.arrived().await;
+        served.arrived.opened().await;
 
         queue
             .tracks
