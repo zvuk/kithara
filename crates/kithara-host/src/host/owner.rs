@@ -18,10 +18,11 @@ use super::{
 use crate::{
     DeckControl, DeckId, HostCommand, HostCore, HostOwner, HostRegistration, HostSettings,
     HostSettingsChange,
-    api::Tap,
+    api::{CycleEnvelope, Tap},
     output_device::RealtimeStreamConfig,
     session::{
         HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask,
+        cycle::CycleRequest,
         protocol::{Admitted, HostTicket},
     },
 };
@@ -270,6 +271,30 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
     pub fn send(&self, command: O::Command) -> Result<HostTicket, PlayError> {
         self.dispatcher.dispatch(command).map_err(Into::into)
+    }
+
+    /// Posts a cycle request and does not wait for the owner. The bus of the
+    /// request reports the admission or the typed refusal.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
+    pub fn post_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
+        let command = HostCommand::<O::Deck>::Cycle(CycleEnvelope::new(request));
+        self.send(command.into()).map(drop)
+    }
+
+    /// Posts a cycle request and waits until the owner answers it. The bus of
+    /// the request reports the admission or the typed refusal.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::NotReady`] where the caller cannot wait for the owner,
+    /// or [`PlayError::SessionGone`] if the owner stops or drops the post.
+    pub fn submit_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
+        let command = HostCommand::<O::Deck>::Cycle(CycleEnvelope::new(request));
+        if !self.dispatcher.can_wait_for_owner() {
+            return Err(PlayError::NotReady);
+        }
+        self.ask(command).map(drop)
     }
 
     pub(in crate::host) fn session_root(settings: HostSettings) -> Result<SessionRoot, PlayError> {

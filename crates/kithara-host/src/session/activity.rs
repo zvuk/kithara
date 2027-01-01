@@ -122,7 +122,11 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
         && state.output_phase == OutputPhase::Running
     {
         let observed = observed_activity(state);
-        if state.stream_activity.update(deck_demand, observed, false) == Some(true) {
+        if state
+            .stream_activity
+            .update(deck_demand || state.cycles.demand() > 0, observed, false)
+            == Some(true)
+        {
             idle(state)?;
         }
         return Ok(());
@@ -178,6 +182,7 @@ fn observed_activity<T, S>(
 fn output_required<T, S>(state: &mut SessionState<T, S>) -> bool {
     state.retains_output
         || state.stream_activity.continuous
+        || state.cycles.demand() > 0
         || state.deck_nodes.len() > 1
         || state.session_output_node_id.is_none()
         || (state.output_phase != OutputPhase::Suspended && state.reserved_session_grid.is_some())

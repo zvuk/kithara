@@ -27,6 +27,7 @@ use triple_buffer::Output;
 
 use super::{
     activity::StreamActivity,
+    cycle::{CycleLedger, CycleObservation},
     dispatch::{restart_stream, sample_rate, start_stream, stream_shape, trace_stream_info},
     graph::tap,
     protocol::{Admitted, SessionError, StartStreamFn},
@@ -339,10 +340,12 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) abandoned_scopes: Option<HeapProd<ScopeId>>,
     pub(crate) channel: Option<ScopedSender<HostProtocol, DeckProtocol>>,
     pub(crate) transport_observation: Option<Output<TransportObservation>>,
+    pub(crate) cycle_observation: Option<Output<CycleObservation>>,
     pub(crate) root_view: RootView,
     pub(crate) settings: Live<HostSettings, HostProtocol>,
     pub(crate) timeline: SessionTimeline,
     pub(crate) tempo_admission: super::tempo::TempoAdmission,
+    pub(crate) cycles: CycleLedger,
     pub(crate) start_stream_fn: StartStreamFn<T>,
     pub(crate) retains_output: bool,
     pub(crate) output_phase: OutputPhase,
@@ -358,6 +361,9 @@ pub(crate) struct SessionState<T, S> {
 impl<T, S> Drop for SessionState<T, S> {
     fn drop(&mut self) {
         self.stream.take();
+        if self.cycles.retained() {
+            self.retire_runtime();
+        }
         self.ctx.take();
         self.retired_contexts.clear();
     }
@@ -397,6 +403,7 @@ impl<T, S> SessionState<T, S> {
             pending_selection_rollback: None,
             timeline: SessionTimeline::new(settings.config().trajectory()),
             tempo_admission: super::tempo::TempoAdmission::default(),
+            cycles: CycleLedger::default(),
             settings,
             channel_config,
             requested_max_block_frames: buffers.max_block_frames,
@@ -417,6 +424,7 @@ impl<T, S> SessionState<T, S> {
             abandoned_scopes: None,
             channel: None,
             transport_observation: None,
+            cycle_observation: None,
             taps: Taps::default(),
             session_output_node_id: None,
             session_send_node_ids: Vec::new(),
@@ -457,6 +465,7 @@ impl<T, S> SessionState<T, S> {
             Some(SessionFrame::new(ctx.audio_clock().samples.0))
         });
         self.iteration_clock = now.map(|now| self.clock_at(now));
+        self.pump_cycles();
     }
 
     pub(crate) fn check_when(&self, when: When<SessionFrame>) -> Result<(), PlayError> {
@@ -464,7 +473,7 @@ impl<T, S> SessionState<T, S> {
             When::Next => Ok(()),
             When::At(frame) => {
                 let clock = self.iteration_clock.ok_or(PlayError::Untimed)?;
-                if frame < clock.now + clock.delivery {
+                if frame < clock.earliest() {
                     Err(PlayError::Late)
                 } else {
                     Ok(())
@@ -761,11 +770,12 @@ fn create_firewheel_context<T, S: 'static>(
     let session_grid = state
         .reserved_session_grid
         .ok_or_else(|| SessionError::Graph("session grid generation is missing".to_owned()))?;
-    let (channel, transport_observation, abandoned_scopes) = match install(
+    let (channel, transport_observation, abandoned_scopes, cycle_observation) = match install(
         &mut ctx,
         session_grid,
         *state.settings.config(),
         state.channel_config,
+        state.cycles.connect(),
     )
     .and_then(|installed| {
         install_fx(&mut ctx, &state.fx_values, state.channel_config)?;
@@ -797,6 +807,7 @@ fn create_firewheel_context<T, S: 'static>(
     state.abandoned_scopes = Some(abandoned_scopes);
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
+    state.cycle_observation = Some(cycle_observation);
     state.sync_activated_fx();
     #[cfg(target_arch = "wasm32")]
     let starting = state
