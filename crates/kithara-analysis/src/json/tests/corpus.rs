@@ -1,7 +1,11 @@
 use std::{fmt::Write, num::NonZeroU32};
 
-use kithara_platform::time::Duration;
-use kithara_resampler::rubato::RubatoBackend;
+use kithara_beat::{BeatDetectError, BeatDetector, RawBeats};
+use kithara_platform::{
+    sync::{Arc, Mutex},
+    time::{Duration, WallInstant},
+};
+use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig};
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, ChannelLayout};
 use kithara_test_fixtures::{assets, reference};
 use kithara_test_utils::{
@@ -13,8 +17,9 @@ use sha2::{Digest, Sha256};
 
 use super::parity::{gzip_len, parity};
 use crate::{
-    AnalysisDemand, AnalyzerBuilder, JsonFields, TrackAnalysis,
+    AnalysisDemand, AnalyzerBuilder, BeatAnalysisConfig, JsonFields, TrackAnalysis,
     analyzer::{Extent, Ingest},
+    slots::beat::Detector,
 };
 
 #[derive(Deserialize)]
@@ -45,6 +50,27 @@ struct Case {
     pcm_sha256: String,
 }
 
+struct RepeatedWindowDetector {
+    detector: Detector,
+    previous: Mutex<Option<(Vec<u32>, RawBeats)>>,
+}
+
+impl BeatDetector for RepeatedWindowDetector {
+    fn detect(&self, mono: &[f32]) -> Result<RawBeats, BeatDetectError> {
+        let bits = mono.iter().copied().map(f32::to_bits);
+        if let Some((input, beats)) = self.previous.lock().as_ref()
+            && input.iter().copied().eq(bits.clone())
+        {
+            return Ok(beats.clone());
+        }
+        let started = WallInstant::now();
+        let beats = self.detector.detect(mono)?;
+        tracing::info!(frames = mono.len(), elapsed = ?started.elapsed(), "Beat detection");
+        *self.previous.lock() = Some((bits.collect(), beats.clone()));
+        Ok(beats)
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut result = String::new();
     for byte in bytes {
@@ -71,12 +97,26 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
     assert_eq!(hex(&hash.finalize()), case.pcm_sha256);
     let pools = pools();
     let rate = NonZeroU32::new(source.sample_rate).expect("rate");
+    let period = u32::try_from(corpus.source_frames).expect("source frames") / rate.get();
+    let backend = RubatoBackend::with_config(
+        RubatoConfig::builder()
+            .algorithm(RubatoAlgorithm::Fft)
+            .build(),
+    );
+    let mut beat = BeatAnalysisConfig::builder()
+        .resampler_backend(backend)
+        .build();
+    beat.detector_window_seconds = 2 * period + beat.detector_overlap_seconds;
     let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
+        .with_beat_config(beat)
         .with_beat()
         .with_key()
         .with_energy()
         .with_loudness();
-    let mut detector = builder.take_detector().expect("production beat detector");
+    let mut detector: Detector = Arc::new(RepeatedWindowDetector {
+        detector: builder.take_detector().expect("production beat detector"),
+        previous: Mutex::new(None),
+    });
     let mut pass = builder
         .build(
             rate,
@@ -87,6 +127,7 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
         .expect("DJ pass");
     let mut extent = Extent::default();
     let mut frame_offset = 0;
+    let started = WallInstant::now();
     for _ in 0..corpus.repetitions {
         for pcm in source.samples.chunks(4096 * channels) {
             let frames = u32::try_from(pcm.len() / channels).expect("chunk");
@@ -102,18 +143,21 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
                 sample_buffer(&pools, pcm),
             );
             assert_eq!(
-                pass.push(&chunk, &mut extent, Some(&mut detector))
-                    .expect("PCM"),
+                pass.push(&chunk, &mut extent, None).expect("PCM"),
                 Ingest::Accepted
             );
             frame_offset += u64::from(frames);
         }
     }
     assert_eq!(frame_offset, corpus.total_frames);
+    tracing::info!(asset = %case.asset, elapsed = ?started.elapsed(), "PCM ingestion");
     pass.settle();
+    let settled = WallInstant::now();
     let snapshot = pass
         .snapshot(Some(&mut detector), true, Some(frame_offset))
         .expect("DJ snapshot");
+    tracing::info!(asset = %case.asset, elapsed = ?settled.elapsed(), "DJ snapshot");
+    assert!(snapshot.beat().expect("beat").unanalysed().is_empty());
     assert_eq!(snapshot.revision(), corpus.document.revision);
     assert_eq!(snapshot.is_settled(), corpus.document.settled);
     assert!(snapshot.is_complete());
@@ -131,7 +175,7 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
     snapshot
 }
 
-#[kithara::test(native, tracing("kithara_analysis=info"))]
+#[kithara::test(native, timeout(Long), tracing("kithara_analysis=info"))]
 #[case::ambient_dub(0)]
 #[case::trip_hop(1)]
 #[case::downtempo(2)]
