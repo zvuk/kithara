@@ -2,7 +2,7 @@ use kithara_command::{ScopeId, Seq};
 use kithara_effects::GainDb;
 use kithara_signal::SessionFrame;
 
-use super::{ParameterCurve, ParameterCurveError, ParameterKnot};
+use super::{ParameterCurve, ParameterCurveError, ParameterKnot, ProgramVerdict};
 
 /// Identity of the layout that gives an EQ band address its meaning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,6 +14,12 @@ pub struct LayoutRevision {
 impl LayoutRevision {
     pub(crate) const fn new(scope: ScopeId, instance: Option<Seq>) -> Self {
         Self { scope, instance }
+    }
+
+    /// Address a layout already sent to this scope before its first rendered frame.
+    #[must_use]
+    pub const fn after(self, seq: Seq) -> Self {
+        Self::new(self.scope, Some(seq))
     }
 
     #[must_use]
@@ -119,6 +125,10 @@ impl DeckProgram {
         self.parameter
     }
 
+    pub(crate) fn set_verdict(&mut self, verdict: ProgramVerdict) {
+        self.curve.verdict = verdict;
+    }
+
     delegate::delegate! {
         to self.curve {
             /// First addressed session frame.
@@ -127,6 +137,10 @@ impl DeckProgram {
             /// Last knot, whose value is held afterward.
             #[must_use]
             pub fn end(&self) -> SessionFrame;
+            /// Read this verdict only on an applied receipt.
+            #[must_use]
+            #[field]
+            pub fn verdict(&self) -> ProgramVerdict;
         }
     }
 }

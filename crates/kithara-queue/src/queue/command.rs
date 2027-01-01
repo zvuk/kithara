@@ -564,20 +564,17 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let change = TrackSettings::check(change)?;
-        let receivers: Vec<_> = self
-            .active
-            .indices(|active| active.role != Role::Leaving)
-            .into_iter()
-            .map(|index| {
-                let sounding = self.active.get(index).is_some_and(|active| {
-                    matches!(
-                        active.track.snapshot().as_ref().status,
-                        PlayingStatus::Playing { .. }
-                    )
-                });
-                (index, if sounding { at } else { When::Next })
-            })
-            .collect();
+        let mut receivers: Vec<(usize, When<SessionFrame>)> = Vec::with_capacity(self.active.len());
+        for (index, active) in self.active.iter().enumerate() {
+            if active.role == Role::Leaving {
+                continue;
+            }
+            let when = match active.track.snapshot().as_ref().status {
+                PlayingStatus::Playing { .. } => at,
+                _ => When::Next,
+            };
+            receivers.push((index, when));
+        }
         if matches!(at, When::At(_)) && !receivers.iter().any(|(_, when)| *when == at) {
             return Err(PlayError::Untimed.into());
         }
@@ -739,18 +736,25 @@ where
         gain_db: f32,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        let bands = self.deck.mixer.eq.bands();
+        let eq = &self.deck.mixer.eq;
+        let observed = eq.layout().ok_or(PlayError::NotReady)?;
+        let (layout, bands) = self
+            .deck
+            .pending_eq_layout
+            .filter(|(layout, _)| layout.scope() == observed.scope())
+            .unwrap_or_else(|| (observed, eq.bands()));
         if band >= bands {
             return Err(PlayError::EqBandOutOfRange { band, bands });
         }
         out.eq(vec![DeckEqChange::Gain {
             band,
+            layout,
             gain: GainDb::from(gain_db),
         }])
     }
 
     fn set_eq_layout(
-        &self,
+        &mut self,
         bands: &[EqBandConfig],
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
@@ -760,7 +764,10 @@ where
             });
         }
         let prep = self.config.prep.as_ref().ok_or(PlayError::NotReady)?;
-        out.eq_layout(prep.worker.pools(), bands, self.config.mixer.sample_rate())
+        let layout = self.deck.mixer.eq.layout().ok_or(PlayError::NotReady)?;
+        let sent = out.eq_layout(prep.worker.pools(), bands, self.config.mixer.sample_rate())?;
+        self.deck.pending_eq_layout = sent.map(|seq| (layout.after(seq), bands.len()));
+        Ok(sent)
     }
 
     fn step_pitch(

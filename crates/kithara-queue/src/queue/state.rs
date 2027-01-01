@@ -6,8 +6,8 @@ use kithara_command::mailbox;
 use kithara_events::{EventBus, TrackId};
 use kithara_platform::{CancelScope, CancelToken, tokio::runtime::Handle as RuntimeHandle};
 use kithara_play::{
-    PlayError, Player, PlayerEvent, PlayerFactory, SeekBatch, Track, TrackFactory,
-    TrackStatus as PlayingStatus,
+    PlayError, Player, PlayerEvent, PlayerFactory, SeekBatch, SourceBinding, SourceLifetime, Track,
+    TrackFactory, TrackStatus as PlayingStatus,
 };
 use kithara_signal::{FrameCount, SessionFrame};
 
@@ -42,6 +42,7 @@ where
     pub(super) postbox: QueuePostbox<S>,
     pub(super) view: QueueView<S>,
     pub(super) bus: EventBus,
+    pub(super) source_lifetime: SourceLifetime,
 }
 
 pub struct Queue<S, F = PlayerFactory>
@@ -63,6 +64,7 @@ where
     pub(super) mailbox: QueueMailbox<S>,
     pub(super) view: QueueView<S>,
     pub(super) bus: EventBus,
+    pub(super) source_binding: SourceBinding,
     pub(super) loader: Option<Loader<S>>,
     pub(super) shutdown: CancelToken,
     pub(super) events: Vec<QueueEvent>,
@@ -124,6 +126,7 @@ where
             mailbox,
             view,
             bus,
+            source_binding: SourceBinding::new(),
             loader,
             shutdown,
             events: Vec::new(),
@@ -148,6 +151,7 @@ where
             postbox: self.postbox.clone(),
             view: self.view.clone(),
             bus: self.bus.clone(),
+            source_lifetime: self.source_binding.lifetime(),
         }
     }
 

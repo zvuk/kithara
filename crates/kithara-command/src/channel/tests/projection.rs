@@ -17,9 +17,11 @@ impl Protocol for Held {
     fn conflicts(_: (Seq, When<u64>, &Batch<Self>), _: (Seq, When<u64>, &Batch<Self>)) -> bool {
         false
     }
+
     fn frames_since(at: u64, start: u64) -> Option<u64> {
         at.checked_sub(start)
     }
+
     fn projection_when(dispatch: When<u64>, commands: &[u64]) -> When<u64> {
         commands.first().map_or(dispatch, |&at| When::At(at))
     }

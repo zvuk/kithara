@@ -1,5 +1,6 @@
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
+use kithara_platform::time::Duration;
 use masonry::{
     accesskit::TreeUpdate,
     app::{RenderRoot, RenderRootOptions, RenderRootSignal},
@@ -77,6 +78,7 @@ pub struct MasonryRoot<Action> {
     pub(super) contact: Option<Contact>,
     pub(super) cancelled: Option<PointerInfo>,
     pub(super) reset_pointers: bool,
+    pub(super) frame_time: Duration,
 }
 
 /// Failure to recover the host's declared action type from a Masonry signal.
@@ -147,6 +149,7 @@ where
             contact: None,
             cancelled: None,
             reset_pointers: false,
+            frame_time: Duration::ZERO,
             boxes,
             popovers,
             blocks,
@@ -204,6 +207,32 @@ where
         images
     }
 
+    /// Advances to absolute UI time and emits one due press. Repeat until false.
+    /// Use exclusive time before input and inclusive time after it.
+    pub fn fire_due(&mut self, now: Duration, inclusive: bool) -> bool {
+        self.press_time(now);
+        if let Some((at, key, i)) = self.next_press()
+            && (at < now || (inclusive && at == now))
+        {
+            self.engines[i].item.fire_press(&key);
+            self.flush_presses();
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::masonry) fn flush_presses(&mut self) {
+        for i in 0..self.engines.len() {
+            let engine = &self.engines[i].item;
+            let actions = engine.press_actions(&mut self.root);
+            for action in actions {
+                if let Err(error) = self.push_action(Box::new(action)) {
+                    tracing::error!(%error,"press action");
+                }
+            }
+        }
+    }
+
     pub(crate) fn hint_of(&self, id: WidgetId) -> Option<String> {
         self.read_widget(id, |node: &Node| node.hint().map(str::to_owned))
     }
@@ -245,9 +274,18 @@ where
         Ok(!installed.is_empty())
     }
 
-    /// Reports whether Masonry requested another paint or animation frame.
-    pub fn needs_frame(&self) -> bool {
-        frame_requested(&self.platform) || self.animates || self.moved || self.scrolling()
+    fn next_press(&self) -> Option<(Duration, String, usize)> {
+        self.engines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.item.deadline().map(|(at, key)| (at, key, i)))
+            .min()
+    }
+
+    pub(crate) fn press_time(&self, now: Duration) {
+        for engine in &self.engines {
+            engine.item.set_press_time(now);
+        }
     }
 
     pub(in crate::masonry) fn push_action(
@@ -283,9 +321,23 @@ where
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn redraw(&mut self) -> Result<(Scene, Option<TreeUpdate>), MasonryRootError> {
+        for entry in &self.watched {
+            let Watched::Composite { id } = entry.item else {
+                continue;
+            };
+            self.root
+                .edit_widget(id, |mut widget| widget.ctx.request_paint_only());
+        }
         let rendered = self.root.redraw();
         self.sync()?;
         Ok(rendered)
+    }
+
+    pub(crate) fn retire_presses(&mut self) {
+        for engine in &self.engines {
+            engine.item.retire_presses();
+        }
+        self.flush_presses();
     }
 
     pub(crate) fn shader_declarations(&self) -> Vec<ShaderDeclaration> {
@@ -346,6 +398,7 @@ where
 
     /// Takes all concrete actions emitted since the previous call.
     pub fn take_actions(&mut self) -> Vec<Action> {
+        self.flush_presses();
         std::mem::take(&mut self.actions)
     }
 
@@ -379,6 +432,20 @@ where
                 stood.clip(clip).map_or(Some(vis), |area| vis.clipped(area))
             })
             .collect()
+    }
+
+    delegate::delegate! {
+        to self {
+            /// Reports whether Masonry requested another paint or animation frame.
+            #[expr(frame_requested(&self.platform) || self.animates || self.moved || $)]
+            #[call(scrolling)]
+            pub fn needs_frame(&self) -> bool;
+            /// Earliest pending gesture in elapsed UI time.
+            #[must_use]
+            #[expr($.map(|d|d.0))]
+            #[call(next_press)]
+            pub fn next_press_deadline(&self)->Option<Duration>;
+        }
     }
 }
 

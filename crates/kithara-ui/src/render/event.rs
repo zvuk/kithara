@@ -103,8 +103,13 @@ pub enum WindowEdge {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Published {
+    /// Iced accepted or refused the staged document.
+    Presented(bool),
     /// A hand operated the control at `path`.
     Gesture { path: String, action: ControlAction },
+    /// A tap that expired before its document was replaced.
+    #[cfg(feature = "iced")]
+    Expired(crate::view::BoundActivation),
     /// The toolkit follows a carried row on its own.
     Carry { path: String, step: Carry },
     /// An event that needs no settling: window chrome, or what a widget the
@@ -136,6 +141,10 @@ pub enum OsFileEvent {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum UiEvent {
+    Press {
+        key: String,
+        event: crate::interact::PressEvent,
+    },
     /// A keyed viewport moved or settled.
     Scroll {
         path: String,

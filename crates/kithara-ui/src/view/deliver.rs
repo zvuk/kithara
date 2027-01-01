@@ -9,7 +9,16 @@ use crate::{
     view::ViewState,
 };
 
+#[cfg(feature = "iced")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundActivation(Target);
+
 impl ViewWrites {
+    pub(crate) fn closes_on_press(&self, path: &str) -> bool {
+        let target = self.routes.target(path, ControlAction::Activate.gesture());
+        matches!(target, Some(Target::Endpoint(write)) if write.close.is_some())
+    }
+
     /// Settles what the document published into `view` and the host's event.
     /// `reads` supplies the interval's other end.
     pub fn settle(
@@ -18,12 +27,16 @@ impl ViewWrites {
         reads: &dyn Reads,
         view: &mut ViewState,
     ) -> Option<UiEvent> {
-        let (path, action) = match published {
-            Published::Gesture { path, action } => (path, action),
+        let (target, action) = match published {
+            Published::Gesture { path, action } => {
+                (self.routes.target(&path, action.gesture())?, action)
+            }
+            #[cfg(feature = "iced")]
+            Published::Expired(ref bound) => (&bound.0, ControlAction::Activate),
             Published::Host(event) => return Some(event),
-            Published::Carry { .. } => return None,
+            Published::Carry { .. } | Published::Presented(_) => return None,
         };
-        match self.target(&path, action.gesture())? {
+        match target {
             Target::View(state, write) => {
                 view.apply(state, write.into());
                 None
@@ -38,6 +51,24 @@ impl ViewWrites {
                 })
             }
         }
+    }
+}
+
+#[cfg(feature = "iced")]
+impl super::Routes {
+    pub(crate) fn bind_expired(&self, message: &mut Published) -> bool {
+        let Published::Gesture {
+            path,
+            action: ControlAction::Activate,
+        } = message
+        else {
+            return true;
+        };
+        let Some(target) = self.target(path, crate::validate::Gesture::Press) else {
+            return false;
+        };
+        *message = Published::Expired(BoundActivation(target.clone()));
+        true
     }
 }
 

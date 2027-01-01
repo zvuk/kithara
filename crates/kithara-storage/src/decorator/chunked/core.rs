@@ -93,7 +93,7 @@ pub struct AtomicChunked<D: DriverIo> {
     ))]
     canonical_path: PathBuf,
     /// Shared by reads that mint and use a view.
-    /// Exclusive to `commit` across unmap and reopen so reads stay safe.
+    /// Commit and coverage reset must exclude reads of the previous bytes.
     /// Blocking waits stay outside it: the commit they wait for needs it exclusively.
     handover: RwLock<()>,
 }
@@ -199,6 +199,11 @@ impl<D: DriverIo> AtomicChunked<D> {
     /// Whether the given range is fully covered by available data.
     pub fn contains_range(&self, range: Range<u64>) -> bool {
         self.read_settled(|view| view.contains_range(range))
+    }
+
+    pub(crate) fn discard_coverage(&self) {
+        let _handover = self.handover.write();
+        self.inner.load().discard_coverage();
     }
 
     /// Mark the resource failed and remove the orphaned temp file.

@@ -226,6 +226,7 @@ impl Reads for Page {
         match Scope::split(endpoint).0 {
             "fixture.open" => Some(ReadValue::Bool(self.open)),
             "fixture.dial" => Some(ReadValue::Scalar(0.5)),
+            "fixture.mode" => Some(ReadValue::Scalar(1.0)),
             "fixture.query" => Some(ReadValue::Text(&self.query)),
             _ => None,
         }
@@ -296,7 +297,7 @@ impl EndpointRegistry for Endpoints {
     fn endpoint(&self, category: EndpointCategory, id: &EndpointId) -> Option<&EndpointDesc> {
         match (category, id.0.as_str()) {
             (EndpointCategory::Model, "fixture.open") => Some(&self.flag),
-            (EndpointCategory::Model, "fixture.dial")
+            (EndpointCategory::Model, "fixture.dial" | "fixture.mode")
             | (EndpointCategory::Parameter, "fixture.dial") => Some(&self.scalar),
             (EndpointCategory::Command, "fixture.scope") => Some(&self.index),
             (EndpointCategory::Model | EndpointCategory::Command, "fixture.query") => {
@@ -356,10 +357,10 @@ pub(super) enum Step {
     Resize((u32, u32)),
 }
 
-pub(super) fn with_retained<R>(
+pub(super) fn with_retained<A: App, R>(
     resolver: &MemResolver,
-    app: Page,
-    check: impl FnOnce(&mut Ui<'_, Page>) -> R,
+    app: A,
+    check: impl FnOnce(&mut Ui<'_, A>) -> R,
 ) -> R {
     let endpoints = Endpoints::default();
     let mut ui = Ui::new(
@@ -372,11 +373,11 @@ pub(super) fn with_retained<R>(
         WINDOW,
         1.0,
     )
-    .unwrap_or_else(|error| panic!("the page must mount on the retained host: {error}"));
+    .expect("the fixture must mount with the page endpoints");
     check(&mut ui)
 }
 
-pub(super) fn laid(ui: &Ui<'_, Page>, path: &str) -> Rect {
+pub(super) fn laid<A: App>(ui: &Ui<'_, A>, path: &str) -> Rect {
     ui.rect_of(path)
         .unwrap_or_else(|| panic!("{path} must be laid out"))
 }

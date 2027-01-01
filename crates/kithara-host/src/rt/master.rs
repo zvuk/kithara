@@ -12,16 +12,16 @@ use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmoothedParam
 use kithara_test_utils::kithara;
 
 use super::spans::applied_spans;
-use crate::api::SessionDuckingMode;
 
 mod consts {
     pub(super) const GAIN_CHUNK: usize = 256;
-    /// A ducking amplitude lies between silence and unity.
-    pub(super) const GAIN_SPAN: f32 = 1.0;
+    /// The volume times the ducking amplitude lies between silence and unity.
+    pub(super) const UNITY: f32 = 1.0;
 }
 
 /// First stage of session output.
-/// Scales the mix by the ducking amplitude from applied Host settings, starting on each apply frame.
+/// Scales the mix by the master volume times the ducking amplitude from applied Host settings,
+/// starting on each apply frame.
 /// The amplitude follows a 62 ms curve to the filter's finest step, avoiding signal steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MasterNode;
@@ -57,13 +57,13 @@ struct MasterProcessor {
 }
 
 impl MasterProcessor {
-    /// The amplitude, which starts at `ducking` on the first block.
-    fn gain(&mut self, ducking: SessionDuckingMode) -> &mut SmoothedParam {
+    /// The amplitude, which starts at `target` on the first block.
+    fn gain(&mut self, target: f32) -> &mut SmoothedParam {
         let sample_rate = self.sample_rate;
         self.gain.get_or_insert_with(|| {
             SmoothedParam::new(
-                ducking.volume().amp(),
-                consts::GAIN_SPAN,
+                target,
+                consts::UNITY,
                 SmootherConfig {
                     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
                     settle_ratio: MIN_SETTLE_RATIO,
@@ -93,9 +93,14 @@ impl AudioNodeProcessor for MasterProcessor {
         let Some(spans) = applied_spans(&extra.store, frames) else {
             return ProcessStatus::Bypass;
         };
-        let duckings = spans.map(|(range, span)| (range, span.settings().ducking()));
-        let (Some((_, first)), Some((_, last))) =
-            (duckings.clone().next(), duckings.clone().last())
+        let targets = spans.map(|(range, span)| {
+            let settings = span.settings();
+            (
+                range,
+                settings.master_volume() * settings.ducking().volume().amp(),
+            )
+        });
+        let (Some((_, first)), Some((_, last))) = (targets.clone().next(), targets.clone().last())
         else {
             return ProcessStatus::Bypass;
         };
@@ -104,15 +109,12 @@ impl AudioNodeProcessor for MasterProcessor {
             .in_silence_mask
             .all_channels_silent(ChannelCount::STEREO.get() as usize)
         {
-            gain.set_value(last.volume().amp());
+            gain.set_value(last);
             gain.reset_to_target();
             return ProcessStatus::ClearAllOutputs;
         }
-        if duckings
-            .clone()
-            .all(|(_, ducking)| ducking == SessionDuckingMode::Off)
-        {
-            gain.set_value(SessionDuckingMode::Off.volume().amp());
+        if targets.clone().all(|(_, target)| target == consts::UNITY) {
+            gain.set_value(consts::UNITY);
             if gain.has_settled() {
                 return ProcessStatus::Bypass;
             }
@@ -131,8 +133,8 @@ impl AudioNodeProcessor for MasterProcessor {
             return ProcessStatus::Bypass;
         };
         let mut gains = [0.0; consts::GAIN_CHUNK];
-        for (range, ducking) in duckings {
-            gain.set_value(ducking.volume().amp());
+        for (range, target) in targets {
+            gain.set_value(target);
             let (Some(in_left), Some(in_right), Some(out_left), Some(out_right)) = (
                 in_left.get(range.clone()),
                 in_right.get(range.clone()),

@@ -190,6 +190,7 @@ mod continuity {
     const COLD_SEEK_SEGMENT: usize = 22;
 
     struct GateRelease(SegmentGateHandle);
+
     impl Drop for GateRelease {
         fn drop(&mut self) {
             self.0.release();

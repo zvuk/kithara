@@ -103,7 +103,14 @@ impl RenderPass {
             return;
         };
         match *change {
+            DeckFxChange::Param { change, .. } => unit.deliver_value(change.index, change.value),
             DeckFxChange::Route { value, .. } => unit.route_to(f64::from(f32::from(value))),
+        }
+    }
+
+    pub(in crate::rt) fn seed_route(&mut self, unit: usize, value: f64) {
+        if let Some(unit) = self.units.get_mut(unit) {
+            unit.follow(value);
         }
     }
 
@@ -169,10 +176,12 @@ impl RenderPass {
     ) {
         for (unit_idx, unit) in self.units.iter_mut().enumerate() {
             for param_idx in 0..unit.delivered.len() {
-                if programs.is_manual_param(unit_idx, param_idx)
-                    && let Some(value) =
-                        store.value_at(FxSlotAddress::Rack(unit_idx), param_idx, offset)
-                {
+                let Some((seq, value)) =
+                    store.param_at(FxSlotAddress::Rack(unit_idx), param_idx, offset)
+                else {
+                    continue;
+                };
+                if programs.accepts_param(unit_idx, param_idx, seq) {
                     unit.deliver_value(param_idx, value);
                 }
             }

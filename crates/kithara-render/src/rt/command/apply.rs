@@ -16,7 +16,9 @@ use super::{
 use crate::{
     CrossfadeLength::Seconds,
     CrossfadeSettings,
-    bridge::{DeckEqChange, DeckPart, DeckProtocol, Fade, Returned, Slot},
+    bridge::{
+        DeckEqChange, DeckFxChange, DeckPart, DeckProtocol, Fade, ProgramVerdict, Returned, Slot,
+    },
 };
 
 impl Deck {
@@ -81,7 +83,7 @@ impl Deck {
                 if !carried && let Some(track) = self.tracks.at_mut(slot) {
                     track.start(fade);
                 }
-                Some(DeckPart::Start { slot, fade })
+                Some(part)
             }
             DeckPart::Stop { slot, fade } => self.stop_track(slot, fade, at, seq),
             DeckPart::Adopt { slot, segment } => {
@@ -95,11 +97,7 @@ impl Deck {
                 if let Some(track) = self.tracks.at_mut(slot) {
                     track.fade(envelope, dir);
                 }
-                Some(DeckPart::Fade {
-                    slot,
-                    envelope,
-                    dir,
-                })
+                Some(part)
             }
             DeckPart::Replace {
                 slot,
@@ -126,58 +124,75 @@ impl Deck {
                 if let Some(track) = self.tracks.at_mut(slot) {
                     track.set_clock(clock);
                 }
-                Some(DeckPart::Clock { slot, clock })
+                Some(part)
             }
             DeckPart::Mix(change) => {
                 self.render.set_mix(change);
-                Some(DeckPart::Mix(change))
+                Some(part)
             }
             DeckPart::OutputMeter(enabled) => {
                 self.output_meter.set_enabled(enabled, seq, at);
-                Some(DeckPart::OutputMeter(enabled))
+                Some(part)
             }
-            DeckPart::Eq(DeckEqChange::Gain { band, gain }) => {
+            DeckPart::Eq(DeckEqChange::Gain { band, gain, .. }) => {
                 self.render.set_eq_gain(band, gain);
-                Some(DeckPart::Eq(DeckEqChange::Gain { band, gain }))
+                Some(part)
             }
-            DeckPart::Eq(DeckEqChange::Kill { band, layout, on }) => {
+            DeckPart::Eq(DeckEqChange::Kill { band, on, .. }) => {
                 self.render.set_eq_kill(band, on);
-                Some(DeckPart::Eq(DeckEqChange::Kill { band, layout, on }))
+                Some(part)
             }
             DeckPart::Eq(DeckEqChange::Reset) => {
                 self.render.reset_eq();
-                Some(DeckPart::Eq(DeckEqChange::Reset))
+                Some(part)
             }
             DeckPart::Eq(DeckEqChange::Layout(layout)) => self
                 .render
                 .take_eq_layout(layout)
                 .map(|layout| DeckPart::Returned(Returned::Eq(layout))),
-            DeckPart::Program { program, .. } => {
+            DeckPart::Program { mut program, .. } => {
+                program.set_verdict(ProgramVerdict::Completed);
                 self.programs.begin(program.parameter(), seq);
                 Some(DeckPart::Returned(Returned::Program(program)))
             }
             DeckPart::Fx(change) => {
-                self.render.change_fx(&change);
-                Some(DeckPart::Fx(change))
+                let direct = match change {
+                    DeckFxChange::Route { .. } => true,
+                    DeckFxChange::Param { unit, change } => {
+                        self.programs.accepts_param(unit, change.index, Some(seq))
+                    }
+                };
+                if direct {
+                    self.render.change_fx(&change);
+                }
+                Some(part)
             }
             DeckPart::GainProgram {
                 slot,
                 binding,
-                authority,
-                program,
+                mut program,
+                ..
             } => {
-                self.tracks
+                let track = self
+                    .tracks
                     .at_mut(slot)
-                    .expect("validated output target")
-                    .begin_output(seq, program.curve(), at);
-                Some(DeckPart::GainProgram {
+                    .expect("invariant: validated output target");
+                if let Some(target) = program.manual_target() {
+                    program.set_verdict(ProgramVerdict::Completed);
+                    track.manual_output(seq, target, self.sample_rate);
+                } else {
+                    program.set_verdict(ProgramVerdict::Superseded);
+                    track.begin_output(seq);
+                }
+                Some(DeckPart::Returned(Returned::GainProgram {
                     slot,
                     binding,
-                    authority,
                     program,
-                })
+                }))
             }
-            DeckPart::Returned(returned) => Some(DeckPart::Returned(returned)),
+            DeckPart::SourceGuard(_) | DeckPart::SwapSource { .. } | DeckPart::Returned(_) => {
+                Some(part)
+            }
         }
     }
 

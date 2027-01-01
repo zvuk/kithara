@@ -151,7 +151,7 @@ fn test_file_coord_set_and_get_positions(#[case] value: u64, #[case] read_pos: b
         coord.set_read_pos(value);
         assert_eq!(coord.read_pos(), value);
     } else {
-        coord.set_download_pos(value);
+        coord.set_download_pos(value, value);
         assert_eq!(
             coord.read_pos(),
             0,

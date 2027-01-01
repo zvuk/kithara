@@ -40,6 +40,14 @@ impl<D: DriverIo> ResourceCore<D> {
         range_covered_by(&self.inner.available.load(), &range)
     }
 
+    pub(super) fn discard_coverage_inner(&self) {
+        let mut state = self.inner.gate.lock();
+        if !state.committed && state.failed.is_none() {
+            state.refilling = true;
+            self.inner.edit_available(state, rangemap::RangeSet::clear);
+        }
+    }
+
     pub(super) fn fail_inner(&self, reason: String) {
         {
             let mut state = self.inner.gate.lock();
@@ -101,6 +109,7 @@ impl<D: DriverIo> ResourceCore<D> {
         {
             let mut state = self.inner.gate.lock();
             state.committed = true;
+            state.refilling = false;
             state.final_len = final_len;
             if let Some(len) = final_len
                 && len > 0

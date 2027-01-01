@@ -3,7 +3,7 @@ use std::fmt;
 use kithara_audio::TrackFailureKind;
 use kithara_command::{Batch, Protocol, Seq, Target, When};
 use kithara_derive::Ranged;
-use kithara_effects::{GainDb, eq::EqLayout};
+use kithara_effects::{FxParamChange, GainDb, eq::EqLayout};
 use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
@@ -11,7 +11,7 @@ use kithara_signal::{FrameCount, SegmentId, SessionFrame};
 use super::{
     DeckMixSettingsChange, DeckParameter, DeckProgram, SlotBinding, SlotGainProgram, SlotMark,
 };
-use crate::{CrossfadeEnvelope, PcmPacket, PcmReceiver};
+use crate::{CrossfadeEnvelope, PcmPacket, PcmReceiver, rt::SourceSwap};
 
 /// Seconds of the linear material-cut fade.
 pub const MATERIAL_CUT_SECONDS: f32 = 0.004;
@@ -27,6 +27,55 @@ pub const MATERIAL_CUT: crate::CrossfadeSettings = crate::CrossfadeSettings {
 /// One scoped deck's commands, clock and verdicts.
 #[derive(Debug)]
 pub enum DeckProtocol {}
+
+/// The incarnation of a deck's active source; it advances at each swap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceGeneration(u64);
+
+impl SourceGeneration {
+    /// The generation of a deck that never replaced its source.
+    pub const INITIAL: Self = Self(0);
+
+    /// The generation number.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The next generation, or `None` at the counter's end.
+    #[must_use]
+    pub const fn checked_next(self) -> Option<Self> {
+        match self.0.checked_add(1) {
+            Some(next) => Some(Self(next)),
+            None => None,
+        }
+    }
+
+    /// Admits a batch by the generation of the active source. A swap stands
+    /// alone and names the active generation. Any other source command MUST
+    /// carry the active guard, except before the deck's first swap.
+    pub(crate) fn validate(self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
+        if swaps_source(commands) {
+            let [DeckPart::SwapSource { expected, next, .. }] = commands else {
+                return Err(DeckRefusal::InvalidSource);
+            };
+            if *expected != self {
+                return Err(DeckRefusal::StaleGeneration);
+            }
+            if next.get() != self.get().saturating_add(1) {
+                return Err(DeckRefusal::InvalidSource);
+            }
+            return Ok(());
+        }
+        match source_guard(commands) {
+            Some(guard) if guard != self => Err(DeckRefusal::StaleGeneration),
+            None if self != Self::INITIAL && commands.iter().any(DeckPart::source_bound) => {
+                Err(DeckRefusal::StaleGeneration)
+            }
+            _ => Ok(()),
+        }
+    }
+}
 
 impl Protocol for DeckProtocol {
     type Applied = ();
@@ -55,7 +104,11 @@ impl Protocol for DeckProtocol {
         (later_seq, _, later): (Seq, When<SessionFrame>, &Batch<Self>),
         (earlier_seq, _, earlier): (Seq, When<SessionFrame>, &Batch<Self>),
     ) -> bool {
-        if later_seq <= earlier_seq {
+        if later_seq <= earlier_seq
+            || source_guard(&later.commands) != source_guard(&earlier.commands)
+            || swaps_source(&later.commands)
+            || swaps_source(&earlier.commands)
+        {
             return false;
         }
         let mut saw_start = false;
@@ -72,6 +125,19 @@ impl Protocol for DeckProtocol {
         }
         saw_start
     }
+}
+
+fn source_guard(commands: &[DeckPart]) -> Option<SourceGeneration> {
+    commands.iter().find_map(|part| match part {
+        DeckPart::SourceGuard(generation) => Some(*generation),
+        _ => None,
+    })
+}
+
+fn swaps_source(commands: &[DeckPart]) -> bool {
+    commands
+        .iter()
+        .any(|part| matches!(part, DeckPart::SwapSource { .. }))
 }
 
 fn start_slots(commands: &[DeckPart]) -> impl Iterator<Item = Slot> + '_ {
@@ -145,6 +211,10 @@ pub enum DeckRefusal {
     ProgramClock {
         parameter: DeckParameter,
     },
+    /// The batch names a source generation the deck left behind.
+    StaleGeneration,
+    /// The source or its slot state does not fit this deck.
+    InvalidSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,18 +311,33 @@ pub enum DeckPart {
         authority: Option<Seq>,
         program: SlotGainProgram,
     },
+    /// Fences the batch to the generation of the active source.
+    SourceGuard(SourceGeneration),
+    /// Replaces the active source and its slot state at the batch frame.
+    SwapSource {
+        expected: SourceGeneration,
+        next: SourceGeneration,
+        prepared: Box<SourceSwap>,
+    },
     Returned(Returned),
 }
 
 /// Owning values travel back in their receipt, never dropped by the mixer.
 pub enum Returned {
     Program(DeckProgram),
+    GainProgram {
+        slot: Slot,
+        binding: SlotBinding,
+        program: SlotGainProgram,
+    },
     Pcm {
         slot: Slot,
         pcm: Box<PcmReceiver>,
         packet: Option<PcmPacket>,
     },
     Eq(Box<EqLayout>),
+    /// The displaced source and slot state of an applied swap.
+    Source(Box<SourceSwap>),
     SourceContinued {
         to: Slot,
         mark: SlotMark,
@@ -268,6 +353,7 @@ pub enum Returned {
 pub enum DeckEqChange {
     Gain {
         band: usize,
+        layout: super::LayoutRevision,
         gain: GainDb,
     },
     Kill {
@@ -285,10 +371,11 @@ pub enum DeckEqChange {
 #[ranged(min = -1.0, max = 1.0, default = 0.0)]
 pub struct RouteKnob(f32);
 
-/// A route change of one of the deck's FX units, which run in series after its
-/// equaliser, each holding its effect for the deck's lifetime.
+/// A change to one FX unit on this deck. Other decks keep their settings.
 #[derive(Clone, Copy, Debug)]
 pub enum DeckFxChange {
+    /// Set one continuous effect parameter in its native range.
+    Param { unit: usize, change: FxParamChange },
     /// Moves `unit` to `value` over a short linear transition that keeps effect history.
     /// Updates its INSERT gate or mix and its post-fader SEND level.
     Route { unit: usize, value: RouteKnob },
@@ -298,7 +385,7 @@ impl DeckFxChange {
     #[must_use]
     pub const fn unit(&self) -> usize {
         match self {
-            Self::Route { unit, .. } => *unit,
+            Self::Param { unit, .. } | Self::Route { unit, .. } => *unit,
         }
     }
 }
@@ -332,6 +419,28 @@ pub enum DeckEvent {
         frames: u32,
         recovered: bool,
     },
+}
+
+impl DeckPart {
+    /// Whether this part changes the slots of the active source.
+    #[must_use]
+    pub const fn source_bound(&self) -> bool {
+        matches!(
+            self,
+            Self::Attach { .. }
+                | Self::Detach { .. }
+                | Self::Start { .. }
+                | Self::Stop { .. }
+                | Self::Adopt { .. }
+                | Self::Fade { .. }
+                | Self::Replace { .. }
+                | Self::Chain { .. }
+                | Self::MaterialCut { .. }
+                | Self::ContinueSource { .. }
+                | Self::Clock { .. }
+                | Self::GainProgram { .. }
+        )
+    }
 }
 
 impl fmt::Debug for DeckPart {
@@ -436,6 +545,15 @@ impl fmt::Debug for DeckPart {
                 .field("authority", authority)
                 .field("program", program)
                 .finish(),
+            Self::SourceGuard(generation) => formatter
+                .debug_tuple("SourceGuard")
+                .field(generation)
+                .finish(),
+            Self::SwapSource { expected, next, .. } => formatter
+                .debug_struct("SwapSource")
+                .field("expected", expected)
+                .field("next", next)
+                .finish(),
             Self::Returned(returned) => formatter.debug_tuple("Returned").field(returned).finish(),
         }
     }
@@ -451,6 +569,7 @@ impl fmt::Debug for Returned {
                 .field("held_packet", &packet.is_some())
                 .finish(),
             Self::Eq(_) => formatter.write_str("Eq"),
+            Self::Source(_) => formatter.write_str("Source"),
             Self::SourceContinued {
                 to,
                 mark,
@@ -460,6 +579,16 @@ impl fmt::Debug for Returned {
                 .field("to", to)
                 .field("mark", mark)
                 .field("media_origin", media_origin)
+                .finish(),
+            Self::GainProgram {
+                slot,
+                binding,
+                program,
+            } => formatter
+                .debug_struct("GainProgram")
+                .field("slot", slot)
+                .field("binding", binding)
+                .field("program", program)
                 .finish(),
             Self::Program(program) => formatter.debug_tuple("Program").field(program).finish(),
             Self::Stopped { slot, resume } => formatter

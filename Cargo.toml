@@ -568,6 +568,7 @@ ndk-context = "0.1.1"
 # so a filterset is rejected exactly when the runner would reject it.
 nextest-filtering = "=0.23.0"
 nix = { version = "0.32", features = ["poll", "resource", "signal"] }
+num-bigint = { version = "0.4.8", default-features = false }
 num-complex = { version = "0.4.6", features = ["bytemuck"] }
 num-traits = { version = "0.2", default-features = false }
 obfstr = "0.4.6"
@@ -707,7 +708,7 @@ windows-sys = "0.101"
 # already builds this exact version, so it costs no extra compilation.
 winit = "0.30"
 wreq = "=6.0.0-rc.31"
-zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
+zbus = { version = "6.12", default-features = false, features = ["tokio", "service"] }
 
 # Source lint gates run from the cached dev binary and spend most CPU in analysis and parsing.
 [profile.dev.package.kithara-devtools-ratchet]

@@ -11,7 +11,9 @@ use crate::{
     CrossfadeCurve,
     CrossfadeLength::Seconds,
     CrossfadeSettings,
-    bridge::{DeckPart, Fade, Returned, Slot, SlotState, TrackClock},
+    bridge::{
+        DeckPart, DeckRefusal, Fade, Returned, Slot, SlotState, SourceGeneration, TrackClock,
+    },
 };
 
 const FADE: usize = 176;
@@ -50,13 +52,19 @@ fn marker(offset: usize) -> DeckPart {
     }
 }
 
+#[kithara::test]
+fn material_cut_requires_the_active_generation_after_a_swap() {
+    let live = SourceGeneration::INITIAL.checked_next().unwrap();
+    let batch = [marker(0), DeckPart::SourceGuard(live)];
+    let unguarded = live.validate(&batch[..1]);
+    assert_eq!(unguarded, Err(DeckRefusal::StaleGeneration));
+    assert_eq!(live.validate(&batch), Ok(()));
+}
+
 fn playing_old(old: Box<crate::PcmReceiver>) -> (crate::mock::TestMixer, crate::mock::TestEnds) {
     let (mut mixer, mut ends) = mixer_without_declick();
-    send(
-        &mut ends,
-        When::Next,
-        vec![install(A, old, false), start(A)],
-    );
+    let parts = vec![install(A, old, false), start(A)];
+    send(&mut ends, When::Next, parts);
     render(&mut mixer, 0);
     drop(receipts(&mut ends));
     (mixer, ends)
@@ -202,7 +210,7 @@ async fn cancelled_cut_recovers(constant_half: &'static [u8], #[case] mode: u8) 
         assert!(matches!(
             outcome_of(&replies, cut),
             kithara_command::Outcome::Rejected(kithara_command::Rejection::Refused(
-                crate::bridge::DeckRefusal::AxisRestarted
+                DeckRefusal::AxisRestarted
             ))
         ));
     }

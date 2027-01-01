@@ -2,7 +2,8 @@
     schema: "kithara.module",
     version: 1,
     id: "app-overview-single",
-    root: Column(
+    root: Row(
+        size: (w: Fill, h: Fill),
         children: [
             Include(
                 id: "a",

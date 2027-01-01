@@ -3,6 +3,7 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use kithara_bufpool::PoolRegion;
 use kithara_command::{ChannelConfig, ScopedConfig};
 use kithara_effects::LimiterConfig;
+use kithara_play::SlotCount;
 use kithara_render::rt::DeckMixerConfig;
 #[cfg(feature = "offline")]
 use {
@@ -30,7 +31,7 @@ pub enum HostConfig<S> {
         max_decks: NonZeroU16,
         /// Batches in flight per deck scope. Default: 32.
         deck_capacity: NonZeroUsize,
-        max_deck_slots: NonZeroUsize,
+        max_deck_slots: SlotCount,
         fx_rack: FxRack<S>,
         /// Effects the mix passes through ahead of ducking, in signal order.
         master_fx: FxRack<S>,
@@ -50,7 +51,7 @@ pub enum HostConfig<S> {
         max_decks: NonZeroU16,
         /// Batches in flight per deck scope. Default: 32.
         deck_capacity: NonZeroUsize,
-        max_deck_slots: NonZeroUsize,
+        max_deck_slots: SlotCount,
         fx_rack: FxRack<S>,
         /// Effects the mix passes through ahead of ducking, in signal order.
         master_fx: FxRack<S>,
@@ -78,7 +79,7 @@ impl<S> HostConfig<S> {
         output_block_frames: Option<NonZeroU32>,
         #[builder(default = consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
-        #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
+        #[builder(default = DeckMixerConfig::default().slots(), into)] max_deck_slots: SlotCount,
         #[builder(default)] fx_rack: FxRack<S>,
         #[builder(default)] master_fx: FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
@@ -124,7 +125,7 @@ impl<S> HostConfig<S> {
     }
 
     #[must_use]
-    pub const fn max_deck_slots(&self) -> NonZeroUsize {
+    pub const fn max_deck_slots(&self) -> SlotCount {
         match self {
             Self::Realtime { max_deck_slots, .. } => *max_deck_slots,
             #[cfg(feature = "offline")]

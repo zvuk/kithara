@@ -2,7 +2,9 @@
 
 //! Embedded host contracts that do not require iced, a window or a GPU.
 
+#[path = "../support/column.rs"]
 mod column;
+mod curved_press;
 mod custom_frames;
 mod custom_route;
 mod external_image;
@@ -17,6 +19,7 @@ use std::sync::LazyLock;
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
+    self as ui,
     app::{App, Config, Handled, RenderRootSignal, Ui},
     builtin,
     draw::Pt,
@@ -276,3 +279,5 @@ fn embedded_optional_table_projects_only_while_shown_and_scrolls_after_reopening
         "hidden tables must remain unread, and reopening must restore their engine entries"
     );
 }
+
+mod transitions;

@@ -14,6 +14,7 @@ use super::{
 use crate::{
     compile::{CompiledUi, compile},
     masonry::retained::MasonryHost,
+    render::presentation::{Presentation, Rejected, Transition},
     source::UiConfig,
 };
 
@@ -22,8 +23,9 @@ pub(super) fn compile_document(
     config: &Config<'_>,
     doc: &UiConfig,
     view: &ViewState,
+    rule: Option<&Transition>,
 ) -> Result<CompiledUi, RunError> {
-    Ok(compile(
+    compile(
         document,
         config.resolver,
         config.endpoints,
@@ -31,7 +33,11 @@ pub(super) fn compile_document(
         config.text,
         doc,
         view,
-    )?)
+    )
+    .map_err(|error| match rule {
+        Some(_) => Box::new(Rejected::new(rule, Box::new(error))).into(),
+        None => RunError::Document(error),
+    })
 }
 
 pub(super) fn frame_ctx<'a, 'r>(
@@ -60,17 +66,22 @@ pub(super) fn mount<Application>(
     (ui, skin): (&CompiledUi, &Skin),
     options: RenderRootOptions,
     clock: Clock,
-    view: &ViewState,
+    (view, presentation, rule): (&ViewState, &Presentation, Option<&Transition>),
 ) -> Result<MasonryRoot<Published>, RunError>
 where
     Application: App,
 {
     let viewport = logical_viewport(options.size, options.scale_factor);
     let node = app.reads(|reads| {
-        let ctx = frame_ctx(ui, reads, view, skin, config, clock, viewport);
+        let mut ctx = frame_ctx(ui, reads, view, skin, config, clock, viewport);
+        presentation
+            .admit(&ui.root, ctx, crate::render::ArtBackend::Vello, rule)
+            .map_err(Box::new)?;
+        presentation.sync_input();
+        ctx.presentation = Some(presentation);
         let host = MasonryHost::new(ctx, skin).with_state(state.clone());
-        document::render(&ui.root, ctx, host)
-    });
+        Ok::<_, RunError>(document::render(&ui.root, ctx, host))
+    })?;
     MasonryRoot::new(node, options)
         .map(|root| root.with_animates(ui.animates))
         .map_err(RunError::from)

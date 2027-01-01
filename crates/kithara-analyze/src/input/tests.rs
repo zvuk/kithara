@@ -4,6 +4,16 @@ use clap::{Parser, error::ErrorKind};
 
 use super::{Args, Batch};
 
+#[kithara::test(feature = "symphonia")]
+fn decoder_selection_is_local_to_the_batch() {
+    use kithara::decode::DecoderBackend;
+
+    let pinned = Args::try_parse_from(["analyze", "--symphonia", "-"]).expect("pinned");
+    assert_eq!(super::decoder_backend(&pinned), DecoderBackend::Symphonia);
+    let ordinary = Args::try_parse_from(["analyze", "-"]).expect("default");
+    assert_eq!(super::decoder_backend(&ordinary), DecoderBackend::default());
+}
+
 #[kithara::test]
 fn identifiers_come_from_local_and_url_file_stems() {
     let args = Args::try_parse_from(["analyze", "a/one.mp3", "https://host/b/two.flac?token=x"])

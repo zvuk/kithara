@@ -1,15 +1,32 @@
-use kithara_command::Target;
+use std::num::NonZeroU32;
+
+use kithara_command::{
+    Batch, ChannelConfig, Inbox, Outcome, Port, Rejection, Sender, Seq, Target, When, channel,
+};
+use kithara_dsp::param::{SmoothedParam64, SmootherConfig};
+use kithara_platform::time::Duration;
 use kithara_render::{
-    PcmPacket,
-    bridge::{ParameterKnot, SlotGainProgram},
+    CrossfadeSettings, DispatcherProtocol, LaneProtocol, PcmPacket,
+    bridge::{
+        DeckPart, DeckRefusal, Fade, FadeDir, ParameterKnot,
+        ProgramVerdict::{self, Completed, Superseded},
+        Returned, Slot, SlotGainProgram,
+    },
     mock::{PacketRing, chunk, pcm_samples},
-    rt::StreamShape,
+    rt::{DeckMixerConfig, StreamShape},
+};
+use kithara_signal::{AudioSpec, FrameCount, SegmentId, SessionFrame};
+use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
+
+use super::{
+    A, B, Outbox, Seat, Track, TrackCommand, TrackReceipt, TrackStatus, frame, mock, pools,
+    prepared_track, with_mixer,
+};
+use crate::{
+    CrossfadeLength::Seconds, CurveShape, DeckMixSettings, PlayError, Player, ResourceLoad,
 };
 
-use super::*;
-use crate::{CrossfadeLength::Seconds, CurveShape};
-
-/// Allocation cases exclude the test flight recorder, which allocates per probe.
 #[global_allocator]
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
@@ -19,18 +36,38 @@ fn knot(at: i64, value: f64, shape: CurveShape) -> ParameterKnot {
     ParameterKnot::new(frame(at), value, shape).expect("finite fixture knot")
 }
 
+type GainReceipt = (Seq, SessionFrame, Vec<(Slot, ProgramVerdict)>);
+
 fn settle_outputs(
     tracks: &mut [Track],
     mixer: &mut mock::MixerRig,
     dispatcher: &mut Sender<DispatcherProtocol<ResourceLoad>>,
     at: SessionFrame,
-) {
+) -> Vec<GainReceipt> {
+    let mut gains = Vec::new();
     while let Some(reply) = mixer.ring.receipt() {
         let kithara_command::ScopedReceipt::Scope(_, receipt) = reply else {
             panic!("track programs use the existing deck scope");
         };
         let seq = receipt.seq();
         let (outcome, mut batch) = receipt.into();
+        let Outcome::Applied { at: applied, .. } = &outcome else {
+            panic!("prepared deck command refused");
+        };
+        let verdicts: Vec<_> = batch
+            .commands
+            .iter()
+            .filter_map(|part| match part {
+                DeckPart::Returned(Returned::GainProgram { slot, program, .. }) => {
+                    Some((*slot, program.verdict()))
+                }
+                _ => None,
+            })
+            .collect();
+        if !verdicts.is_empty() {
+            assert_eq!(verdicts.len(), batch.commands.len());
+            gains.push((seq, *applied, verdicts));
+        }
         for track in &mut *tracks {
             with_mixer(mixer, dispatcher, at, |out| {
                 track.settle(
@@ -44,6 +81,7 @@ fn settle_outputs(
             });
         }
     }
+    gains
 }
 
 pub(super) struct PreparedOutputs {
@@ -101,7 +139,7 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
     mixer
         .block_frames(frame(ORIGIN), [&mut [0.0; 1], &mut [0.0; 1]])
         .expect("attachment frame");
-    settle_outputs(&mut tracks, &mut mixer, &mut dispatcher, frame(ORIGIN));
+    assert!(settle_outputs(&mut tracks, &mut mixer, &mut dispatcher, frame(ORIGIN)).is_empty());
     for track in &mut tracks {
         with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 1), |out| {
             track.apply(TrackCommand::Play { at: When::Next }, out)
@@ -112,7 +150,7 @@ pub(super) fn prepared_outputs() -> PreparedOutputs {
     mixer
         .block_frames(frame(ORIGIN + 1), [&mut left, &mut right])
         .expect("first prepared PCM");
-    settle_outputs(&mut tracks, &mut mixer, &mut dispatcher, frame(ORIGIN + 1));
+    assert!(settle_outputs(&mut tracks, &mut mixer, &mut dispatcher, frame(ORIGIN + 1)).is_empty());
     assert_eq!(left, [0.25]);
     assert_eq!(right, left);
     assert!(
@@ -359,7 +397,6 @@ fn future_gain_program_cannot_mute_a_reused_attachment() {
             .expect("replacement processing");
     });
     assert_eq!(&left[..2], &[0.25; 2]);
-    // The old consumer retains the declared 512-frame eviction ramp.
     for (offset, sample) in left[2..].iter().enumerate() {
         let progress = offset.to_f32().expect("small tail offset") / 511.0;
         assert_eq!(*sample, -0.125 + 0.5 * (1.0 - progress));
@@ -456,24 +493,15 @@ fn output_cubic_composes_with_existing_equal_power_track_fade() {
     }
 }
 
-#[kithara::test]
-fn committed_gain_batch_returns_only_after_its_last_slot_finishes() {
-    let _observer = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
-    let PreparedOutputs {
-        mut mixer,
-        dispatcher: _dispatcher,
-        tracks: _tracks,
-        _lanes,
-        ..
-    } = prepared_outputs();
+fn shared_gain(mixer: &mut mock::MixerRig, targets: [(i64, f64); 2]) -> Seq {
     let parts = [A, B]
         .into_iter()
-        .zip([9, 13])
-        .map(|(slot, end)| {
+        .zip(targets)
+        .map(|(slot, (end, target))| {
             let observed = mixer.ends.snapshot.read().slots[slot.index()];
             let program = SlotGainProgram::new(vec![
                 knot(ORIGIN + 5, 1.0, CurveShape::LINEAR),
-                knot(ORIGIN + end, 0.5, CurveShape::HOLD),
+                knot(ORIGIN + end, target, CurveShape::HOLD),
             ])
             .expect("bounded shared batch");
             DeckPart::GainProgram {
@@ -484,7 +512,7 @@ fn committed_gain_batch_returns_only_after_its_last_slot_finishes() {
             }
         })
         .collect();
-    let seq = mixer
+    mixer
         .ring
         .scope(mixer.scope)
         .expect("deck scope")
@@ -495,7 +523,20 @@ fn committed_gain_batch_returns_only_after_its_last_slot_finishes() {
                 basis: Vec::new(),
             },
         )
-        .expect("one committed batch for two parameters");
+        .expect("one committed batch for two parameters")
+}
+
+#[kithara::test]
+fn committed_gain_batch_returns_only_after_its_last_slot_finishes() {
+    let _observer = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+    let PreparedOutputs {
+        mut mixer,
+        dispatcher: _dispatcher,
+        tracks: _tracks,
+        _lanes,
+        ..
+    } = prepared_outputs();
+    let seq = shared_gain(&mut mixer, [(9, 0.5), (13, 0.5)]);
     let (mut left, mut right) = ([0.0; 9], [0.0; 9]);
     assert_no_alloc::assert_no_alloc(|| {
         mixer
@@ -527,7 +568,7 @@ fn committed_gain_batch_returns_only_after_its_last_slot_finishes() {
         batch
             .commands
             .iter()
-            .all(|part| matches!(part, DeckPart::GainProgram { .. }))
+            .all(|part| matches!(part, DeckPart::Returned(Returned::GainProgram { program, .. }) if program.verdict() == Completed))
     );
     assert!(mixer.ring.receipt().is_none());
     for slot in &mixer.ends.snapshot.read().slots[..2] {
@@ -583,4 +624,143 @@ fn muted_complete_output_stays_muted_in_the_evicted_consumer_tail() {
     assert_eq!(&left[5..], &[-0.125; 11]);
     assert_eq!(right, left);
     assert_eq!(mixer.ends.snapshot.read().metrics.underruns(), 0);
+}
+
+impl PreparedOutputs {
+    fn issue(
+        &mut self,
+        now: i64,
+        lead: usize,
+        program: SlotGainProgram,
+    ) -> Result<Option<Seq>, PlayError> {
+        let output = mock::output(None).get();
+        let deck = self.mixer.ends.snapshot.read();
+        let mut scope = self
+            .mixer
+            .ring
+            .scope(self.mixer.scope)
+            .expect("live mixer scope");
+        let planned_tempo = mock::planned_tempo();
+        let mut out = Outbox::new(&mut scope, &mut self.dispatcher).in_pass(crate::DeckPass {
+            mix: DeckMixSettings::default(),
+            suspended: false,
+            now: frame(ORIGIN + now),
+            delivery: FrameCount::new(lead),
+            deck_delivery: FrameCount::new(lead),
+            output: &output,
+            deck,
+            tempo_revision: None,
+            planned_tempo: &planned_tempo,
+        });
+        self.tracks[0].apply(TrackCommand::GainProgram(program), &mut out)
+    }
+
+    fn render<const N: usize>(&mut self, offset: i64) -> [f32; N] {
+        let (mut left, mut right) = ([0.0; N], [0.0; N]);
+        self.mixer
+            .block_frames(frame(ORIGIN + offset), [&mut left, &mut right])
+            .expect("output block");
+        assert_eq!(left, right);
+        left
+    }
+
+    fn settle(&mut self, offset: i64) -> Vec<GainReceipt> {
+        settle_outputs(
+            &mut self.tracks,
+            &mut self.mixer,
+            &mut self.dispatcher,
+            frame(ORIGIN + offset),
+        )
+    }
+
+    fn assert_owner(&self, owner: Seq) {
+        let output = self.tracks[0].snapshot().output;
+        assert_eq!(output.authority(), Some(owner));
+        assert_eq!(output.program(), None);
+    }
+}
+
+#[kithara::test]
+fn manual_slot_gain_enforces_deck_delivery_lead_without_revoking_program() {
+    let mut rig = prepared_outputs();
+    let program = SlotGainProgram::new(vec![
+        knot(ORIGIN + 20, 1.0, CurveShape::LINEAR),
+        knot(ORIGIN + 52, 0.0, CurveShape::HOLD),
+    ])
+    .expect("linear gain program");
+    let seq = rig
+        .issue(2, 16, program)
+        .expect("reachable")
+        .expect("scheduled");
+    rig.render::<22>(2);
+    assert_eq!(
+        rig.mixer.ends.snapshot.read().slots[0].output.program(),
+        Some(seq)
+    );
+    let manual =
+        |offset| SlotGainProgram::manual(frame(ORIGIN + offset), 0.75).expect("manual gain");
+    assert!(matches!(
+        rig.issue(24, 16, manual(39)),
+        Err(PlayError::Late)
+    ));
+    assert!(rig.mixer.ring.receipt().is_none());
+    assert_eq!(
+        rig.mixer.ends.snapshot.read().slots[0].output.program(),
+        Some(seq)
+    );
+    let owner = rig
+        .issue(24, 16, manual(40))
+        .expect("earliest frame")
+        .expect("scheduled");
+    let left = rig.render::<20>(24);
+    for (offset, &sample) in left.iter().take(16).enumerate() {
+        let elapsed = (4 + offset).to_f64().expect("small offset");
+        let gain = (1.0 - elapsed / 32.0).to_f32().expect("bounded gain");
+        assert_eq!(sample.to_bits(), (0.5 * gain - 0.25).to_bits());
+    }
+    let mut reference =
+        SmoothedParam64::new(0.375, 0.375, SmootherConfig::default(), mock::SAMPLE_RATE);
+    reference.set_value(0.75);
+    for &sample in &left[16..] {
+        reference.next_smoothed();
+        reference.settle();
+        let gain = reference.current_value().to_f32().expect("bounded gain");
+        assert_eq!(sample.to_bits(), (0.5 * gain - 0.25).to_bits());
+    }
+    let replies = rig.settle(44);
+    assert_eq!(replies.len(), 2);
+    assert!(replies.contains(&(seq, frame(ORIGIN + 20), vec![(A, Superseded)])));
+    assert!(replies.contains(&(owner, frame(ORIGIN + 40), vec![(A, Completed)])));
+    rig.assert_owner(owner);
+}
+
+#[kithara::test]
+fn delayed_superseded_gain_receipt_keeps_manual_owner_on_track() {
+    let mut rig = prepared_outputs();
+    let old = shared_gain(&mut rig.mixer, [(21, 0.0), (45, 0.5)]);
+    rig.render::<8>(2);
+    let manual = SlotGainProgram::manual(frame(ORIGIN + 13), 0.75).expect("manual gain");
+    let owner = rig
+        .issue(10, 0, manual)
+        .expect("reachable")
+        .expect("scheduled");
+    rig.render::<10>(10);
+    assert_eq!(
+        rig.settle(20),
+        [(owner, frame(ORIGIN + 13), vec![(A, Completed)])]
+    );
+    rig.assert_owner(owner);
+    rig.render::<30>(20);
+    assert_eq!(
+        rig.settle(50),
+        [(
+            old,
+            frame(ORIGIN + 5),
+            vec![(A, Superseded), (B, Completed)]
+        )]
+    );
+    rig.assert_owner(owner);
+    let second = rig.mixer.ends.snapshot.read().slots[B.index()].output;
+    assert_eq!(second.program(), Some(old));
+    assert_eq!(second.gain(), 0.5);
 }

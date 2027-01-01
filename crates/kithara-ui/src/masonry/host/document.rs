@@ -68,7 +68,7 @@ pub struct MasonryHost<'a, Action = Published> {
     pub(crate) ctx: Ctx<'a, 'a>,
     pub(crate) map_event: Rc<dyn Fn(Published) -> HostAction>,
     custom: BTreeMap<String, Box<dyn CustomWidget<Action = HostAction>>>,
-    state: MasonryState,
+    pub(super) state: MasonryState,
     action: std::marker::PhantomData<fn() -> Action>,
 }
 
@@ -458,6 +458,15 @@ where
         }
     }
 
+    fn place(&self, node: &mut MasonryNode<Action>, id: InternId, pose: Transform, path: &str) {
+        node.record(self.ctx, path);
+        node.place(pose);
+        if self.ctx.ui.driven {
+            node.watch_placement(id);
+        }
+        self.state.tag_path(path, node.widget_id());
+    }
+
     pub(crate) fn previous_axes(&self, path: &str) -> Option<[AxisValue; 2]> {
         self.state.axes.borrow().get(path).copied()
     }
@@ -560,14 +569,17 @@ where
     }
 }
 
-impl<Action> Host for MasonryHost<'_, Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
+impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> {
     type Output = MasonryNode<Action>;
 
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
+    const TRANSFORMS_PRESS_CHILD: bool = true;
+
+    fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
+        let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
+        Some((p.slot(count), MasonryNode::composite(&p)))
+    }
 
     fn control(
         &mut self,
@@ -593,11 +605,15 @@ where
         let sample = read.and_then(|binding| ctx.read(binding));
         let missing = rail && read.is_some() && !matches!(sample, Some(ReadValue::Bool(_)));
         let value = missing.then_some(ReadValue::Bool(false)).or(sample);
-        let resolve = Resolving {
-            ctx,
-            skin: self.skin,
-        };
-        let plan = HostedControlPlan::resolved(route, spec, value, read, ctx.scope(read), resolve);
+        let skin = self.skin.at(path);
+        let plan = HostedControlPlan::resolved(
+            route,
+            spec,
+            value,
+            read,
+            ctx.scope(read),
+            Resolving { skin, ctx },
+        );
         let owns_pointer = pointer_owner(owner, spec);
         let custom = self.custom.remove(path);
         let custom_installed = custom.is_some();
@@ -609,17 +625,13 @@ where
             reading_path: path,
             plan: plan.as_ref(),
             read,
-            skin: self.skin.at(path),
+            skin,
         };
         let mut output = custom.map_or_else(
             || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
-        output.place(transform);
-        if self.ctx.ui.driven {
-            output.watch_placement(path_id);
-        }
-        self.state.tag_path(path, output.widget_id());
+        self.place(&mut output, path_id, transform, path);
         if custom_installed {
             output.add_engine_control(HostedControlPlan::native(path), false);
             return output;
@@ -632,7 +644,9 @@ where
                 | ControlSpec::Tree { .. }
         ) {
             output.watch_snapshot();
-        } else if let Some(read) = read {
+        } else if let Some(read) = read
+            && !matches!(spec, ControlSpec::Fader { .. })
+        {
             output.watch(read);
         }
         if owns_pointer == InputOwner::Leaf {
@@ -662,6 +676,9 @@ where
         if hint.is_some() || button.is_some() {
             output.describe(self.ctx, hint, button);
         }
+        if let Some(role) = about.hover() {
+            output.set_hover_fill(self.skin.rgba(role));
+        }
         output
     }
 
@@ -672,13 +689,14 @@ where
         transform: Transform,
         region: Option<&HitRegion>,
         decorative: bool,
+        _hosted: Option<&ExpandedNode>,
     ) -> Self::Output {
         let driven = self.ctx.ui.driven.then_some(path);
         child.constrain_input(region, decorative, transform, driven);
         child
     }
 
-    fn hosted(&mut self, _node: &ExpandedNode, mut child: Self::Output) -> Self::Output {
+    fn hosted(&mut self, _: &ExpandedNode, mut child: Self::Output, _: Transform) -> Self::Output {
         child.host_engine(Rc::clone(&self.map_event), self.skin);
         child
     }
@@ -693,25 +711,35 @@ where
     ) -> Option<Self::Output> {
         let name = self.ctx.ui.resolve(path);
         let skin = self.skin.at(name);
-        let painter = Illustrated::new(skin, spec, size);
+        let mut painter = Illustrated::new(skin, spec, size);
         let declared = painter.length();
         let (grip, event) = Illustrated::input(&frame);
         let route = self.ctx.ui.route(path).to_owned();
-        let leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
-            .interactive(grip, route, Rc::clone(&self.map_event), event)
+        let policy = self.ctx.ui.press_policy(&route);
+        let plan = policy
+            .map(|policy| HostedControlPlan::illustrated(&route, policy, &frame, &mut painter));
+        let mut leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
             .refreshing(refresh::illustrated(name.to_owned()));
-        let mut output = MasonryNode::control_leaf(leaf, declared);
-        output.place(transform);
-        output.watch_snapshot();
-        if self.ctx.ui.driven {
-            output.watch_placement(path);
+        if plan.is_none() {
+            leaf = leaf.interactive(grip, route, Rc::clone(&self.map_event), event);
         }
-        self.state.tag_path(name, output.widget_id());
+        let mut output = MasonryNode::control_leaf(leaf, declared);
+        self.place(&mut output, path, transform, name);
+        if let Some(plan) = plan {
+            output.add_engine_control(plan, true);
+            output.host_engine(Rc::clone(&self.map_event), skin);
+        }
+        output.watch_snapshot();
         Some(output)
     }
 
     fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
         child.reject_geometry(error);
+        child
+    }
+
+    fn layer(&mut self, mut child: Self::Output, path: &str) -> Self::Output {
+        child.set_layer(self.ctx.presentation.and_then(|p| p.recording(path)));
         child
     }
 
@@ -765,7 +793,6 @@ where
         output
     }
 
-    /// Place the child at its bound point and attach the grip for writable positions.
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         let declared = child.declared();
         let mut output =
@@ -796,7 +823,7 @@ where
         let surface = (
             popover.path(),
             popover.is_open(),
-            SurfaceKind::popover(),
+            SurfaceKind::popover(popover.choices.map(|rows| rows.count)),
             popover.flag(),
         );
         let (at, align, skin) = (popover.at(), popover.align(), self.skin);
@@ -815,18 +842,13 @@ where
         owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
+        transform: Transform,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
-        let path = self.ctx.ui.route(path);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
-        output.add_engine_control(
-            HostedControlPlan::Activation {
-                path: path.to_owned(),
-                presses,
-            },
-            true,
-        );
+        self.place(&mut output, path, transform, self.ctx.ui.resolve(path));
+        output.add_engine_control(HostedControlPlan::pressable(self.ctx, path, presses), true);
         if owner == InputOwner::Leaf {
             output.host_engine(Rc::clone(&self.map_event), self.skin);
         }
@@ -857,8 +879,8 @@ where
         output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
         if snap.is_some() {
             output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
-            self.state.tag_path(path, output.widget_id());
         }
+        self.state.tag_path(path, output.widget_id());
         if snap.is_some() || bar.rack() {
             output.hold_keys();
         }

@@ -21,6 +21,7 @@ pub(super) struct CommonState {
     pub(super) failed: Option<String>,
     pub(super) final_len: Option<u64>,
     pub(super) committed: bool,
+    pub(super) refilling: bool,
 }
 
 pub(super) struct Inner<D: DriverIo> {
@@ -153,6 +154,7 @@ impl<D: DriverIo>
                     final_len,
                     failed: None,
                     committed: is_committed,
+                    refilling: false,
                 }),
             }),
         }

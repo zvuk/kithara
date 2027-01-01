@@ -35,11 +35,19 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-kithara = { workspace = true, features = ["test"] }
+kithara = { workspace = true, features = ["test", "link", "offline", "queue", "command", "render", "warp", "stretch-signalsmith", "events", "tokio-rt-multi-thread"] }
+kithara-integration-tests = { workspace = true, features = ["offline", "link", "analysis", "cochlea"] }
 kithara-test-fixtures = { workspace = true, features = ["wav", "rhythm", "signal"] }
 kithara-test-utils = { workspace = true, features = ["test", "temp-dir", "http-server"] }
 
 axum = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "pop_mixing_matrix"
+path = "../../tests/crates/sync/tests/pop_mixing_matrix.rs"
+required-features = ["symphonia"]

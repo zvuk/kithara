@@ -1133,47 +1133,43 @@ mod regression {
     }
 
     #[kithara::test(native)]
-    fn real_music_phase_kick_dropout() {
-        let cases: &[(f32, usize, &[usize])] = &[
-            (0.0, 240, &[119]),
-            (0.0, 168, &[30]),
-            (0.0, 168, &[137]),
-            (0.0, 168, &[10]),
-            (0.0, 153, &[10]),
-            (0.0, 145, &[2]),
-            (0.0, 144, &[1]),
-            (0.0, 144, &[1, 10]),
-            (0.0, 144, &[143]),
-            (0.0, 144, &[142, 143]),
-            (0.0, 144, &[1, 4, 10]),
-            (1e-6, 144, &[1, 4, 10]),
-            (0.0, 144, &[1, 10, 143]),
-            (1e-6, 168, &[10]),
-            (1e-6, 153, &[10]),
-            (1e-6, 145, &[2]),
-            (1e-6, 144, &[1]),
-            (1e-6, 144, &[1, 10]),
-            (0.05, 144, &[1]),
-        ];
-        for &(pre, len, dips) in cases {
-            let [original, twin] = kick_pair(1, |pcm| {
-                for at in (48_000..pcm.len()).step_by(48_000) {
-                    pcm[at - 6] = [pre; 2];
-                    kick(&mut pcm[at..], 0);
-                    for &dip in dips {
-                        pcm[at + dip] = [0.0; 2];
-                    }
-                    pcm[at + len..at + 1920].fill([0.0; 2]);
+    #[case::silent_240_at_119(0.0, 240, &[119])]
+    #[case::silent_168_at_30(0.0, 168, &[30])]
+    #[case::silent_168_at_137(0.0, 168, &[137])]
+    #[case::silent_168_at_10(0.0, 168, &[10])]
+    #[case::silent_153_at_10(0.0, 153, &[10])]
+    #[case::silent_145_at_2(0.0, 145, &[2])]
+    #[case::silent_144_at_1(0.0, 144, &[1])]
+    #[case::silent_144_at_1_10(0.0, 144, &[1, 10])]
+    #[case::silent_144_at_143(0.0, 144, &[143])]
+    #[case::silent_144_at_142_143(0.0, 144, &[142, 143])]
+    #[case::silent_144_at_1_4_10(0.0, 144, &[1, 4, 10])]
+    #[case::faint_144_at_1_4_10(1e-6, 144, &[1, 4, 10])]
+    #[case::silent_144_at_1_10_143(0.0, 144, &[1, 10, 143])]
+    #[case::faint_168_at_10(1e-6, 168, &[10])]
+    #[case::faint_153_at_10(1e-6, 153, &[10])]
+    #[case::faint_145_at_2(1e-6, 145, &[2])]
+    #[case::faint_144_at_1(1e-6, 144, &[1])]
+    #[case::faint_144_at_1_10(1e-6, 144, &[1, 10])]
+    #[case::audible_144_at_1(0.05, 144, &[1])]
+    fn real_music_phase_kick_dropout(#[case] pre: f32, #[case] len: usize, #[case] dips: &[usize]) {
+        let [original, twin] = kick_pair(1, |pcm| {
+            for at in (48_000..pcm.len()).step_by(48_000) {
+                pcm[at - 6] = [pre; 2];
+                kick(&mut pcm[at..], 0);
+                for &dip in dips {
+                    pcm[at + dip] = [0.0; 2];
                 }
-            });
-            for (report, delay) in [(&original, 0), (&twin, 960)] {
-                let expected: Vec<i64> = (1..=15).map(|i| i * 24_000 + delay).collect();
-                let candidates = &report.windows[0].sides[1].candidates;
-                assert_eq!(candidates, &expected, "{pre}/{len}/{dips:?}");
-                assert!(!report.complete);
+                pcm[at + len..at + 1920].fill([0.0; 2]);
             }
-            assert!(!original.discriminates_20ms(&twin));
+        });
+        for (report, delay) in [(&original, 0), (&twin, 960)] {
+            let expected: Vec<i64> = (1..=15).map(|i| i * 24_000 + delay).collect();
+            let candidates = &report.windows[0].sides[1].candidates;
+            assert_eq!(candidates, &expected, "{pre}/{len}/{dips:?}");
+            assert!(!report.complete);
         }
+        assert!(!original.discriminates_20ms(&twin));
     }
 
     #[kithara::test(native)]
@@ -1230,48 +1226,61 @@ mod regression {
     }
 
     #[kithara::test(native)]
-    fn real_music_phase_precursor_cannot_claim_kick() {
+    #[case::aligned_2_short(2, 0.3, true, 363, 142, false)]
+    #[case::aligned_2_full(2, 0.3, true, 363, 1920, false)]
+    #[case::aligned_10_short(10, 0.3, true, 371, 142, false)]
+    #[case::quiet_1920(119, 0.05, false, 408, 1920, true)]
+    #[case::quiet_120(119, 0.05, false, 408, 120, false)]
+    #[case::quiet_137(119, 0.05, false, 408, 137, false)]
+    #[case::quiet_142(119, 0.05, false, 362, 142, false)]
+    #[case::equal_1920(119, 0.3, false, 408, 1920, true)]
+    #[case::equal_120(119, 0.3, false, 408, 120, false)]
+    #[case::equal_137(119, 0.3, false, 408, 137, false)]
+    #[case::equal_142(119, 0.3, false, 362, 142, false)]
+    #[case::loud_1920(119, 0.9817, false, 408, 1920, true)]
+    #[case::loud_120(119, 0.9817, false, 408, 120, false)]
+    #[case::loud_137(119, 0.9817, false, 408, 137, false)]
+    #[case::loud_142(119, 0.9817, false, 362, 142, false)]
+    #[case::crossing_1920(1, kick_sample(-2.0, 0.3), false, 408, 1920, true)]
+    #[case::crossing_120(1, kick_sample(-2.0, 0.3), false, 408, 120, false)]
+    #[case::crossing_137(1, kick_sample(-2.0, 0.3), false, 408, 137, false)]
+    #[case::crossing_142(1, kick_sample(-2.0, 0.3), false, 362, 142, false)]
+    fn real_music_phase_precursor_cannot_claim_kick(
+        #[case] prefix: usize,
+        #[case] gain: f32,
+        #[case] aligned: bool,
+        #[case] main: usize,
+        #[case] main_len: usize,
+        #[case] expect_main: bool,
+    ) {
         let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
         let attacks = kick_attacks(&beats, 1);
-        let crossing = kick_sample(-2.0, 0.3);
-        let mut cases = vec![
-            (2, 0.3, true, 363, 142, false),
-            (2, 0.3, true, 363, 1920, false),
-            (10, 0.3, true, 371, 142, false),
-        ];
-        for (prefix, gain) in [(119, 0.05), (119, 0.3), (119, 0.9817), (1, crossing)] {
-            for (main, main_len) in [(408, 1920), (408, 120), (408, 137), (362, 142)] {
-                cases.push((prefix, gain, false, main, main_len, main_len == 1920));
-            }
-        }
-        for (prefix, gain, aligned, main, main_len, expect_main) in cases {
-            let start = main - 1 - prefix;
-            let shift = if aligned { (prefix + 1) as f32 } else { 0.0 };
-            let mut pcm = vec![[0.0; 2]; 384_000];
-            for attack in &attacks {
-                let base = attack.host as usize;
-                for (offset, len, amp, lag) in
-                    [(start, prefix, gain, shift), (main, main_len, 0.3, 0.0)]
+        let start = main - 1 - prefix;
+        let shift = if aligned { (prefix + 1) as f32 } else { 0.0 };
+        let mut pcm = vec![[0.0; 2]; 384_000];
+        for attack in &attacks {
+            let base = attack.host as usize;
+            for (offset, len, amp, lag) in
+                [(start, prefix, gain, shift), (main, main_len, 0.3, 0.0)]
+            {
+                for (i, f) in pcm[base + offset..base + offset + len]
+                    .iter_mut()
+                    .enumerate()
                 {
-                    for (i, f) in pcm[base + offset..base + offset + len]
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        *f = [kick_sample(i as f32 - lag, amp); 2];
-                    }
+                    *f = [kick_sample(i as f32 - lag, amp); 2];
                 }
             }
-            let deck = Deck {
-                profile: Percussion::Kick,
-                pcm: &pcm,
-                attacks: &attacks,
-            };
-            let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
-            assert!(!original.complete && !original.discriminates_20ms(&twin));
-            let sides = &original.windows[0].sides;
-            let offsets = vec![main as i64; if expect_main { 8 } else { 0 }];
-            assert_eq!([&sides[0].offsets, &sides[1].offsets], [&offsets; 2]);
         }
+        let deck = Deck {
+            profile: Percussion::Kick,
+            pcm: &pcm,
+            attacks: &attacks,
+        };
+        let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
+        assert!(!original.complete && !original.discriminates_20ms(&twin));
+        let sides = &original.windows[0].sides;
+        let offsets = vec![main as i64; if expect_main { 8 } else { 0 }];
+        assert_eq!([&sides[0].offsets, &sides[1].offsets], [&offsets; 2]);
     }
 
     #[kithara::test(native)]

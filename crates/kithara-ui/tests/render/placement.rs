@@ -176,6 +176,45 @@ fn a_shrink_cell_is_placed_with_the_room_both_hosts_give_it_and_keeps_its_stand_
 }
 
 #[kithara::test]
+fn a_shrink_height_gives_a_width_split_the_height_of_its_cells() {
+    let ui = package(
+        r#"(schema: "kithara.layout", version: 1, id: "stage",
+        root: Split(axis: Vertical, size: (w: Fill, h: Fill), children: [
+            (node: Split(axis: Horizontal, measure: Width, size: (w: Fill, h: Shrink), children: [
+                (from: 200.0, node: Module(instance: "bar", source: "bar.kmodule.ron",
+                    size: (w: Fill, h: Fixed(82.0)))),
+            ])),
+            (node: Module(instance: "overview", source: "overview.kmodule.ron")),
+        ]))"#,
+        "overview",
+    )
+    .expect("the width split with a fixed-height cell must compile");
+    let viewport = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    };
+    let reads = Flags {
+        off: false,
+        seen: RefCell::default(),
+    };
+    let ctx = Ctx::new(
+        &ui,
+        &reads,
+        &view::EMPTY,
+        builtin::skin_doc(),
+        Clock::default(),
+    );
+    let heights: Vec<_> = ctx
+        .modules_at(viewport)
+        .into_iter()
+        .map(|(name, rect)| (name, rect.y, rect.h))
+        .collect();
+    assert_eq!(heights, [("bar", 0.0, 82.0), ("overview", 82.0, 218.0)]);
+}
+
+#[kithara::test]
 fn a_stand_in_naming_an_unknown_module_is_rejected() {
     let error = document("missing").unwrap_err();
     assert!(matches!(

@@ -1,11 +1,18 @@
 use std::task::Poll;
 
 use kithara_command::{Refused, Seq};
+use kithara_events::EventBus;
 use kithara_platform::time::Instant;
 use kithara_play::{DeckPass, Outbox};
 use kithara_signal::SessionFrame;
 
-use super::*;
+use super::{
+    BeatGridId, Command, HostOwner, HostSettingsChange, HostSettingsExec, NonZeroU32, Ordering,
+    OutputPhase, OwnerPosts, PlayError, Queue, RouteLossProbe, SessionError, Tempo, TestPools,
+    TestState, When, answering_mailbox, kithara, registration, route_loss, start_route_loss_stream,
+    test_state,
+};
+use crate::{CycleEvent, api::CycleEnvelope, session::transport::cycle_tests::wake_requests};
 
 struct PreparingOwner {
     inner: TestState,
@@ -70,7 +77,7 @@ fn a_pending_output_keeps_posts_in_the_same_mailbox_and_preserves_fifo() {
         preparation: Poll::Pending,
         blocked: None,
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let first = postbox.post(registration(id)).expect("first post");
     let second = postbox.post(registration(id)).expect("second post");
@@ -95,7 +102,7 @@ fn a_pending_output_keeps_posts_in_the_same_mailbox_and_preserves_fifo() {
         untouched,
         "pending preparation must not execute registration"
     );
-    assert!(matches!(first, Some(Ok(()))));
+    assert!(matches!(first, Some(Ok(None))));
     assert!(matches!(
         second,
         Some(Err(Refused::Owner(PlayError::Session(SessionError::DeckAttached(held))))) if held == id
@@ -112,7 +119,7 @@ fn a_failed_output_answers_each_held_post_with_the_typed_start_error() {
         )))),
         blocked: None,
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let first = postbox.post(registration(id)).expect("first post");
     let second = postbox.post(registration(id)).expect("second post");
@@ -133,10 +140,36 @@ fn a_failed_output_answers_each_held_post_with_the_typed_start_error() {
 }
 
 #[kithara::test]
+fn failed_output_refuses_deferred_cycle_posts_without_tickets() {
+    let mut owner = PreparingOwner {
+        inner: test_state(start_route_loss_stream),
+        preparation: Poll::Pending,
+        blocked: None,
+    };
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
+    let mut posts = OwnerPosts::new();
+    let bus = EventBus::default();
+    let mut events = bus.subscribe::<CycleEvent>();
+    let expected = wake_requests(&bus).map(|(refusal, request)| {
+        let command = Command::Cycle(CycleEnvelope::new(request));
+        drop(postbox.post(command).expect("post cycle"));
+        refusal
+    });
+    posts.drain(&mut owner, &mut mailbox);
+    assert!(events.try_recv().is_err());
+    owner.preparation = Poll::Ready(Err(PlayError::NotReady));
+    posts.drain(&mut owner, &mut mailbox);
+    for refusal in expected {
+        assert_eq!(events.try_recv().expect("refusal").event, refusal);
+    }
+    assert!(events.try_recv().is_err());
+}
+
+#[kithara::test]
 fn an_empty_mailbox_does_not_prepare_an_idle_offline_output() {
     route_loss(RouteLossProbe::reset);
     let mut state = test_state(start_route_loss_stream);
-    let (_postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (_postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let mut posts = OwnerPosts::new();
     for _ in 0..4 {
         posts.drain(&mut state.owner, &mut mailbox);
@@ -172,7 +205,7 @@ fn a_started_offline_owner_executes_a_post_in_the_same_drain() {
         .is_some_and(|ctx| ctx.is_active() && ctx.stream_info().is_some())
         && state.session_output_node_id.is_some()
         && state.output_phase == OutputPhase::Running;
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let ticket = postbox
         .post(registration(id))
@@ -186,7 +219,7 @@ fn a_started_offline_owner_executes_a_post_in_the_same_drain() {
         actual,
         "SDK, output master and geometry must exist before the post"
     );
-    assert!(matches!(answer, Some(Ok(()))));
+    assert!(matches!(answer, Some(Ok(None))));
     assert_eq!(held, 1);
 }
 
@@ -199,7 +232,7 @@ fn a_blocked_output_settles_a_sampler_release_and_keeps_other_posts_in_order() {
         preparation: Poll::Pending,
         blocked: Some(id),
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let first = postbox.post(registration(other)).expect("first post");
     let release = postbox.post(Command::Release(id)).expect("release post");
     let mut posts = OwnerPosts::new();
@@ -221,7 +254,7 @@ fn a_blocked_output_settles_a_sampler_release_and_keeps_other_posts_in_order() {
         Some(Err(Refused::Owner(PlayError::NotReady)))
     ));
     assert!(held, "an ordinary post waits for the output");
-    assert!(matches!(applied, Some(Ok(()))));
+    assert!(matches!(applied, Some(Ok(None))));
 }
 
 #[kithara::test]
@@ -231,7 +264,7 @@ fn posts_arriving_across_pending_passes_apply_in_their_posted_order() {
         preparation: Poll::Pending,
         blocked: None,
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let mut posts = OwnerPosts::new();
 
@@ -252,7 +285,7 @@ fn posts_arriving_across_pending_passes_apply_in_their_posted_order() {
     let held = owner.inner.deck_nodes.len();
     drop(owner);
     assert!(pending, "pending output must leave both posts unanswered");
-    assert!(matches!(first, Some(Ok(()))));
+    assert!(matches!(first, Some(Ok(None))));
     assert!(matches!(
         second,
         Some(Err(Refused::Owner(PlayError::Session(SessionError::DeckAttached(held))))) if held == id

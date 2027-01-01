@@ -3,7 +3,7 @@ use masonry::{
     ui_events::keyboard::{Key, NamedKey},
 };
 
-use super::retained::{MasonryRoot, MasonryRootError, node::Node};
+use super::retained::{MasonryRoot, MasonryRootError, node::Node, popover::SurfaceKind};
 use crate::{
     engine::EngineEvent,
     hosts::event::{carry_event, control_event},
@@ -53,6 +53,25 @@ where
         Ok(handled)
     }
 
+    fn focus_choices(&mut self) {
+        if let Some(top) = self
+            .popovers
+            .iter()
+            .rev()
+            .find(|p| p.item.state.standing().is_some())
+            && let SurfaceKind::Popover {
+                choices: Some(count),
+                ..
+            } = top.item.state.kind()
+            && let [owner] = top.item.controls.as_slice()
+            && let Some(engine) = self.engines.iter().find(|e| e.item.owner() == *owner)
+            && engine.item.focus_choices(&self.root, *count)
+            && self.root.focused_widget() != Some(*owner)
+        {
+            self.root.focus_on(Some(*owner));
+        }
+    }
+
     /// Dispatches one keyboard or input-method event.
     ///
     /// # Errors
@@ -63,6 +82,9 @@ where
         if self.suspended() {
             return Ok(Handled::No);
         }
+        if matches!(&event, TextEvent::Keyboard(key) if key.state.is_down()) {
+            self.focus_choices();
+        }
         let dismiss = matches!(
             &event,
             TextEvent::Keyboard(event)
@@ -71,7 +93,13 @@ where
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
             && self.surface_shuts_out(self.root.focused_widget(), true);
+        let engine_held = matches!(event, TextEvent::Keyboard(_))
+            && self
+                .engines
+                .iter()
+                .any(|entry| entry.item.captures_pointer());
         let handled = self.dispatch_text(event, kept)?;
+        self.finish_release(engine_held);
         self.sync_popovers();
         self.sync()?;
         if handled == Handled::No && dismiss && self.dismiss_top_surface()? {
@@ -100,9 +128,13 @@ where
             let lost = PointerInput::cancel_every();
             self.scroll_pointer(lost)?;
             let cancel = Input::Pointer(lost);
-            for engine in &self.engines {
-                engine.item.route(cancel, None, None, None);
+            for index in 0..self.engines.len() {
+                let routed = self.engines[index].item.route(cancel, None, None, None);
+                if let Some(action) = routed.outcome.value() {
+                    self.push_action(Box::new(action))?;
+                }
             }
+            self.flush_presses();
         }
         Ok(())
     }

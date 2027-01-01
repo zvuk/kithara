@@ -63,7 +63,7 @@ impl<S> PendingResource<S> {
         state.phase = SessionPhase::Finishing;
         let writer = state.writer.take();
         let reader = state.reader.take();
-        let wakers = state.terminal_wakers();
+        let wakers = state.all_wakers();
         drop(state);
 
         drop(writer);

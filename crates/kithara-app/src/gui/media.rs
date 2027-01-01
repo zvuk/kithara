@@ -8,7 +8,7 @@ use kithara::platform::{
     },
 };
 
-use super::{FrontendError, desktop::LoopSpawner, frontend::Boot, wake::UiWake};
+use super::{FrontendError, desktop::LoopSpawner, wake::UiWake};
 use crate::{
     engine::{AppCmd, Command, Engine, EngineSnapshot, Envelope},
     media_session,
@@ -19,7 +19,6 @@ pub(super) struct Session {
     task: Option<JoinHandle<()>>,
     snapshots: watch::Receiver<Arc<EngineSnapshot>>,
     snapshot_tx: watch::Sender<Arc<EngineSnapshot>>,
-    wake: UiWake,
     commands: UnboundedSender<Envelope>,
 }
 
@@ -35,7 +34,6 @@ impl Session {
             task: None,
             snapshots,
             snapshot_tx,
-            wake: UiWake::new(),
             commands,
         }
     }
@@ -61,21 +59,16 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn mount(&self, mut boot: Boot) -> Boot {
-        boot.ui_wake = self.wake.clone();
-        boot
-    }
-
     pub(super) fn snapshot_tx(&self) -> watch::Sender<Arc<EngineSnapshot>> {
         self.snapshot_tx.clone()
     }
 
-    pub(super) fn start(&mut self, runtime: &Handle, spawner: LoopSpawner) {
+    pub(super) fn start(&mut self, runtime: &Handle, spawner: LoopSpawner, wake: UiWake) {
         let _guard = runtime.enter();
         self.task = Some(media_session::spawn(
             self.snapshots.clone(),
             self.commands.clone(),
-            self.wake.clone(),
+            wake,
             self.cancel.child(),
             spawner,
         ));

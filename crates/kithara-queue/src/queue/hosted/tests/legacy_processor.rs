@@ -1,8 +1,18 @@
-use kithara_render::bridge::SlotState;
+#[path = "thresholds.rs"]
+mod thresholds;
+
+use kithara_render::bridge::{SlotSnapshot, SlotState};
 use kithara_worker::Worker;
 use num_traits::ToPrimitive;
 
-use super::*;
+use super::{
+    ActionAtItemEnd, AssetStore, AudioChunkInfo, DeckMixSettings, DeckMixerConfig, DeckPass,
+    Duration, FixtureSource, FrameCount, HostedDeck, NonZeroU32, Outbox, Outcome, PlayWorker,
+    PlayWorkerConfig, Player, PlayingStatus, Queue, QueueCommand, QueueConfig, ResourcePrep, Role,
+    ScopedReceipt, Seq, SessionFrame, StorageBackend, TestPools, TestTempDir, TrackId,
+    TrackReceipt, TrackSource, When, WorkerOwner, kithara, mock, pending_selection, pools,
+    with_outbox, worker_owner,
+};
 use crate::{
     AdvanceReason,
     CrossfadeLength::Seconds,
@@ -545,6 +555,11 @@ impl ThresholdRig {
         }
     }
 
+    fn slot(&mut self) -> SlotSnapshot {
+        let mixer = self.mixer.as_mut().expect("returned threshold mixer");
+        mixer.ends.snapshot.read().slots[0]
+    }
+
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     async fn until(&mut self, blocks: usize, eof: bool) {
         for _ in 0..blocks {
@@ -563,143 +578,12 @@ impl ThresholdRig {
 }
 
 #[kithara::test(tokio)]
-async fn handover_emits_once_when_position_crosses_fade_threshold(
-    #[by_ref] worker_owner: &WorkerOwner,
-) {
-    let mut rig = ThresholdRig::playing(&worker_owner.0, 10.0, 0.2, 3.5, None).await;
-    rig.seek(9.79).await;
-    rig.until(4, false).await;
-    assert_eq!(rig.handovers, 1);
-    assert_eq!(
-        rig.ends, 0,
-        "threshold-triggered handover should precede EOF"
-    );
-    rig.read(THRESHOLD_BLOCK).await;
-    assert_eq!(
-        rig.handovers, 1,
-        "handover must not be requested twice in one playback cycle"
-    );
-}
-
-#[kithara::test(tokio)]
-#[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-async fn prefetch_fires_before_handover(#[by_ref] worker_owner: &WorkerOwner) {
-    for (duration, lead, seek) in [(10.0, 2.0, Some(8.5)), (0.5, 5.0, None)] {
-        hang_tick!();
-        let mut rig = ThresholdRig::playing(&worker_owner.0, duration, 0.0, lead, None).await;
-        if let Some(position) = seek {
-            rig.seek(position).await;
-        }
-        rig.read(THRESHOLD_BLOCK).await;
-        hang_reset!();
-        assert_eq!(
-            rig.prefetches, 1,
-            "preload must fire inside the prefetch lead window"
-        );
-        assert_eq!(
-            rig.handovers, 0,
-            "handover must not fire while pos < dur - fade"
-        );
-    }
-}
-
-#[kithara::test(tokio)]
-async fn handover_fires_after_prefetch_when_position_reaches_fade_threshold(
-    #[by_ref] worker_owner: &WorkerOwner,
-) {
-    let mut rig = ThresholdRig::playing(&worker_owner.0, 10.0, 0.2, 2.0, None).await;
-    rig.seek(8.5).await;
-    rig.read(THRESHOLD_BLOCK).await;
-    assert_eq!(rig.prefetches, 1);
-    assert_eq!(rig.handovers, 0);
-    rig.seek(9.79).await;
-    rig.until(4, false).await;
-    assert_eq!(rig.handovers, 1);
-    assert_eq!(
-        rig.order
-            .iter()
-            .filter(|event| **event != "eof")
-            .copied()
-            .collect::<Vec<_>>(),
-        ["prefetch", "handover"]
-    );
-}
-
-#[kithara::test(tokio)]
-async fn prefetch_and_handover_both_fire_when_thresholds_coincide(
-    #[by_ref] worker_owner: &WorkerOwner,
-) {
-    let mut rig = ThresholdRig::playing(&worker_owner.0, 10.0, 0.2, 0.0, None).await;
-    rig.seek(5.0).await;
-    rig.read(THRESHOLD_BLOCK).await;
-    assert_eq!(rig.prefetches, 0);
-    assert_eq!(rig.handovers, 0);
-    rig.seek(9.79).await;
-    rig.until(4, false).await;
-    assert_eq!(rig.prefetches, 1, "prefetch must fire exactly once");
-    assert_eq!(rig.handovers, 1, "handover must fire exactly once");
-}
-
-#[kithara::test(tokio)]
-async fn handover_backstops_eof_when_threshold_was_not_reached_earlier(
-    #[by_ref] worker_owner: &WorkerOwner,
-) {
-    let mut rig = ThresholdRig::playing(&worker_owner.0, 0.01, 0.0, 3.5, None).await;
-    rig.read(THRESHOLD_BLOCK).await;
-    let slot = &rig
-        .mixer
-        .as_mut()
-        .expect("returned threshold mixer")
-        .ends
-        .snapshot
-        .read()
-        .slots[0];
-    assert_eq!(
-        slot.state,
-        SlotState::Ended,
-        "first read must be partial at EOF"
-    );
-    assert_eq!(
-        (slot.position * f64::from(mock::SAMPLE_RATE.get()))
-            .round()
-            .to_usize()
-            .expect("EOF position frames fit usize"),
-        441,
-        "the partial first read consumes the 0.01-second source, not zero-frame EOF"
-    );
-    assert!(
-        slot.position * f64::from(mock::SAMPLE_RATE.get())
-            < f64::from(u32::try_from(THRESHOLD_BLOCK).expect("threshold block fits u32"))
-    );
-    assert_eq!(rig.handovers, 1);
-    assert_eq!(rig.ends, 1);
-}
-
-#[kithara::test(tokio)]
-async fn handover_is_not_duplicated_at_eof_after_early_trigger(
-    #[by_ref] worker_owner: &WorkerOwner,
-) {
-    let mut rig = ThresholdRig::playing(&worker_owner.0, 5.0, 0.2, 3.5, None).await;
-    rig.until(600, true).await;
-    assert_eq!(rig.handovers, 1);
-    assert_eq!(rig.ends, 1);
-    assert_eq!(rig.order, ["prefetch", "handover", "eof"]);
-}
-
-#[kithara::test(tokio)]
 async fn handover_uses_buffered_eof_when_duration_is_overestimated(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
     let mut rig = ThresholdRig::playing(&worker_owner.0, 10.0, 0.0, 3.5, Some(900)).await;
     let pcm = rig.read(THRESHOLD_BLOCK).await;
-    let observed = rig
-        .mixer
-        .as_mut()
-        .expect("returned threshold mixer")
-        .ends
-        .snapshot
-        .read();
-    let slot = &observed.slots[0];
+    let slot = rig.slot();
     let source = slot.source.expect("consumed source timing");
     assert_eq!(
         source.segment,
@@ -718,27 +602,15 @@ async fn handover_uses_buffered_eof_when_duration_is_overestimated(
         SlotState::Playing,
         "first 512-frame read must be full"
     );
-    assert_eq!(
-        (slot.position * f64::from(mock::SAMPLE_RATE.get()))
+    let frames = |seconds: f64| {
+        (seconds * f64::from(mock::SAMPLE_RATE.get()))
             .round()
             .to_usize()
-            .expect("position frames fit usize"),
-        512
-    );
-    assert_eq!(
-        (duration.as_secs_f64() * f64::from(mock::SAMPLE_RATE.get()))
-            .round()
-            .to_usize()
-            .expect("duration frames fit usize"),
-        900
-    );
-    assert_eq!(
-        ((raw_end.as_secs_f64() - slot.position) * f64::from(mock::SAMPLE_RATE.get()))
-            .round()
-            .to_usize()
-            .expect("remaining frames fit usize"),
-        388
-    );
+            .expect("frame count fits usize")
+    };
+    assert_eq!(frames(slot.position), 512);
+    assert_eq!(frames(duration.as_secs_f64()), 900);
+    assert_eq!(frames(raw_end.as_secs_f64() - slot.position), 388);
     assert!(duration < Duration::from_secs(10));
     assert_eq!(pcm[0].len(), 512);
     assert!(

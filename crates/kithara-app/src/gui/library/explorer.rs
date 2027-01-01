@@ -6,7 +6,7 @@ use std::{
 use kithara::{
     platform::tokio::{
         runtime::Handle,
-        sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+        sync::mpsc::{self, UnboundedReceiver},
         task,
     },
     ui::{error::UiDocError, module::IconName, render::TableRow, text::TextDoc},
@@ -14,12 +14,12 @@ use kithara::{
 use kithara_app_library::{
     BranchNode, LibrarySource, PageStatus, Registration, SourceCapabilities, worded,
 };
-use tracing::debug;
 
 use super::{
     folders::{FolderPicker, MusicFolders},
     listing::{self, Listing},
 };
+use crate::gui::wake::UiWake;
 
 /// What a thread Explorer started hands back, taken in on the app's tick.
 pub(super) enum Found {
@@ -45,7 +45,7 @@ pub(in crate::gui) struct Explorer {
     /// The folder of the selected node; none for a node that is no folder.
     shown: Option<PathBuf>,
     arrivals: UnboundedReceiver<Found>,
-    found: UnboundedSender<Found>,
+    found: FolderPicker,
 }
 
 /// Explorer's fixed labels, as the catalog words them.
@@ -62,7 +62,7 @@ impl Explorer {
     fn new(
         home: Option<PathBuf>,
         runtime: Handle,
-        found: UnboundedSender<Found>,
+        found: FolderPicker,
         arrivals: UnboundedReceiver<Found>,
         text: &TextDoc,
     ) -> Result<Self, UiDocError> {
@@ -120,9 +120,7 @@ impl Explorer {
         let found = self.found.clone();
         drop(task::spawn_blocking_on(&self.runtime, move || {
             let listing = listing::list(&folder);
-            if found.send(Found::Listed(folder, listing)).is_err() {
-                debug!("the library closed before a folder listing arrived");
-            }
+            found.send(Found::Listed(folder, listing));
         }));
     }
 
@@ -152,9 +150,11 @@ impl Explorer {
     pub(in crate::gui) fn registered(
         home: Option<PathBuf>,
         runtime: Handle,
+        wake: UiWake,
     ) -> (Registration, FolderPicker) {
         let (found, arrivals) = mpsc::unbounded_channel();
-        let picker = FolderPicker::new(found.clone(), runtime.clone());
+        let picker = FolderPicker::new(found, runtime.clone(), wake);
+        let found = picker.clone();
         let registration = super::listed(Self::ID, move |text| {
             Ok(Box::new(Self::new(home, runtime, found, arrivals, text)?))
         });

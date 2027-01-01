@@ -7,7 +7,7 @@ use kithara_output::{
     OfflineRenderError, OfflineRenderReport, OfflineRenderRequest, OfflineRenderer, RenderSink,
 };
 use kithara_platform::{CancelToken, maybe_send::MaybeSend, sync::Arc, time::Duration};
-use kithara_play::PlayError;
+use kithara_play::{PlayError, SlotCount};
 use kithara_render::rt::DeckMixerConfig;
 use kithara_signal::AudioSpec;
 use kithara_worker::{DispatcherConfig, TaskConfig, Worker, WorkerConfig};
@@ -65,7 +65,7 @@ impl<S> HostConfig<S> {
         #[builder(default = Duration::ZERO)] declared_latency: Duration,
         #[builder(default = crate::consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = crate::consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
-        #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
+        #[builder(default = DeckMixerConfig::default().slots(), into)] max_deck_slots: SlotCount,
         #[builder(default)] fx_rack: crate::rt::FxRack<S>,
         #[builder(default)] master_fx: crate::rt::FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
@@ -388,6 +388,29 @@ mod tests {
             "{changed:?}"
         );
         assert_eq!(host.sample_rate(), highest);
+    }
+
+    #[kithara::test(native)]
+    fn a_master_volume_outside_zero_to_one_is_refused_at_start_and_on_change() {
+        let host_at = |volume| {
+            let settings = HostSettings::builder().master_volume(volume).build();
+            Host::<TestPools>::new(HostConfig::offline(pools()).settings(settings).build())
+        };
+        let refuses = |error: Option<PlayError>| matches!(error, Some(PlayError::InvalidParameter { name, .. }) if name == "master_volume");
+        let host = host_at(0.5).expect("a volume in range starts");
+        assert_eq!(host.master_volume(), 0.5);
+        for volume in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+            assert!(refuses(host_at(volume).err()), "{volume} at start");
+            assert!(
+                refuses(host.set_master_volume(volume).err()),
+                "{volume} on change"
+            );
+            assert_eq!(host.master_volume(), 0.5);
+        }
+        for volume in [0.0, 1.0] {
+            host.set_master_volume(volume).expect("a bound is accepted");
+            assert_eq!(host.master_volume(), volume);
+        }
     }
 
     #[kithara::test(native)]

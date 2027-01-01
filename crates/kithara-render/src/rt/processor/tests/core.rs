@@ -15,7 +15,10 @@ pub(super) use kithara_signal::{
 pub(super) use kithara_test_fixtures::integration_fixtures::constant_half;
 pub(super) use num_traits::{ToPrimitive, cast};
 
-use super::*;
+use super::{
+    BufferGeometryError, NonZeroU32, NonZeroUsize, ProcBuffers, ProcInfo, SegmentId, Seq,
+    SessionInbox, Slot, SmootherConfig, StreamShape, kithara, read_render_context,
+};
 use crate::PcmReceiver;
 pub(super) use crate::{
     CrossfadeCurve,
@@ -111,18 +114,24 @@ pub(super) fn mixer_without_declick() -> (TestMixer, TestEnds) {
 fn a_constructed_deck_retains_scope_state_until_its_first_render() {
     let config = DeckMixerConfig::default();
     let (mut mixer, mut ends) = mixer_with_config(config, 64);
-    let initial = crate::bridge::DeckSnapshot::new(config.slots(), config.eq_bands());
+    let mut initial = crate::bridge::DeckSnapshot::new(config.slots(), config.eq_bands());
+    let layout = ends
+        .deck
+        .snapshot
+        .read()
+        .eq
+        .layout()
+        .expect("initial layout");
+    assert_eq!(layout.scope(), ends.deck.scope);
+    assert_eq!(layout.instance(), None);
+    initial.eq.set_layout(Some(layout));
     assert_eq!(*ends.deck.snapshot.read(), initial);
     render(&mut mixer, 0);
     let snapshot = ends.deck.snapshot.read();
     assert_eq!(snapshot.sample_rate, RATE);
     assert_eq!(snapshot.blocks, 1);
     assert_eq!(snapshot.slots, initial.slots);
-    let layout = snapshot.eq.layout();
-    assert!(layout.is_some(), "a rendered deck publishes its EQ axis");
-    let mut eq = initial.eq.clone();
-    eq.set_layout(layout);
-    assert_eq!(snapshot.eq, eq);
+    assert_eq!(snapshot.eq, initial.eq);
     assert_eq!(snapshot.metrics, initial.metrics);
 }
 
@@ -211,7 +220,6 @@ pub(super) const fn frame_at(frame: usize) -> SessionFrame {
     SessionFrame::new(frame as i64)
 }
 
-/// Renders the block starting at session frame `start` and answers its left channel.
 pub(super) fn render(mixer: &mut TestMixer, start: usize) -> Vec<f32> {
     render_frames(mixer, start, BLOCK)
 }
@@ -220,7 +228,6 @@ pub(super) fn render_frames(mixer: &mut TestMixer, start: usize, frames: usize) 
     render_frames_in(mixer, SessionEpoch::new(0), start, frames)
 }
 
-/// Renders `frames` from session frame `start` on the output axis `epoch`.
 pub(super) fn render_frames_in(
     mixer: &mut TestMixer,
     epoch: SessionEpoch,

@@ -24,6 +24,7 @@ macro_rules! color_roles {
             text => Text,
             text_dim => TextDim,
             muted => Muted,
+            disabled => Disabled,
             icon => Icon,
             accent => Accent,
             accent_strong => AccentStrong,
@@ -176,7 +177,7 @@ mod tests {
             .map(|(role, _)| role)
             .collect();
 
-        assert_eq!(roles.len(), 57);
+        assert_eq!(roles.len(), 58);
         for role in &roles {
             assert_eq!(roles.iter().filter(|other| *other == role).count(), 1);
         }

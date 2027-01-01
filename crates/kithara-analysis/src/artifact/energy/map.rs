@@ -42,6 +42,28 @@ impl EnergyMap {
         values: Vec<[u8; Self::CHANNELS]>,
         coverage: RangeSet<u64>,
     ) -> Result<Self, BlobError> {
+        let map = Self::try_new_planes(rate, layout, bands, step, db, values, coverage)?;
+        map.validate_source_layout()?;
+        Ok(map)
+    }
+
+    pub(crate) fn validate_source_layout(&self) -> Result<(), BlobError> {
+        if self.layout.is_none() && !self.coverage.is_empty() {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(())
+    }
+
+    /// Delivered planes can omit source layout provenance.
+    pub(crate) fn try_new_planes(
+        rate: NonZeroU32,
+        layout: Option<ChannelLayout>,
+        bands: usize,
+        step: NonZeroU32,
+        db: Range<f32>,
+        values: Vec<[u8; Self::CHANNELS]>,
+        coverage: RangeSet<u64>,
+    ) -> Result<Self, BlobError> {
         if values.len() > consts::MAX_DECODED_ANALYSIS_BYTES / Self::CHANNELS {
             return Err(BlobError::TooLarge);
         }
@@ -59,7 +81,7 @@ impl EnergyMap {
                 .iter()
                 .any(|value| value[bands + 1..].iter().any(|slot| *slot != 0))
             || layout.is_some_and(|layout| layout.channels() == 0)
-            || (!coverage.is_empty() && !layout.is_some_and(Self::measures))
+            || (!coverage.is_empty() && layout.is_some_and(|value| !Self::measures(value)))
         {
             return Err(BlobError::Corrupt);
         }

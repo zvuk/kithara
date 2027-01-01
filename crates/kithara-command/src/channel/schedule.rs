@@ -30,6 +30,11 @@ impl<P: Protocol> Schedule<P> {
         &self.items
     }
 
+    /// The batches in execution order, the first to run first.
+    pub(super) fn execution_order(&self) -> impl Iterator<Item = &Sent<P>> {
+        self.items.iter().rev()
+    }
+
     pub(super) fn take_if(&mut self, mut take: impl FnMut(&Sent<P>) -> bool) -> Option<Sent<P>> {
         let index = self.items.iter().rposition(&mut take)?;
         Some(self.items.remove(index))

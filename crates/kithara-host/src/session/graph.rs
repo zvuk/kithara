@@ -11,7 +11,6 @@ use tracing::{debug, warn};
 
 use super::{
     SessionError,
-    queue::settle_root_receipts,
     state::{
         DeckNode, OutputPhase, RetiredDeck, SessionState, TapSlot, add_graph_node, ensure_ctx,
     },
@@ -40,6 +39,7 @@ where
     }
     ensure_ctx(state)?;
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
+    let bypass = inputs.source_layout().bypass;
     #[cfg(feature = "offline")]
     let (player, offline) = if matches!(state.stream, Some(super::state::SessionStream::Offline(_)))
     {
@@ -65,7 +65,7 @@ where
         #[cfg(feature = "offline")]
         offline,
     };
-    connect_deck(state, deck, prepared, None)
+    connect_deck_outputs(state, deck, prepared, None, bypass)
 }
 
 pub(crate) fn install_sampler<T, S>(
@@ -77,6 +77,7 @@ where
 {
     let id = registration.id;
     let buses = registration.bus_count;
+    let install_node = registration.install_node;
     let master = state
         .session_output_node_id
         .ok_or(SessionError::NoContext)?;
@@ -120,7 +121,7 @@ where
         .ctx
         .as_mut()
         .ok_or(SessionError::NoContext)
-        .and_then(|ctx| add_graph_node(ctx, sampler))
+        .and_then(|ctx| install_node(ctx, sampler))
     {
         Ok(node) => node,
         Err(error) => {
@@ -183,9 +184,19 @@ pub(crate) fn abandon_scope<T, S>(state: &mut SessionState<T, S>, scope: ScopeId
 
 fn connect_deck<T, S>(
     state: &mut SessionState<T, S>,
+    deck: DeckNode,
+    prepared: Result<(), SessionError>,
+    sampler: Option<SamplerWiring>,
+) -> Result<(), SessionError> {
+    connect_deck_outputs(state, deck, prepared, sampler, false)
+}
+
+fn connect_deck_outputs<T, S>(
+    state: &mut SessionState<T, S>,
     mut deck: DeckNode,
     prepared: Result<(), SessionError>,
     mut sampler: Option<SamplerWiring>,
+    bypass: bool,
 ) -> Result<(), SessionError> {
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
     let node = deck.node;
@@ -198,6 +209,10 @@ fn connect_deck<T, S>(
         } else {
             connect_stereo(ctx, node, master, "connect deck mixer to master")?;
             connect_sends(ctx, node, &state.session_send_node_ids)?;
+            if bypass {
+                let master_node = state.output.master_node_id.ok_or(SessionError::NoContext)?;
+                connect_bypass(ctx, node, master_node)?;
+            }
         }
         ctx.cycle_detected()
             .map_err(|error| SessionError::Graph(error.to_string()))?;
@@ -347,7 +362,10 @@ pub(crate) fn flush_retired<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
 /// Stops the stream while retaining its context, scopes and applied settings.
 /// A session that retains its output keeps its live stream while idle.
 pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
-    if state.retains_output || state.ctx.is_none() {
+    if state.retains_output
+        || state.ctx.is_none()
+        || (state.stream.is_some() && state.cycles.demand() > 0)
+    {
         return Ok(());
     }
     let observed = state
@@ -385,6 +403,9 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
         .ok_or(SessionError::NoContext)?
         .request_deactivate();
     state.output_phase = OutputPhase::Idle;
+    if state.cycles.retained() {
+        state.retire_runtime();
+    }
     state.publish_root();
     Ok(())
 }
@@ -392,7 +413,7 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
 /// Detaches an empty, stopped context after every scope is Closed and its owner
 /// has settled the root receipts. Processor return gates physical reclamation.
 pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
-    if state.retains_output {
+    if state.retains_output || (state.stream.is_some() && state.cycles.demand() > 0) {
         return Ok(());
     }
     if !state.deck_nodes.is_empty() || state.stream.is_some() {
@@ -403,10 +424,13 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     if state.ctx.is_none() {
         return Ok(());
     }
-    settle_root_receipts(state);
+    state.retire_runtime();
     state.settings.abandon();
     let abandoned = state.timeline.abandon();
     state.settled.extend(abandoned);
+    state.unsettled.clear();
+    state.fx_due_removal.clear();
+    state.edit_base = state.last_edit;
     state.retired_decks.clear();
     state
         .retired_contexts
@@ -414,6 +438,7 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     state.abandoned_scopes = None;
     state.channel = None;
     state.transport_observation = None;
+    state.cycle_observation = None;
     state.session_output_node_id = None;
     state.session_send_node_ids.clear();
     state.session_limiter_node_id = None;
@@ -452,6 +477,21 @@ fn connect_sends(
             .map_err(|err| SessionError::Graph(format!("connect deck send failed: {err}")))?;
     }
     Ok(())
+}
+
+/// Connects the deck's last output pair, its bypass, straight to the session master.
+fn connect_bypass(
+    ctx: &mut SessionGraph,
+    deck: NodeID,
+    master: NodeID,
+) -> Result<(), SessionError> {
+    let outputs = ctx
+        .node_channel_config(deck)
+        .and_then(|config| config.num_outputs.get().checked_sub(2))
+        .ok_or_else(|| SessionError::Graph("bypass pair missing on the deck node".into()))?;
+    ctx.connect(deck, master, &[(outputs, 0), (outputs + 1, 1)], false)
+        .map(|_| ())
+        .map_err(|err| SessionError::Graph(format!("connect deck bypass to master failed: {err}")))
 }
 
 pub(crate) mod tap {

@@ -1,4 +1,4 @@
-use kithara_command::{Due, LevelInbox, Target};
+use kithara_command::{Due, LevelInbox, Seq, Target};
 use kithara_signal::SessionFrame;
 use kithara_sync::SessionAnchor;
 
@@ -9,15 +9,41 @@ use super::{
     },
     state::{Armed, EndAction, RenderClock, shifted_slot},
 };
-use crate::bridge::{DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Slot};
+use crate::bridge::{
+    DeckFxChange, DeckParameter, DeckPart, DeckProtocol, DeckRefusal, FxTarget, Returned, Slot,
+};
+
+fn validate_program_starts(commands: &[DeckPart], at: SessionFrame) -> Result<(), DeckRefusal> {
+    let mut result = Ok(());
+    for part in commands {
+        match part {
+            DeckPart::Program { program, .. } if program.start() != at => {
+                return Err(DeckRefusal::ProgramClock {
+                    parameter: program.parameter(),
+                });
+            }
+            DeckPart::GainProgram { slot, program, .. }
+                if result.is_ok() && program.manual_target().is_some() && program.start() != at =>
+            {
+                result = Err(DeckRefusal::Outdated { slot: *slot });
+            }
+            _ => {}
+        }
+    }
+    result
+}
 
 impl Deck {
     pub(crate) fn arrivals(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
         self.release_armed(level);
         while let Some(deferred) = level.next_deferred() {
             let (from, action) = match deferred.commands() {
-                [DeckPart::Chain { from, to }] => (*from, EndAction::Chain { to: *to }),
-                [DeckPart::Adopt { slot, segment }] => {
+                [DeckPart::Chain { from, to }]
+                | [DeckPart::Chain { from, to }, DeckPart::SourceGuard(_)] => {
+                    (*from, EndAction::Chain { to: *to })
+                }
+                [DeckPart::Adopt { slot, segment }]
+                | [DeckPart::Adopt { slot, segment }, DeckPart::SourceGuard(_)] => {
                     (*slot, EndAction::Adopt { segment: *segment })
                 }
                 _ => {
@@ -119,6 +145,7 @@ impl Deck {
         start: SessionFrame,
         at: SessionFrame,
     ) {
+        self.retire_stale_armed(level, start, at);
         self.release_armed(level);
         for index in 0..self.armed.len() {
             let Some(armed) = self.armed[index] else {
@@ -152,6 +179,53 @@ impl Deck {
         }
     }
 
+    /// Refuses the parked deferrals of a displaced source.
+    fn retire_stale_armed(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        start: SessionFrame,
+        at: SessionFrame,
+    ) {
+        for entry in &mut self.stale_armed {
+            if let Some(armed) = entry.take()
+                && let Some(due) = level.resume(armed.seq, start, at)
+            {
+                due.refuse(DeckRefusal::StaleGeneration);
+            }
+        }
+    }
+
+    /// Applies a standalone swap batch; the displaced state leaves in the receipt.
+    fn swap_due(&mut self, mut due: Due<'_, DeckProtocol>) -> bool {
+        let part = due.commands_mut().remove(0);
+        match part {
+            DeckPart::SwapSource {
+                expected,
+                next,
+                mut prepared,
+            } => {
+                if let Err(reason) = self.swap_source(&mut due, &mut prepared, next) {
+                    due.commands_mut().push(DeckPart::SwapSource {
+                        expected,
+                        next,
+                        prepared,
+                    });
+                    due.refuse(reason);
+                    return false;
+                }
+                due.commands_mut()
+                    .push(DeckPart::Returned(Returned::Source(prepared)));
+                due.apply(());
+                true
+            }
+            other => {
+                due.commands_mut().push(other);
+                due.refuse(DeckRefusal::InvalidSource);
+                false
+            }
+        }
+    }
+
     pub(crate) fn take_due(
         &mut self,
         due: Due<'_, DeckProtocol>,
@@ -168,17 +242,21 @@ impl Deck {
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
     ) -> bool {
-        let validation_at = match due.commands().first() {
+        let seq = due.seq();
+        let at = match due.commands().first() {
             Some(DeckPart::MaterialCut { entry, .. }) => *entry,
             _ => due.at(),
         };
-        let musical_anchor = match self.validate_due(due.commands(), validation_at, clock) {
+        let musical_anchor = match self.validate_due(due.commands(), seq, at, clock) {
             Ok(anchor) => anchor,
             Err(reason) => {
                 due.refuse(reason);
                 return false;
             }
         };
+        if matches!(due.commands(), [DeckPart::SwapSource { .. }]) {
+            return self.swap_due(due);
+        }
         if let Some(DeckPart::MaterialCut { from, entry }) = due.commands().first() {
             let (from, entry) = (*from, *entry);
             if self.armed[from.index()].is_some() {
@@ -237,7 +315,6 @@ impl Deck {
         };
         let at = due.at();
         RenderClock::rebase_parts(musical_anchor, due.commands_mut(), at);
-        let seq = due.seq();
         let length = due.commands().len();
         for remaining in (0..length).rev() {
             let part = due.commands_mut().remove(0);
@@ -261,6 +338,7 @@ impl Deck {
     }
 
     pub(in crate::rt) fn validate(&mut self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
+        self.generation.validate(commands)?;
         self.validate_output_programs(commands)?;
         self.validate_programs(commands)?;
         for (entry, slot) in self.held.iter_mut().zip(self.tracks.slots()) {
@@ -329,6 +407,8 @@ impl Deck {
                     self.validate_fx(change)?;
                 }
                 DeckPart::ContinueSource { .. }
+                | DeckPart::SourceGuard(_)
+                | DeckPart::SwapSource { .. }
                 | DeckPart::Clock { .. }
                 | DeckPart::Mix(_)
                 | DeckPart::OutputMeter(_)
@@ -344,6 +424,7 @@ impl Deck {
     fn validate_due(
         &mut self,
         commands: &[DeckPart],
+        seq: Seq,
         at: SessionFrame,
         clock: RenderClock<'_, '_>,
     ) -> Result<Option<SessionAnchor>, DeckRefusal> {
@@ -366,7 +447,8 @@ impl Deck {
         {
             return Err(DeckRefusal::Deferral);
         }
-        Self::validate_program_at(commands, at)?;
+        self.programs.validate_manual(commands, seq)?;
+        validate_program_starts(commands, at)?;
         if !clock.is_valid()
             && commands.iter().any(|part| {
                 matches!(
@@ -386,9 +468,18 @@ impl Deck {
     fn validate_fx(&self, change: &DeckFxChange) -> Result<(), DeckRefusal> {
         let unit = change.unit();
         if unit >= self.render.fx_units() {
-            Err(DeckRefusal::MissingFxUnit { unit })
-        } else {
-            Ok(())
+            return Err(DeckRefusal::MissingFxUnit { unit });
         }
+        if let DeckFxChange::Param { change, .. } = change
+            && !self.accepts_fx_range(unit, change.index, change.value..=change.value)
+        {
+            return Err(DeckRefusal::ParameterUnavailable {
+                parameter: DeckParameter::Fx {
+                    unit,
+                    target: FxTarget::Param(change.index),
+                },
+            });
+        }
+        Ok(())
     }
 }

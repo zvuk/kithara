@@ -1,0 +1,37 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-master-mark",
+    parameters: ["slot"],
+    root: Row(
+        id: "mark",
+        size: (w: Fixed(5.0), h: Fixed(5.0)),
+        gap: 0.0,
+        children: [
+            Optional(
+                id: "standing",
+                hidden: Telemetry(id: "master.slot.hidden", with: { "slot": "$slot" }),
+                child: Row(
+                    id: "set",
+                    size: (w: Fill, h: Fill),
+                    gap: 0.0,
+                    background: Line,
+                    active: Telemetry(id: "master.slot.selected", with: { "slot": "$slot", "choice": "empty" }),
+                    active_background: BgPanel,
+                    children: [
+                        Row(
+                            id: "on",
+                            size: (w: Fill, h: Fill),
+                            frame: (top: true, right: true, bottom: true, left: true),
+                            frame_color: Line,
+                            active: Telemetry(id: "master.slot.on", with: { "slot": "$slot" }),
+                            active_background: Accent,
+                            active_frame_color: Accent,
+                            children: [],
+                        ),
+                    ],
+                ),
+            ),
+        ],
+    ),
+)

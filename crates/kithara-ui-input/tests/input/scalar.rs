@@ -26,6 +26,10 @@ fn moved(y: f32) -> Input<'static> {
     Input::Pointer(mouse_input(PointerPhase::Move, Some(Pt { y, x: 17.0 })))
 }
 
+fn pressed_at(y: f32) -> Input<'static> {
+    Input::Pointer(mouse_input(PointerPhase::Down, Some(Pt { y, x: 17.0 })))
+}
+
 fn moved_on_meter(y: f32) -> Input<'static> {
     Input::Pointer(mouse_input(PointerPhase::Move, Some(Pt { y, x: 6.0 })))
 }
@@ -615,6 +619,125 @@ fn dial() -> Scalar {
         .build()
 }
 
+fn detented(value: f32) -> Scalar {
+    let step = WheelStep { value, step: 0.125 };
+    Scalar::builder()
+        .track(Track::RelativeVertical {
+            value,
+            range: 128.0,
+            fine: Some(0.25),
+        })
+        .hover(Hover::new(CursorShape::ResizeV))
+        .detent(0.0625)
+        .keys(step)
+        .wheel(step)
+        .reset(0.5)
+        .build()
+}
+
+#[kithara::test]
+fn a_drag_rests_in_the_detent_and_leaves_it_at_its_edge() {
+    let dial = detented(0.25);
+    let mut state = ScalarState::default();
+    let now = Instant::now();
+    dial.on_input(&mut state, pressed_at(64.0), &hit(17.0), now);
+
+    for (y, expected) in [
+        (41.0, Outcome::set(0.4296875)),
+        (40.0, Outcome::set(0.4375)),
+        (39.0, Outcome::set(0.5)),
+        (32.0, Outcome::captured()),
+        (25.0, Outcome::captured()),
+        (24.0, Outcome::set(0.5625)),
+    ] {
+        assert_eq!(
+            dial.on_input(&mut state, moved(y), &hit(17.0), now),
+            expected,
+            "at {y}"
+        );
+    }
+}
+
+#[kithara::test]
+fn a_drag_from_inside_the_detent_writes_the_middle_once() {
+    let dial = detented(0.53);
+    let mut state = ScalarState::default();
+    let now = Instant::now();
+    dial.on_input(&mut state, pressed_at(64.0), &hit(17.0), now);
+
+    for (y, expected) in [
+        (64.0, Outcome::captured()),
+        (66.0, Outcome::set(0.5)),
+        (68.0, Outcome::captured()),
+    ] {
+        assert_eq!(
+            dial.on_input(&mut state, moved(y), &hit(17.0), now),
+            expected,
+            "at {y}"
+        );
+    }
+}
+
+#[kithara::test]
+fn shift_inside_the_detent_moves_nothing() {
+    let dial = detented(0.5);
+    let mut state = ScalarState::default();
+    let now = Instant::now();
+    dial.on_input(&mut state, pressed_at(64.0), &hit(17.0), now);
+
+    for (input, expected) in [
+        (moved(60.0), Outcome::captured()),
+        (shift(true), Outcome::IGNORED),
+        (moved(60.0), Outcome::captured()),
+        (moved(44.0), Outcome::set(0.5625)),
+    ] {
+        assert_eq!(
+            dial.on_input(&mut state, input, &hit(17.0), now),
+            expected,
+            "{input:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::up_from_the_middle(0.5, Key::ArrowUp, 0.625)]
+#[case::down_from_the_middle(0.5, Key::ArrowDown, 0.375)]
+#[case::into_the_middle(0.4, Key::ArrowUp, 0.5)]
+#[case::across_the_middle(0.55, Key::ArrowDown, 0.5)]
+#[case::the_far_end_is_no_step(0.8, Key::Home, 0.0)]
+#[case::zero(0.8, Key::character("0", None), 0.5)]
+fn a_step_leaves_the_detent_and_does_not_jump_over_it(
+    #[case] value: f32,
+    #[case] pressed: Key<'static>,
+    #[case] expected: f32,
+) {
+    assert_eq!(
+        detented(value).on_input(
+            &mut ScalarState::default(),
+            key(pressed, Modifiers::default()),
+            &hit(100.0),
+            Instant::now(),
+        ),
+        Outcome::set(expected)
+    );
+}
+
+#[kithara::test]
+fn a_wheel_stops_in_the_middle() {
+    for (value, y, expected) in [(0.4, -60.0, 0.5), (0.5, -20.0, 0.625), (0.5, 20.0, 0.375)] {
+        assert_eq!(
+            detented(value).on_input(
+                &mut ScalarState::default(),
+                Input::Wheel(Scroll::Pixels { x: 0.0, y }),
+                &hit(17.0),
+                Instant::now(),
+            ),
+            Outcome::set(expected),
+            "{value} by {y}"
+        );
+    }
+}
+
 const fn shift(held: bool) -> Input<'static> {
     Input::ModifiersChanged(Modifiers::new(false, false, false, held))
 }
@@ -697,6 +820,7 @@ fn a_key_steps_the_value_unless_a_shortcut_holds_it() {
         (Key::Enter, Outcome::set(0.25)),
         (Key::Space, Outcome::set(0.25)),
         (Key::Escape, Outcome::IGNORED),
+        (Key::character("0", None), Outcome::IGNORED),
     ] {
         assert_eq!(send(pressed, plain), expected, "{pressed:?}");
         assert_eq!(

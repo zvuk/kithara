@@ -8,7 +8,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::{super::Frame, App, RunError, Skin, Ui, mount::logical_viewport};
 use crate::{
-    backends::VelloBackend,
+    backends::{VelloBackend, affine},
     consts,
     masonry::retained::mount::local_point,
     render::{
@@ -163,6 +163,14 @@ impl<Application: App> Ui<'_, Application> {
         LayoutGeometry::new(viewport, areas)
     }
 
+    fn displayed(&self, path: &str, layout: Affine) -> Affine {
+        let Some((parent, pose)) = self.presentation.geometry(path) else {
+            return layout;
+        };
+        let parent = affine(parent);
+        parent * affine(pose) * parent.inverse() * layout
+    }
+
     /// Maps a logical window point to the displayed control's local space.
     #[must_use]
     pub fn local_point(&self, path: &str, at: Pt) -> Option<Pt> {
@@ -174,7 +182,10 @@ impl<Application: App> Ui<'_, Application> {
         if ctx.is_stashed() {
             return None;
         }
-        local_point(ctx.window_transform(), Point::new(at.x.into(), at.y.into()))
+        local_point(
+            self.displayed(path, ctx.window_transform()),
+            Point::new(at.x.into(), at.y.into()),
+        )
     }
 
     /// Resolves one control's document path to the rect its layout gave it, in
@@ -187,9 +198,8 @@ impl<Application: App> Ui<'_, Application> {
     pub fn rect_of(&self, path: &str) -> Option<Rect> {
         let id = self.state.visible_widget_id(self.root.root(), path)?;
         let widget = self.root.root().get_widget(id)?;
-        let bounds = widget
-            .ctx()
-            .window_transform()
+        let bounds = self
+            .displayed(path, widget.ctx().window_transform())
             .transform_rect_bbox(widget.ctx().size().to_rect());
         let corner = Rect {
             x: bounds.x0.as_(),

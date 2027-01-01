@@ -57,8 +57,13 @@ type Harness = (
 );
 
 type Answer = (Seq, Result<SessionFrame, Rejection<PlayError>>);
+type Extra = (
+    ProcExtra,
+    Output<TransportObservation>,
+    ScopedSender<HostProtocol, DeckProtocol>,
+);
 
-fn sample_rate() -> NonZeroU32 {
+pub(super) fn sample_rate() -> NonZeroU32 {
     NonZeroU32::new(consts::TRANSPORT_SAMPLE_RATE)
         .expect("invariant: static sample rate is non-zero")
 }
@@ -69,7 +74,7 @@ fn second_revision() -> TransportRevision {
         .expect("invariant: second transport revision exists")
 }
 
-fn tempo(beats_per_minute: f64) -> Tempo {
+pub(super) fn tempo(beats_per_minute: f64) -> Tempo {
     Tempo::new(beats_per_minute).expect("invariant: test tempo is valid")
 }
 
@@ -95,20 +100,18 @@ pub(crate) fn proc_info_at(clock_samples: i64) -> ProcInfo {
     }
 }
 
-fn block_frame(blocks: usize) -> i64 {
+pub(super) fn block_frame(blocks: usize) -> i64 {
     i64::try_from(consts::TRANSPORT_BLOCK_FRAMES * blocks)
         .expect("invariant: test block frame fits i64")
 }
 
-pub(crate) fn proc_extra() -> (
-    ProcExtra,
-    Output<TransportObservation>,
-    ScopedSender<HostProtocol, DeckProtocol>,
-) {
+pub(crate) fn proc_extra() -> Extra {
+    proc_extra_for(BeatGridId::allocate().expect("invariant: fixture grid identity is available"))
+}
+
+pub(super) fn proc_extra_for(id: BeatGridId) -> Extra {
     let (logger, _logger_rx) = realtime_logger(RealtimeLoggerConfig::default());
-    let session_grid = SessionGridGeneration::new(
-        BeatGridId::allocate().expect("invariant: fixture grid identity space is available"),
-    );
+    let session_grid = SessionGridGeneration::new(id);
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);
     let config = crate::HostConfig::builder(pools()).build().channel_config();
@@ -125,7 +128,11 @@ pub(crate) fn proc_extra() -> (
     );
     assert!(
         store
-            .insert(TransportState::new(inbox, session_grid))
+            .insert(TransportState::new(
+                inbox,
+                session_grid,
+                crate::session::cycle::CycleRuntime::new(None, 0),
+            ))
             .is_ok()
     );
     assert!(
@@ -149,7 +156,11 @@ pub(crate) fn proc_extra() -> (
     )
 }
 
-fn process_node(processor: &mut SessionTransportProcessor, info: &ProcInfo, extra: &mut ProcExtra) {
+pub(super) fn process_node(
+    processor: &mut SessionTransportProcessor,
+    info: &ProcInfo,
+    extra: &mut ProcExtra,
+) {
     let inputs: [&[f32]; 0] = [];
     let mut outputs: [&mut [f32]; 0] = [];
     let buffers = ProcBuffers {
@@ -201,7 +212,7 @@ fn offline_inbox_returns_only_after_the_entire_render_turn() {
     }
 }
 
-fn send_tempo(
+pub(super) fn send_tempo(
     queue: &mut ScopedSender<HostProtocol, DeckProtocol>,
     beats_per_minute: f64,
     when: When<SessionFrame>,
@@ -229,7 +240,7 @@ fn outcome(queue: &mut ScopedSender<HostProtocol, DeckProtocol>) -> Outcome<Host
 
 /// A session whose transport the test renders by hand: its context is built
 /// and never started, so the transport store stays with the session owner.
-fn owned_session() -> SessionState<(), TestPools> {
+pub(super) fn owned_session() -> SessionState<(), TestPools> {
     let sample_rate = NonZeroU32::new(consts::TRANSPORT_SAMPLE_RATE)
         .expect("invariant: the fixture rate is non-zero");
     let mut state = graph::state_for(sample_rate, |_ctx, _sample_rate, _decks| {
@@ -239,7 +250,7 @@ fn owned_session() -> SessionState<(), TestPools> {
     state
 }
 
-fn proc_store(state: &mut SessionState<(), TestPools>) -> &mut ProcStore {
+pub(super) fn proc_store(state: &mut SessionState<(), TestPools>) -> &mut ProcStore {
     state
         .ctx
         .as_mut()
@@ -247,7 +258,7 @@ fn proc_store(state: &mut SessionState<(), TestPools>) -> &mut ProcStore {
         .expect("invariant: a context never started keeps its store")
 }
 
-fn publish(state: &mut SessionState<(), TestPools>) {
+pub(super) fn publish(state: &mut SessionState<(), TestPools>) {
     if let Some(channel) = state.channel.as_mut() {
         channel.publish().expect("an open host channel publishes");
     }
@@ -265,7 +276,7 @@ fn process(
 /// Publishes the owner's batches, renders one transport block at
 /// `clock_samples`, then settles its receipts as the session owner does
 /// between blocks.
-fn render(
+pub(super) fn render(
     state: &mut SessionState<(), TestPools>,
     clock_samples: i64,
 ) -> Result<(), TransportProcessError> {
@@ -277,7 +288,7 @@ fn render(
 
 /// Starts an owner pass at `now` with one block of delivery. The fixture
 /// context never starts, so the pass gets the clock a running stream gives.
-fn begin_pass_at(state: &mut SessionState<(), TestPools>, now: i64) {
+pub(super) fn begin_pass_at(state: &mut SessionState<(), TestPools>, now: i64) {
     state.begin_iteration();
     let delivery = FrameCount::new(consts::TRANSPORT_BLOCK_FRAMES);
     state.iteration_clock = Some(PassClock {
@@ -289,7 +300,7 @@ fn begin_pass_at(state: &mut SessionState<(), TestPools>, now: i64) {
 
 /// Ends the stream's frame axis like a route restart. The owner drops
 /// its pass clock, and the transport ends the axis when its stream stops.
-fn restart_axis(state: &mut SessionState<(), TestPools>) {
+pub(super) fn restart_axis(state: &mut SessionState<(), TestPools>) {
     state.iteration_clock = None;
     let (mut logger, _logger_rx) = realtime_logger(RealtimeLoggerConfig::default());
     SessionTransportProcessor::new(65).stream_stopped(&mut ProcStreamCtx {
@@ -321,7 +332,7 @@ fn accepted(
     .expect("a render graph carries the tempo")
 }
 
-fn at(frame: i64) -> When<SessionFrame> {
+pub(super) fn at(frame: i64) -> When<SessionFrame> {
     When::At(SessionFrame::new(frame))
 }
 

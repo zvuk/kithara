@@ -1,21 +1,57 @@
-use kithara_platform::time::Instant;
+use kithara_platform::time::{Duration, Instant};
 
 use super::retained::Component;
 use crate::{
     engine::model::{EngineEvent, Kind, Press, Presses},
     interact::{
-        CursorShape, Hit, Hover, Input, Outcome, PointerButton, PointerPhase,
+        CursorShape, Hit, Hover, Input, Outcome, PointerButton, PointerInput, PointerOwnership,
+        PointerPhase, PressEvent, PressState,
         recognizers::{DoubleClick, HeldKeys, click},
     },
 };
 
+pub(crate) struct Timed {
+    pub(crate) now: Duration,
+    pub(crate) policy: crate::module::BoundPress,
+    pub(crate) state: PressState,
+    pub(crate) events: Vec<PressEvent>,
+}
+
+impl Timed {
+    pub(crate) fn fire(&mut self) {
+        self.state
+            .fire_next(&self.policy, |event| self.events.push(event));
+    }
+
+    pub(crate) fn retire(&mut self) {
+        self.state.retire(self.now, |event| self.events.push(event));
+    }
+}
+
+pub(super) fn follow_selection(press: &mut Option<PointerInput>, pointer: PointerInput) -> bool {
+    let Some(owner) = *press else {
+        return false;
+    };
+    if owner.owns(pointer)
+        && matches!(
+            pointer.phase,
+            PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel
+        )
+    {
+        *press = None;
+    }
+    true
+}
+
 pub(crate) struct ActivationComponent {
+    pub(crate) timed: Option<Box<Timed>>,
     clicks: DoubleClick,
     double: bool,
     held: HeldKeys,
     hover: Hover,
-    path: String,
+    pub(super) path: String,
     press: Press,
+    selection: Option<PointerInput>,
 }
 
 impl ActivationComponent {
@@ -23,16 +59,25 @@ impl ActivationComponent {
         Self {
             path,
             press,
+            timed: None,
             clicks: DoubleClick::default(),
             double: false,
             held: HeldKeys::default(),
             hover: Hover::new(CursorShape::Pointer),
+            selection: None,
+        }
+    }
+
+    fn command(&self) -> EngineEvent {
+        match self.press {
+            Press::Select { index, .. } => EngineEvent::Index(index),
+            Press::Activate(_) | Press::Texts(_) => EngineEvent::Activate,
         }
     }
 
     fn press(
         &mut self,
-        button: Option<PointerButton>,
+        pointer: PointerInput,
         hit: &Hit,
         index: Option<usize>,
         now: Instant,
@@ -42,13 +87,17 @@ impl ActivationComponent {
         };
         let declared = match &self.press {
             Press::Activate(presses) => *presses,
-            Press::Texts(_) => Presses::default(),
+            Press::Select { .. } | Press::Texts(_) => Presses::default(),
         };
-        match button {
+        match pointer.button {
             Some(PointerButton::Primary) | None => {
                 self.double = self.clicks.register(at, now) && declared.double;
                 match &self.press {
-                    Press::Activate(_) => Outcome::set(EngineEvent::Activate),
+                    Press::Activate(_) => Outcome::set(self.command()),
+                    Press::Select { .. } => {
+                        self.selection = Some(pointer);
+                        Outcome::set(self.command())
+                    }
                     Press::Texts(texts) => index
                         .and_then(|index| texts.get(index))
                         .and_then(Option::as_ref)
@@ -75,6 +124,18 @@ impl ActivationComponent {
         self.press = next.press;
         self
     }
+
+    pub(super) fn with_policy(mut self, policy: Option<crate::module::BoundPress>) -> Self {
+        self.timed = policy.map(|policy| {
+            Box::new(Timed {
+                policy,
+                state: PressState::default(),
+                events: Vec::new(),
+                now: Duration::ZERO,
+            })
+        });
+        self
+    }
 }
 
 impl Component for ActivationComponent {
@@ -83,20 +144,35 @@ impl Component for ActivationComponent {
     }
 
     fn cancel_pointer(&mut self) {
+        if let Some(timed) = &mut self.timed {
+            timed.retire();
+        }
+        self.selection = None;
         self.double = false;
         self.clicks = DoubleClick::default();
     }
 
     fn captures_pointer(&self) -> bool {
-        false
+        self.selection.is_some() || self.timed.as_ref().is_some_and(|t| t.state.is_pressed())
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {
         self.hover.cursor(false, hit)
     }
 
+    fn event_path(&self) -> &str {
+        match &self.press {
+            Press::Select { owner, .. } => owner,
+            Press::Activate(_) | Press::Texts(_) => &self.path,
+        }
+    }
+
     fn focusable(&self) -> bool {
-        matches!(&self.press, Press::Activate(presses) if presses.keys)
+        match &self.press {
+            Press::Activate(presses) => presses.keys,
+            Press::Select { .. } => true,
+            Press::Texts(_) => false,
+        }
     }
 
     fn handle(
@@ -109,8 +185,28 @@ impl Component for ActivationComponent {
         let Input::Pointer(pointer) = input else {
             return (Outcome::IGNORED, None);
         };
+        if follow_selection(&mut self.selection, pointer) {
+            return (Outcome::captured(), None);
+        }
+        if let Some(timed) = self.timed.as_deref_mut()
+            && !(pointer.phase == PointerPhase::Down
+                && pointer.button == Some(PointerButton::Secondary))
+        {
+            let ownership = timed
+                .state
+                .input(&timed.policy, pointer, *hit, timed.now, |event| {
+                    timed.events.push(event);
+                });
+            let claimed = ownership != PointerOwnership::Unchanged || timed.state.is_pressed();
+            let outcome = if claimed {
+                Outcome::captured().with_ownership(ownership)
+            } else {
+                Outcome::IGNORED
+            };
+            return (outcome, None);
+        }
         let outcome = match pointer.phase {
-            PointerPhase::Down => self.press(pointer.button, hit, index, now),
+            PointerPhase::Down => self.press(pointer, hit, index, now),
             PointerPhase::Up | PointerPhase::DoubleClick if std::mem::take(&mut self.double) => {
                 Outcome::set(EngineEvent::DoubleActivate)
             }
@@ -137,7 +233,7 @@ impl Component for ActivationComponent {
             return (Outcome::captured(), None);
         }
         self.clicks = DoubleClick::default();
-        (Outcome::set(EngineEvent::Activate), None)
+        (Outcome::set(self.command()), None)
     }
 
     fn kind(&self) -> Kind {

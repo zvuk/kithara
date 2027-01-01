@@ -137,6 +137,8 @@ pub(in crate::rt) fn shifted_slot(part: &DeckPart) -> Option<Slot> {
         | DeckPart::Eq(_)
         | DeckPart::Fx(_)
         | DeckPart::ContinueSource { .. }
+        | DeckPart::SourceGuard(_)
+        | DeckPart::SwapSource { .. }
         | DeckPart::Returned(_) => None,
     }
 }

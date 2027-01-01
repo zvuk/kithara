@@ -2,12 +2,6 @@ use iced::keyboard::key::{Code, Named as IcedKey};
 use kithara_ui::interact::{Input, Key, Modifiers};
 
 bitflags::bitflags! {
-    /// What a control promises to answer, which the drivers below push at
-    /// it on both hosts.
-    ///
-    /// A drag and a bare press are separate promises. A fader jumps on press,
-    /// while pressing a knob only grips it without publishing or drawing. So a
-    /// knob promises the drag, not the press.
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub(crate) struct Gestures: u8 {
         const DOUBLE_CLICK = 1 << 0;
@@ -128,6 +122,27 @@ pub(crate) const ROWS: &[Row] = &[
             .union(Gestures::WHEEL),
     },
     Row {
+        name: "BipolarKnob",
+        gestures: Gestures::DRAG
+            .union(Gestures::DOUBLE_CLICK)
+            .union(Gestures::KEYBOARD)
+            .union(Gestures::WHEEL),
+    },
+    Row {
+        name: "DualRingKnob",
+        gestures: Gestures::DRAG
+            .union(Gestures::PRESS)
+            .union(Gestures::KEYBOARD)
+            .union(Gestures::WHEEL),
+    },
+    Row {
+        name: "RouteBar",
+        gestures: Gestures::DRAG
+            .union(Gestures::PRESS)
+            .union(Gestures::KEYBOARD)
+            .union(Gestures::WHEEL),
+    },
+    Row {
         name: "Chip",
         gestures: Gestures::PRESS,
     },
@@ -213,16 +228,6 @@ pub(crate) const ROWS: &[Row] = &[
     },
 ];
 
-/// The single promise one driven sequence measures.
-///
-/// Drags and presses are separate promises, each driven by its own event.
-/// `ItemDrag` spends the first move fixing an anchor, so a drag needs two
-/// moves to cross thresholds.
-///
-/// A double click counts only when its second press publishes something a
-/// lone press does not. Keyboard promises run after focus and pass on any
-/// key taken or published event. Gestures can only change visible state (like
-/// scrolling), so host-taken input counts beside published events.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Named {
     Press,
@@ -307,14 +312,6 @@ impl Answer {
     }
 }
 
-/// Whether the press alone keeps this promise.
-///
-/// `HostLayer::handle` answers `Down` and nothing else, because
-/// `WindowCommand::Drag` gives the gesture to the window manager: no move
-/// ever comes back for the toolkit to answer. Both hosts share that layer,
-/// so this is the contract rather than a retained-host gap. It is named
-/// here instead of skipped, so the census fails the day a handover starts
-/// answering moves.
 pub(crate) fn handed_over(name: &str, named: Named) -> bool {
     name == "WindowDrag" && matches!(named, Named::Drag)
 }

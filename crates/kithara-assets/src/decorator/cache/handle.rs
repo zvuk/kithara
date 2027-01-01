@@ -8,7 +8,7 @@ use kithara_storage::{ResourceStatus, StorageResult, WaitOutcome};
 
 use crate::{
     layout::ResourceKey,
-    resource::{RawWriteHandle, ReadSide, WriteSide},
+    resource::{DiscardCoverage, RawWriteHandle, ReadSide, WriteSide},
 };
 
 pub(super) type EnforceCapacity = Arc<dyn Fn() + Send + Sync>;
@@ -169,6 +169,12 @@ impl<R> CachedReader<R> {
     pub async fn writer_released(&self) {
         let mut watch = self.writer.0.clone();
         let _ = watch.changed().await;
+    }
+}
+
+impl<W: DiscardCoverage> DiscardCoverage for CachedWriter<W> {
+    fn discard_coverage(&self) {
+        self.handle.inner.discard_coverage();
     }
 }
 

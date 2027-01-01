@@ -1,7 +1,8 @@
 use std::cell::Cell;
 
 use kithara_platform::time::Duration;
-use kithara_ui::{
+
+use super::ui::{
     app::{App, Config, Ui},
     builtin,
     interact::ScrollAxis,

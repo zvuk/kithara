@@ -11,6 +11,16 @@ pub struct Limits {
     pub entries: usize,
 }
 
+impl Limits {
+    pub(crate) fn admit(self, count: usize, payload: u64, size: u64) -> Result<u64, Error> {
+        let total = payload.checked_add(size).ok_or(Error::Limit)?;
+        if count >= self.entries || size > self.entry_bytes || total > self.payload_bytes {
+            return Err(Error::Limit);
+        }
+        Ok(total)
+    }
+}
+
 /// Invalid framing, integrity or input/output failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -61,13 +71,7 @@ impl<T> Index<T> {
 
     pub(crate) fn insert(&mut self, name: String, size: u64, value: T) -> Result<(), Error> {
         path(&name)?;
-        let payload = self.payload.checked_add(size).ok_or(Error::Limit)?;
-        if self.entries.len() >= self.limits.entries
-            || size > self.limits.entry_bytes
-            || payload > self.limits.payload_bytes
-        {
-            return Err(Error::Limit);
-        }
+        let payload = self.limits.admit(self.entries.len(), self.payload, size)?;
         if self.entries.contains_key(&name) {
             return Err(Error::Invalid("duplicate path"));
         }

@@ -1,8 +1,9 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use arc_swap::ArcSwap;
+use firewheel::node::NodeID;
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_command::{ScopeId, Seq, Ticket};
+use kithara_command::{ScopeId, Seq};
 use kithara_config::ConfigOwner;
 use kithara_output::OutputGroup;
 use kithara_platform::sync::Arc;
@@ -22,8 +23,9 @@ use crate::{
     consts::{MAX_SAMPLER_BUSES, STEREO_CHANNELS},
     session::{
         SessionError,
-        context::OutputReadiness,
-        state::{OutputPhase, SessionState},
+        context::{OutputReadiness, SessionGraph},
+        protocol::HostTicket,
+        state::{OutputPhase, SessionState, add_graph_node},
     },
 };
 
@@ -379,6 +381,8 @@ impl AttachedSampler {
 pub struct SamplerRegistration {
     pub(crate) id: DeckId,
     pub(crate) bus_count: usize,
+    /// Only direct registrations link the resident sampler processor.
+    pub(crate) install_node: fn(&mut SessionGraph, SamplerNode) -> Result<NodeID, SessionError>,
     bus_outputs: Box<[BusTapRoute]>,
     render: SamplerRender,
     publish: Input<Option<Applied>>,
@@ -492,6 +496,7 @@ impl SamplerRegistration {
         let registration = Self {
             id,
             bus_count,
+            install_node: add_graph_node::<SamplerNode>,
             bus_outputs,
             render,
             publish,
@@ -563,7 +568,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     pub fn post_sampler(
         &mut self,
         sampler: Sampler,
-    ) -> Result<(HostedSampler, Ticket<PlayError>), SamplerError> {
+    ) -> Result<(HostedSampler, HostTicket), SamplerError> {
         self.post_sampler_with_outputs(sampler, SamplerOutputs::new())
     }
 
@@ -575,7 +580,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
         &mut self,
         sampler: Sampler,
         outputs: SamplerOutputs,
-    ) -> Result<(HostedSampler, Ticket<PlayError>), SamplerError> {
+    ) -> Result<(HostedSampler, HostTicket), SamplerError> {
         let (registration, handle) =
             SamplerRegistration::prepare(self.id(), self.deck_id()?, sampler, outputs)?;
         let ticket = self.send(HostCommand::RegisterSampler(Box::new(registration)).into())?;
@@ -589,10 +594,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     ///
     /// # Errors
     /// Rejects a foreign, unbound, refused or retired registration.
-    pub fn remove_sampler(
-        &mut self,
-        sampler: &HostedSampler,
-    ) -> Result<Ticket<PlayError>, PlayError> {
+    pub fn remove_sampler(&mut self, sampler: &HostedSampler) -> Result<HostTicket, PlayError> {
         if sampler.host_id != self.id() {
             return Err(PlayError::ForeignSession);
         }

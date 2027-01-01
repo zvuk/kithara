@@ -32,6 +32,7 @@ pub(crate) enum SurfaceKind {
     /// press that opened it, so it keeps the press it last saw and the one it
     /// opened at.
     Popover {
+        choices: Option<usize>,
         pointer: Cell<Option<Point>>,
         press: Cell<Option<Point>>,
     },
@@ -40,8 +41,9 @@ pub(crate) enum SurfaceKind {
 }
 
 impl SurfaceKind {
-    pub(crate) const fn popover() -> Self {
+    pub(crate) const fn popover(choices: Option<usize>) -> Self {
         Self::Popover {
+            choices,
             pointer: Cell::new(None),
             press: Cell::new(None),
         }
@@ -82,7 +84,7 @@ impl PopoverState {
         let was_open = self.open.replace(open);
         if open
             && !was_open
-            && let SurfaceKind::Popover { pointer, press } = &self.kind
+            && let SurfaceKind::Popover { pointer, press, .. } = &self.kind
         {
             pointer.set(press.take());
         }
@@ -347,7 +349,7 @@ mod tests {
 
     #[kithara::test]
     fn every_open_latches_its_own_press_after_a_close() {
-        let state = PopoverState::new(SurfaceKind::popover());
+        let state = PopoverState::new(SurfaceKind::popover(None));
         let first = Point::new(12.0, 18.0);
         let second = Point::new(44.0, 52.0);
 

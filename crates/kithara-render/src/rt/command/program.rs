@@ -1,16 +1,16 @@
 use kithara_command::{Due, LevelInbox, ScopeId, Seq};
 use kithara_effects::{FxParamDescriptor, FxParamMapping};
-use kithara_signal::{SessionEpoch, SessionFrame};
+use kithara_signal::SessionFrame;
 
 use super::{
     super::processor::Deck,
-    parameter::{ParameterState, ProgramState},
+    parameter::{ManualGlide, ParameterState, ProgramState},
 };
 use crate::{
     bridge::{
         DeckEqChange, DeckFxChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
         DeckProtocol, DeckRefusal, DeckSnapshot, FxSlotAddress, FxTarget, LayoutRevision,
-        ParameterCurve, ParameterSnapshot, Returned,
+        ParameterCurve, ParameterSnapshot, ProgramVerdict, Returned,
     },
     rt::FxSlotStore,
 };
@@ -69,6 +69,19 @@ impl Slots {
     fn route(self, unit: usize) -> Option<usize> {
         (unit < self.units).then(|| self.fx_start() + unit)
     }
+
+    fn targets(self, part: &DeckPart) -> std::ops::Range<usize> {
+        let parameter = match part {
+            DeckPart::Eq(DeckEqChange::Layout(_) | DeckEqChange::Reset) => {
+                return DeckParameter::EQ_START..self.fx_start();
+            }
+            DeckPart::Program { program, .. } => Some(program.parameter()),
+            _ => manual_parameter(part),
+        };
+        parameter
+            .and_then(|parameter| self.of(parameter))
+            .map_or(0..0, |index| index..index + 1)
+    }
 }
 
 pub(in crate::rt) struct DeckPrograms {
@@ -85,18 +98,17 @@ impl DeckPrograms {
     pub(in crate::rt) fn new<'a>(
         scope: ScopeId,
         bands: usize,
-        fx: impl IntoIterator<Item = &'a [FxParamDescriptor]>,
+        fx: impl ExactSizeIterator<Item = &'a [FxParamDescriptor]> + Clone,
         capacity: usize,
     ) -> Self {
-        let fx: Vec<&[FxParamDescriptor]> = fx.into_iter().collect();
         let slots = Slots {
             bands,
             units: fx.len(),
-            params: fx.iter().map(|params| params.len()).max().unwrap_or(0),
+            params: fx.clone().map(<[_]>::len).max().unwrap_or(0),
         };
         let count = slots.count();
         let mut fields = vec![ParameterState::default(); count];
-        for (unit, params) in fx.iter().enumerate() {
+        for (unit, params) in fx.enumerate() {
             for (index, descriptor) in params.iter().enumerate() {
                 if let Some(field) = slots.param(unit, index).and_then(|at| fields.get_mut(at)) {
                     field.logarithmic = descriptor.mapping() == Some(FxParamMapping::Log);
@@ -113,9 +125,11 @@ impl DeckPrograms {
     }
 
     pub(in crate::rt) fn any_applied(&self) -> bool {
-        self.fields
-            .iter()
-            .any(|field| field.program.applied().is_some())
+        self.values.iter().any(|row| !row.is_empty())
+            || self
+                .fields
+                .iter()
+                .any(|field| field.program.applied().is_some())
     }
 
     pub(in crate::rt) fn begin(&mut self, parameter: DeckParameter, seq: Seq) {
@@ -140,27 +154,39 @@ impl DeckPrograms {
             .any(|field| field.program.active() == Some(seq))
     }
 
-    pub(in crate::rt) fn is_manual_param(&self, unit: usize, index: usize) -> bool {
-        self.slots
-            .param(unit, index)
-            .and_then(|slot| self.fields.get(slot))
-            .is_some_and(|field| field.program.is_manual())
-    }
-
-    pub(in crate::rt) fn owner(&self, parameter: DeckParameter) -> Option<Seq> {
-        self.slots
-            .of(parameter)
-            .and_then(|index| self.fields.get(index))
-            .and_then(|field| field.program.applied())
-    }
-
-    pub(in crate::rt) fn param_field_mut(
+    fn interrupt(
         &mut self,
-        unit: usize,
         index: usize,
-    ) -> Option<&mut ParameterState> {
-        let slot = self.slots.param(unit, index)?;
-        self.fields.get_mut(slot)
+        commands: Option<&mut [DeckPart]>,
+        at: SessionFrame,
+        replacing: bool,
+    ) -> Option<f64> {
+        let field = &mut self.fields[index];
+        let origin = commands
+            .and_then(|commands| supersede(self.slots, commands, index))
+            .map(|curve| field.takeover_value(curve, at, 0.0));
+        field.program = ProgramState::Manual;
+        let manual = field.manual.take();
+        field.origin = origin.filter(|_| replacing).map(|value| (at, value));
+        if replacing {
+            return None;
+        }
+        self.values[index].clear();
+        origin.or_else(|| manual.as_ref().map(ManualGlide::current_value))
+    }
+
+    pub(in crate::rt) fn accepts_param(&self, unit: usize, index: usize, seq: Option<Seq>) -> bool {
+        self.slots.param(unit, index).is_some_and(|slot| {
+            let field = &self.fields[slot];
+            field.authority <= seq
+                && field.program.is_manual()
+                && field.manual.is_none()
+                && self.values[slot].is_empty()
+        })
+    }
+
+    pub(in crate::rt) fn owner(&self, index: usize) -> Option<Seq> {
+        self.fields.get(index)?.program.applied()
     }
 
     /// The value a program prepared for effect parameter `index` of `unit`
@@ -176,18 +202,18 @@ impl DeckPrograms {
             .and_then(|slot| self.values(slot, frames))
     }
 
+    pub(in crate::rt) fn layout_revision(&self) -> LayoutRevision {
+        LayoutRevision::new(self.scope, self.layout)
+    }
+
     pub(in crate::rt) fn publish(
         &self,
         snapshot: &mut DeckSnapshot,
-        epoch: Option<SessionEpoch>,
         channels: [f64; DeckParameter::CHANNELS],
         knob: f64,
         mut routes: impl Iterator<Item = f64>,
         delivered: impl Fn(usize, usize) -> Option<f64>,
     ) {
-        snapshot.epoch = epoch;
-        let layout = epoch.map(|_| LayoutRevision::new(self.scope, self.layout));
-        snapshot.eq.set_layout(layout);
         for (index, field) in self.fields.iter().enumerate() {
             let program = field.program.applied();
             let authority = field.authority;
@@ -233,6 +259,46 @@ impl DeckPrograms {
             .and_then(|values| values.get(..frames))
     }
 
+    pub(in crate::rt) fn update_sample_rate(&mut self, rate: std::num::NonZeroU32) {
+        let glides = self
+            .fields
+            .iter_mut()
+            .filter_map(|field| field.manual.as_mut());
+        for manual in glides {
+            manual.smoother.update_sample_rate(rate);
+        }
+    }
+
+    pub(super) fn validate_manual(
+        &self,
+        commands: &[DeckPart],
+        seq: Seq,
+    ) -> Result<(), DeckRefusal> {
+        let slots = self.slots;
+        let older = |index: usize| self.fields[index].authority > Some(seq);
+        for part in commands {
+            if let Some(parameter) = manual_parameter(part)
+                && slots.of(parameter).is_some_and(older)
+            {
+                return Err(DeckRefusal::ParameterOutdated { parameter });
+            }
+            if matches!(
+                part,
+                DeckPart::Eq(DeckEqChange::Reset | DeckEqChange::Layout(_))
+            ) {
+                let layout = self.layout_revision();
+                if let Some(band) = (0..slots.bands).find(|&band| {
+                    layout.instance() > Some(seq) || older(DeckParameter::eq_index(band))
+                }) {
+                    return Err(DeckRefusal::ParameterOutdated {
+                        parameter: DeckParameter::EqBand { band, layout },
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::rt) fn write(
         &mut self,
         level: &LevelInbox<'_, DeckProtocol>,
@@ -252,6 +318,16 @@ impl DeckPrograms {
                 self.write_curve(index, curve, at, frames);
             } else if let Some(values) = self.values.get_mut(index) {
                 values.clear();
+                let field = &mut self.fields[index];
+                if let Some(manual) = &mut field.manual
+                    && frames <= values.capacity()
+                {
+                    values.resize(frames, 0.0);
+                    manual.write(values);
+                    if manual.smoother.has_settled() {
+                        field.manual = None;
+                    }
+                }
             }
         }
     }
@@ -284,23 +360,37 @@ fn program_in(slots: Slots, commands: &[DeckPart], index: usize) -> Option<&Deck
     })
 }
 
-fn cancels(slots: Slots, part: &DeckPart, index: usize) -> bool {
-    let parameter = match part {
-        DeckPart::Eq(DeckEqChange::Layout(_) | DeckEqChange::Reset) => {
-            return slots.eq(index);
+fn supersede(slots: Slots, commands: &mut [DeckPart], index: usize) -> Option<&ParameterCurve> {
+    commands.iter_mut().find_map(|part| match part {
+        DeckPart::Returned(Returned::Program(program))
+            if slots.of(program.parameter()) == Some(index) =>
+        {
+            program.set_verdict(ProgramVerdict::Superseded);
+            Some(program.curve())
         }
-        DeckPart::Eq(DeckEqChange::Gain { band, .. }) => {
-            return slots.eq(index) && index == DeckParameter::eq_index(*band);
+        _ => None,
+    })
+}
+
+fn manual_parameter(part: &DeckPart) -> Option<DeckParameter> {
+    Some(match *part {
+        DeckPart::Eq(DeckEqChange::Gain { band, layout, .. }) => {
+            DeckParameter::EqBand { band, layout }
         }
-        DeckPart::Fx(DeckFxChange::Route { unit, .. }) => return slots.route(*unit) == Some(index),
-        DeckPart::Program { program, .. } => return slots.of(program.parameter()) == Some(index),
-        DeckPart::Mix(DeckMixSettingsChange::Trim(_)) => DeckParameter::TRIM,
-        DeckPart::Mix(DeckMixSettingsChange::Volume(_)) => DeckParameter::VOLUME,
-        DeckPart::Mix(DeckMixSettingsChange::Crossfader(_)) => DeckParameter::CROSSFADER,
-        DeckPart::Mix(DeckMixSettingsChange::Filter(_)) => DeckParameter::FILTER,
-        _ => return false,
-    };
-    parameter == index
+        DeckPart::Fx(DeckFxChange::Route { unit, .. }) => DeckParameter::Fx {
+            unit,
+            target: FxTarget::Route,
+        },
+        DeckPart::Fx(DeckFxChange::Param { unit, change }) => DeckParameter::Fx {
+            unit,
+            target: FxTarget::Param(change.index),
+        },
+        DeckPart::Mix(DeckMixSettingsChange::Trim(_)) => DeckParameter::Trim,
+        DeckPart::Mix(DeckMixSettingsChange::Volume(_)) => DeckParameter::Volume,
+        DeckPart::Mix(DeckMixSettingsChange::Crossfader(_)) => DeckParameter::Crossfader,
+        DeckPart::Mix(DeckMixSettingsChange::Filter(_)) => DeckParameter::Filter,
+        _ => return None,
+    })
 }
 
 impl Deck {
@@ -309,12 +399,13 @@ impl Deck {
         level: &mut LevelInbox<'_, DeckProtocol>,
         fx_slots: Option<&FxSlotStore>,
         frames: usize,
+        start: SessionFrame,
     ) -> bool {
         let Some(store) = fx_slots else {
             return false;
         };
         if self.fx_store_revision != store.before_revision() {
-            self.sync_fx_before_block(level, store);
+            self.sync_fx_before_block(level, store, start);
         }
         let dirty = store.has_block_changes() || self.fx_store_revision != store.revision();
         if frames == 0 && dirty {
@@ -335,6 +426,7 @@ impl Deck {
         level: &mut LevelInbox<'_, DeckProtocol>,
         fx_slots: Option<&FxSlotStore>,
         offset: usize,
+        at: SessionFrame,
     ) {
         let Some(store) = fx_slots.filter(|s| s.has_block_changes()) else {
             return;
@@ -343,26 +435,50 @@ impl Deck {
             let FxSlotAddress::Rack(s) = e.change.slot else {
                 continue;
             };
-            let Some(f) = self.programs.param_field_mut(s, e.change.change.index) else {
+            let change = e.change.change;
+            let Some(index) = self.programs.slots.param(s, change.index) else {
                 continue;
             };
-            let prev = std::mem::replace(&mut f.program, ProgramState::Manual).active();
-            (f.authority, f.seen_revision) = (Some(e.seq), e.revision);
-            if let Some(seq) = prev {
-                self.complete_output(level, seq);
+            let field = &mut self.programs.fields[index];
+            field.seen_revision = e.revision;
+            if field.authority < Some(e.seq) {
+                field.authority = Some(e.seq);
+                self.take_fx_param(level, index, change.value, at);
             }
+        }
+    }
+
+    fn take_fx_param(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        index: usize,
+        target: f64,
+        at: SessionFrame,
+    ) {
+        let previous = self.programs.fields[index].program.active();
+        let commands = previous.and_then(|seq| level.committed_mut(seq));
+        let origin = self.programs.interrupt(index, commands, at, false);
+        self.programs.fields[index].manual =
+            origin.map(|value| ManualGlide::effect(value, target, self.sample_rate));
+        if let Some(seq) = previous {
+            self.complete_output(level, seq);
         }
     }
 
     pub(in crate::rt) fn cancel_program_epoch(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
         self.fx_store_revision = 0;
         for index in 0..self.programs.fields.len() {
+            self.programs.values[index].clear();
             let Some(field) = self.programs.fields.get_mut(index) else {
                 continue;
             };
             let previous = field.program.active();
             field.program = ProgramState::Manual;
+            field.origin = None;
             if let Some(seq) = previous {
+                if let Some(commands) = level.committed_mut(seq) {
+                    let _ = supersede(self.programs.slots, commands, index);
+                }
                 self.complete_output(level, seq);
             }
         }
@@ -372,27 +488,30 @@ impl Deck {
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
         store: &FxSlotStore,
+        at: SessionFrame,
     ) {
         let units = self.render.fx_units().min(store.rack_slots());
         for unit in 0..units {
             let slot = FxSlotAddress::Rack(unit);
             for idx in 0..store.param_count(slot) {
-                let Some((_, auth, rev)) = store.before_param(slot, idx) else {
+                let Some((target, auth, rev)) = store.before_param(slot, idx) else {
                     continue;
                 };
-                let Some(f) = self.programs.param_field_mut(unit, idx) else {
+                let Some(index) = self.programs.slots.param(unit, idx) else {
                     continue;
                 };
+                let f = &mut self.programs.fields[index];
                 if f.seen_revision == rev {
                     continue;
                 }
                 let was_init = f.seen_revision != 0;
-                (f.seen_revision, f.authority) = (rev, auth);
-                if was_init {
-                    let prev = std::mem::replace(&mut f.program, ProgramState::Manual).active();
-                    if let Some(seq) = prev {
-                        self.complete_output(level, seq);
-                    }
+                f.seen_revision = rev;
+                if f.authority >= auth {
+                    continue;
+                }
+                f.authority = auth;
+                if was_init || f.program.active().is_some() || f.manual.is_some() {
+                    self.take_fx_param(level, index, target, at);
                 }
             }
         }
@@ -426,17 +545,17 @@ impl Deck {
         due: &mut Due<'_, DeckProtocol>,
         part: &DeckPart,
     ) {
-        for index in 0..self.programs.fields.len() {
-            if !cancels(self.programs.slots, part, index) {
-                continue;
+        let replacing = matches!(part, DeckPart::Program { .. });
+        let at = due.at();
+        for index in self.programs.slots.targets(part) {
+            let previous = self.programs.fields[index].program.active();
+            let commands = previous.and_then(|seq| due.committed_mut(seq));
+            let origin = self.programs.interrupt(index, commands, at, replacing);
+            if !replacing {
+                self.programs.fields[index].authority = Some(due.seq());
             }
-            let Some(field) = self.programs.fields.get_mut(index) else {
-                continue;
-            };
-            let previous = field.program.active();
-            field.program = ProgramState::Manual;
-            if !matches!(part, DeckPart::Program { .. }) {
-                field.authority = Some(due.seq());
+            if let Some(value) = origin {
+                self.seed_manual(index, value, part);
             }
             if let Some(seq) = previous
                 && due
@@ -455,7 +574,35 @@ impl Deck {
         }
     }
 
-    fn validate_eq_kill(
+    fn seed_manual(&mut self, index: usize, value: f64, part: &DeckPart) {
+        match *part {
+            DeckPart::Mix(DeckMixSettingsChange::Filter(target)) => {
+                self.programs.fields[index].manual = Some(ManualGlide::native(
+                    value,
+                    f64::from(target),
+                    self.sample_rate,
+                ));
+            }
+            DeckPart::Eq(DeckEqChange::Gain { .. } | DeckEqChange::Reset) => {
+                let bands = DeckParameter::EQ_START..self.programs.slots.fx_start();
+                let rows = &mut self.programs.values[bands];
+                for row in &mut *rows {
+                    row.clear();
+                }
+                rows[index - DeckParameter::EQ_START].push(value);
+                self.render.seed_eq(rows);
+            }
+            DeckPart::Fx(DeckFxChange::Param { change, .. }) => {
+                self.programs.fields[index].manual =
+                    Some(ManualGlide::effect(value, change.value, self.sample_rate));
+            }
+            DeckPart::Fx(DeckFxChange::Route { unit, .. }) => self.render.seed_route(unit, value),
+            DeckPart::Mix(_) => self.render.take_channel(index, value),
+            _ => {}
+        }
+    }
+
+    fn validate_eq_band(
         &self,
         band: usize,
         layout: LayoutRevision,
@@ -476,9 +623,7 @@ impl Deck {
         layout: LayoutRevision,
         layout_changes: bool,
     ) -> Result<(), DeckRefusal> {
-        if layout_changes
-            || layout != LayoutRevision::new(self.programs.scope, self.programs.layout)
-        {
+        if layout_changes || layout != self.programs.layout_revision() {
             return Err(DeckRefusal::ParameterOutdated {
                 parameter: DeckParameter::EqBand { band, layout },
             });
@@ -486,20 +631,19 @@ impl Deck {
         Ok(())
     }
 
-    pub(in crate::rt) fn validate_program_at(
-        commands: &[DeckPart],
-        at: SessionFrame,
-    ) -> Result<(), DeckRefusal> {
-        for part in commands {
-            if let DeckPart::Program { program, .. } = part
-                && program.start() != at
-            {
-                return Err(DeckRefusal::ProgramClock {
-                    parameter: program.parameter(),
-                });
-            }
-        }
-        Ok(())
+    pub(super) fn accepts_fx_range(
+        &self,
+        unit: usize,
+        index: usize,
+        range: std::ops::RangeInclusive<f64>,
+    ) -> bool {
+        self.render
+            .fx_param(unit, index)
+            .filter(|descriptor| descriptor.mapping().is_some())
+            .is_some_and(|descriptor| {
+                descriptor.range().contains(range.start())
+                    && descriptor.range().contains(range.end())
+            })
     }
 
     /// Check that a band or unit program names the layout the deck holds.
@@ -523,15 +667,7 @@ impl Deck {
                 }
                 if let FxTarget::Param(index) = target {
                     let range = program.curve().value_range();
-                    let takes = self
-                        .render
-                        .fx_param(unit, index)
-                        .filter(|descriptor| descriptor.mapping().is_some())
-                        .is_some_and(|descriptor| {
-                            descriptor.range().contains(range.start())
-                                && descriptor.range().contains(range.end())
-                        });
-                    if !takes {
+                    if !self.accepts_fx_range(unit, index, range) {
                         return Err(unavailable);
                     }
                 }
@@ -557,8 +693,11 @@ impl Deck {
             }
         }
         for (index, part) in commands.iter().enumerate() {
-            if let DeckPart::Eq(DeckEqChange::Kill { band, layout, .. }) = *part {
-                self.validate_eq_kill(band, layout, layout_changes)?;
+            if let DeckPart::Eq(
+                DeckEqChange::Kill { band, layout, .. } | DeckEqChange::Gain { band, layout, .. },
+            ) = *part
+            {
+                self.validate_eq_band(band, layout, layout_changes)?;
             }
             let DeckPart::Program {
                 epoch,
@@ -577,12 +716,10 @@ impl Deck {
             let field = self.programs.fields.get(slot).ok_or(unavailable)?;
             self.validate_program_scope(program, layout_changes)?;
             if *authority != field.authority
-                || commands.iter().any(|part| {
-                    !matches!(part, DeckPart::Program { .. }) && cancels(slots, part, slot)
+                || commands.iter().enumerate().any(|(other, part)| {
+                    (other < index || !matches!(part, DeckPart::Program { .. }))
+                        && slots.targets(part).contains(&slot)
                 })
-                || commands
-                    .get(..index)
-                    .is_some_and(|prefix| prefix.iter().any(|part| cancels(slots, part, slot)))
             {
                 return Err(DeckRefusal::ParameterOutdated { parameter });
             }

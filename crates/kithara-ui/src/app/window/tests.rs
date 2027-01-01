@@ -3,15 +3,36 @@ use std::path::PathBuf;
 use kithara_platform::time::{Duration, Instant, WallInstant};
 use kithara_test_utils::kithara;
 use wgpu_vello::SurfaceError;
-use winit::dpi::PhysicalPosition;
+use winit::{
+    dpi::PhysicalPosition,
+    event::{ElementState, MouseButton},
+};
 
 use super::runner::{
-    Clicks, FrameClock, IdleClock, SurfaceRecovery, scale_pointer, surface_recovery,
+    Clicks, FrameClock, SurfaceRecovery, mouse_event, scale_pointer, surface_recovery, wake_at,
 };
 use crate::{
     draw::Pt,
+    interact::{PointerButton, PointerPhase},
     render::{OsFileEvent, UiEvent},
 };
+
+#[kithara::test]
+fn the_window_forwards_both_edges_of_non_primary_presses() {
+    for (state, phase) in [
+        (ElementState::Pressed, PointerPhase::Down),
+        (ElementState::Released, PointerPhase::Up),
+    ] {
+        assert_eq!(
+            mouse_event(state, MouseButton::Right),
+            (phase, PointerButton::Secondary)
+        );
+        assert_eq!(
+            mouse_event(state, MouseButton::Other(6)),
+            (phase, PointerButton::Other(6))
+        );
+    }
+}
 
 #[kithara::test]
 fn the_frame_clock_reports_the_gap_between_two_wakes() {
@@ -29,15 +50,13 @@ fn the_frame_clock_reports_the_gap_between_two_wakes() {
 }
 
 #[kithara::test]
-fn idle_clock_wakes_once_per_period() {
+fn idle_has_no_wake_and_delays_use_the_earliest_deadline() {
     let start = WallInstant::now();
-    let mut clock = IdleClock::new(start);
-
-    assert!(!clock.wake(start));
-    assert!(!clock.wake(start + IdleClock::PERIOD / 2));
-    assert!(clock.wake(start + IdleClock::PERIOD));
-    assert!(!clock.wake(start + IdleClock::PERIOD));
-    assert!(clock.wake(start + IdleClock::PERIOD * 2));
+    let at = Duration::from_millis;
+    assert_eq!(wake_at(start, at(10), None, None), None);
+    let wake = wake_at(start, at(10), Some(at(50)), Some(at(30)));
+    assert_eq!(wake, Some(start + at(20)));
+    assert_eq!(wake_at(start, at(10), Some(at(5)), None), Some(start));
 }
 
 #[kithara::test]

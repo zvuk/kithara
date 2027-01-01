@@ -1,5 +1,6 @@
 mod arena_contracts;
 mod core;
+mod deck_source;
 mod eq_programs;
 mod filter;
 mod filter_programs;
@@ -18,6 +19,8 @@ mod rt_click;
 mod rt_metrics;
 mod snapshot_contracts;
 mod stop;
+mod takeover;
+mod transitions;
 mod transport;
 mod zero_fade;
 
@@ -33,12 +36,11 @@ use self::core::{
     A, AudioSpec, B, BLOCK, Batch, CrossfadeCurve, CrossfadeSettings, DeckEqChange,
     DeckMixerConfig, DeckPart, DeckRefusal, DeckReply, Duration, EqConfig, Fade, FadeDir, GainDb,
     InstantSamples, LEVEL, Outcome, OutputContext, PacketRing, PcmPacket, ProcStore, RATE,
-    Rejection, Returned, Seconds, SessionEpoch, SessionFrame, SilenceMask, TestEnds, TestMixer,
-    ToPrimitive, When, assert_applied_at, assert_stopped_once, at, cast, chunk, constant_half,
-    dc_start, eq_layout, frame_at, mixer, mixer_with_config, mixer_with_shape,
-    mixer_without_declick, outcome_of, pcm, pcm_samples, pcm_start, pools, proc_info, receipts,
-    render, render_frames, render_frames_in, render_realtime, render_stereo, send, send_on, shape,
-    start_dc,
+    Rejection, Returned, Seconds, SessionEpoch, SessionFrame, TestEnds, TestMixer, ToPrimitive,
+    When, assert_applied_at, assert_stopped_once, at, cast, chunk, constant_half, dc_start,
+    eq_layout, frame_at, mixer, mixer_with_config, mixer_with_shape, mixer_without_declick,
+    outcome_of, pcm, pcm_samples, pcm_start, pools, proc_info, receipts, render, render_frames,
+    render_frames_in, render_realtime, render_stereo, send, send_on, shape, start_dc,
 };
 use super::{
     super::{context::read_render_context, track::PlayerTrack},

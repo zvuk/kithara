@@ -98,6 +98,7 @@ impl PlayerTrack {
     }
 
     pub(crate) fn advance(&mut self, range: Range<usize>, sink: &mut RtSink<'_>) {
+        self.output.advance_manual(range.len());
         let fading_out = self.fade.is_fading_out();
         let remaining = self.fade.remaining();
         self.fade.advance(range.len());
@@ -265,6 +266,7 @@ impl PlayerTrack {
     }
 
     pub fn set_host_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        self.output.update_sample_rate(sample_rate);
         self.fade.update_sample_rate(sample_rate);
         self.gate.update_sample_rate(sample_rate);
         self.sample_rate = sample_rate;
