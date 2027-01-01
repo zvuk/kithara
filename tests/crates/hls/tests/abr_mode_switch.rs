@@ -2438,8 +2438,10 @@ fn trace_sequence(trace: &[(u64, SwitchTrace)], step: SwitchTrace) -> u64 {
     trace
         .iter()
         .find(|(_, candidate)| *candidate == step)
-        .map(|(sequence, _)| *sequence)
-        .unwrap_or_else(|| panic!("missing {step:?} in {trace:?}"))
+        .map_or_else(
+            || panic!("missing {step:?} in {trace:?}"),
+            |(sequence, _)| *sequence,
+        )
 }
 
 fn flac_landing(trace: &[(u64, SwitchTrace)]) -> Option<(u64, RequestId, usize)> {
