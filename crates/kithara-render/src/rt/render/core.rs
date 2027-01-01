@@ -111,19 +111,11 @@ impl RenderPass {
         programs: &DeckPrograms,
     ) -> Result<(), GainShapeError> {
         self.prepare_output(Some(programs));
-        for parameter in [
-            DeckParameter::Trim,
-            DeckParameter::Volume,
-            DeckParameter::Crossfader,
-        ] {
-            let Some(value) = parameter
-                .fixed()
-                .and_then(|index| programs.values(index, frames))
-                .and_then(<[f64]>::last)
-            else {
+        for index in 0..DeckParameter::CHANNELS {
+            let Some(&value) = programs.values(index, frames).and_then(<[f64]>::last) else {
                 continue;
             };
-            self.seed_channel(parameter, *value);
+            self.seed_channel(index, value);
         }
         self.eq.advance_gains(programs.eq_values(), frames)?;
         for (index, unit) in self.units.iter_mut().enumerate() {
@@ -158,14 +150,7 @@ impl RenderPass {
         self.trim_takeover = false;
         self.trim.reset_to_target();
         self.trim_value = self.trim.target_value();
-        self.mute_gain = mute_amplitude(self.mix);
-        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
-            if matches!(self.output_factors[index], OutputFactor::Program(_)) {
-                continue;
-            }
-            self.output_factors[index] =
-                OutputFactor::combined(output_amplitude(self.mix, index), self.mute_gain);
-        }
+        self.reset_combined(true);
         self.snap_output(output_target(self.mix, &self.output_factors));
     }
 
@@ -191,12 +176,7 @@ impl RenderPass {
                     };
                     kithara_dsp::narrow_f64(values, output);
                     if let Some(&value) = output.last() {
-                        let parameter = if index == DeckParameter::VOLUME {
-                            DeckParameter::Volume
-                        } else {
-                            DeckParameter::Crossfader
-                        };
-                        self.seed_channel(parameter, f64::from(value));
+                        self.seed_channel(index, f64::from(value));
                     }
                 }
             }
@@ -290,18 +270,18 @@ impl RenderPass {
             .expect("invariant: one addressed EQ frame");
     }
 
-    fn seed_channel(&mut self, parameter: DeckParameter, value: f64) {
+    fn seed_channel(&mut self, index: usize, value: f64) {
         let value: f32 = value.as_();
-        match parameter {
-            DeckParameter::Trim => {
+        match index {
+            DeckParameter::TRIM => {
                 self.trim_value = value;
                 self.trim.set_value(value);
                 self.trim.reset_to_target();
             }
-            DeckParameter::Volume => self
+            DeckParameter::VOLUME => self
                 .mix
                 .apply_change(DeckMixSettingsChange::Volume(value.into())),
-            DeckParameter::Crossfader => {
+            DeckParameter::CROSSFADER => {
                 if let Some(value) = CrossfaderGain::checked(value) {
                     self.mix
                         .apply_change(DeckMixSettingsChange::Crossfader(value));
@@ -311,16 +291,15 @@ impl RenderPass {
         }
     }
 
-    pub(in crate::rt) fn take_channel(&mut self, parameter: DeckParameter, value: f64) {
-        self.seed_channel(parameter, value);
-        let (index, other) = match parameter {
-            DeckParameter::Trim => {
+    pub(in crate::rt) fn take_channel(&mut self, index: usize, value: f64) {
+        self.seed_channel(index, value);
+        let other = match index {
+            DeckParameter::TRIM => {
                 self.trim_takeover = true;
                 return;
             }
-            DeckParameter::Volume => (DeckParameter::VOLUME, DeckParameter::CROSSFADER),
-            DeckParameter::Crossfader => (DeckParameter::CROSSFADER, DeckParameter::VOLUME),
-            _ => return,
+            DeckParameter::VOLUME => DeckParameter::CROSSFADER,
+            _ => DeckParameter::VOLUME,
         };
         let entering = !self.output_factors[index].separate();
         self.start_output_glide(index);

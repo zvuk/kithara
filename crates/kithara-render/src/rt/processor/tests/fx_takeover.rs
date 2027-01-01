@@ -1,5 +1,8 @@
 use super::{
-    super::{OutputContext, Returned, SmootherConfig, takeover::check_shared_batch},
+    super::{
+        OutputContext, Returned,
+        takeover::{check_shared_batch, reference_glide},
+    },
     A, BLOCK, CurveShape, DeckFxChange, DeckPart, DeckRefusal, FxParamChange, FxParamDescriptor,
     FxParamMapping, FxParamUnit, FxRackSnapshot, FxSlotChange, FxSlotParam, FxSlotStore, N,
     Outcome, Probe, ProcBuffers, ROUTE, Rack, Rejection, SessionEpoch, TestMixer, ToPrimitive,
@@ -121,13 +124,7 @@ fn manual_fx_parameter_takeover_keeps_the_dry_wet_program_running() {
     let taken = ends.deck.snapshot.read();
     let wet = taken.parameter(param(0, 0)).expect("param");
     assert_eq!((wet.authority(), wet.program()), (Some(slot_seq), None));
-    let mut ramp = kithara_dsp::param::SmoothedParam64::new(
-        0.0,
-        1.0,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    ramp.set_value(1.0);
+    let mut ramp = reference_glide(0.0, 1.0);
     for _ in 0..BLOCK {
         ramp.next_smoothed();
         ramp.settle();

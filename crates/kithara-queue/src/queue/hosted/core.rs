@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, task::Waker};
+use std::{fmt::Display, num::NonZeroU32, task::Waker};
 
 use kithara_bufpool::HasPool;
 use kithara_command::{Batch, Outcome, Receipt, Rejection, Seq, When};
@@ -28,6 +28,12 @@ struct DeckSettlement {
     removal_result: Option<Settled>,
 }
 
+#[cold]
+#[inline(never)]
+fn warn_queue(error: &dyn Display, message: &'static str) {
+    warn!(%error, "{message}");
+}
+
 impl<S, F> Queue<S, F>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -44,10 +50,13 @@ where
             .is_some_and(|target| target.reason == crate::AdvanceReason::RemovedCurrent)
         {
             if let Err(error) = self.abandon_removal_entry() {
-                warn!(%error, "rejected removal could not retain its neighbor");
+                warn_queue(&error, "rejected removal could not retain its neighbor");
             }
         } else if let Err(error) = self.cancel_target(out) {
-            warn!(%error, "rejected removal could not cancel its dependent entry");
+            warn_queue(
+                &error,
+                "rejected removal could not cancel its dependent entry",
+            );
         }
         Settled::Rejected {
             seq,
@@ -183,7 +192,7 @@ where
             {
                 parked.load = None;
                 if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
-                    warn!(%error, "refused background open waits for release");
+                    warn_queue(&error, "refused background open waits for release");
                 }
                 if !leaving && !self.tracks.is_changing_source(id) {
                     let failure = self.tracks.fail(id, &refusal(&reason).into());
@@ -374,11 +383,10 @@ where
             }
             TrackReceipt::Event(event) => {
                 let named: TrackReceipt<'_> = TrackReceipt::Event(event);
-                for index in self.active.indices(|active| named.names(active.slot)) {
-                    if let Some(active) = self.active.get_mut(index) {
-                        outcomes
-                            .push((index, active.track.settle(TrackReceipt::Event(event), out)));
-                    }
+                let tracks = self.active.iter_mut().enumerate();
+                let recipients = tracks.filter(|(_, active)| named.names(active.slot));
+                for (index, active) in recipients {
+                    outcomes.push((index, active.track.settle(TrackReceipt::Event(event), out)));
                 }
                 self.item_event(event, output, out);
             }
@@ -410,14 +418,18 @@ where
             track_result
         };
         if let Err(error) = self.release_tails(out) {
-            warn!(%error, "outgoing queue track could not release");
+            warn_queue(&error, "outgoing queue track could not release");
         }
-        if let Err(error) = self.enter_armed(out) {
-            warn!(%error, "loaded queue target could not enter");
-        }
-        self.reap_released();
+        self.enter_and_reap(out);
         self.publish();
         result
+    }
+
+    fn enter_and_reap(&mut self, out: &mut Outbox<'_>) {
+        if let Err(error) = self.enter_armed(out) {
+            warn_queue(&error, "loaded queue target could not enter");
+        }
+        self.reap_released();
     }
 
     pub(super) fn tick_with_output(
@@ -433,20 +445,14 @@ where
         for track in self.active.tracks_mut() {
             while track.lane_receipt().is_some() {}
         }
-        for active in self.active.iter_mut() {
-            active.track.tick(now, out);
-        }
-        for parked in self.active.parked_iter_mut() {
-            parked.track.tick(now, out);
+        for track in self.active.tracks_mut() {
+            track.tick(now, out);
         }
         self.reconcile_parked(out);
         if let Err(error) = self.tick_deadlines(now, output, out) {
-            warn!(%error, "queue deadline could not advance");
+            warn_queue(&error, "queue deadline could not advance");
         }
-        if let Err(error) = self.enter_armed(out) {
-            warn!(%error, "loaded queue target could not enter");
-        }
-        self.reap_released();
+        self.enter_and_reap(out);
         if self.active.parked_len() < parked {
             self.pump_loads(output, out);
         }
@@ -470,7 +476,7 @@ where
                     if let Some(parked) = self.active.parked_get_mut(index) {
                         parked.load = None;
                         if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
-                            warn!(%error, "failed background track waits for release");
+                            warn_queue(&error, "failed background track waits for release");
                         }
                     }
                     if !self.tracks.is_changing_source(id)
@@ -616,7 +622,7 @@ where
         {
             self.deck.mixer.output_meter = None;
             self.deck.mixer.epoch = None;
-            warn!(%error, "queue tracks could not adopt the output rate");
+            warn_queue(&error, "queue tracks could not adopt the output rate");
             return output;
         }
         self.deck.mix = pass.mix;
@@ -710,10 +716,10 @@ where
             && self.config.action_at_item_end == ActionAtItemEnd::Pause
             && let Err(error) = self.transport(TrackCommand::Pause { at: When::Next }, out)
         {
-            warn!(%error, "queue could not pause its ended track");
+            warn_queue(&error, "queue could not pause its ended track");
         }
         if current && let Err(error) = self.tick_deadlines(at, output, out) {
-            warn!(%error, "queue could not settle its ended track");
+            warn_queue(&error, "queue could not settle its ended track");
         }
     }
 
@@ -815,7 +821,7 @@ where
             ) {
                 Ok(Some(_)) => {}
                 Ok(None) => self.current = None,
-                Err(error) => warn!(%error, "queue could not advance after source failure"),
+                Err(error) => warn_queue(&error, "queue could not advance after source failure"),
             }
         }
     }

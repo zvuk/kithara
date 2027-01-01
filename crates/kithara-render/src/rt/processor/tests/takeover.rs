@@ -5,7 +5,7 @@ use super::{
     A, BLOCK, DeckMixerConfig, DeckPart, DeckRefusal, DeckReply, Fade, Outcome, Rejection,
     Returned, Seq, SessionEpoch, SmootherConfig, TestEnds, ToPrimitive, assert_applied_at, at,
     frame_at, kithara, mixer_with_config, outcome_of, pcm_start,
-    programs::{part, playing, program},
+    programs::{part, playing, program, send_pair},
     receipts, render_frames, render_frames_in, send, shape, start_dc,
 };
 use crate::bridge::{
@@ -43,6 +43,14 @@ pub(super) fn check_shared_batch(parts: &[DeckPart]) {
     assert_eq!(second.verdict(), ProgramVerdict::Completed);
 }
 
+pub(super) fn reference_glide(from: f64, to: f64) -> SmoothedParam64 {
+    let span = (to - from).abs();
+    let mut glide =
+        SmoothedParam64::new(from, span, SmootherConfig::default(), shape().sample_rate);
+    glide.set_value(to);
+    glide
+}
+
 fn slot_part(ends: &mut TestEnds, program: SlotGainProgram) -> DeckPart {
     let observed = ends.deck.snapshot.read().slots[A.index()];
     DeckPart::GainProgram {
@@ -72,14 +80,7 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
     ])
     .expect("one knot");
     let replacement = slot_part(&mut ends, replacement);
-    let when = at(BLOCK + 8);
-    let (owner, replaced) = if manual_first {
-        let owner = send(&mut ends, when, vec![manual]);
-        (owner, send(&mut ends, when, vec![replacement]))
-    } else {
-        let replaced = send(&mut ends, when, vec![replacement]);
-        (send(&mut ends, when, vec![manual]), replaced)
-    };
+    let (owner, replaced) = send_pair(&mut ends, BLOCK + 8, manual, replacement, manual_first);
     let stale = SlotGainProgram::new(vec![
         ParameterKnot::new(frame_at(BLOCK + 20), 0.0, CurveShape::HOLD).expect("old mute"),
     ])
@@ -90,9 +91,7 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
     for offset in (0..32).step_by(block) {
         pcm.extend(render_frames(&mut mixer, BLOCK + offset, block));
     }
-    let mut reference =
-        SmoothedParam64::new(0.5, 0.25, SmootherConfig::default(), shape().sample_rate);
-    reference.set_value(0.75);
+    let mut reference = reference_glide(0.5, 0.75);
     for &sample in &pcm[8..] {
         reference.next_smoothed();
         reference.settle();
@@ -233,9 +232,7 @@ fn early_slot_replacement_uses_its_own_first_knot_for_a_later_manual_write() {
     let owner = send(&mut ends, at(at_knot), vec![manual]);
     let pcm = render_frames(&mut mixer, BLOCK, 17);
     assert_eq!(&pcm[..16], &[0.75; 16]);
-    let mut reference =
-        SmoothedParam64::new(0.25, 0.25, SmootherConfig::default(), shape().sample_rate);
-    reference.set_value(0.5);
+    let mut reference = reference_glide(0.25, 0.5);
     assert_eq!(pcm[16], reference.next_smoothed().to_f32().expect("gain"));
     let output = ends.deck.snapshot.read().slots[A.index()].output;
     assert_eq!(output.authority(), Some(owner));

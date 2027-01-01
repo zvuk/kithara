@@ -2,8 +2,8 @@ use super::{
     A, BLOCK, CrossfadeCurve, CrossfadeSettings, DeckEqChange, DeckMixerConfig, DeckPart,
     DeckRefusal, EqConfig, Fade, GainDb, Outcome, Rejection, Returned, Seconds, SessionEpoch,
     SessionFrame, TestEnds, TestMixer, ToPrimitive, assert_applied_at, assert_stopped_once, at,
-    eq_layout, frame_at, kithara, mixer_with_config, outcome_of, pools, receipts, render_frames,
-    send, shape, start_dc,
+    eq_layout, frame_at, kithara, mixer_with_config, outcome_of, pools, programs::send_pair,
+    receipts, render_frames, send, shape, start_dc,
 };
 use crate::bridge::{
     CurveShape, DeckParameter, DeckProgram, LayoutRevision, ParameterKnot, ProgramVerdict,
@@ -332,13 +332,8 @@ fn same_frame_manual_control_does_not_start_from_an_unrendered_replacement() {
             layout: ends.deck.snapshot.read().eq.layout().expect("EQ layout"),
             gain: GainDb::MAX,
         });
-        let (manual_seq, replacement_seq) = if manual_first {
-            let manual = send(&mut ends, at(BLOCK + 10), vec![manual]);
-            (manual, send(&mut ends, at(BLOCK + 10), vec![replacement]))
-        } else {
-            let replacement = send(&mut ends, at(BLOCK + 10), vec![replacement]);
-            (send(&mut ends, at(BLOCK + 10), vec![manual]), replacement)
-        };
+        let (manual_seq, replacement_seq) =
+            send_pair(&mut ends, BLOCK + 10, manual, replacement, manual_first);
         let pcm = render_frames(&mut mixer, BLOCK + 8, 24);
         let smoothing = EqConfig::builder(pools()).build().smoothing();
         let coeff = kithara_dsp::param::SmoothingFilterCoeff::new(

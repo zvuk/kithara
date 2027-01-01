@@ -95,22 +95,6 @@ impl ParameterState {
     }
 }
 
-fn glide(from: f64, to: f64, rate: NonZeroU32) -> SmoothedParam64 {
-    let mut gain = SmoothedParam64::new(from, (to - from).abs(), SmootherConfig::default(), rate);
-    gain.set_value(to);
-    gain
-}
-
-fn write_glide(gain: &mut SmoothedParam64, values: &mut [f64]) {
-    for value in values {
-        if !gain.has_settled() {
-            gain.next_smoothed();
-            gain.settle();
-        }
-        *value = gain.current_value();
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::rt) struct ManualGlide {
     pub(in crate::rt) smoother: SmoothedParam64,
@@ -119,8 +103,11 @@ pub(in crate::rt) struct ManualGlide {
 
 impl ManualGlide {
     pub(in crate::rt) fn native(from: f64, to: f64, rate: NonZeroU32) -> Self {
+        let mut smoother =
+            SmoothedParam64::new(from, (to - from).abs(), SmootherConfig::default(), rate);
+        smoother.set_value(to);
         Self {
-            smoother: glide(from, to, rate),
+            smoother,
             endpoints: None,
         }
     }
@@ -135,13 +122,24 @@ impl ManualGlide {
 
     pub(in crate::rt) fn effect(from: f64, to: f64, rate: NonZeroU32) -> Self {
         Self {
-            smoother: glide(0.0, 1.0, rate),
             endpoints: Some([from, to]),
+            ..Self::native(0.0, 1.0, rate)
         }
     }
 
+    pub(in crate::rt) fn step(&mut self) -> bool {
+        if self.smoother.has_settled() {
+            return true;
+        }
+        self.smoother.next_smoothed();
+        self.smoother.settle()
+    }
+
     pub(in crate::rt) fn write(&mut self, values: &mut [f64]) {
-        write_glide(&mut self.smoother, values);
+        for value in &mut *values {
+            self.step();
+            *value = self.smoother.current_value();
+        }
         if let Some(endpoints) = self.endpoints {
             CurveShape::LINEAR.process(values, endpoints);
         }

@@ -70,6 +70,22 @@ pub(super) fn part(ends: &mut TestEnds, program: DeckProgram) -> DeckPart {
     }
 }
 
+pub(super) fn send_pair(
+    ends: &mut TestEnds,
+    frame: usize,
+    manual: DeckPart,
+    program: DeckPart,
+    manual_first: bool,
+) -> (Seq, Seq) {
+    let mut write = |part| send(ends, at(frame), vec![part]);
+    if manual_first {
+        (write(manual), write(program))
+    } else {
+        let seq = write(program);
+        (write(manual), seq)
+    }
+}
+
 #[kithara::test]
 fn every_channel_snapshot_reports_the_value_and_owner_of_its_audio_frame() {
     let (mut mixer, mut ends) = playing(DeckMixSettings::default());
@@ -758,13 +774,7 @@ fn entering_program_preserves_the_other_output_glide(
         let start = BLOCK + 8;
         let other = part(&mut ends, program(entering, start, start + 32, 0.25, 0.25));
         let manual = channel_mix(taken, 0.125);
-        let (manual_seq, other_seq) = if manual_first {
-            let seq = send(&mut ends, at(start), vec![manual]);
-            (seq, send(&mut ends, at(start), vec![other]))
-        } else {
-            let seq = send(&mut ends, at(start), vec![other]);
-            (send(&mut ends, at(start), vec![manual]), seq)
-        };
+        let (manual_seq, other_seq) = send_pair(&mut ends, start, manual, other, manual_first);
         let mut pcm = Vec::new();
         for offset in (0..32).step_by(block) {
             pcm.extend(render_frames(&mut mixer, BLOCK + offset, block));
@@ -835,14 +845,7 @@ fn settled_takeover_rejoins_manual_gain_before_the_next_program(
         let next = start + 2;
         let other = part(&mut ends, program(entering, next, next + 32, 0.5, 0.5));
         let manual = channel_mix(taken, 1.0);
-        let writes = if manual_first {
-            [manual, other]
-        } else {
-            [other, manual]
-        };
-        for write in writes {
-            send(&mut ends, at(next), vec![write]);
-        }
+        send_pair(&mut ends, next, manual, other, manual_first);
         render_frames(&mut mixer, BLOCK, 8);
         render_bits(&mut mixer, start, blocks)
     };
@@ -906,11 +909,7 @@ fn pending_takeover_preserves_the_other_manual_ramp_in_both_orders(
             writes.reverse();
         }
         send(&mut ends, at(BLOCK), writes);
-        let pcm = render_frames(&mut mixer, BLOCK, 8);
-        assert_eq!(
-            pcm.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(render_bits(&mut mixer, BLOCK, &[8]), expected);
     }
 }
 

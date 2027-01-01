@@ -10,7 +10,7 @@ use kithara::{
         FxParamChange,
         eq::{EqConfig, generate_log_spaced_bands},
     },
-    host::HostOwned,
+    host::{HostOwned, HostSettingsControl},
     platform::{
         sync::{Arc, Mutex},
         tokio::sync::{mpsc::UnboundedSender, oneshot},
@@ -561,6 +561,10 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
 
 async fn fx_route_take(callback: usize) -> Vec<f32> {
     let h = fx_player(callback, RouteKnob::checked(0.25).expect("route")).await;
+    h.host()
+        .with(|host| host.set_limiter_enabled(false))
+        .await
+        .expect("bypass the limiter for the full-scale route ramp");
     let gain = FxSlotChange::new(Rack(0), 0, 2.0);
     h.host().fx(When::Next, vec![gain]).await.expect("gain");
     let _ = render_take(&h, WARM, callback, None).await;

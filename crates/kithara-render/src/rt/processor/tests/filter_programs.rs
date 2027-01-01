@@ -3,11 +3,13 @@ use kithara_effects::filter::{FilterEffect, FilterKnob};
 
 use super::{
     A, BLOCK, CrossfadeCurve, CrossfadeSettings, DeckEvent, DeckMixerConfig, DeckPart, DeckRefusal,
-    Fade, Outcome, Rejection, SegmentId, SessionEpoch, SlotState, SmootherConfig, TestEnds,
-    ToPrimitive, When, assert_applied_at, at,
+    Fade, Outcome, Rejection, SegmentId, SessionEpoch, SlotState, TestEnds, ToPrimitive, When,
+    assert_applied_at, at,
     filter::{bits, prepared, reference, turn},
-    frame_at, kithara, mixer_with_config, mixer_without_declick, outcome_of, pcm_samples, receipts,
-    render_frames, render_frames_in, send, shape,
+    frame_at, kithara, mixer_with_config, mixer_without_declick, outcome_of, pcm_samples,
+    programs::send_pair,
+    receipts, render_frames, render_frames_in, send, shape,
+    takeover::reference_glide,
 };
 use crate::{
     CrossfadeLength::Seconds,
@@ -174,13 +176,8 @@ fn a_manual_turn_takes_over_at_the_admitted_frame() {
         let mut actual = render_frames(&mut mixer, origin, 8);
         let replacement = program_part(&mut ends, linear(origin + 10, origin + 12, 1.0, 1.0));
         let manual = turn(0.5);
-        let (manual_seq, replacement_seq) = if manual_first {
-            let manual = send(&mut ends, at(origin + 10), vec![manual]);
-            (manual, send(&mut ends, at(origin + 10), vec![replacement]))
-        } else {
-            let replacement = send(&mut ends, at(origin + 10), vec![replacement]);
-            (send(&mut ends, at(origin + 10), vec![manual]), replacement)
-        };
+        let (manual_seq, replacement_seq) =
+            send_pair(&mut ends, origin + 10, manual, replacement, manual_first);
         actual.extend(render_frames(&mut mixer, origin + 8, 24));
         let knobs: Vec<_> = (0..10)
             .map(|frame| position(frame, 0, 16, -0.2, -0.8))
@@ -189,13 +186,7 @@ fn a_manual_turn_takes_over_at_the_admitted_frame() {
         let mut expected = programmed(&mut filter, &knobs);
         let takeover_knob = position(10, 0, 16, -0.2, -0.8);
         assert_ne!(filter.knob(), takeover_knob);
-        let mut glide = kithara_dsp::param::SmoothedParam64::new(
-            takeover_knob,
-            (0.5 - takeover_knob).abs(),
-            SmootherConfig::default(),
-            shape().sample_rate,
-        );
-        glide.set_value(0.5);
+        let mut glide = reference_glide(takeover_knob, 0.5);
         let values: Vec<_> = (0..22)
             .map(|_| {
                 glide.next_smoothed();
@@ -426,13 +417,7 @@ fn repeated_filter_turns_on_a_knot_retain_its_position() {
     send(&mut ends, at(BLOCK + 8), vec![turn(-0.5)]);
     let owner = send(&mut ends, at(BLOCK + 8), vec![turn(0.25)]);
     render_frames(&mut mixer, BLOCK, 9);
-    let mut glide = kithara_dsp::param::SmoothedParam64::new(
-        0.75,
-        0.5,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    glide.set_value(0.25);
+    let mut glide = reference_glide(0.75, 0.25);
     let filter = ends.deck.snapshot.read().filter;
     assert_eq!(filter.knob(), glide.next_smoothed());
     assert_eq!((filter.authority(), filter.program()), (Some(owner), None));

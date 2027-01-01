@@ -520,20 +520,17 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let change = TrackSettings::check(change)?;
-        let receivers: Vec<_> = self
-            .active
-            .indices(|active| active.role != Role::Leaving)
-            .into_iter()
-            .map(|index| {
-                let sounding = self.active.get(index).is_some_and(|active| {
-                    matches!(
-                        active.track.snapshot().as_ref().status,
-                        PlayingStatus::Playing { .. }
-                    )
-                });
-                (index, if sounding { at } else { When::Next })
-            })
-            .collect();
+        let mut receivers: Vec<(usize, When<SessionFrame>)> = Vec::with_capacity(self.active.len());
+        for (index, active) in self.active.iter().enumerate() {
+            if active.role == Role::Leaving {
+                continue;
+            }
+            let when = match active.track.snapshot().as_ref().status {
+                PlayingStatus::Playing { .. } => at,
+                _ => When::Next,
+            };
+            receivers.push((index, when));
+        }
         if matches!(at, When::At(_)) && !receivers.iter().any(|(_, when)| *when == at) {
             return Err(PlayError::Untimed.into());
         }

@@ -194,10 +194,6 @@ impl FxSlotStore {
         }
     }
 
-    pub(crate) fn value_at(&self, slot: FxSlotAddress, index: usize, offset: usize) -> Option<f64> {
-        self.param_at(slot, index, offset).map(|(_, value)| value)
-    }
-
     pub(super) fn param_at(
         &self,
         slot: FxSlotAddress,
@@ -224,6 +220,9 @@ impl FxSlotStore {
             #[expr($.map_or(0, |meta| meta.0))]
             #[call(meta)]
             pub(crate) fn slot_revision(&self, slot: FxSlotAddress) -> u64;
+            #[expr($.map(|(_, value)| value))]
+            #[call(param_at)]
+            pub(crate) fn value_at(&self, slot: FxSlotAddress, index: usize, offset: usize) -> Option<f64>;
         }
     }
 

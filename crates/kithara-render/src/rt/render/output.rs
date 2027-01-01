@@ -45,12 +45,9 @@ impl OutputFactor {
 impl RenderPass {
     pub(super) fn prepare_output(&mut self, programs: Option<&DeckPrograms>) {
         let mut entering = false;
-        for (index, parameter) in [
-            (DeckParameter::VOLUME, DeckParameter::Volume),
-            (DeckParameter::CROSSFADER, DeckParameter::Crossfader),
-        ] {
+        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
             let factor = self.output_factors[index];
-            if let Some(seq) = programs.and_then(|rows| rows.owner(parameter)) {
+            if let Some(seq) = programs.and_then(|rows| rows.owner(index)) {
                 entering |= !matches!(factor, OutputFactor::Program(old) if old == seq);
                 self.output_factors[index] = OutputFactor::Program(seq);
             } else if matches!(factor, OutputFactor::Program(_)) {
@@ -59,7 +56,7 @@ impl RenderPass {
         }
         let target = output_target(self.mix, &self.output_factors);
         if entering {
-            self.reset_combined();
+            self.reset_combined(false);
             self.snap_output(target);
         } else {
             self.output.set_value(target);
@@ -86,14 +83,13 @@ impl RenderPass {
         }
     }
 
-    fn reset_combined(&mut self) {
+    pub(super) fn reset_combined(&mut self, idle: bool) {
         self.mute_gain = mute_amplitude(self.mix);
         for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
             let factor = &mut self.output_factors[index];
-            if factor.separate() {
-                continue;
+            if !factor.separate() || (idle && factor.manual_factor()) {
+                *factor = OutputFactor::combined(output_amplitude(self.mix, index), self.mute_gain);
             }
-            *factor = OutputFactor::combined(output_amplitude(self.mix, index), self.mute_gain);
         }
     }
 

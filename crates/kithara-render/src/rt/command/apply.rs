@@ -82,7 +82,7 @@ impl Deck {
                 if !carried && let Some(track) = self.tracks.at_mut(slot) {
                     track.start(fade);
                 }
-                Some(DeckPart::Start { slot, fade })
+                Some(part)
             }
             DeckPart::Stop { slot, fade } => self.stop_track(slot, fade, at, seq),
             DeckPart::Adopt { slot, segment } => {
@@ -96,11 +96,7 @@ impl Deck {
                 if let Some(track) = self.tracks.at_mut(slot) {
                     track.fade(envelope, dir);
                 }
-                Some(DeckPart::Fade {
-                    slot,
-                    envelope,
-                    dir,
-                })
+                Some(part)
             }
             DeckPart::Replace {
                 slot,
@@ -127,27 +123,27 @@ impl Deck {
                 if let Some(track) = self.tracks.at_mut(slot) {
                     track.set_clock(clock);
                 }
-                Some(DeckPart::Clock { slot, clock })
+                Some(part)
             }
             DeckPart::Mix(change) => {
                 self.render.set_mix(change);
-                Some(DeckPart::Mix(change))
+                Some(part)
             }
             DeckPart::OutputMeter(enabled) => {
                 self.output_meter.set_enabled(enabled, seq, at);
-                Some(DeckPart::OutputMeter(enabled))
+                Some(part)
             }
-            DeckPart::Eq(change @ DeckEqChange::Gain { band, gain, .. }) => {
+            DeckPart::Eq(DeckEqChange::Gain { band, gain, .. }) => {
                 self.render.set_eq_gain(band, gain);
-                Some(DeckPart::Eq(change))
+                Some(part)
             }
-            DeckPart::Eq(DeckEqChange::Kill { band, layout, on }) => {
+            DeckPart::Eq(DeckEqChange::Kill { band, on, .. }) => {
                 self.render.set_eq_kill(band, on);
-                Some(DeckPart::Eq(DeckEqChange::Kill { band, layout, on }))
+                Some(part)
             }
             DeckPart::Eq(DeckEqChange::Reset) => {
                 self.render.reset_eq();
-                Some(DeckPart::Eq(DeckEqChange::Reset))
+                Some(part)
             }
             DeckPart::Eq(DeckEqChange::Layout(layout)) => self
                 .render
@@ -168,7 +164,7 @@ impl Deck {
                 if direct {
                     self.render.change_fx(&change);
                 }
-                Some(DeckPart::Fx(change))
+                Some(part)
             }
             DeckPart::GainProgram {
                 slot,
@@ -193,17 +189,9 @@ impl Deck {
                     program,
                 }))
             }
-            DeckPart::SourceGuard(generation) => Some(DeckPart::SourceGuard(generation)),
-            DeckPart::SwapSource {
-                expected,
-                next,
-                prepared,
-            } => Some(DeckPart::SwapSource {
-                expected,
-                next,
-                prepared,
-            }),
-            DeckPart::Returned(returned) => Some(DeckPart::Returned(returned)),
+            DeckPart::SourceGuard(_) | DeckPart::SwapSource { .. } | DeckPart::Returned(_) => {
+                Some(part)
+            }
         }
     }
 

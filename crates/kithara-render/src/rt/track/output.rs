@@ -79,11 +79,9 @@ impl SlotOutput {
             return;
         };
         for _ in self.rendered..frames {
-            if manual.smoother.has_settled() {
+            if manual.step() {
                 break;
             }
-            manual.smoother.next_smoothed();
-            manual.smoother.settle();
         }
         self.rendered = 0;
         self.gain = manual.smoother.current_value();

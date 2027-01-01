@@ -14,27 +14,23 @@ use crate::bridge::{
 };
 
 fn validate_program_starts(commands: &[DeckPart], at: SessionFrame) -> Result<(), DeckRefusal> {
+    let mut result = Ok(());
     for part in commands {
-        let DeckPart::Program { program, .. } = part else {
-            continue;
-        };
-        if program.start() != at {
-            return Err(DeckRefusal::ProgramClock {
-                parameter: program.parameter(),
-            });
+        match part {
+            DeckPart::Program { program, .. } if program.start() != at => {
+                return Err(DeckRefusal::ProgramClock {
+                    parameter: program.parameter(),
+                });
+            }
+            DeckPart::GainProgram { slot, program, .. }
+                if result.is_ok() && program.manual_target().is_some() && program.start() != at =>
+            {
+                result = Err(DeckRefusal::Outdated { slot: *slot });
+            }
+            _ => {}
         }
     }
-    if let Some(slot) = commands.iter().find_map(|part| match part {
-        DeckPart::GainProgram { slot, program, .. }
-            if program.manual_target().is_some() && program.start() != at =>
-        {
-            Some(*slot)
-        }
-        _ => None,
-    }) {
-        return Err(DeckRefusal::Outdated { slot });
-    }
-    Ok(())
+    result
 }
 
 impl Deck {
