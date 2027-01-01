@@ -6264,6 +6264,7 @@ dependencies = [
  "js-sys",
  "kithara-assets",
  "kithara-audio",
+ "kithara-audio-cache",
  "kithara-bufpool",
  "kithara-command",
  "kithara-config",
