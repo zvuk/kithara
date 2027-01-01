@@ -530,7 +530,7 @@ pub(crate) struct TextFaces {
     pub(crate) lit: TextFace,
 }
 
-pub(super) fn replay_and_append(
+pub(in crate::masonry) fn replay_and_append(
     scratch: &mut Scene,
     scene: &mut Scene,
     list: &DrawList,

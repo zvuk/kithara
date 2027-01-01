@@ -1050,6 +1050,7 @@ mod tests {
         let mut interner = Interner::new(1024);
         let id = interner.intern("cell", &origin).unwrap();
         let node = ExpandedNode::Control {
+            context: None,
             art: None,
             path: id,
             id,
@@ -1087,6 +1088,7 @@ mod tests {
     ) -> ExpandedNode {
         let id = interner.intern(name, origin).unwrap();
         ExpandedNode::Control {
+            context: None,
             art: None,
             path: id,
             id,
@@ -1111,6 +1113,7 @@ mod tests {
         let narrow = SizeSpec::new(Dim::Fixed(34.0), Dim::Fixed(45.0));
         let wide = SizeSpec::new(Dim::Fixed(68.0), Dim::Fixed(45.0));
         let pressable = ExpandedNode::Pressable {
+            context: None,
             art: None,
             path: interner.intern("bank", &origin).unwrap(),
             press: model(interner.intern("deck.eq.menu", &origin).unwrap()),
@@ -1184,6 +1187,7 @@ mod tests {
             content: Box::new(control(&mut interner, &origin, "pop", content)),
         };
         let pressable = ExpandedNode::Pressable {
+            context: None,
             art: None,
             path: interner.intern("row", &origin).unwrap(),
             press: model(interner.intern("ui.menu.toggle", &origin).unwrap()),

@@ -507,6 +507,7 @@ impl Compiler<'_> {
         )?;
         let endpoints = self.endpoints;
         let kinds = &self.config.custom_kinds;
+        let menus = &self.config.context_menus;
         let states = &mut *self.states;
         let mut visitor = |site: ControlSite<'_>, origin: &SourceUri| {
             validate::check_controls(site, origin, endpoints, kinds)?;
@@ -530,6 +531,9 @@ impl Compiler<'_> {
             states.note_site(site, instance, origin, site.path)?;
             Ok(None)
         };
+        for (origin, doc) in &set.defs {
+            validate::check_context_tree(&doc.root, origin, menus)?;
+        }
         let document = set.def(&module_uri)?;
         validate::check_module_bindings(document, &module_uri, self.endpoints)?;
         let mut expander = Expander::new(

@@ -1,4 +1,9 @@
-use kithara_ui::render::{ReadValue, Scope, WriteValue};
+use std::collections::BTreeMap;
+
+use kithara_ui::{
+    menu::{Check, Command, Item, Menu, Radio, Submenu, Write},
+    render::{ReadValue, Scope, WriteValue},
+};
 
 mod consts {
     use super::MenuTrack;
@@ -46,6 +51,7 @@ mod consts {
     pub(super) const VISUAL_MODULES: [bool; 11] = [
         false, false, false, false, false, false, true, true, false, false, false,
     ];
+    pub(super) const ITEM_MENU: &str = "gallery-item";
 }
 
 struct MenuTrack {
@@ -336,4 +342,69 @@ fn row_index(number: &str) -> Option<usize> {
 
 fn module_index_of(key: &str) -> Option<usize> {
     consts::MODULES.iter().position(|name| *name == key)
+}
+
+pub(crate) fn drawn_menu(id: &str, scope: &BTreeMap<String, String>) -> Option<Menu> {
+    (id == consts::ITEM_MENU).then(|| item_menu(scope))
+}
+
+fn item_menu(scope: &BTreeMap<String, String>) -> Menu {
+    let mut load = Menu::new();
+    load.push(Item::Command(command(
+        "Deck A",
+        "gallery.menu.load",
+        with_deck(scope, "a"),
+        true,
+    )));
+    load.push(Item::Command(command(
+        "Deck B",
+        "gallery.menu.load",
+        with_deck(scope, "b"),
+        true,
+    )));
+    [
+        Item::Header("ITEM".to_owned()),
+        Item::Check(Check {
+            command: command("Follow", "gallery.menu.queue", scope.clone(), true),
+            checked: true,
+        }),
+        Item::Radio(Radio {
+            command: command("Send A", "gallery.menu.load", with_deck(scope, "a"), true),
+            selected: true,
+        }),
+        Item::Submenu(Submenu {
+            title: "Load".to_owned(),
+            icon: None,
+            enabled: true,
+            menu: load,
+        }),
+        Item::Separator,
+        Item::Command(command(
+            "Remove",
+            "gallery.menu.queue",
+            scope.clone(),
+            false,
+        )),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn command(title: &str, id: &str, scope: BTreeMap<String, String>, enabled: bool) -> Command {
+    Command {
+        title: title.to_owned(),
+        write: Write {
+            id: id.to_owned(),
+            scope,
+        },
+        icon: None,
+        shortcut: None,
+        enabled,
+    }
+}
+
+fn with_deck(scope: &BTreeMap<String, String>, deck: &str) -> BTreeMap<String, String> {
+    let mut next = scope.clone();
+    next.insert("deck".to_owned(), deck.to_owned());
+    next
 }

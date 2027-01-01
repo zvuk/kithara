@@ -83,6 +83,7 @@ kithara-ui-capture = { workspace = true, optional = true }
 kithara-ui-draw = { workspace = true }
 kithara-ui-input = { workspace = true }
 kithara-ui-lottie = { workspace = true, optional = true }
+kithara-ui-menu = { workspace = true }
 kithara-ui-shaping = { workspace = true }
 
 bon = { workspace = true }
@@ -122,6 +123,9 @@ kithara-apple = { workspace = true, features = ["metal"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 iced = { workspace = true, optional = true, features = ["tiny-skia"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { workspace = true }
 
 [dev-dependencies]
 kithara-platform = { path = "../kithara-platform" }

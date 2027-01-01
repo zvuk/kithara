@@ -1,4 +1,5 @@
 pub mod address;
+pub mod context;
 pub mod custom;
 pub mod document;
 pub mod event;
@@ -13,9 +14,11 @@ pub mod theme;
 mod zoom;
 
 pub use address::{Node, Scope, Walk};
+pub use context::ContextZoneHit;
 pub use document::{Clock, Ctx, PlacedMount, Snap};
 pub use event::{
-    Carry, ControlAction, OsFileEvent, Published, UiEvent, WindowCommand, WindowEdge, WriteValue,
+    Carry, ContextRequest, ControlAction, OpenContext, OsFileEvent, Published, UiEvent,
+    WindowCommand, WindowEdge, WriteValue,
 };
 pub use geometry::{AreaKind, LayoutGeometry, PlacedArea};
 pub use model::{

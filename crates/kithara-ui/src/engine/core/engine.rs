@@ -120,6 +120,29 @@ impl Engine {
             .map(RetainedComponent::pressed_item_index)
     }
 
+    pub(crate) fn focus_path(&mut self, path: Option<&str>) -> bool {
+        self.router.clear_focus(&mut self.components);
+        if let Some(path) = path {
+            if !self
+                .components
+                .iter()
+                .any(|c| c.path() == path && c.focusable())
+            {
+                return false;
+            }
+            self.router.focus(path);
+        }
+        true
+    }
+
+    #[cfg(feature = "iced")]
+    pub(crate) fn focus_paths(&self) -> impl Iterator<Item = &str> {
+        self.components
+            .iter()
+            .filter(|c| c.focusable())
+            .map(|c| c.path())
+    }
+
     /// Focuses the text input at `path` with its whole text selected.
     pub(crate) fn open_text_input(&mut self, path: &str) {
         if let Some(component) = self

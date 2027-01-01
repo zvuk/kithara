@@ -31,6 +31,7 @@ pub use consts::MODAL_MARGIN;
 pub use doc::{envelope, layout, module, package, param, skin, text};
 pub use kithara_ui_draw::geom;
 pub use kithara_ui_input as interact;
+pub use kithara_ui_menu as menu;
 #[cfg(feature = "render")]
 pub use {kithara_ui_draw as draw, kithara_ui_lottie as lottie, kithara_ui_shaping as shaping};
 

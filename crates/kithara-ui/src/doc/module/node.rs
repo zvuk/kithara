@@ -4,12 +4,12 @@ use kithara_ui_shaping::Elision;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AdaptiveStep, BindingRef, ButtonStyle, ChipStyle, ColorSource, CrossfaderSide, Deck,
-    DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle, HintSource, HitRegion, IconName,
-    Include, KnobOrigin, KnobStyle, LayerClip, Magnet, Measure, MeasureAxis, Motion, PopoverAlign,
-    PopoverAt, PopoverDismiss, Pose, PressButton, RowSide, ScalarFormat, Segment, StateArt,
-    TabSide, TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
-    WindowControlsStyle, node_parts,
+    AdaptiveStep, BindingRef, ButtonStyle, ChipStyle, ColorSource, ContextMenu, CrossfaderSide,
+    Deck, DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle, HintSource, HitRegion,
+    IconName, Include, KnobOrigin, KnobStyle, LayerClip, Magnet, Measure, MeasureAxis, Motion,
+    PopoverAlign, PopoverAt, PopoverDismiss, Pose, PressButton, RowSide, ScalarFormat, Segment,
+    StateArt, TabSide, TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle,
+    WaveStyle, WindowControlsStyle, node_parts,
 };
 use crate::{
     ids::NodeId,
@@ -26,6 +26,9 @@ pub enum ControlNode {
     Row {
         #[serde(default)]
         id: Option<NodeId>,
+        /// The context menu this node answers with.
+        #[serde(default)]
+        context: Option<ContextMenu>,
         #[serde(default)]
         side: Option<Param<RowSide>>,
         #[serde(default)]
@@ -78,6 +81,9 @@ pub enum ControlNode {
     Column {
         #[serde(default)]
         id: Option<NodeId>,
+        /// The context menu this node answers with.
+        #[serde(default)]
+        context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,
         /// Measures the declared box on this axis and reveals the children
@@ -183,6 +189,9 @@ pub enum ControlNode {
     /// Makes its child a click target that publishes on this node's path.
     Pressable {
         id: NodeId,
+        /// The context menu this node answers with.
+        #[serde(default)]
+        context: Option<ContextMenu>,
         #[serde(default)]
         disabled: Option<BindingRef>,
         #[serde(default)]
@@ -520,6 +529,8 @@ pub enum ControlNode {
     Crossfader {
         id: NodeId,
         #[serde(default)]
+        context: Option<ContextMenu>,
+        #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
         read: Option<BindingRef>,
@@ -856,6 +867,9 @@ pub enum ControlNode {
     },
     Knob {
         id: NodeId,
+        /// The context menu this node answers with.
+        #[serde(default)]
+        context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]

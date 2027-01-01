@@ -67,6 +67,10 @@ impl Window {
         }
     }
 
+    pub(crate) const fn offset(&self) -> f32 {
+        self.offset
+    }
+
     /// Whether the indicator still has frames to draw. A rack does not fade,
     /// so it has none.
     pub(crate) fn animating(&self, bar: Bar) -> bool {

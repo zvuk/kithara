@@ -1,0 +1,17 @@
+[package]
+name = "kithara-ui-menu"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Platform-independent context-menu model for kithara-ui."
+keywords = ["ui", "menu", "context"]
+categories = ["gui"]
+autotests = false
+
+[dev-dependencies]
+kithara-test-utils = { features = ["test"], workspace = true }
+
+[lints]
+workspace = true

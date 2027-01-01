@@ -26,16 +26,18 @@ use super::{
 mod consts {
     use super::*;
 
-    pub(super) const NAMED_KEYS: [(NamedKey, Key<'static>); 12] = [
+    pub(super) const NAMED_KEYS: [(NamedKey, Key<'static>); 14] = [
         (NamedKey::ArrowDown, Key::ArrowDown),
         (NamedKey::ArrowLeft, Key::ArrowLeft),
         (NamedKey::ArrowRight, Key::ArrowRight),
         (NamedKey::ArrowUp, Key::ArrowUp),
         (NamedKey::Backspace, Key::Backspace),
+        (NamedKey::ContextMenu, Key::ContextMenu),
         (NamedKey::Delete, Key::Delete),
         (NamedKey::End, Key::End),
         (NamedKey::Enter, Key::Enter),
         (NamedKey::Escape, Key::Escape),
+        (NamedKey::F10, Key::F10),
         (NamedKey::Home, Key::Home),
         (NamedKey::PageDown, Key::PageDown),
         (NamedKey::PageUp, Key::PageUp),

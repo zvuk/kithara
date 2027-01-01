@@ -1,4 +1,4 @@
-use super::{BindingRef, ControlNode, Measure};
+use super::{BindingRef, ContextMenu, ControlNode, Measure};
 use crate::{ids::NodeId, size::SizeSpec};
 
 impl ControlNode {
@@ -207,6 +207,17 @@ impl ControlNode {
             | Self::RouteBar { size, .. }
             | Self::VuStereo { size, .. }
             | Self::VuVertical { size, .. } => size.as_ref(),
+        }
+    }
+
+    pub(crate) const fn context(&self) -> Option<&ContextMenu> {
+        match self {
+            Self::Row { context, .. }
+            | Self::Column { context, .. }
+            | Self::Pressable { context, .. }
+            | Self::Crossfader { context, .. }
+            | Self::Knob { context, .. } => context.as_ref(),
+            _ => None,
         }
     }
 }

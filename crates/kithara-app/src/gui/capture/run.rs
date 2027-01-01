@@ -10,6 +10,7 @@ use std::{
 use ::kithara::ui::{
     app::Config,
     capture::{Film, shoot_set},
+    source::UiConfig,
 };
 use kithara_test_utils::kithara;
 
@@ -45,10 +46,12 @@ fn capture(dir: &Path, front: &'static str) -> Result<(), String> {
         .map_err(|error| format!("write iced draw-pools.txt: {error}"))?;
 
     let package = fixture::package()?;
+    let ui_config = crate::gui::menu::prepared(&UiConfig::default());
     let config = Config::builder()
         .endpoints(package.registry())
         .resolver(package.resolver())
         .text(package.text())
+        .settings(&ui_config)
         .build();
     let mut retained = Retained::new(Rc::clone(&package), config, geometry)?;
     let masonry_dir = dir.join("masonry");

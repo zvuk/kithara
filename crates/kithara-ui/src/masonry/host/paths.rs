@@ -1,4 +1,7 @@
-use masonry::{app::RenderRoot, core::WidgetId};
+use masonry::{
+    app::RenderRoot,
+    core::{Widget, WidgetId},
+};
 
 use super::{super::retained::node::Node, document::MasonryState};
 use crate::render::custom::AxisValue;
@@ -38,6 +41,25 @@ impl MasonryState {
         let paths = self.paths.borrow();
         let (path, _) = paths.iter().find(|(_, ids)| ids.contains(&id))?;
         next.visible_widget_id(root, path)
+    }
+
+    pub(crate) fn focusable_id(&self, root: &RenderRoot, path: &str) -> Option<WidgetId> {
+        self.widget_ids(path).into_iter().rev().find(|id| {
+            root.get_widget(*id).is_some_and(|widget| {
+                !widget.ctx().is_stashed()
+                    && widget
+                        .downcast::<Node>()
+                        .is_some_and(|node| node.inner().accepts_focus())
+            })
+        })
+    }
+
+    pub(crate) fn path_for(&self, id: WidgetId) -> Option<String> {
+        self.paths
+            .borrow()
+            .iter()
+            .find(|(_, ids)| ids.contains(&id))
+            .map(|(path, _)| path.clone())
     }
 
     pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {

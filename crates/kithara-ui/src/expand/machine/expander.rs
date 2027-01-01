@@ -14,7 +14,7 @@ use super::{
         spec::{control_spec, intern_hint},
         structural::{expand_include, walk_child, walk_children},
     },
-    container::{expand_column, expand_row},
+    container::{context_zone, expand_column, expand_row},
     slot::expand_slot,
 };
 use crate::{
@@ -372,6 +372,7 @@ fn finish_control(
             .interner
             .control_path(path, occurrence, &context.origin)?,
         id: machine.interner.intern(&fields.id.0, &context.origin)?,
+        context: context_zone(control.context(), context, path)?,
         size: fields.size,
         read: intern_optional_binding(machine.interner, read.as_ref(), &context.origin)?,
         write: intern_optional_binding(machine.interner, write.as_ref(), &context.origin)?,
@@ -682,6 +683,7 @@ fn expand_pressable(
         path: machine
             .interner
             .control_path(&path, occurrence, &context.origin)?,
+        context: context_zone(node.context(), context, &path)?,
         press: intern_binding(machine.interner, &press, &context.origin)?,
         secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,

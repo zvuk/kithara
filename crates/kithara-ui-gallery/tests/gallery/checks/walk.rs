@@ -181,6 +181,7 @@ mod retained {
             .resolver(&resolver)
             .text(builtin::text_doc())
             .kinds(&kinds)
+            .settings(custom::config())
             .build();
         let size = (
             num_traits::cast::AsPrimitive::<u32>::as_(consts::WIDTH),

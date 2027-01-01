@@ -137,6 +137,40 @@ pub enum OsFileEvent {
     Dropped { path: PathBuf, at: Option<Pt> },
 }
 
+/// One context gesture a host answered with a request.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ContextRequest {
+    /// Which gesture this is, so a late answer can be told from the live one.
+    pub token: u64,
+    /// Keyed scroll slots that own the initiating zone.
+    pub identity: Vec<(String, u64)>,
+    /// The menu id the zone declared.
+    pub menu: String,
+    /// The scope the zone resolved to.
+    pub scope: BTreeMap<String, String>,
+    /// The document path of the zone that answered.
+    pub key: String,
+    /// Where the gesture landed, in window points.
+    pub at: Pt,
+}
+
+/// The menu a host is showing right now, and the request that asked for it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct OpenContext {
+    pub request: ContextRequest,
+    pub menu: kithara_ui_menu::Menu,
+}
+
+impl OpenContext {
+    /// The answer to `request`.
+    #[must_use]
+    pub const fn new(request: ContextRequest, menu: kithara_ui_menu::Menu) -> Self {
+        Self { request, menu }
+    }
+}
+
 /// What a host is handed once a document's publication settled.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -159,6 +193,10 @@ pub enum UiEvent {
     Window(WindowCommand),
     /// An external file drag the operating system reported for this window.
     OsFile(OsFileEvent),
+    /// A context gesture asked for the menu of the zone under it.
+    Context(ContextRequest),
+    /// The open context menu closed without a write.
+    ContextClosed,
 }
 
 #[cfg(test)]

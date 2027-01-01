@@ -84,6 +84,8 @@ impl PickerComponent {
             | Key::Character { .. }
             | Key::End
             | Key::Home
+            | Key::ContextMenu
+            | Key::F10
             | Key::Other
             | Key::PageDown
             | Key::PageUp => Outcome::IGNORED,

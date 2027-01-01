@@ -82,6 +82,7 @@ members = [
     "crates/kithara-ui-gallery",
     "crates/kithara-ui-input",
     "crates/kithara-ui-lottie",
+    "crates/kithara-ui-menu",
     "crates/kithara-ui-shaping",
     "crates/kithara-warp",
     "crates/kithara-waveform",
@@ -419,6 +420,7 @@ kithara-ui-capture = { path = "crates/kithara-ui-capture", version = "0.0.1-alph
 kithara-ui-draw = { path = "crates/kithara-ui-draw", version = "0.0.1-alpha5", default-features = false }
 kithara-ui-input = { path = "crates/kithara-ui-input", version = "0.0.1-alpha5" }
 kithara-ui-lottie = { path = "crates/kithara-ui-lottie", version = "0.0.1-alpha5" }
+kithara-ui-menu = { path = "crates/kithara-ui-menu", version = "0.0.1-alpha5" }
 kithara-ui-shaping = { path = "crates/kithara-ui-shaping", version = "0.0.1-alpha5", default-features = false }
 kithara-warp = { path = "crates/kithara-warp", version = "0.0.1-alpha5", default-features = false }
 kithara-waveform = { path = "crates/kithara-waveform", version = "0.0.1-alpha5", default-features = false }

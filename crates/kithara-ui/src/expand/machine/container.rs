@@ -2,15 +2,19 @@ use super::expander::{Context, Expander, child_path};
 use crate::{
     error::UiDocError,
     expand::{
-        Binding, ColorSpec, ControlSite, ExpandedNode, SlotWrites, SurfaceSpec,
-        binding_subst::{intern_binding, intern_optional_binding},
+        Binding, ColorSpec, ContextZone, ControlSite, ExpandedNode, SlotWrites, SurfaceSpec,
+        binding_subst::{intern_binding, intern_optional_binding, substitute_map},
         site::substitute_color,
         spec::intern_optional_color,
         structural::walk_children,
     },
     ids::{InternId, Interner, NodeId, SourceUri},
-    module::{BindingRef, ColorSource, ControlNode, RowSide},
+    module::{BindingRef, ColorSource, ContextMenu, ControlNode, RowSide},
 };
+
+mod consts {
+    pub(super) const DEFAULT_HOLD_MS: u64 = 500;
+}
 
 /// What a container binds, as the document declared it.
 #[derive(Clone, Copy)]
@@ -89,6 +93,22 @@ fn container_path(context: &Context<'_>, id: Option<&NodeId>) -> String {
     )
 }
 
+pub(super) fn context_zone(
+    declared: Option<&ContextMenu>,
+    context: &Context<'_>,
+    path: &str,
+) -> Result<Option<ContextZone>, UiDocError> {
+    let Some(declared) = declared else {
+        return Ok(None);
+    };
+    Ok(Some(ContextZone {
+        menu: declared.menu.clone(),
+        with: substitute_map(&context.args, &context.origin, &declared.with, path)?,
+        key: path.to_owned(),
+        hold_ms: declared.hold_ms.unwrap_or(consts::DEFAULT_HOLD_MS),
+    }))
+}
+
 fn container_bindings(
     context: &Context<'_>,
     node: &ControlNode,
@@ -165,6 +185,7 @@ pub(super) fn expand_row(
 ) -> Result<ExpandedNode, UiDocError> {
     let ControlNode::Row {
         id,
+        context: declared,
         side,
         size,
         measure,
@@ -220,6 +241,7 @@ pub(super) fn expand_row(
         surface,
         children,
         id: intern_node_id(id.as_ref(), context, machine)?,
+        context: context_zone(declared.as_ref(), context, &path)?,
         size: *size,
         measure: *measure,
         gap: *gap,
@@ -243,6 +265,7 @@ pub(super) fn expand_column(
 ) -> Result<ExpandedNode, UiDocError> {
     let ControlNode::Column {
         id,
+        context: declared,
         size,
         measure,
         gap,
@@ -280,6 +303,7 @@ pub(super) fn expand_column(
     Ok(ExpandedNode::Column {
         surface,
         id: intern_node_id(id.as_ref(), context, machine)?,
+        context: context_zone(declared.as_ref(), context, &path)?,
         size: *size,
         measure: *measure,
         gap: *gap,

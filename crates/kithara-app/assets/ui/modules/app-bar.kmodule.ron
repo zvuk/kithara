@@ -35,6 +35,7 @@
                                 Divider(id: "before-cpu"),
                                 Row(
                                     id: "cpu",
+                                    context: (menu: "module-header", with: { "module": "cpu" }),
                                     gap: 6.0,
                                     pad: 11.0,
                                     size: (w: Shrink, h: Fill),

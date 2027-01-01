@@ -21,6 +21,14 @@ use crate::{
 /// Nothing here names a toolkit. Which host picks this up is decided by the
 /// feature the crate was built with, not by the application.
 pub trait App {
+    /// The menu a context request asks for, or nothing.
+    fn context_menu(
+        &self,
+        _request: &crate::render::ContextRequest,
+    ) -> Option<kithara_ui_menu::Menu> {
+        None
+    }
+
     /// The layout entry to compile for the state the application is in now.
     fn document(&self) -> &str;
 

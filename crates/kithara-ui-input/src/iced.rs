@@ -135,6 +135,8 @@ fn portable_key(key: &IcedKey, physical: Physical) -> Key<'_> {
         IcedKey::Named(Named::PageDown) => Key::PageDown,
         IcedKey::Named(Named::PageUp) => Key::PageUp,
         IcedKey::Named(Named::Space) => Key::Space,
+        IcedKey::Named(Named::ContextMenu) => Key::ContextMenu,
+        IcedKey::Named(Named::F10) => Key::F10,
         IcedKey::Character(character) => Key::character(character.as_str(), letter(physical)),
         IcedKey::Named(_) | IcedKey::Unidentified => Key::Other,
     }

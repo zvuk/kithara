@@ -34,6 +34,7 @@ use crate::{
     ids::InternId,
     layout::{Axis, FrameSides, GeometryError},
     masonry::{
+        context::{ContextMenuHost, ContextMenuLayer},
         refresh,
         widgets::{
             built::{BlockState, ColorTarget, LayerParts},
@@ -82,6 +83,7 @@ pub struct MasonryState {
     popovers: Rc<RefCell<BTreeMap<String, Rc<PopoverState>>>>,
     windows: Rc<RefCell<Windows>>,
     pointer: SharedPointer,
+    pub(crate) context: ContextMenuHost,
 }
 
 impl MasonryState {
@@ -100,6 +102,7 @@ impl MasonryState {
         Self {
             windows: Rc::new(RefCell::new(windows)),
             pointer: Rc::new(Cell::new(self.pointer.get())),
+            context: self.context.clone(),
             ..Self::default()
         }
     }
@@ -132,6 +135,13 @@ impl MasonryState {
     }
 
     /// Reuse the scroll offset across rebuilds and release the old gesture.
+    pub(crate) fn scroll_offset(&self, path: &str) -> f32 {
+        self.windows
+            .borrow()
+            .get(path)
+            .map_or(0.0, |w| w.borrow().offset())
+    }
+
     fn window(&self, path: &str) -> Rc<RefCell<Window>> {
         let window = Rc::clone(
             self.windows
@@ -279,6 +289,9 @@ where
                 None,
             );
         }
+        let menu = NewWidget::new(ContextMenuLayer::new(self.state.context.clone(), self.skin));
+        self.state.context.set_layer(menu.id());
+        content.add_layer(menu.erased());
         let drops = content.drops();
         if !resize_edges && !drops {
             return content;

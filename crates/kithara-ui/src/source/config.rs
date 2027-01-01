@@ -45,6 +45,13 @@ pub struct UiConfig {
     #[builder(default)]
     #[patch(skip)]
     pub custom_kinds: BTreeSet<String>,
+    /// The context menu ids the application answers with.
+    ///
+    /// Documents naming a `context` menu absent here fail at compile time,
+    /// so hosts never receive a request nothing can answer.
+    #[builder(default)]
+    #[patch(skip)]
+    pub context_menus: BTreeSet<String>,
     #[builder(default)]
     #[patch(nested)]
     pub limits: Limits,

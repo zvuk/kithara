@@ -22,11 +22,23 @@ use crate::{
 /// A compiled colour source: either a fixed palette role or an Open Key read.
 pub type ColorSpec = ColorSource<Binding>;
 
+/// One compiled context zone: the menu it names, the scope it resolved to,
+/// the expansion path that identifies it, and the hold that opens it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ContextZone {
+    pub menu: String,
+    pub with: BTreeMap<String, String>,
+    pub key: String,
+    pub hold_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ExpandedNode {
     Row {
         id: Option<InternId>,
+        context: Option<ContextZone>,
         size: Option<SizeSpec>,
         measure: Option<MeasureAxis>,
         gap: Option<f32>,
@@ -46,6 +58,7 @@ pub enum ExpandedNode {
     },
     Column {
         id: Option<InternId>,
+        context: Option<ContextZone>,
         size: Option<SizeSpec>,
         measure: Option<MeasureAxis>,
         gap: Option<f32>,
@@ -119,6 +132,7 @@ pub enum ExpandedNode {
     Pressable {
         art: Option<usize>,
         path: InternId,
+        context: Option<ContextZone>,
         press: Binding,
         secondary: Option<Binding>,
         double: Option<Binding>,
@@ -159,6 +173,7 @@ pub enum ExpandedNode {
         art: Option<usize>,
         path: InternId,
         id: InternId,
+        context: Option<ContextZone>,
         spec: ControlSpec,
         size: Option<SizeSpec>,
         read: Option<Binding>,

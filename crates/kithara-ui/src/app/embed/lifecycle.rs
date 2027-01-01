@@ -416,6 +416,7 @@ where
             self.pointers.retire();
         }
         self.app.turned(&self.view);
+        self.sync_context();
     }
 
     /// Stands the screen's own state at one page, and shows that page.

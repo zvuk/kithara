@@ -167,6 +167,14 @@ fn descriptors<'a>(targets: impl Iterator<Item = &'a EngineTarget>) -> Vec<Descr
 }
 
 impl HostedEngine {
+    pub(crate) fn focused_path(&self) -> Option<String> {
+        self.engine.borrow().focused_path().map(str::to_owned)
+    }
+
+    pub(crate) fn focus_path(&self, path: Option<&str>) -> bool {
+        self.engine.borrow_mut().focus_path(path)
+    }
+
     pub(crate) fn new(
         owner: WidgetId,
         targets: Vec<Within<EngineTarget>>,
