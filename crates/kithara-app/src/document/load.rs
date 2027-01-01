@@ -677,7 +677,7 @@ mod tests {
         let path = write(
             &dir,
             "ui-and-draw-pool",
-            "ui:\n  max_arena_bytes: 131072\ndraw_pool:\n  max_buffers: 4\n  command_capacity: 7\n",
+            "ui:\n  max_arena_bytes: 49152\ndraw_pool:\n  max_buffers: 4\n  command_capacity: 7\n",
         );
 
         let config = Config::load_with(Some(&path), None, &env).expect("the overlay loads");
@@ -685,7 +685,7 @@ mod tests {
             .ui()
             .unwrap_or_else(|error| panic!("the document's draw-pool limits must build: {error}"));
 
-        assert_eq!(ui.max_arena_bytes, 131_072);
+        assert_eq!(ui.max_arena_bytes, 49_152);
         assert_eq!(ui.draw_buffers.limits().max_buffers, 4);
         assert_eq!(ui.draw_buffers.limits().command_capacity, 7);
         assert_eq!(

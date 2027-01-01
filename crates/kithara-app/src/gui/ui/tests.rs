@@ -2071,6 +2071,24 @@ fn the_shipped_package_compiles_from_disk() {
 }
 
 #[kithara::test]
+fn the_shipped_ui_compiles_with_a_quarter_of_the_arena_in_reserve() {
+    let runtime = test_fixture::runtime();
+    let mut config = test_fixture::config(runtime.handle());
+    config.ui.max_arena_bytes -= config.ui.max_arena_bytes / 4;
+    let snapshots = Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished()));
+    let (commands, inbox) = mpsc::unbounded_channel();
+    drop(test_fixture::boot(
+        runtime.handle(),
+        &config,
+        snapshots,
+        commands,
+        Vec::new(),
+        test_fixture::bare_settings(),
+    ));
+    drop(inbox);
+}
+
+#[kithara::test]
 fn settings_size_window_minimum_holds_the_modal_in_every_layout() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
     let package =
