@@ -923,19 +923,19 @@ fn settle_started(
     let at = pointer
         .at
         .map_or(Cursor::Unavailable, |point| Cursor::Available(point.into()));
-    if admission.preserve_focus.is_none() {
-        walk.child.operate(
-            &mut walk.children[0],
-            walk.layout,
-            walk.renderer,
-            &mut focusable::unfocus(),
-        );
-    }
-    blur_skipped(&mut walk.children[0], admission.shell);
     if let Some(target) = &admission.target
         && target.kind == super::geometry::PressKind::Activation
         && let Some(path) = target.route.as_deref()
     {
+        if admission.preserve_focus.is_none() {
+            walk.child.operate(
+                &mut walk.children[0],
+                walk.layout,
+                walk.renderer,
+                &mut focusable::unfocus(),
+            );
+        }
+        blur_skipped(&mut walk.children[0], admission.shell);
         let mut focus =
             super::widget_state_sync(path, (), |engine: &mut crate::engine::Engine, path, ()| {
                 if engine.focus_paths().any(|key| key == path) {
