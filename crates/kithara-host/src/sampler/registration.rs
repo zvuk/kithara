@@ -2,7 +2,7 @@ use std::{num::NonZeroU32, ops::Range};
 
 use arc_swap::ArcSwap;
 use firewheel::node::NodeID;
-use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_bufpool::SampleBuffer;
 use kithara_command::{ScopeId, Seq};
 use kithara_config::ConfigOwner;
 use kithara_output::OutputGroup;
@@ -24,8 +24,9 @@ use crate::{
     session::{
         SessionError,
         context::{OutputReadiness, SessionGraph},
+        graph::SamplerInstall,
         protocol::HostTicket,
-        state::{OutputPhase, SessionState, add_graph_node},
+        state::{OutputPhase, SessionState},
     },
 };
 
@@ -298,6 +299,7 @@ impl SamplerPort {
         SamplerLink {
             binding,
             port: self,
+            evict: |context, node| SamplerNode::evict(context, node),
         }
     }
 }
@@ -305,9 +307,14 @@ impl SamplerPort {
 pub(crate) struct SamplerLink {
     binding: Binding,
     port: SamplerPort,
+    evict: fn(&SessionGraph, NodeID),
 }
 
 impl SamplerLink {
+    pub(crate) fn evict(&self, context: &SessionGraph, node: NodeID) {
+        (self.evict)(context, node);
+    }
+
     pub(crate) fn abandoned(&self) -> bool {
         matches!(**self.port.route.load(), Route::Abandoned)
     }
@@ -379,10 +386,12 @@ impl AttachedSampler {
 /// A single transfer from the caller to the session owner.
 #[non_exhaustive]
 pub struct SamplerRegistration {
+    install: Box<dyn FnOnce(&mut SamplerInstall<'_>) -> Result<(), SessionError> + Send>,
+}
+
+pub(crate) struct PreparedRegistration {
     pub(crate) id: DeckId,
     pub(crate) bus_count: usize,
-    /// Only direct registrations link the resident sampler processor.
-    pub(crate) install_node: fn(&mut SessionGraph, SamplerNode) -> Result<NodeID, SessionError>,
     bus_outputs: Box<[BusTapRoute]>,
     render: SamplerRender,
     publish: Input<Option<Applied>>,
@@ -391,11 +400,11 @@ pub struct SamplerRegistration {
     port: SamplerPort,
 }
 
-impl SamplerRegistration {
-    pub(crate) fn attach<S: HasPool<f32>>(
+impl PreparedRegistration {
+    pub(crate) fn attach(
         self,
         shape: StreamShape,
-        pools: &PoolRegion<S>,
+        allocate: &mut dyn FnMut(usize) -> Result<SampleBuffer, SessionError>,
     ) -> Result<AttachedSampler, SessionError> {
         if !self.render.supports_stereo(shape.sample_rate) {
             self.port.route.rcu(|current| {
@@ -416,7 +425,7 @@ impl SamplerRegistration {
             .checked_mul(STEREO_CHANNELS)
             .ok_or_else(|| SessionError::Graph("bus buffer size overflow".into()))?;
         let bus_planes = match (0..bus_count)
-            .map(|_| pools.get_with_len::<f32>(samples_per_bus))
+            .map(|_| allocate(samples_per_bus))
             .collect::<Result<Box<[_]>, _>>()
         {
             Ok(planes) => planes,
@@ -428,7 +437,7 @@ impl SamplerRegistration {
                         Arc::new(Route::Pool)
                     }
                 });
-                return Err(SessionError::Graph(error.to_string()));
+                return Err(error);
             }
         };
         let processor = Processor::new(
@@ -446,6 +455,12 @@ impl SamplerRegistration {
             port: self.port,
             buses: bus_count,
         })
+    }
+}
+
+impl SamplerRegistration {
+    pub(crate) fn install(self, context: &mut SamplerInstall<'_>) -> Result<(), SessionError> {
+        (self.install)(context)
     }
 
     pub(super) const fn check_bus_count(requested: usize) -> Result<(), SamplerError> {
@@ -493,10 +508,9 @@ impl SamplerRegistration {
         let (request, requests) = triple_buffer(&None);
         let (binding, bindings) = triple_buffer(&None);
         let route = Arc::new(ArcSwap::from_pointee(Route::Unbound));
-        let registration = Self {
+        let prepared = PreparedRegistration {
             id,
             bus_count,
-            install_node: add_graph_node::<SamplerNode>,
             bus_outputs,
             render,
             publish,
@@ -508,7 +522,9 @@ impl SamplerRegistration {
             },
         };
         Ok((
-            registration,
+            Self {
+                install: Box::new(move |context| context.install(prepared)),
+            },
             HostedSampler::new(host, id, control, route, applied, request),
         ))
     }
