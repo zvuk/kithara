@@ -98,6 +98,7 @@ pub(super) const fn centred() -> TextAlign {
 /// The last section of a vertical scroll. The header pins above the moving rows.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ScrollSection {
     pub header: ControlNode,
     pub rows: ControlNode,

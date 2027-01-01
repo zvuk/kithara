@@ -32,7 +32,7 @@ use crate::{
     config::AppConfig,
     deck::{DeckRecord, DeckSet, EqMode},
     master_outputs::MasterOutputsHandle,
-    pools::AppPools,
+    pools::{AppPools, AppQueueSnapshot},
     recording::{RecordingController, RecordingStopOutcome},
     signal::SignalOutputContext,
 };
@@ -318,42 +318,55 @@ impl Engine {
 
     /// Reads the engine; a limiter switched off drops the sample taken before.
     fn snapshot(&mut self) -> EngineSnapshot {
-        let (h, wb) = (self.session.host(), self.config.warp.backend());
-        let unsettled = h.unsettled();
+        let deck_views: Vec<_> = self
+            .session
+            .records()
+            .iter()
+            .map(|record| (record.id(), record.queue().snapshot()))
+            .collect();
+        self.snapshot_from(&deck_views)
+    }
+
+    pub(crate) fn snapshot_from(
+        &mut self,
+        deck_views: &[(DeckId, Arc<AppQueueSnapshot>)],
+    ) -> EngineSnapshot {
+        let wb = self.config.warp.backend();
+        let (unsettled, host_settings, output_device, rate, fx) = {
+            let h = self.session.host();
+            (
+                h.unsettled(),
+                h.settings(),
+                h.output_device(),
+                h.output_sample_rate(),
+                h.fx_snapshot(),
+            )
+        };
         self.unsettled.retain(|(_, deck, edit)| match deck {
             None => unsettled.contains(edit),
-            Some(id) => self
-                .session
-                .records()
+            Some(id) => deck_views
                 .iter()
-                .find(|r| r.id() == *id)
-                .is_some_and(|r| r.queue().edit_pending(*edit)),
+                .find(|(deck_id, _)| deck_id == id)
+                .is_some_and(|(_, view)| view.edit_pending(*edit)),
         });
-        let host_settings = h.settings();
         if !host_settings.limiter_enabled() {
             self.limiter_reduction = 0.0;
         }
-        let output_device = h.output_device();
-        let rate = h.output_sample_rate();
         let mut sig_out = SignalOutputContext::new(&output_device, rate, wb);
         sig_out.limiter_active = self.limiter_reduction > 0.0;
+        let decks = self.session.snapshots(deck_views, &sig_out);
         EngineSnapshot {
             output_device,
             output_devices: self.output_devices.clone(),
             track_facts: Arc::clone(&self.analysis.track_facts()),
-            decks: self
-                .session
-                .records()
-                .iter()
-                .map(|record| record.snapshot(sig_out.clone()))
-                .collect(),
+            decks,
             broadcast: BroadcastPhase::new(&self.broadcast),
             recording: self.recording.snapshot(),
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
             host_settings,
             output_rate: rate.output(),
-            fx: h.fx_snapshot(),
+            fx,
             limiter_reduction: self.limiter_reduction,
             offline: self
                 .offline

@@ -95,6 +95,27 @@ where
             .map_or(0.0, |track| track.speed)
     }
 
+    /// True until the queue publishes a filter or route edit or its refusal.
+    #[must_use]
+    pub fn edit_pending(&self, seq: Seq) -> bool {
+        self.deck.pending.iter().any(|(edit, _)| *edit == seq)
+    }
+
+    /// The observed route, including its value and manual authority, if the unit exists.
+    #[must_use]
+    pub fn fx_route(&self, unit: usize) -> Option<ParameterSnapshot> {
+        self.deck.mixer.parameter(DeckParameter::Fx {
+            unit,
+            target: FxTarget::Route,
+        })
+    }
+
+    /// Mix settings applied by the deck's last receipt.
+    #[must_use]
+    pub const fn mix_settings(&self) -> DeckMixSettings {
+        self.deck.mix
+    }
+
     fn position_seconds(&self) -> Option<f64> {
         self.requested_position
             .or_else(|| self.track.as_ref().map(|track| track.position))
@@ -395,30 +416,10 @@ where
             .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
     }
 
-    /// True until the queue publishes a filter or route edit or its refusal.
-    #[must_use]
-    pub fn edit_pending(&self, seq: Seq) -> bool {
-        self.view
-            .read()
-            .deck
-            .pending
-            .iter()
-            .any(|(edit, _)| *edit == seq)
-    }
-
     /// Whether the host's tempo drives the current track; `None` with no track.
     #[must_use]
     pub fn follows_host(&self) -> Option<bool> {
         self.view.read().follows_host
-    }
-
-    /// The observed route, including its value and manual authority, if the unit exists.
-    #[must_use]
-    pub fn fx_route(&self, unit: usize) -> Option<ParameterSnapshot> {
-        self.view.read().deck.mixer.parameter(DeckParameter::Fx {
-            unit,
-            target: FxTarget::Route,
-        })
     }
 
     /// True while the mixer fades out an outgoing track.
@@ -435,12 +436,6 @@ where
                 .track
                 .as_ref()
                 .is_some_and(|track| matches!(track.status, PlayingStatus::Playing { .. }))
-    }
-
-    /// Mix settings applied by the deck's last receipt.
-    #[must_use]
-    pub fn mix_settings(&self) -> DeckMixSettings {
-        self.view.read().deck.mix
     }
 
     pub(super) fn output_window(&self) -> Option<kithara_play::OutputMeterReport> {
@@ -578,6 +573,15 @@ where
             #[must_use]
             #[call(applied_rate)]
             pub fn rate(&self) -> f32;
+            /// True until the queue publishes a filter or route edit or its refusal.
+            #[must_use]
+            pub fn edit_pending(&self, seq: Seq) -> bool;
+            /// The observed route, including its value and manual authority, if the unit exists.
+            #[must_use]
+            pub fn fx_route(&self, unit: usize) -> Option<ParameterSnapshot>;
+            /// Mix settings applied by the deck's last receipt.
+            #[must_use]
+            pub fn mix_settings(&self) -> DeckMixSettings;
         }
         to self.view.read().rows {
             #[must_use]
@@ -833,5 +837,54 @@ mod tests {
             Some(180.0)
         );
         assert_eq!(queue.control().track_duration_seconds(other_id), None);
+    }
+
+    #[kithara::test]
+    fn snapshot_retains_pending_route_and_filter_across_later_publications() {
+        use kithara_command::answering_mailbox;
+        use kithara_play::FilterKnob;
+        use kithara_render::bridge::FxSnapshot;
+
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
+        let (postbox, _mailbox) = answering_mailbox::<(), ()>();
+        let first = postbox.post(()).expect("open").seq();
+        let second = postbox.post(()).expect("open").seq();
+        let low_pass = FilterKnob::checked(-0.45).expect("low pass");
+        let high_pass = FilterKnob::checked(0.65).expect("high pass");
+
+        let mut pending = (*queue.view.read()).clone();
+        pending.deck.pending = vec![
+            (
+                first,
+                DeckParameter::Fx {
+                    unit: 0,
+                    target: FxTarget::Route,
+                },
+            ),
+            (second, DeckParameter::Filter),
+        ];
+        pending.deck.mix = DeckMixSettings::builder().filter(low_pass).build();
+        queue.view.publish(pending);
+        let held = queue.control().snapshot();
+
+        let mut settled = (*held).clone();
+        settled.deck.pending.clear();
+        settled.deck.mixer.fx.push(FxSnapshot::default());
+        settled.deck.mix = DeckMixSettings::builder().filter(high_pass).build();
+        queue.view.publish(settled);
+
+        assert!(held.edit_pending(first));
+        assert!(held.edit_pending(second));
+        assert_eq!(held.fx_route(0), None);
+        assert_eq!(held.mix_settings().filter(), low_pass);
+
+        let latest = queue.control().snapshot();
+        assert!(!latest.edit_pending(first));
+        assert!(!latest.edit_pending(second));
+        assert_eq!(latest.fx_route(0), Some(ParameterSnapshot::default()));
+        assert_eq!(latest.mix_settings().filter(), high_pass);
     }
 }

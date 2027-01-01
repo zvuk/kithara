@@ -187,14 +187,19 @@ impl BipolarKnob {
         (amount * PERCENT).round().to_string()
     }
 
-    /// Reports the amount even when the dial has no side codes.
+    /// Reports the side and routed amount, or the signed position without codes.
     #[cfg(feature = "masonry")]
     pub(crate) fn words(&self, data: &BipolarKnobData) -> Option<String> {
+        const PERCENT: f64 = 100.0;
+
         let position = data.position?;
         Some(match data.code() {
             Some(code) if position == 0.0 => code.to_owned(),
             Some(code) => format!("{code} {}%", self.percent(position)),
-            None => format!("{}%", self.percent(position)),
+            None => {
+                let signed = (f64::from(position) * PERCENT).round() + 0.0;
+                format!("{signed}%")
+            }
         })
     }
 }

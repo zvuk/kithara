@@ -816,3 +816,260 @@ fn the_pinned_header_does_not_take_a_held_dial_when_the_dock_collapses() {
         "a covered dial keeps its finger until cancellation",
     );
 }
+
+#[kithara::test]
+fn model_driven_dock_replacement_and_rack_removal_revoke_only_the_replaced_knob_capture() {
+    use std::cell::Cell;
+
+    use kithara_platform::time::Duration;
+    use kithara_ui::{
+        app::{App, Ui},
+        interact::PointerId,
+        render::{ReadValue, Reads},
+    };
+
+    use super::{
+        dial::{config, endpoints, write},
+        modal::compile_page,
+    };
+
+    struct DockApp {
+        slot: Cell<usize>,
+        hidden: Cell<bool>,
+        dial: Cell<f64>,
+        gain: Cell<f64>,
+        published: Vec<UiEvent>,
+    }
+
+    impl DockApp {
+        fn new() -> Self {
+            Self {
+                slot: Cell::new(0),
+                hidden: Cell::new(false),
+                dial: Cell::new(0.5),
+                gain: Cell::new(0.5),
+                published: Vec::new(),
+            }
+        }
+    }
+
+    impl Reads for DockApp {
+        fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+            match endpoint {
+                "fixture.mode" => Some(ReadValue::Scalar(if self.slot.get() == 0 {
+                    0.0
+                } else {
+                    1.0
+                })),
+                "fixture.disabled" => Some(ReadValue::Bool(self.hidden.get())),
+                "fixture.dial" => Some(ReadValue::Scalar(self.dial.get())),
+                "fixture.gain" => Some(ReadValue::Scalar(self.gain.get())),
+                _ => None,
+            }
+        }
+    }
+
+    impl App for DockApp {
+        fn document(&self) -> &str {
+            "page.klayout.ron"
+        }
+
+        fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
+            with(self)
+        }
+
+        fn skin(&self) -> &Skin {
+            racked()
+        }
+
+        fn update(&mut self, event: UiEvent) {
+            match &event {
+                UiEvent::Write {
+                    key,
+                    value: WriteValue::Scalar(value),
+                } if key == "fixture.dial" => self.dial.set(*value),
+                UiEvent::Write {
+                    key,
+                    value: WriteValue::Scalar(value),
+                } if key == "fixture.gain" => self.gain.set(*value),
+                UiEvent::Write {
+                    key,
+                    value: WriteValue::Trigger,
+                } if key == "fixture.show1" => self.slot.set(1),
+                _ => {}
+            }
+            self.published.push(event);
+        }
+    }
+
+    let mut resolver = page(
+        "page",
+        r#"Optional(id: "rack", hidden: Model(id: "fixture.disabled"),
+            child: Scroll(id: "list", size: (w: Fill, h: Fixed(180.0)),
+                child: Adaptive(id: "dock", measure: Read(Model(id: "fixture.mode")),
+                    base: Include(id: "dock0", source: "dock0.kmodule.ron"),
+                    steps: [(from: 1.0, node: Include(id: "dock1", source: "dock1.kmodule.ron"))]),
+                section: Some((
+                    header: Spacer(id: "head", size: (w: Fill, h: Fixed(20.0))),
+                    rows: Column(gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
+                        BipolarKnob(id: "cell", read: Model(id: "fixture.dial"),
+                            write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.show1")),
+                        Spacer(id: "tail", size: (w: Fill, h: Fixed(120.0))),
+                    ]),
+                ))))"#,
+        false,
+    );
+    for (file, id, param) in [
+        ("dock0.kmodule.ron", "dock-zero", "fixture.dial"),
+        ("dock1.kmodule.ron", "dock-one", "fixture.gain"),
+    ] {
+        resolver.insert(
+            file,
+            &format!(
+                r#"(schema: "kithara.module", version: 1, id: "{id}",
+                    root: Row(size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
+                        Knob(id: "p0", size: (w: Fixed(34.0), h: Fixed(34.0)),
+                            read: Model(id: "{param}"), write: Parameter(id: "{param}")),
+                    ]))"#
+            ),
+        );
+    }
+
+    let endpoints = endpoints();
+    let compiled_ui = compile_page(&resolver, &endpoints).expect("dock fixture compiles");
+    let touch = |ui: &mut Ui<'_, DockApp>, id, phase, at| {
+        let input = PointerInput::new(PointerId::finger(id), None, phase, Some(at), 1);
+        ui.input(Input::Pointer(input));
+    };
+    let assert_close = |host: &str, actual: &[UiEvent], expected: &[UiEvent]| {
+        assert_eq!(actual.len(), expected.len(), "{host}: {actual:?}");
+        for (got, want) in actual.iter().zip(expected) {
+            let matches = match (got, want) {
+                (
+                    UiEvent::Write {
+                        key: got_key,
+                        value: WriteValue::Scalar(got_val),
+                    },
+                    UiEvent::Write {
+                        key: want_key,
+                        value: WriteValue::Scalar(want_val),
+                    },
+                ) => got_key == want_key && (got_val - want_val).abs() < 1.0e-5,
+                _ => got == want,
+            };
+            assert!(matches, "{host}: {got:?} != {want:?}");
+        }
+    };
+
+    let step_frame = |ui: &mut Ui<'_, DockApp>| {
+        ui.frame(Duration::ZERO);
+        ui.scene().expect("retained dock draws");
+    };
+
+    for end_with_cancel in [false, true] {
+        let mut ui = Ui::new(DockApp::new(), config(&endpoints, &resolver), WINDOW, 1.0)
+            .expect("retained dock mounts");
+        let knob = centre(laid(&ui, "demo/dock0/p0"));
+        let cell = centre(laid(&ui, "demo/cell"));
+        let knob_up = pt(knob.x, knob.y - 14.0);
+        let knob_more = pt(knob.x, knob.y - 28.0);
+        let cell_up = pt(cell.x, cell.y - 35.0);
+
+        touch(&mut ui, 1, PointerPhase::Down, knob);
+        touch(&mut ui, 1, PointerPhase::Move, knob_up);
+        ui.app().slot.set(1);
+        step_frame(&mut ui);
+        touch(&mut ui, 1, PointerPhase::Move, knob_more);
+        if end_with_cancel {
+            touch(&mut ui, 1, PointerPhase::Cancel, knob_more);
+        }
+        touch(&mut ui, 1, PointerPhase::Up, knob_more);
+
+        touch(&mut ui, 1, PointerPhase::Down, knob);
+        touch(&mut ui, 1, PointerPhase::Move, knob_up);
+        if end_with_cancel {
+            touch(&mut ui, 1, PointerPhase::Cancel, knob_up);
+        }
+        touch(&mut ui, 1, PointerPhase::Up, knob_up);
+
+        ui.app().slot.set(0);
+        ui.app().dial.set(0.5);
+        step_frame(&mut ui);
+        touch(&mut ui, 2, PointerPhase::Down, cell);
+        touch(&mut ui, 2, PointerPhase::Move, cell_up);
+        touch(&mut ui, 2, PointerPhase::Up, cell_up);
+
+        ui.app().dial.set(0.5);
+        ui.app().gain.set(0.5);
+        step_frame(&mut ui);
+        touch(&mut ui, 3, PointerPhase::Down, knob);
+        touch(&mut ui, 3, PointerPhase::Move, knob_up);
+        ui.app().hidden.set(true);
+        step_frame(&mut ui);
+        touch(&mut ui, 3, PointerPhase::Move, knob_more);
+        if end_with_cancel {
+            touch(&mut ui, 3, PointerPhase::Cancel, knob_more);
+        }
+        touch(&mut ui, 3, PointerPhase::Up, knob_more);
+        ui.app().hidden.set(false);
+        step_frame(&mut ui);
+        touch(&mut ui, 4, PointerPhase::Down, knob);
+        touch(&mut ui, 4, PointerPhase::Move, knob_up);
+        touch(&mut ui, 4, PointerPhase::Up, knob_up);
+
+        let mut host = Immediate::mount(DockApp::new(), &compiled_ui, racked(), WINDOW);
+        host.finger_at(1, PointerPhase::Down, knob);
+        host.finger_at(1, PointerPhase::Move, knob_up);
+        host.app().slot.set(1);
+        host.finger_at(1, PointerPhase::Move, knob_more);
+        if end_with_cancel {
+            host.finger_at(1, PointerPhase::Cancel, knob_more);
+        }
+        host.finger_at(1, PointerPhase::Up, knob_more);
+
+        host.finger_at(1, PointerPhase::Down, knob);
+        host.finger_at(1, PointerPhase::Move, knob_up);
+        if end_with_cancel {
+            host.finger_at(1, PointerPhase::Cancel, knob_up);
+        }
+        host.finger_at(1, PointerPhase::Up, knob_up);
+
+        host.app().slot.set(0);
+        host.app().dial.set(0.5);
+        host.finger_at(2, PointerPhase::Down, cell);
+        host.finger_at(2, PointerPhase::Move, cell_up);
+        host.finger_at(2, PointerPhase::Up, cell_up);
+
+        host.app().dial.set(0.5);
+        host.app().gain.set(0.5);
+        host.finger_at(3, PointerPhase::Down, knob);
+        host.finger_at(3, PointerPhase::Move, knob_up);
+        host.app().hidden.set(true);
+        host.finger_at(3, PointerPhase::Move, knob_more);
+        if end_with_cancel {
+            host.finger_at(3, PointerPhase::Cancel, knob_more);
+        }
+        host.finger_at(3, PointerPhase::Up, knob_more);
+        host.app().hidden.set(false);
+        host.finger_at(4, PointerPhase::Down, knob);
+        host.finger_at(4, PointerPhase::Move, knob_up);
+        host.finger_at(4, PointerPhase::Up, knob_up);
+
+        let mut expected = vec![
+            write("fixture.dial", WriteValue::Scalar(0.6)),
+            write("fixture.gain", WriteValue::Scalar(0.6)),
+        ];
+        if end_with_cancel {
+            expected.push(write("fixture.gain", WriteValue::Scalar(0.5)));
+        }
+        expected.extend([
+            trigger("fixture.show1"),
+            write("fixture.dial", WriteValue::Scalar(0.75)),
+            write("fixture.gain", WriteValue::Scalar(0.6)),
+            write("fixture.gain", WriteValue::Scalar(0.7)),
+        ]);
+
+        assert_close("retained", &ui.app().published, &expected);
+        assert_close("immediate", &host.app().published, &expected);
+    }
+}

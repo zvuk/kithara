@@ -321,7 +321,7 @@ mod tests {
             assert!(rig.apply().is_empty());
             rig.send("mixer/tab2", ControlAction::Activate);
             assert_eq!(rig.scalar("rack.control@slot=2,param=3"), 0.375);
-            rig.commands.close();
+            drop(mem::replace(&mut rig.commands, mpsc::unbounded_channel().1));
             rig.send(cell, ControlAction::SetScalar(-1.0));
             rig.frame();
             assert_eq!(rig.scalar(read), 1.0);
@@ -701,6 +701,170 @@ mod tests {
                 (rig.scalar("mix.crossfader") - 1.0).abs() < f64::EPSILON,
                 "the echoed snapshot keeps the position"
             );
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn single_deck_snapshot_prevents_earlier_pending_edit_from_overwriting_newer_confirmation()
+     {
+        use ::kithara::play::{FilterKnob, RouteKnob};
+
+        use crate::engine::MixCmd;
+
+        let rig = OffThread::spawn("rack", || Ok::<_, Infallible>(Rig::mastering()))
+            .await
+            .expect("offline production rack");
+        rig.call(|rig| {
+            settle(rig);
+            let [a, b] = [rig.deck("a"), rig.deck("b")];
+            let route = |value| {
+                Command::Mix(MixCmd::Route {
+                    deck: a,
+                    unit: 0,
+                    amount: RouteKnob::checked(value).expect("route"),
+                    zero_position: 0.0,
+                })
+            };
+            let first_filter = FilterKnob::checked(-0.45).expect("low pass");
+            let second_filter = FilterKnob::checked(0.65).expect("high pass");
+
+            for command in [
+                route(-0.5),
+                route(0.75),
+                Command::Mix(MixCmd::Filter(a, first_filter)),
+                Command::Mix(MixCmd::Filter(a, second_filter)),
+            ] {
+                rig.ui.send(command);
+            }
+            assert_eq!(rig.apply(), [1, 2, 3, 4]);
+
+            let pending_a = rig.queues[0].snapshot();
+            let view_b = rig.queues[1].snapshot();
+            crate::mock::render_rig(rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+            assert_eq!(
+                rig.queues[0].fx_route(0).and_then(|r| r.value()),
+                Some(0.75)
+            );
+            assert_eq!(rig.queues[0].mix_settings().filter(), second_filter);
+
+            let atomic_pending = Arc::new(rig.engine.snapshot_from(&[(a, pending_a), (b, view_b)]));
+            assert_eq!(atomic_pending.unsettled, [1, 2, 3, 4]);
+            assert_eq!(atomic_pending.decks[0].routes[0].map(f32::from), Some(0.0));
+            assert_eq!(atomic_pending.decks[0].filter, FilterKnob::DEFAULT);
+            rig.snapshots.store(atomic_pending);
+            rig.frame();
+            assert_eq!(
+                rig.ui.snapshot.decks[0].routes[0].map(f32::from),
+                Some(0.75)
+            );
+            assert_eq!(rig.ui.snapshot.decks[0].filter, second_filter);
+
+            tick(rig);
+            let settled = rig.snapshots.load();
+            assert!(settled.unsettled.is_empty());
+            assert_eq!(settled.decks[0].routes[0].map(f32::from), Some(0.75));
+            assert_eq!(settled.decks[0].filter, second_filter);
+            assert_eq!(
+                rig.ui.snapshot.decks[0].routes[0].map(f32::from),
+                Some(0.75)
+            );
+            assert_eq!(rig.ui.snapshot.decks[0].filter, second_filter);
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn refused_zero_and_reset_edits_keep_the_confirmed_side_selection() {
+        let rig = OffThread::spawn("rack", || Ok::<_, Infallible>(Rig::mastering()))
+            .await
+            .expect("offline production rack");
+        rig.call(|rig| {
+            settle(rig);
+            let [a, b] = [rig.deck("a"), rig.deck("b")];
+            let cell = "mixer/fx0/a";
+            let read = "mixer.route@deck=a,slot=0";
+
+            rig.send(cell, ControlAction::SetScalar(-0.07));
+            assert_eq!(rig.apply().len(), 1);
+            settle(rig);
+            assert!((rig.scalar(read) - (-0.07)).abs() < 1e-6);
+            let confirmed_send = rig.queues[0].snapshot();
+
+            rig.send(cell, ControlAction::SetScalar(0.07));
+            assert_eq!(rig.apply().len(), 1);
+            tick(rig);
+            assert!((rig.scalar(read) - 0.07).abs() < 1e-6);
+            assert_eq!(rig.snapshots.load().unsettled.len(), 1);
+
+            let refused_opposite = Arc::new(
+                rig.engine
+                    .snapshot_from(&[(a, confirmed_send), (b, rig.queues[1].snapshot())]),
+            );
+            assert!(refused_opposite.unsettled.is_empty());
+            rig.snapshots.store(refused_opposite);
+            rig.frame();
+            assert!((rig.scalar(read) - (-0.07)).abs() < 1e-6);
+
+            settle(rig);
+            rig.send(cell, ControlAction::SetScalar(-0.07));
+            assert_eq!(rig.apply().len(), 1);
+            settle(rig);
+            assert!((rig.scalar(read) - (-0.07)).abs() < 1e-6);
+            let confirmed_send = rig.queues[0].snapshot();
+
+            rig.send(cell, ControlAction::SetScalar(0.0));
+            assert_eq!(rig.apply().len(), 1);
+            tick(rig);
+            assert!(rig.scalar(read).abs() < 1e-6);
+            assert_eq!(rig.snapshots.load().unsettled.len(), 1);
+
+            let refused_reset = Arc::new(
+                rig.engine
+                    .snapshot_from(&[(a, confirmed_send), (b, rig.queues[1].snapshot())]),
+            );
+            assert!(refused_reset.unsettled.is_empty());
+            rig.snapshots.store(refused_reset);
+            rig.frame();
+            assert!((rig.scalar(read) - (-0.07)).abs() < 1e-6);
+
+            settle(rig);
+            assert!(rig.scalar(read).abs() < 1e-6);
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn deck_filters_preserve_signed_below_floor_and_bypass_positions_independently() {
+        let rig = OffThread::spawn("rack", || Ok::<_, Infallible>(Rig::mastering()))
+            .await
+            .expect("offline production rack");
+        rig.call(|rig| {
+            settle(rig);
+            for (filter_a, filter_b) in [
+                (-0.45, 0.0),
+                (-0.07, 0.07),
+                (0.0, -0.07),
+                (0.07, 0.45),
+                (0.45, 0.0),
+            ] {
+                rig.send("mixer/a/filter", ControlAction::SetScalar(filter_a));
+                rig.send("mixer/b/filter", ControlAction::SetScalar(filter_b));
+                assert!((rig.scalar("mixer.filter@deck=a") - filter_a).abs() < 1e-6);
+                assert!((rig.scalar("mixer.filter@deck=b") - filter_b).abs() < 1e-6);
+                rig.apply();
+                settle(rig);
+                assert!((rig.scalar("mixer.filter@deck=a") - filter_a).abs() < 1e-6);
+                assert!((rig.scalar("mixer.filter@deck=b") - filter_b).abs() < 1e-6);
+                let published = rig.snapshots.load();
+                assert!((f64::from(published.decks[0].filter) - filter_a).abs() < 1e-6);
+                assert!((f64::from(published.decks[1].filter) - filter_b).abs() < 1e-6);
+                assert!(!rig.flag("mixer.active@deck=a"));
+                assert!(!rig.flag("mixer.active@deck=b"));
+            }
         })
         .await;
         rig.close().await;
