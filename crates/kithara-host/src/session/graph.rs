@@ -225,11 +225,7 @@ fn validate_sampler_graph(
     Ok(())
 }
 
-pub(crate) fn abandon_scope<T, S>(state: &mut SessionState<T, S>, scope: ScopeId) {
-    close_scope(&mut state.channel, &mut state.abandoned_scopes, scope);
-}
-
-fn close_scope(
+pub(crate) fn close_scope(
     channel: &mut Option<ScopedSender<HostProtocol, DeckProtocol>>,
     abandoned: &mut Option<HeapProd<ScopeId>>,
     scope: ScopeId,

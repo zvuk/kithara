@@ -48,7 +48,7 @@ use crate::{
     session::{
         SessionError,
         context::GraphError,
-        graph::{abandon_scope, install_deck, install_sampler, remove_deck},
+        graph::{close_scope, install_deck, install_sampler, remove_deck},
         protocol::HostTicket,
         state::{OutputPhase, ensure_ctx},
         tests::{
@@ -1317,7 +1317,12 @@ fn failed_publication_while_live_stream_runs_retires_uninstalled_scope() {
         .expect("channel")
         .open(0)
         .expect("second scope");
-    abandon_scope(&mut graph, post_open_scope);
+    let state = &mut *graph;
+    close_scope(
+        &mut state.channel,
+        &mut state.abandoned_scopes,
+        post_open_scope,
+    );
     assert!(graph.channel.as_mut().expect("channel").open(0).is_err());
     live_frames(&mut graph, 192, 64);
     assert_master_sum(&reader.drain(64), 0.25);
@@ -1888,7 +1893,8 @@ fn sampler_retirement_retries_after_graph_credits_return() {
     let link = deck.sampler.as_ref().expect("sampler link");
     let scope = link.scope();
     link.retire();
-    abandon_scope(&mut graph, scope);
+    let state = &mut *graph;
+    close_scope(&mut state.channel, &mut state.abandoned_scopes, scope);
     for clock in [0, 64] {
         live_frames(&mut graph, clock, 64);
         let _ = reader.drain(64);

@@ -383,10 +383,12 @@ impl AttachedSampler {
     }
 }
 
+type Install = Box<dyn FnOnce(&mut SamplerInstall<'_>) -> Result<(), SessionError> + Send>;
+
 /// A single transfer from the caller to the session owner.
 #[non_exhaustive]
 pub struct SamplerRegistration {
-    install: Box<dyn FnOnce(&mut SamplerInstall<'_>) -> Result<(), SessionError> + Send>,
+    install: Install,
 }
 
 pub(crate) struct PreparedRegistration {
