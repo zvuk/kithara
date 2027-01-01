@@ -11,11 +11,37 @@ pub(super) fn check(input: &str) -> Result<(), AnalysisJsonError> {
     if !input.contains('\\') {
         return Ok(());
     }
+    check_depth(input)?;
     fields(input, |name, value| match name {
         "energy" => check_planes(value, Planes::Energy),
         "waveform" => check_planes(value, Planes::Waveform),
         _ => Ok(()),
     })
+}
+
+/// Bound the container stack used by Serde when it skips a value.
+fn check_depth(input: &str) -> Result<(), AnalysisJsonError> {
+    const MAX_DEPTH: usize = 128;
+    let mut depth = 0_usize;
+    let mut quoted = false;
+    let mut bytes = input.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' if quoted => {
+                bytes.next().ok_or(Invalid("escape"))?;
+            }
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err(AnalysisJsonError::TooLarge);
+                }
+            }
+            b']' | b'}' if !quoted => depth = depth.checked_sub(1).ok_or(Invalid("nesting"))?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn check_planes(input: &str, planes: Planes) -> Result<(), AnalysisJsonError> {
@@ -75,10 +101,10 @@ fn check_length(mut raw: &str, expected: usize, padding: usize) -> Result<(), An
     Ok(())
 }
 
-fn fields<'input>(
-    input: &'input str,
-    mut visit: impl FnMut(&str, &'input str) -> Result<(), AnalysisJsonError>,
-) -> Result<(), AnalysisJsonError> {
+fn fields<'input, F>(input: &'input str, mut visit: F) -> Result<(), AnalysisJsonError>
+where
+    F: FnMut(&str, &'input str) -> Result<(), AnalysisJsonError>,
+{
     const MAX_KEY_BYTES: usize = 2 + 6 * "beat_confidence".len();
     let mut rest = input
         .trim_start()

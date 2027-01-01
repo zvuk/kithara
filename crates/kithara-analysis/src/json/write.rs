@@ -20,6 +20,42 @@ fn missing(ranges: &RangeSet<u64>, end: u64) -> Vec<[u64; 2]> {
         .collect()
 }
 
+fn source_gaps<Rate: Copy + Into<Option<NonZeroU32>>>(
+    snapshot: &TrackAnalysis<Rate>,
+    framed: bool,
+    energy: Option<&EnergyMap>,
+) -> Result<Option<Vec<[u64; 2]>>, AnalysisJsonError> {
+    if !framed {
+        return Ok(None);
+    }
+    let horizon = snapshot.source_frames();
+    if snapshot.coverage().frontier() > horizon
+        || energy.is_some_and(|map| Some(map.sample_rate()) != snapshot.source_sample_rate().into())
+    {
+        return Err(Invalid("source axis"));
+    }
+    let gaps = missing(snapshot.coverage(), horizon);
+    let explicit = snapshot.document.as_ref().is_some_and(|m| m.has_missing);
+    Ok((explicit || !gaps.is_empty()).then_some(gaps))
+}
+
+fn source_origin<Rate: Copy>(
+    snapshot: &TrackAnalysis<Rate>,
+    provenance: bool,
+) -> Result<Option<f64>, AnalysisJsonError> {
+    if !provenance {
+        return Ok(None);
+    }
+    let origin = match snapshot.document.as_deref() {
+        Some(m) => m.origin,
+        None => snapshot.media_origin().map(|time| time.as_secs_f64()),
+    };
+    if origin.map(timestamp).transpose()? != snapshot.media_origin() {
+        return Err(Invalid("origin"));
+    }
+    Ok(origin)
+}
+
 impl JsonTags {
     fn select<Rate: Copy>(
         snapshot: &TrackAnalysis<Rate>,
@@ -33,7 +69,7 @@ impl JsonTags {
         let provenance = fields.contains(JsonFields::PROVENANCE);
         let tag = |field, value: Option<&str>| {
             value
-                .filter(|_| provenance && fields.contains(field))
+                .filter(|_| provenance && fields.intersects(field))
                 .map(str::to_owned)
         };
         let energy_missing = if let Some(map) = energy
@@ -51,7 +87,10 @@ impl JsonTags {
             None
         };
         let tags = Self {
-            beat: tag(JsonFields::GRID, fingerprint.beat()),
+            beat: tag(
+                JsonFields::GRID | JsonFields::BEAT_CONFIDENCE,
+                fingerprint.beat(),
+            ),
             key: tag(JsonFields::KEY, fingerprint.key()),
             energy: tag(JsonFields::ENERGY, fingerprint.energy()),
             loudness: tag(JsonFields::LOUDNESS, fingerprint.loudness()),
@@ -88,18 +127,7 @@ impl AnalysisDocument<'_> {
             .filter(|_| fields.contains(JsonFields::WAVEFORM));
         let framed = provenance || energy.is_some() || waveform.is_some();
         let sr = snapshot.source_sample_rate().into().filter(|_| framed);
-        let horizon = snapshot.source_frames();
-        if (framed && snapshot.coverage().frontier() > horizon)
-            || energy.is_some_and(|map| Some(map.sample_rate()) != sr)
-        {
-            return Err(Invalid("source axis"));
-        }
-        let missing = if framed {
-            let gaps = missing(snapshot.coverage(), horizon);
-            (metadata.is_some_and(|m| m.has_missing) || !gaps.is_empty()).then_some(gaps)
-        } else {
-            None
-        };
+        let missing = source_gaps(snapshot, framed, energy)?;
         let complete = match metadata {
             Some(m) => m.complete,
             None => snapshot.extent().map(|_| snapshot.is_complete()),
@@ -109,19 +137,12 @@ impl AnalysisDocument<'_> {
         } else {
             None
         };
-        let origin = match metadata {
-            Some(m) => m.origin,
-            None => snapshot.media_origin().map(|time| time.as_secs_f64()),
-        };
-        if provenance && origin.map(timestamp).transpose()? != snapshot.media_origin() {
-            return Err(Invalid("origin"));
-        }
         let mut document = Self {
             v: consts::JSON_VERSION,
             id: (provenance && metadata.is_none_or(|m| m.has_id))
                 .then(|| snapshot.token().as_str().to_owned()),
             sr,
-            origin: origin.filter(|_| provenance),
+            origin: source_origin(snapshot, provenance)?,
             dur: snapshot.duration_seconds().filter(|_| provenance),
             extent: snapshot.extent().filter(|_| framed),
             complete: complete.filter(|_| framed),
@@ -153,11 +174,18 @@ impl AnalysisDocument<'_> {
             waveform: waveform.map(JsonWaveform::encode).transpose()?,
             tags: JsonTags::select(snapshot, fields, energy, framed)?,
         };
-        if framed && document.horizon()? != horizon {
-            document.tags.get_or_insert_default().frontier = Some(horizon);
+        if framed {
+            document.preserve_horizon(snapshot.source_frames())?;
         }
         document.validate()?;
         Ok(document)
+    }
+
+    fn preserve_horizon(&mut self, horizon: u64) -> Result<(), AnalysisJsonError> {
+        if self.horizon()? != horizon {
+            self.tags.get_or_insert_default().frontier = Some(horizon);
+        }
+        Ok(())
     }
 }
 

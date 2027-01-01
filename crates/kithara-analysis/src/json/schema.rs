@@ -45,16 +45,27 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-fn score<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f32>, D::Error> {
-    let value = f64::deserialize(deserializer)?;
+fn score<E: serde::de::Error>(value: f64) -> Result<Option<f32>, E> {
     if value > 1.0 {
-        return Err(D::Error::custom("score exceeds one"));
+        return Err(E::custom("score exceeds one"));
     }
     value
         .to_f32()
         .filter(|score| score.is_finite())
         .map(Some)
-        .ok_or_else(|| D::Error::custom("nonfinite score"))
+        .ok_or_else(|| E::custom("nonfinite score"))
+}
+
+fn strength<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f32>, D::Error> {
+    score(f64::deserialize(deserializer)?)
+}
+
+fn confidence<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f32>, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    if value < 0.0 {
+        return Err(D::Error::custom("negative beat confidence"));
+    }
+    score(value)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -111,7 +122,7 @@ pub(super) struct AnalysisDocument<'input> {
     pub grid: Option<RawBeatGrid>,
     #[serde(
         default,
-        deserialize_with = "score",
+        deserialize_with = "confidence",
         skip_serializing_if = "Option::is_none"
     )]
     pub beat_confidence: Option<f32>,
@@ -161,7 +172,7 @@ pub(super) struct JsonKey {
     pub camelot: String,
     #[serde(
         default,
-        deserialize_with = "score",
+        deserialize_with = "strength",
         skip_serializing_if = "Option::is_none"
     )]
     pub strength: Option<f32>,
@@ -208,7 +219,7 @@ pub(super) struct JsonBounds {
     pub threshold_dbfs: f32,
 }
 
-#[derive(Default, Deserialize, PartialEq, Serialize)]
+#[derive(Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct JsonTags {
     #[serde(

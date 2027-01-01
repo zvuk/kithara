@@ -9,8 +9,8 @@ use super::{
     schema::{AnalysisDocument, JsonKey, JsonTags},
 };
 use crate::{
-    AnalysisFingerprint, BeatGridModel, EnergyMap, KeyEstimate, LoudnessSummary, MusicalKey,
-    RangeSet, TrackAnalysis, consts,
+    ActiveBounds, AnalysisFingerprint, BeatGridModel, EnergyMap, KeyEstimate, LoudnessSummary,
+    MusicalKey, RangeSet, TrackAnalysis, consts,
 };
 
 fn coverage(horizon: u64, gaps: &[[u64; 2]]) -> Result<RangeSet<u64>, AnalysisJsonError> {
@@ -101,26 +101,7 @@ impl AnalysisDocument<'_> {
                 found: self.v,
             });
         }
-        if self.sr.is_none()
-            && (self.extent.is_some()
-                || self.missing.is_some()
-                || self.energy.is_some()
-                || self.waveform.is_some()
-                || self
-                    .tags
-                    .as_ref()
-                    .is_some_and(|tags| tags.frontier.is_some()))
-        {
-            return Err(Invalid("sr"));
-        }
-        if self.energy.is_none()
-            && self
-                .tags
-                .as_ref()
-                .is_some_and(|tags| tags.layout.is_some() || tags.energy_missing.is_some())
-        {
-            return Err(Invalid("energy provenance"));
-        }
+        self.validate_axis()?;
         if self
             .beat_confidence
             .is_some_and(|value| !(0.0..=1.0).contains(&value))
@@ -143,6 +124,30 @@ impl AnalysisDocument<'_> {
         if self.complete == Some(true) && self.missing.as_ref().is_some_and(|gaps| !gaps.is_empty())
         {
             return Err(Invalid("complete"));
+        }
+        Ok(())
+    }
+
+    fn validate_axis(&self) -> Result<(), AnalysisJsonError> {
+        if self.sr.is_none()
+            && (self.extent.is_some()
+                || self.missing.is_some()
+                || self.energy.is_some()
+                || self.waveform.is_some()
+                || self
+                    .tags
+                    .as_ref()
+                    .is_some_and(|tags| tags.frontier.is_some()))
+        {
+            return Err(Invalid("sr"));
+        }
+        if self.energy.is_none()
+            && self
+                .tags
+                .as_ref()
+                .is_some_and(|tags| tags.layout.is_some() || tags.energy_missing.is_some())
+        {
+            return Err(Invalid("energy provenance"));
         }
         Ok(())
     }
@@ -174,10 +179,10 @@ impl AnalysisDocument<'_> {
         .map(Some)
     }
 
-    pub(super) fn snapshot(self) -> Result<TrackAnalysis<Option<NonZeroU32>>, AnalysisJsonError> {
-        self.validate()?;
-        let horizon = self.horizon()?;
-        let covered = coverage(horizon, self.missing.as_deref().unwrap_or_default())?;
+    fn frame_bounds(
+        &self,
+        covered: &RangeSet<u64>,
+    ) -> Result<Option<ActiveBounds>, AnalysisJsonError> {
         let bounds = self
             .bounds
             .zip(self.sr)
@@ -190,6 +195,14 @@ impl AnalysisDocument<'_> {
         {
             return Err(Invalid("bounds coverage"));
         }
+        Ok(bounds)
+    }
+
+    pub(super) fn snapshot(self) -> Result<TrackAnalysis<Option<NonZeroU32>>, AnalysisJsonError> {
+        self.validate()?;
+        let horizon = self.horizon()?;
+        let covered = coverage(horizon, self.missing.as_deref().unwrap_or_default())?;
+        let bounds = self.frame_bounds(&covered)?;
         let origin = self.origin.map(timestamp).transpose()?;
         let energy = self.energy_map(horizon, &covered)?;
         let waveform = self.waveform.map(|w| w.decode()).transpose()?;

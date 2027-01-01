@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kithara_test_utils::kithara;
 use serde_json::{Value, json};
 
-use crate::{AnalysisJsonError, MAX_BUCKETS, TrackAnalysis, consts::MAX_ENERGY_FRAMES};
+use crate::{AnalysisJsonError, JsonFields, MAX_BUCKETS, TrackAnalysis, consts::MAX_ENERGY_FRAMES};
 
 fn bundle() -> Value {
     json!({
@@ -26,9 +26,7 @@ fn bundle() -> Value {
 
 fn round_trip(value: &Value) -> TrackAnalysis<Option<NonZeroU32>> {
     let snapshot = TrackAnalysis::from_json(&value.to_string()).expect("valid document");
-    let encoded = snapshot
-        .to_json(crate::JsonFields::all())
-        .expect("compact JSON");
+    let encoded = snapshot.to_json(JsonFields::all()).expect("compact JSON");
     assert!(!encoded.contains("null"));
     assert_eq!(
         serde_json::from_str::<Value>(&encoded).expect("JSON"),
@@ -116,6 +114,7 @@ fn only_versioned_objects_with_known_non_null_fields_are_valid() {
         r#"{"v":1,"dur":-1.0}"#,
         r#"{"v":1,"origin":-0.5}"#,
         r#"{"v":1,"beat_confidence":-0.1}"#,
+        r#"{"v":1,"beat_confidence":-1e-50}"#,
         r#"{"v":1,"sr":1,"extent":10,"missing":[[3,5],[4,7]]}"#,
         r#"{"v":1,"sr":1,"extent":10,"missing":[[3,11]]}"#,
         r#"{"v":1,"sr":1,"extent":10,"complete":true,"missing":[[3,5]]}"#,
@@ -207,7 +206,7 @@ fn selection_omits_provenance_and_unselected_artifacts() {
     let input = bundle();
     let snapshot = round_trip(&input);
     let json = snapshot
-        .to_json(crate::JsonFields::KEY | crate::JsonFields::GRID)
+        .to_json(JsonFields::KEY | JsonFields::GRID)
         .expect("subset");
     let subset = round_trip(&serde_json::from_str(&json).expect("JSON"));
     assert_eq!(subset.source_sample_rate(), None);
@@ -231,9 +230,7 @@ fn a_waveform_subset_preserves_the_original_coverage_horizon() {
     value["waveform"]["span_frames"] = json!(201);
     let source = round_trip(&value);
     assert_eq!(source.source_frames(), 400);
-    let json = source
-        .to_json(crate::JsonFields::WAVEFORM)
-        .expect("waveform");
+    let json = source.to_json(JsonFields::WAVEFORM).expect("waveform");
     let subset = TrackAnalysis::from_json(&json).expect("preserved horizon");
     assert_eq!(subset.source_frames(), source.source_frames());
     assert_eq!(subset.coverage(), source.coverage());
@@ -267,7 +264,29 @@ fn escaped_plane_lengths_are_bounded_in_any_field_order() {
 
 #[kithara::test]
 fn confidence_can_travel_without_a_grid() {
-    let snapshot = round_trip(&json!({"v":1, "beat_confidence":0.5}));
+    let value = json!({"v":1, "beat_confidence":0.5, "tags":{"beat":"test-detector"}});
+    let snapshot = round_trip(&value);
     assert!(snapshot.grid().is_none());
     assert_eq!(snapshot.grid_confidence(), Some(0.5));
+    let selected = snapshot
+        .to_json(JsonFields::BEAT_CONFIDENCE | JsonFields::PROVENANCE)
+        .expect("confidence with provenance");
+    assert_eq!(
+        serde_json::from_str::<Value>(&selected).expect("JSON"),
+        value
+    );
+}
+
+#[kithara::test]
+fn escaped_input_limits_containers_outside_strings() {
+    let nested = format!(
+        r#"{{"v":1,"id":"\u0041","energy":{{"data":{}0{},"count":1}}}}"#,
+        "[".repeat(1024),
+        "]".repeat(1024)
+    );
+    assert!(matches!(
+        TrackAnalysis::from_json(&nested),
+        Err(AnalysisJsonError::TooLarge)
+    ));
+    round_trip(&json!({"v":1, "id":format!("\"\\{}", "[".repeat(1024))}));
 }
