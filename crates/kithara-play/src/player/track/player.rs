@@ -116,9 +116,17 @@ impl Player for PlayerImpl {
                 seq,
                 outcome,
                 batch,
-            } if batch.basis.iter().any(|&(slot, _)| Some(slot) == self.seat.slot())
-                || batch.commands.iter().any(|part| matches!(part,
-                    DeckPart::GainProgram { slot, binding, .. } if Some(*slot) == self.seat.slot() && binding.item() == self.item)) => {
+            } if batch
+                .basis
+                .iter()
+                .any(|&(slot, _)| Some(slot) == self.seat.slot())
+                || batch.commands.iter().any(|part| {
+                    matches!(part,
+                    DeckPart::GainProgram { slot, binding, .. }
+                    | DeckPart::Returned(Returned::GainProgram { slot, binding, .. })
+                        if Some(*slot) == self.seat.slot() && binding.item() == self.item)
+                }) =>
+            {
                 let attaching = self
                     .seat
                     .attaching()

@@ -4,7 +4,9 @@ use ringbuf::{HeapProd, HeapRb, traits::Split};
 use triple_buffer::{Input, triple_buffer};
 
 use super::{DeckMixerConfig, PreparedSource, SourceLayout};
-use crate::bridge::{DeckEnds, DeckEvent, DeckEvents, DeckSnapshot, FxSnapshot, ParameterSnapshot};
+use crate::bridge::{
+    DeckEnds, DeckEvent, DeckEvents, DeckSnapshot, FxSnapshot, LayoutRevision, ParameterSnapshot,
+};
 
 /// Fixed mixer configuration, the deck's prepared effects and its publishing
 /// ends, consumed at construction.
@@ -33,6 +35,9 @@ impl MixerInputs {
         let (events_tx, events_rx) =
             HeapRb::<DeckEvent>::new(slots.max(1) * crate::consts::EVENTS_PER_SLOT).split();
         let mut initial = DeckSnapshot::new(config.slots(), config.eq_bands());
+        initial
+            .eq
+            .set_layout(Some(LayoutRevision::new(scope, None)));
         initial.fx = fx
             .iter()
             .map(|effect| FxSnapshot {

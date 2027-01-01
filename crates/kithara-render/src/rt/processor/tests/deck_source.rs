@@ -19,7 +19,14 @@ use kithara_effects::{DeckEffect, filter::FilterKnob};
 use kithara_signal::{FaderValue, FrameCount};
 use kithara_warp::RenderContext;
 
-use super::{filter::bits, *};
+use super::{
+    A, B, BLOCK, Batch, DeckEqChange, DeckEvent, DeckMixerConfig, DeckPart, DeckRefusal, Fade,
+    GainDb, InstantSamples, LEVEL, NonZeroU32, Outcome, OutputContext, ProcBuffers, ProcStore,
+    Rejection, Returned, SegmentId, SessionEpoch, SessionFrame, SessionInbox, Slot, TestEnds,
+    TestMixer, When, at, dc_start, filter::bits, frame_at, kithara, mixer, mixer_with_config,
+    mixer_with_shape, outcome_of, pcm_samples, pools, proc_info, receipts, render, render_frames,
+    render_realtime, send, send_on, shape, start_dc,
+};
 use crate::{
     PlayerNode,
     bridge::{
@@ -197,8 +204,9 @@ fn same(left: &[Vec<f32>], right: &[Vec<f32>]) {
     }
 }
 
-fn strip() -> Vec<DeckPart> {
-    vec![
+fn send_strip(ends: &mut TestEnds) {
+    let layout = ends.deck.snapshot.read().eq.layout().expect("EQ layout");
+    let strip = vec![
         DeckPart::Mix(DeckMixSettingsChange::Trim(
             Trim::checked(0.8).expect("trim"),
         )),
@@ -209,11 +217,13 @@ fn strip() -> Vec<DeckPart> {
         DeckPart::Mix(DeckMixSettingsChange::Filter(FilterKnob::DEFAULT)),
         DeckPart::Eq(DeckEqChange::Gain {
             band: 0,
+            layout,
             gain: GainDb::checked(-3.0).expect("eq"),
         }),
         route(0, 0.5),
         route(1, -0.6),
-    ]
+    ];
+    send(ends, When::Next, strip);
 }
 
 fn trim_program(ends: &mut TestEnds, start: usize, end: usize, right: f64) -> DeckPart {
@@ -309,8 +319,8 @@ fn instrument_and_player_have_identical_strip_pcm() {
     let (mut player, mut player_ends) = mixer_with_shape(config, units(), 64, shape());
     let (mut instrument, mut instrument_ends) =
         deck(config, units(), Some(prepared(dc_source(DC), false)), 0);
-    send(&mut player_ends, When::Next, strip());
-    send(&mut instrument_ends, When::Next, strip());
+    send_strip(&mut player_ends);
+    send_strip(&mut instrument_ends);
     send(&mut player_ends, When::Next, dc_start(&[A]));
     render(&mut player, 0);
     render(&mut instrument, 0);

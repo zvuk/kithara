@@ -21,7 +21,7 @@ pub(crate) use program::{CurveCursor, ParameterCurve};
 pub use program::{
     DeckParameter, DeckProgram, FxCellChange, FxRackSnapshot, FxSlotAddress, FxSlotChange,
     FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, FxTarget, LayoutRevision,
-    ParameterCurveError, ParameterKnot,
+    ParameterCurveError, ParameterKnot, ProgramVerdict,
 };
 pub use protocol::{
     DeckEqChange, DeckEvent, DeckFxChange, DeckPart, DeckProtocol, DeckRefusal, Fade, FadeDir,

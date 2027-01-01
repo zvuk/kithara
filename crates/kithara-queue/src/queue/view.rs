@@ -23,6 +23,7 @@ pub(super) struct DeckObservation {
     pub(super) mixer: DeckSnapshot,
     pub(super) suspended: bool,
     pub(super) meter_activation: Option<kithara_command::Seq>,
+    pub(super) pending_eq_layout: Option<(LayoutRevision, usize)>,
 }
 
 impl DeckObservation {
@@ -32,6 +33,7 @@ impl DeckObservation {
             mixer: DeckSnapshot::new(config.slots(), config.eq_bands()),
             suspended: false,
             meter_activation: None,
+            pending_eq_layout: None,
         }
     }
 }
