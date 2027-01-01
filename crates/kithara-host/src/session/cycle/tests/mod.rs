@@ -1,3 +1,4 @@
-mod suite;
+mod launch;
+mod model;
 
-pub(crate) use suite::{note_on, session_trajectory};
+pub(crate) use model::{note_on, session_trajectory};
