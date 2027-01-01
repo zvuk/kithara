@@ -5,12 +5,8 @@ use super::{
     planes::Planes,
 };
 
-/// Serde borrows plain data strings. Check escaped payloads before its
-/// string reader can expand them into scratch storage.
+/// Check both plane counts before Serde buffers long numbers or escaped data.
 pub(super) fn check(input: &str) -> Result<(), AnalysisJsonError> {
-    if !input.contains('\\') {
-        return Ok(());
-    }
     check_depth(input)?;
     fields(input, |name, value| match name {
         "energy" => check_planes(value, Planes::Energy),

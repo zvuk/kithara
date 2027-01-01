@@ -104,7 +104,7 @@ impl AnalysisDocument<'_> {
         self.validate_axis()?;
         if self
             .beat_confidence
-            .is_some_and(|value| !(0.0..=1.0).contains(&value))
+            .is_some_and(|value| value.is_sign_negative() || !(0.0..=1.0).contains(&value))
         {
             return Err(Invalid("beat_confidence"));
         }

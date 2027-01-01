@@ -115,6 +115,8 @@ fn only_versioned_objects_with_known_non_null_fields_are_valid() {
         r#"{"v":1,"origin":-0.5}"#,
         r#"{"v":1,"beat_confidence":-0.1}"#,
         r#"{"v":1,"beat_confidence":-1e-50}"#,
+        r#"{"v":1,"beat_confidence":-1e-400}"#,
+        r#"{"v":1,"beat_confidence":-0.0}"#,
         r#"{"v":1,"sr":1,"extent":10,"missing":[[3,5],[4,7]]}"#,
         r#"{"v":1,"sr":1,"extent":10,"missing":[[3,11]]}"#,
         r#"{"v":1,"sr":1,"extent":10,"complete":true,"missing":[[3,5]]}"#,
@@ -183,6 +185,25 @@ fn excessive_counts_take_precedence_over_bad_data() {
             Err(AnalysisJsonError::TooLarge)
         ));
     }
+}
+
+#[kithara::test]
+fn both_counts_are_checked_before_decoding_either_payload() {
+    let mut input = bundle();
+    input["energy"]["data"] = json!("!!!!!!!!!!!!!!==");
+    input["waveform"]["count"] = json!(MAX_BUCKETS + 1);
+    assert!(matches!(
+        TrackAnalysis::from_json(&input.to_string()),
+        Err(AnalysisJsonError::TooLarge)
+    ));
+    let oversized = format!(
+        r#"{{"v":1,"sr":1,"energy":{{"step_frames":1,"db_min":-72,"db_max":0,"data":"","count":{}}}}}"#,
+        "9".repeat(1_000_000)
+    );
+    assert!(matches!(
+        TrackAnalysis::from_json(&oversized),
+        Err(AnalysisJsonError::Invalid("count"))
+    ));
 }
 
 #[kithara::test]
@@ -257,7 +278,7 @@ fn escaped_plane_lengths_are_bounded_in_any_field_order() {
         r"\u0041".repeat(100_000)
     );
     assert!(matches!(
-        super::super::escaped::check(&long),
+        super::super::preflight::check(&long),
         Err(AnalysisJsonError::Invalid("base64 length"))
     ));
 }

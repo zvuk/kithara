@@ -62,7 +62,7 @@ fn strength<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f32>, D
 
 fn confidence<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f32>, D::Error> {
     let value = f64::deserialize(deserializer)?;
-    if value < 0.0 {
+    if value.is_sign_negative() {
         return Err(D::Error::custom("negative beat confidence"));
     }
     score(value)
