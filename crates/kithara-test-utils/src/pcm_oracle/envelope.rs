@@ -52,17 +52,14 @@ impl Envelope {
         self.frames = next;
     }
 
-    pub(super) fn rms(&self) -> f64 {
-        root_mean(self.level, self.frames.len())
-    }
-
-    pub(super) fn slope_rms(&self) -> f64 {
-        root_mean(self.slope, self.frames.len().saturating_sub(1))
-    }
-
-    pub(super) fn curvature_rms(&self) -> f64 {
-        let count = self.frames.len().saturating_sub(consts::SECOND_ORDER);
-        root_mean(self.curvature, count)
+    /// Return the RMS of samples, first differences and second differences.
+    pub(super) fn rms(&self) -> [f64; 3] {
+        let count = self.frames.len();
+        [
+            root_mean(self.level, count),
+            root_mean(self.slope, count.saturating_sub(1)),
+            root_mean(self.curvature, count.saturating_sub(consts::SECOND_ORDER)),
+        ]
     }
 
     pub(super) fn predict(&self, after: &Self, pcm: &[f64], at: usize) -> (Prediction, Prediction) {

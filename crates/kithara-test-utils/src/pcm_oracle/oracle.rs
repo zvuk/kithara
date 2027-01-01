@@ -157,23 +157,20 @@ impl ContinuityOracle {
             let forward = delta - past.slope(differences(pcm, frame, false));
             let noise = consts::DIFFERENCE_RATIO * past.noise.max(future.noise);
             let short_edge = forward.abs() > consts::DC_THRESHOLD.max(noise);
-            if let Some(jump) = self.dc_jump(pcm, channel, frame, delta, short_edge) {
-                artifacts.push(jump);
-            }
-            let rms_after = after.rms();
+            artifacts.extend(self.dc_jump(pcm, channel, frame, delta, short_edge));
             let head = !before.has_trend_window() && after.has_trend_window();
             if !head && first.max(second).max(forward.abs()) <= floor {
                 continue;
             }
-            let rms_before = before.rms();
+            let [rms_before, slope_before, curvature_before] = before.rms();
+            let [rms_after, slope_after, curvature_after] = after.rms();
             let level = rms_before.max(rms_after);
-            let slope = consts::DIFFERENCE_RATIO * before.slope_rms().max(after.slope_rms());
-            let curvature =
-                consts::DIFFERENCE_RATIO * before.curvature_rms().max(after.curvature_rms());
+            let slope = consts::DIFFERENCE_RATIO * slope_before.max(slope_after);
+            let curvature = consts::DIFFERENCE_RATIO * curvature_before.max(curvature_after);
             let bound = floor.max(level * self.config.envelope_ratio);
-            let pulse = if head && future.fits_head(&pcm[start..stop], rms_after) {
-                head_residual(&pcm[frame..], &future)
-            } else if head || forward.abs() <= bound.max(noise) {
+            let pulse = if head {
+                head_residual(&pcm[frame..], &future, &pcm[start..stop], rms_after)
+            } else if forward.abs() <= bound.max(noise) {
                 0.0
             } else if !after.has_trend_window() && past.can_extrapolate(rms_before) {
                 forward.abs()
@@ -325,7 +322,10 @@ fn differences(pcm: &[f64], frame: usize, future: bool) -> impl Fn(usize) -> f64
 }
 
 /// The tone fit excludes the first flank slope. Start at its second sample.
-fn head_residual(pcm: &[f64], future: &Prediction) -> f64 {
+fn head_residual(pcm: &[f64], future: &Prediction, flank: &[f64], rms: f64) -> f64 {
+    if !future.fits_head(flank, rms) {
+        return 0.0;
+    }
     let mut slopes = [0.0; consts::FLANK_START + 1];
     let mut predicted = pcm[slopes.len()];
     for i in (0..slopes.len()).rev() {
