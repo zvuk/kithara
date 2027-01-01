@@ -171,9 +171,7 @@ pub(super) fn walk_module(
         ControlNode::Pressable { id, child, .. } => {
             walk_named_child("Pressable", id, child, (path, origin, seen))
         }
-        ControlNode::Scroll { id, child, .. } => {
-            walk_named_child("Scroll", id, child, (path, origin, seen))
-        }
+        ControlNode::Scroll { .. } => walk_scroll(node, path, origin, seen),
         ControlNode::Object {
             id,
             layer,
@@ -317,6 +315,27 @@ fn walk_named_child(
     let (path, origin, seen) = at;
     let here = claim_node(kind, id, (path, origin), seen)?;
     walk_module(child, &here, origin, seen, Sibling::Only)
+}
+
+fn walk_scroll(
+    node: &ControlNode,
+    path: &NodePath,
+    origin: &SourceUri,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), UiDocError> {
+    let ControlNode::Scroll {
+        id, child, section, ..
+    } = node
+    else {
+        unreachable!("walk_scroll only receives scroll nodes")
+    };
+    let here = claim_node("Scroll", id, (path, origin), seen)?;
+    walk_module(child, &here, origin, seen, Sibling::Only)?;
+    if let Some(section) = section {
+        walk_module(&section.header, &here, origin, seen, Sibling::Only)?;
+        walk_module(&section.rows, &here, origin, seen, Sibling::Only)?;
+    }
+    Ok(())
 }
 
 fn walk_optional(

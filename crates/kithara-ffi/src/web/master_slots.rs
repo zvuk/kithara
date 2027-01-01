@@ -62,6 +62,7 @@ fn decode(edit: JsValue) -> Result<FfiMasterEdit, JsValue> {
     }
 }
 
+#[inline(never)]
 fn refusal(error: PlayError) -> JsValue {
     JsValue::from_str(&FfiError::from(error).to_string())
 }

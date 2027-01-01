@@ -140,10 +140,8 @@ pub trait Host {
         child
     }
 
-    /// Mounts the branches of a node that draws whichever one fits its room.
-    ///
-    /// Every branch is mounted because the choice is the layout pass's to make;
-    /// the host draws, measures, and drives only the one that stands.
+    /// Mounts every branch. Only the branch selected by room or a retained
+    /// model reading takes input and contributes to layout and paint.
     fn measured(&mut self, plan: Measured, branches: Vec<Self::Output>) -> Self::Output;
 
     /// Mounts a modal outside flow. While open, the host draws a
@@ -195,8 +193,13 @@ pub trait Host {
     /// The document declares the viewport, not scroll travel. Scroll bounds
     /// and wheel steps belong to the host, because only it knows the child
     /// height.
-    fn scroll(&mut self, id: InternId, child: Self::Output, size: Option<SizeSpec>)
-    -> Self::Output;
+    fn scroll(
+        &mut self,
+        id: InternId,
+        child: Self::Output,
+        section: Option<[Self::Output; 2]>,
+        size: Option<SizeSpec>,
+    ) -> Self::Output;
 
     /// Mounts a vertical slot around its already-produced children.
     ///

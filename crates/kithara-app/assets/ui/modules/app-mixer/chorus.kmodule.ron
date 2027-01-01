@@ -1,0 +1,33 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-fx-chorus",
+    root: Row(
+        size: (w: Fill, h: Fixed(92.0)),
+        gap: 0.0,
+        pad_x: 6.0,
+        pad_y: 10.0,
+        children: [
+            Include(
+                id: "p0",
+                source: "param.kmodule.ron",
+                with: { "slot": "2", "param": "0", "name": "DELAY" },
+            ),
+            Include(
+                id: "p1",
+                source: "param.kmodule.ron",
+                with: { "slot": "2", "param": "1", "name": "RATE" },
+            ),
+            Include(
+                id: "p2",
+                source: "param.kmodule.ron",
+                with: { "slot": "2", "param": "2", "name": "DEPTH" },
+            ),
+            Include(
+                id: "p3",
+                source: "param.kmodule.ron",
+                with: { "slot": "2", "param": "3", "name": "PHASE" },
+            ),
+        ],
+    ),
+)

@@ -228,24 +228,52 @@ mod flags {
     #[kithara::test]
     fn a_dial_without_codes_reports_the_amount_and_disabled_state() {
         let knob = BipolarKnob::new(builtin::skin());
-        for (position, amount) in [
-            (0.0, "0%"),
-            (-0.1, "0%"),
-            (0.07, "0%"),
-            (0.1, "0%"),
-            (1.0, "100%"),
+        for (position, numeric, value) in [
+            (-1.0, -100.0, "-100%"),
+            (-0.45, -45.0, "-45%"),
+            (-0.1, -10.0, "-10%"),
+            (-0.07, -7.0, "-7%"),
+            (-0.001, 0.0, "0%"),
+            (0.0, 0.0, "0%"),
+            (0.07, 7.0, "7%"),
+            (0.1, 10.0, "10%"),
+            (0.45, 45.0, "45%"),
+            (1.0, 100.0, "100%"),
         ] {
             let data = BipolarKnobData {
                 position: Some(position),
                 disabled: true,
                 codes: None,
                 dot: false,
+                label: Some("FLTR".to_owned()),
+            };
+            let mut node = AccessNode::new(Role::Slider);
+            knob.describe(&data, &mut node);
+            assert_eq!(node.label(), Some("FLTR"));
+            assert_eq!(node.numeric_value(), Some(numeric));
+            assert_eq!(node.value(), Some(value));
+            assert!(node.is_disabled());
+        }
+        let codes = Some(["SND", "OFF", "INS"].map(str::to_owned));
+        for (position, numeric, value) in [
+            (-0.45, -45.0, "SND 39%"),
+            (-0.07, -7.0, "SND 0%"),
+            (0.0, 0.0, "OFF"),
+            (0.07, 7.0, "INS 0%"),
+            (0.45, 45.0, "INS 39%"),
+        ] {
+            let data = BipolarKnobData {
+                position: Some(position),
+                disabled: false,
+                codes: codes.clone(),
+                dot: false,
                 label: None,
             };
             let mut node = AccessNode::new(Role::Slider);
             knob.describe(&data, &mut node);
-            assert_eq!(node.value(), Some(amount));
-            assert!(node.is_disabled());
+            assert_eq!(node.numeric_value(), Some(numeric));
+            assert_eq!(node.value(), Some(value));
+            assert!(!node.is_disabled());
         }
     }
 

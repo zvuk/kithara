@@ -1,0 +1,28 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-fx-delay",
+    root: Row(
+        size: (w: Fill, h: Fixed(92.0)),
+        gap: 0.0,
+        pad_x: 6.0,
+        pad_y: 10.0,
+        children: [
+            Include(
+                id: "p0",
+                source: "param.kmodule.ron",
+                with: { "slot": "1", "param": "0", "name": "TIME" },
+            ),
+            Include(
+                id: "p1",
+                source: "param.kmodule.ron",
+                with: { "slot": "1", "param": "1", "name": "FEEDBACK" },
+            ),
+            Include(
+                id: "p2",
+                source: "param.kmodule.ron",
+                with: { "slot": "1", "param": "2", "name": "HPF" },
+            ),
+        ],
+    ),
+)

@@ -81,6 +81,21 @@ fn a_hand_crosses_the_centre_through_an_exact_zero() {
 }
 
 #[kithara::test]
+fn a_shift_drag_selects_the_row_and_turns_at_quarter_speed() {
+    assert_wrote(
+        PRESS,
+        0.25,
+        &[
+            Act::Shift(true),
+            Act::Press,
+            Act::Travel(0.0, 56.0),
+            Act::Release,
+        ],
+        &[None, Some(0.35)],
+    );
+}
+
+#[kithara::test]
 fn a_double_click_resets_and_presses_once() {
     assert_wrote(PRESS, 0.7, &[CLICK, CLICK].concat(), &[None, Some(0.0)]);
 }
@@ -501,7 +516,9 @@ fn a_slotted_pressable_leaves_the_next_finger_free_to_turn_a_dial() {
     }
 }
 
-const OVERLAP: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+#[kithara::test]
+fn a_covered_slot_cannot_admit_a_finger_to_the_front_dial() {
+    const OVERLAP: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
     child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [
         Chip(id: "rear", label: "REAR", size: (w: Fixed(200.0), h: Fixed(200.0)),
             read: Model(id: "fixture.open"), write: Command(id: "fixture.row0")),
@@ -509,8 +526,6 @@ const OVERLAP: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
             write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.pick")),
     ]))"#;
 
-#[kithara::test]
-fn a_covered_slot_cannot_admit_a_finger_to_the_front_dial() {
     for module in MODULES {
         let resolver = page(module, OVERLAP, false);
         let aligned = || routing_page(Some("demo/rear"));

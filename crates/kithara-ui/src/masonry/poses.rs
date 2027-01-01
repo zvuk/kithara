@@ -112,7 +112,14 @@ impl Host for &mut Poses {
         self.placed.insert(path, transform);
     }
 
-    fn scroll(&mut self, _id: InternId, _child: Self::Output, _size: Option<SizeSpec>) {}
+    fn scroll(
+        &mut self,
+        _id: InternId,
+        _child: Self::Output,
+        _section: Option<[Self::Output; 2]>,
+        _size: Option<SizeSpec>,
+    ) {
+    }
 
     fn slot(&mut self, _children: Vec<GroupMount<Self::Output>>, _size: Option<SizeSpec>) {}
 

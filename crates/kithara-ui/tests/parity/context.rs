@@ -276,6 +276,23 @@ fn hold_scroll_reorder_reuse_and_late_answer_agree() {
 }
 
 #[kithara::test]
+fn scroll_sections_check_context_menus_in_the_header_and_rows() {
+    use kithara_ui::error::UiDocError;
+
+    let root = r#"Scroll(id:"list",child:Spacer(id:"lead"),section:Some((
+        header:Row(id:"head",context:(menu:"outer",with:{}),children:[]),
+        rows:Column(id:"body",context:(menu:"inner",with:{}),children:[])
+    )))"#;
+    compiled(root, &["outer", "inner"]);
+    for (declared, missing) in [("outer", "inner"), ("inner", "outer")] {
+        assert!(matches!(
+            try_compile(root, &[declared]),
+            Err(UiDocError::UnknownContextMenu { menu, .. }) if menu == missing
+        ));
+    }
+}
+
+#[kithara::test]
 fn declarations_reject_unknown_ids_and_zero_hold() {
     use kithara_ui::error::UiDocError;
 

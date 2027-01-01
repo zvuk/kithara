@@ -270,9 +270,9 @@ impl<'a> Outbox<'a> {
     pub fn fx(
         &mut self,
         at: When<SessionFrame>,
-        changes: Vec<DeckFxChange>,
+        changes: &[DeckFxChange],
     ) -> Result<Option<Seq>, PlayError> {
-        self.deck(at, changes.into_iter().map(DeckPart::Fx).collect())
+        self.deck(at, changes.iter().copied().map(DeckPart::Fx).collect())
     }
 
     pub fn mix(

@@ -7,7 +7,7 @@ use ::kithara::{
     effects::{Ceiling, GainDb},
     host::HostSettingsChange,
     platform::{time::Duration, tokio::runtime::Handle},
-    play::{AppliedDither, ConversionPreservation, Pitch, TrackSettings},
+    play::{AppliedDither, ConversionPreservation, Pitch, RouteKnob, TrackSettings},
     ui::{
         render::{
             ReadValue::{self, Bool, Scalar, Stereo, Text},
@@ -24,8 +24,8 @@ use kithara_test_utils::{kithara, wait_until};
 
 use super::{
     AudioNode, BroadcastNode, ClockNode, DeckNode, DeckTempo, EngineNode, LibraryNode, MasterNode,
-    MixNode, PlayerNode, ReadRoot, RecordingNode, SettingsNode, SourcesNode, StripsNode, TempoNode,
-    UiNode, VisNode,
+    MixNode, PlayerNode, RackNode, ReadRoot, RecordingNode, SettingsNode, SourcesNode, StripsNode,
+    TempoNode, UiNode, VisNode,
 };
 use crate::{
     analysis::{
@@ -124,7 +124,8 @@ impl Fixture {
             recording: RecordingNode::new(&shown.recording),
             master: MasterNode::new(shown),
             mix: MixNode::new(&self.mix, "1"),
-            mixer: StripsNode::new(shown),
+            mixer: StripsNode::new(shown, ::kithara::ui::builtin::skin()),
+            rack: RackNode::new(shown, 2),
             player: PlayerNode::new(&self.mix, &shown.decks, shown.host_settings.master_volume()),
             tempo: TempoNode::new(&tempos),
             vis: VisNode::new(&self.stage, &tempos),
@@ -518,7 +519,8 @@ async fn the_read_tree_answers_every_key_the_renderer_asks_for(short_wav: String
             tonic: PitchClass::A,
         });
         shown.decks.iter_mut().for_each(stamp_shared);
-        shown.fx = test_fixture::master_rack();
+        shown.fx = test_fixture::studio_rack();
+        shown.decks[0].routes[2] = Some(RouteKnob::default());
         let root = fixture.root(&shown);
         let walk = Walk::new(&root);
         unowned.retain(|key| walk.get(key).is_none());

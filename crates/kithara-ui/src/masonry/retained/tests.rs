@@ -2736,6 +2736,45 @@ fn a_retained_preset_press_release_is_painted_and_publishes_the_selected_name() 
 }
 
 #[kithara::test]
+fn the_mounted_status_dot_tracks_its_activity_flag() {
+    let reads = PagedReads::default();
+    let ui = fixture_ui(
+        "indicators",
+        r#"StatusDot(id: "fx", label: "FX",
+        active: Model(id: "ui.menu.open"), active_tone: Accent)"#,
+        &paged_registry(),
+    );
+    let mut root = paged_root(&ui, &reads);
+    let initial = root.redraw().unwrap().0.encoding().draw_data.clone();
+    reads.menu_open.set(true);
+    root.refresh(ctx(&ui, &reads));
+    assert_ne!(root.redraw().unwrap().0.encoding().draw_data, initial);
+}
+
+#[kithara::test]
+fn the_mounted_dock_switches_with_its_read_without_remounting_the_scroll() {
+    let reads = DrivenReads {
+        along: Cell::new(0.0),
+    };
+    let ui = fixture_ui(
+        "rack",
+        r#"Scroll(id: "stack", size: (w: Fill, h: Fill),
+        child: Adaptive(id: "dock", measure: Read(Model(id: "deck.view.zoom")),
+            base: Spacer(id: "first", size: (w: Fill, h: Fixed(30.0))),
+            steps: [(from: 1.0, node: Divider(id: "second", size: (w: Fill, h: Fixed(2.0))))]))"#,
+        &fixture_registry(),
+    );
+    let mut root = fixture_root(&ui, &reads, (224, 120));
+    let initial = root.redraw().unwrap().0.encoding().draw_data.clone();
+    reads.along.set(1.0);
+    root.refresh(ctx(&ui, &reads));
+    assert_ne!(root.redraw().unwrap().0.encoding().draw_data, initial);
+    reads.along.set(0.0);
+    root.refresh(ctx(&ui, &reads));
+    assert_eq!(root.redraw().unwrap().0.encoding().draw_data, initial);
+}
+
+#[kithara::test]
 fn retained_refresh_changes_the_active_preset_without_remounting_the_leaf() {
     let registry = fixture_registry();
     let reads = PresetReads {

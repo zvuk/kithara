@@ -196,7 +196,7 @@ impl App for Desk {
     }
 }
 
-fn endpoints() -> MapEndpoints {
+pub(super) fn endpoints() -> MapEndpoints {
     let mut endpoints = MapEndpoints::default();
     let mut add = |cat, id: &str, kind| endpoints.insert(cat, id, EndpointDesc::new(kind));
     for cat in [Model, Parameter] {
@@ -240,7 +240,7 @@ fn toward(origin: Pt, to: Pt) -> Act {
     Travel(to.x - origin.x, origin.y - to.y)
 }
 
-fn config<'a>(endpoints: &'a MapEndpoints, resolver: &'a MemResolver) -> Config<'a> {
+pub(super) fn config<'a>(endpoints: &'a MapEndpoints, resolver: &'a MemResolver) -> Config<'a> {
     Config::builder()
         .endpoints(endpoints)
         .resolver(resolver)

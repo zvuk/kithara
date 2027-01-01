@@ -167,6 +167,10 @@ impl Node {
             .is_some_and(|spot| spot.carry(ctx, input, hit))
     }
 
+    pub(crate) fn changes_branch(&self, ctx: Ctx<'_, '_>) -> bool {
+        matches!(&self.layout, NodeLayout::Measured(plan, index) if *index != plan.selected(ctx))
+    }
+
     fn declares_entry(&self) -> bool {
         self.detent.as_ref().is_some_and(Detent::declares_entry)
     }
@@ -256,10 +260,11 @@ impl Node {
         match &self.layout {
             NodeLayout::Leaf(leaf) => leaf.ink(),
             NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
+            | NodeLayout::Measured(..)
             | NodeLayout::Scroll(_)
             | NodeLayout::Design(_)
             | NodeLayout::Stage(_)
+            | NodeLayout::Rows(_)
             | NodeLayout::Stack => None,
         }
     }
@@ -383,8 +388,14 @@ impl Node {
         }
     }
 
-    pub(crate) fn refresh(&mut self, ctx: Ctx<'_, '_>) -> bool {
-        self.layout.leaf().is_some_and(|leaf| leaf.refresh(ctx))
+    pub(crate) fn refresh(&mut self, ctx: Ctx<'_, '_>) -> (bool, bool) {
+        if let NodeLayout::Measured(plan, index) = &mut self.layout {
+            let next = plan.selected(ctx);
+            return (std::mem::replace(index, next) != next, true);
+        }
+        let before = self.text_size();
+        let shown = self.layout.leaf().is_some_and(|leaf| leaf.refresh(ctx));
+        (shown, shown && self.text_size() != before)
     }
 
     /// A pose with no inverse leaves no point of this node's picture under
@@ -639,9 +650,10 @@ impl Widget for Node {
             NodeLayout::Leaf(leaf) => leaf.cursor(&hit),
             NodeLayout::Scroll(viewport) => viewport.cursor(&hit),
             NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
+            | NodeLayout::Measured(..)
             | NodeLayout::Design(_)
             | NodeLayout::Stage(_)
+            | NodeLayout::Rows(_)
             | NodeLayout::Stack => CursorShape::None,
         };
         cursor_icon(leaf)

@@ -193,6 +193,11 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
                 && covers(block.item.root)
                 && block.item.state.is_hidden() != hidden(&block.item, ctx)
         }) || self.watched.iter().any(|entry| {
+            if let Watched::Snapshot { id } = &entry.item {
+                return covers(*id)
+                    && self.read_widget(*id, |node: &Node| Some(node.changes_branch(ctx)))
+                        == Some(true);
+            }
             let Watched::Spot { id, binding } = &entry.item else {
                 return false;
             };

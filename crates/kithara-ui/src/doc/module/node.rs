@@ -107,6 +107,8 @@ pub enum ControlNode {
     Scroll {
         id: NodeId,
         #[serde(default)]
+        section: Option<Box<node_parts::ScrollSection>>,
+        #[serde(default)]
         size: Option<SizeSpec>,
         child: Box<Self>,
     },

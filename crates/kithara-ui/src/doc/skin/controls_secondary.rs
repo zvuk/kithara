@@ -421,6 +421,14 @@ pub struct BipolarKnobPatch {
 }
 
 impl BipolarKnobSkin {
+    /// Converts a signed route position to the amount shown on the dial.
+    #[must_use]
+    pub fn amount(&self, position: f32) -> f32 {
+        ((position.abs() - self.floor) / (1.0 - self.floor))
+            .max(0.0)
+            .copysign(position)
+    }
+
     pub(crate) fn patch(&mut self, patch: BipolarKnobPatch) {
         super::patch::patch_field(&mut self.amount_text, patch.amount_text);
         super::patch::patch_field(&mut self.code_text, patch.code_text);
@@ -441,6 +449,18 @@ impl BipolarKnobSkin {
         super::patch::patch_field(&mut self.step, patch.step);
         super::patch::patch_field(&mut self.tick_length, patch.tick_length);
         super::patch::patch_field(&mut self.tick_width, patch.tick_width);
+    }
+
+    /// The position of a published amount. Zero has no preferred side.
+    #[must_use]
+    pub fn position(&self, amount: f32) -> f32 {
+        if amount == 0.0 {
+            return 0.0;
+        }
+        amount
+            .abs()
+            .mul_add(1.0 - self.floor, self.floor)
+            .copysign(amount)
     }
 
     /// # Errors

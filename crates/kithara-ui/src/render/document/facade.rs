@@ -1,8 +1,9 @@
 use num_traits::cast::AsPrimitive;
 
 use super::{
-    About, Band, Ctx, Group, GroupMount, Host, Lit, Measured, Modal, Module, PlacedMount, Popover,
-    Presses, Snap, SplitMount, StageMount,
+    About, Band, Ctx, Group, GroupMount, Host, Lit, Modal, Module, PlacedMount, Popover, Presses,
+    Snap, SplitMount, StageMount,
+    cell::{main_bounds, mount_measured_branches},
 };
 use crate::{
     compile::{Address, CompiledNode, CompiledUi, SplitCell},
@@ -13,11 +14,10 @@ use crate::{
     module::{ChromeStyle, MeasureAxis, PopoverAlign, PopoverAt, Pose, TextAlign},
     render::{InputOwner, ReadValue},
     size::{
-        BlockNode, Dim, SizeSpec, Snapshot, branch as adaptive_branch,
-        compiled_node_size_with_hidden, effective_size, floats, is_hidden,
-        visible_compiled_children,
+        BlockNode, SizeSpec, Snapshot, branch as adaptive_branch, compiled_node_size_with_hidden,
+        effective_size, floats, is_hidden, visible_compiled_children,
     },
-    skin::{ColorRole, SkinDoc},
+    skin::ColorRole,
 };
 
 mod consts {
@@ -78,9 +78,14 @@ where
             size,
             base,
             steps,
-        } => mount_measured_branches(host, *axis, *size, &**base, steps, |_, child, host| {
-            compiled(child, ctx, host)
-        }),
+        } => mount_measured_branches(
+            host,
+            (*axis).into(),
+            *size,
+            &**base,
+            steps,
+            |_, child, host| compiled(child, ctx, host),
+        ),
         CompiledNode::Split {
             axis,
             measure,
@@ -298,7 +303,7 @@ struct Adaptive<'a> {
 /// How an adaptive block becomes host output.
 ///
 /// An axis names a room only the layout pass knows, so every branch is mounted
-/// and the host chooses. A measured reading is answered here.
+/// and the host chooses. Only a rebuilding host can resolve a reading here.
 fn mount_adaptive<H>(
     adaptive: &Adaptive<'_>,
     address: &Address<'_>,
@@ -316,20 +321,24 @@ where
         steps,
     } = adaptive;
     let snapshot: &dyn Snapshot = &ctx;
-    match measure.axis() {
-        Some(axis) => {
-            let size = effective_size(node, ctx.skin, snapshot).unwrap_or(SizeSpec::FILL);
-            mount_measured_branches(host, axis, size, base, steps, |index, child, host| {
-                expanded(child, &address.child(index), branch, ctx, host)
-            })
-        }
-        None => expanded(
+    if measure.axis().is_some() || H::MOUNTS_HIDDEN {
+        let size = effective_size(node, ctx.skin, snapshot).unwrap_or(SizeSpec::FILL);
+        mount_measured_branches(
+            host,
+            measure.clone(),
+            size,
+            base,
+            steps,
+            |index, child, host| expanded(child, &address.child(index), branch, ctx, host),
+        )
+    } else {
+        expanded(
             adaptive_branch(measure, base, steps, snapshot),
             &address.child(0),
             branch,
             ctx,
             host,
-        ),
+        )
     }
 }
 
@@ -563,9 +572,23 @@ where
             )
         }
         ExpandedNode::Pressable { .. } => mount_pressable(node, address, branch, ctx, host),
-        ExpandedNode::Scroll { id, child, .. } => {
-            let child = expanded(child, &address.child(0), branch, ctx, host);
-            host.scroll(*id, child, effective_size(node, ctx.skin, snapshot))
+        ExpandedNode::Scroll {
+            id, child, pinned, ..
+        } => {
+            let at = address.child(0);
+            let (leading, section) =
+                if *pinned && let ExpandedNode::Column { children, .. } = child.as_ref() {
+                    let mut mount = |i| expanded(&children[i], &at.child(i), branch, ctx, host);
+                    (mount(0), Some([mount(1), mount(2)]))
+                } else {
+                    (expanded(child, &at, branch, ctx, host), None)
+                };
+            host.scroll(
+                *id,
+                leading,
+                section,
+                effective_size(node, ctx.skin, snapshot),
+            )
         }
         ExpandedNode::Slot { children, .. } => {
             let mounted = expanded_group_children(
@@ -930,25 +953,6 @@ where
     )
 }
 
-pub(super) fn main_bounds(
-    node: &ExpandedNode,
-    axis: Axis,
-    skin: &SkinDoc,
-    snapshot: &dyn Snapshot,
-) -> (Option<f32>, Option<f32>) {
-    let Some(size) = effective_size(node, skin, snapshot) else {
-        return (None, None);
-    };
-    let dim = match axis {
-        Axis::Horizontal => size.w,
-        Axis::Vertical => size.h,
-    };
-    match dim {
-        Dim::Range { min, max } => (Some(min), max),
-        _ => (None, None),
-    }
-}
-
 fn expand_overlay<H>(
     host: &mut H,
     content: &ExpandedNode,
@@ -971,24 +975,4 @@ fn hosts_engine(ui: &CompiledUi, owner: InternId, address: &Address<'_>) -> bool
     consts::HOSTED_MODULES
         .iter()
         .any(|module| ui.includes_module(owner, address, module))
-}
-
-fn mount_measured_branches<H, T>(
-    host: &mut H,
-    axis: MeasureAxis,
-    size: SizeSpec,
-    base: &T,
-    steps: &[(f32, T)],
-    mut mount: impl FnMut(usize, &T, &mut H) -> H::Output,
-) -> H::Output
-where
-    H: Host,
-{
-    let branches = std::iter::once(base)
-        .chain(steps.iter().map(|(_, step)| step))
-        .enumerate()
-        .map(|(index, child)| mount(index, child, host))
-        .collect();
-    let steps = steps.iter().map(|(from, _)| *from).collect();
-    host.measured(Measured { axis, size, steps }, branches)
 }

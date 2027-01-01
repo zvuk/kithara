@@ -26,6 +26,7 @@ pub(crate) struct ViewCache {
     pub(in crate::gui) modules: Modules,
     pub(in crate::gui) stage: StageView,
     pub(in crate::gui) window: WindowState,
+    pub(in crate::gui) rack_slot: usize,
     pub(in crate::gui) master_bpm: String,
     pub(in crate::gui) crossfade_duration: String,
     #[field(get, vis = "pub(in crate::gui)", copy)]
@@ -52,6 +53,7 @@ impl Default for ViewCache {
             modules: Modules::default(),
             stage: StageView::default(),
             window: WindowState::default(),
+            rack_slot: 0,
             master_bpm: String::new(),
             crossfade_duration: String::new(),
             decks: BTreeMap::new(),

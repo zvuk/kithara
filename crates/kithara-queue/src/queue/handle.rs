@@ -1,5 +1,5 @@
 use kithara_bufpool::HasPool;
-use kithara_command::{Refused, Ticket, When};
+use kithara_command::{Refused, Seq, When};
 use kithara_events::TrackId;
 use kithara_platform::time::{Duration, Instant};
 use kithara_play::{
@@ -10,7 +10,7 @@ use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use super::{QueueCommand, QueueControl, Transition};
+use super::{QueueCommand, QueueControl, QueueTicket, Transition};
 use crate::{
     ActionAtItemEnd, PlaybackOrder, QueueError, QueueSettingsChange, RepeatMode, TrackSource,
 };
@@ -19,6 +19,29 @@ impl<S> QueueControl<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
+    fn admit(&self, command: QueueCommand<S>) -> Result<Option<Seq>, QueueError> {
+        let mut ticket = self.post(command)?;
+        let seq = ticket.seq().get();
+        loop {
+            let remaining = __hang_detector.remaining();
+            let now = Instant::now();
+            match ticket.wait_until(now + remaining) {
+                Ok(answer) => {
+                    hang_reset!();
+                    return answer.map_err(|refused| match refused {
+                        Refused::Owner(error) => error,
+                        Refused::Unanswered => PlayError::Closed.into(),
+                    });
+                }
+                Err(pending) => {
+                    ticket = pending;
+                    hang_tick!(format!("queue post {seq} wait_outcome=timeout"));
+                }
+            }
+        }
+    }
+
     /// Appends an item; only a transition target or automatic preload is opened.
     /// # Errors
     /// Returns the queue's refusal or a closed mailbox.
@@ -59,27 +82,8 @@ where
         Ok(id)
     }
 
-    #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
     pub(super) fn call(&self, command: QueueCommand<S>) -> Result<(), QueueError> {
-        let mut ticket = self.post(command)?;
-        let seq = ticket.seq().get();
-        loop {
-            let remaining = __hang_detector.remaining();
-            let now = Instant::now();
-            match ticket.wait_until(now + remaining) {
-                Ok(answer) => {
-                    hang_reset!();
-                    return answer.map_err(|refused| match refused {
-                        Refused::Owner(error) => error,
-                        Refused::Unanswered => PlayError::Closed.into(),
-                    });
-                }
-                Err(pending) => {
-                    ticket = pending;
-                    hang_tick!(format!("queue post {seq} wait_outcome=timeout"));
-                }
-            }
-        }
+        self.admit(command).map(drop)
     }
 
     /// Removes all items and releases every active track.
@@ -106,8 +110,12 @@ where
     /// Forwards `changes` of the deck's FX units, applied at `at`, to the host owner.
     /// # Errors
     /// Returns the host's refusal or a closed mailbox.
-    pub fn fx(&self, at: When<SessionFrame>, changes: Vec<DeckFxChange>) -> Result<(), QueueError> {
-        self.call(QueueCommand::Fx { at, changes })
+    pub fn fx(
+        &self,
+        at: When<SessionFrame>,
+        changes: Vec<DeckFxChange>,
+    ) -> Result<Option<Seq>, QueueError> {
+        self.admit(QueueCommand::Fx { at, changes })
     }
 
     /// Inserts an item after an identity, or at the head.
@@ -151,8 +159,8 @@ where
         &self,
         at: When<SessionFrame>,
         change: DeckMixSettingsChange,
-    ) -> Result<(), QueueError> {
-        self.call(QueueCommand::Mix(change, at))
+    ) -> Result<Option<Seq>, QueueError> {
+        self.admit(QueueCommand::Mix(change, at))
     }
 
     /// Moves after the last requested target.
@@ -189,7 +197,7 @@ where
     /// # Errors
     /// Returns `StaleGeneration` after the source's replacement, or a closed
     /// mailbox. Observe the ticket off the owner's executor thread.
-    pub fn post(&self, command: QueueCommand<S>) -> Result<Ticket<QueueError>, QueueError> {
+    pub fn post(&self, command: QueueCommand<S>) -> Result<QueueTicket, QueueError> {
         self.source_lifetime.check()?;
         self.postbox
             .post(command)

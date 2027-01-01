@@ -1,11 +1,14 @@
 use kithara::{
     effects::{Ceiling, glue_compressor::Amount, saturator::Drive, sub_mono::Frequency},
     host::{
-        FxParamChange, FxParamDescriptor, FxParamMapping, FxRackSnapshot, FxSlotAddress,
-        FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotSnapshot, MasterFx,
+        FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxRackSnapshot,
+        FxSlotAddress, FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotSnapshot, MasterFx,
     },
     play::CrossfadeLength,
-    ui::render::{Node, ReadValue, Scope, StereoLevels, WriteValue},
+    ui::{
+        render::{Node, ReadValue, Scope, Skin, StereoLevels, WriteValue},
+        skin::BipolarKnobSkin,
+    },
 };
 use num_traits::cast::AsPrimitive;
 
@@ -113,19 +116,39 @@ impl<'a> Node<'a> for PlayerNode<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct StripsNode<'a> {
+    skin: &'a Skin,
     snapshot: &'a EngineSnapshot,
 }
 
 impl<'a> StripsNode<'a> {
-    pub(super) const fn new(snapshot: &'a EngineSnapshot) -> Self {
-        Self { snapshot }
+    pub(super) const fn new(snapshot: &'a EngineSnapshot, skin: &'a Skin) -> Self {
+        Self { skin, snapshot }
     }
 }
 
 impl_child_node!(StripsNode<'a>, |this, segment, scope| {
-    let strip = &this.snapshot.lettered(scope.get("deck")?)?.strip;
+    let deck = this.snapshot.lettered(scope.get("deck")?)?;
+    let strip = &deck.strip;
 
     let value = match segment {
+        "filter" => ReadValue::Scalar(deck.filter.into()),
+        "active" => ReadValue::Bool(
+            deck.routes
+                .iter()
+                .flatten()
+                .any(|amount| f32::from(*amount) != 0.0),
+        ),
+        "unavailable" => ReadValue::Bool(deck.routes[rack_slot(scope)?].is_none()),
+        "route" => {
+            let unit = rack_slot(scope)?;
+            let amount = f32::from(deck.routes[unit]?);
+            let position = if amount == 0.0 {
+                deck.zero_positions[unit]
+            } else {
+                route_dial(this.skin, deck.letter, unit).position(amount)
+            };
+            ReadValue::Scalar(position.into())
+        }
         "muted" => ReadValue::Bool(strip.muted),
         "gain" => ReadValue::Scalar(strip.gain_knob()),
         "fader" => ReadValue::Scalar(f64::from(strip.fader)),
@@ -166,11 +189,11 @@ impl<'a, 'b: 'a> Node<'a> for &'a MasterNode<'b> {
 pub(in crate::gui) struct CeilingDial;
 
 impl CeilingDial {
+    const DB_LOG_BASE: f64 = 10.0;
+    const DB_PER_DECADE: f64 = 20.0;
     /// The travel of a reset, at -0.3 dB.
     pub(in crate::gui) const RESET: f64 = 0.975;
     const TRAVEL_DB: f64 = 12.0;
-    const DB_PER_DECADE: f64 = 20.0;
-    const DB_LOG_BASE: f64 = 10.0;
 
     fn below(ceiling: Ceiling) -> f64 {
         Self::DB_PER_DECADE * f64::from(f32::from(ceiling)).recip().log10()
@@ -336,6 +359,12 @@ impl<'a> MasterSlot<'a> {
 
 fn travel(param: &FxSlotParamSnapshot) -> f64 {
     let (from, to) = param.descriptor().range().clone().into_inner();
+    if param.value() == from {
+        return 0.0;
+    }
+    if param.value() == to {
+        return 1.0;
+    }
     match param.descriptor().mapping() {
         Some(FxParamMapping::Log) => (param.value() / from).ln() / (to / from).ln(),
         _ => (param.value() - from) / (to - from),
@@ -345,11 +374,21 @@ fn travel(param: &FxSlotParamSnapshot) -> f64 {
 fn native(descriptor: &FxParamDescriptor, travel: f64) -> f64 {
     let (from, to) = descriptor.range().clone().into_inner();
     let travel = travel.clamp(0.0, 1.0);
+    if travel == 0.0 {
+        return from;
+    }
+    if travel == 1.0 {
+        return to;
+    }
     let value = match descriptor.mapping() {
         Some(FxParamMapping::Log) => from.powf(1.0 - travel) * to.powf(travel),
         _ => from.mul_add(1.0 - travel, to * travel),
     };
-    value.clamp(from, to)
+    if descriptor.mapping().is_none() {
+        value.round()
+    } else {
+        value.clamp(from, to)
+    }
 }
 
 struct SlotsNode<'rack> {
@@ -393,5 +432,165 @@ impl<'a, 'b: 'a> Node<'a> for &'a SlotsNode<'b> {
             _ => return None,
         };
         Some(Box::new(Value(value)))
+    }
+}
+
+pub(in crate::gui) fn rack_slot(scope: Scope<'_>) -> Option<usize> {
+    let slot = scope.get("slot")?.parse().ok()?;
+    (slot < 4).then_some(slot)
+}
+
+pub(in crate::gui) fn route_dial(skin: &Skin, letter: &str, unit: usize) -> BipolarKnobSkin {
+    skin.at(&format!("mixer/fx{unit}/{letter}")).bipolar_knob
+}
+
+pub(in crate::gui) fn rack_edit(
+    rack: &FxRackSnapshot,
+    selected: usize,
+    scope: Scope<'_>,
+    position: f64,
+) -> Option<FxSlotChange> {
+    if rack_slot(scope)? != selected || !(0.0..=1.0).contains(&position) {
+        return None;
+    }
+    let slot = FxSlotAddress::Rack(selected);
+    let index = scope.get("param")?.parse().ok()?;
+    let domain = rack.parameter(slot, index)?.descriptor();
+    let value = native(domain, position);
+    domain
+        .contains(value)
+        .then(|| FxSlotChange::new(slot, index, value))
+}
+
+pub(super) struct RackNode {
+    selected: usize,
+    controls: Vec<(f64, String)>,
+}
+
+impl RackNode {
+    pub(super) fn new(snapshot: &EngineSnapshot, selected: usize) -> Self {
+        let controls = snapshot
+            .fx
+            .slot(FxSlotAddress::Rack(selected))
+            .into_iter()
+            .flat_map(FxSlotSnapshot::params)
+            .map(|param| (travel(param), caption(param, snapshot.output_rate)))
+            .collect();
+        Self { selected, controls }
+    }
+}
+
+fn caption(param: &FxSlotParamSnapshot, rate: u32) -> String {
+    const MILLI: f64 = 1000.0;
+    const PERCENT: f64 = 100.0;
+    let value = param.value();
+    match param.descriptor().unit() {
+        FxParamUnit::Frames if rate > 0 => format!("{:.0}ms", value * MILLI / f64::from(rate)),
+        FxParamUnit::Frames => format!("{value:.0}fr"),
+        FxParamUnit::Seconds if *param.descriptor().range().end() < 1.0 => {
+            format!("{:.1}ms", value * MILLI)
+        }
+        FxParamUnit::Seconds => format!("{value:.1}s"),
+        FxParamUnit::Hertz if value >= MILLI => format!("{:.1}k", value / MILLI),
+        FxParamUnit::Hertz if value < 10.0 => format!("{value:.2}Hz"),
+        FxParamUnit::Hertz => format!("{value:.0}Hz"),
+        FxParamUnit::Ratio => format!("{:.0}%", value * PERCENT),
+        FxParamUnit::Decibels => format!("{value:.1}dB"),
+    }
+}
+
+impl<'a> Node<'a> for &'a RackNode {
+    fn child(&self, segment: &str, scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
+        let selected = rack_slot(scope) == Some(self.selected);
+        let control = || {
+            self.controls
+                .get(scope.get("param")?.parse::<usize>().ok()?)
+                .filter(|_| selected)
+        };
+        let value = match segment {
+            "slot" => ReadValue::Scalar(self.selected.as_()),
+            "selected" => ReadValue::Bool(selected),
+            "absent" => ReadValue::Bool(control().is_none()),
+            "caption" => ReadValue::Text(&control()?.1),
+            "control" => ReadValue::Scalar(control()?.0),
+            _ => return None,
+        };
+        Some(Box::new(Value(value)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ::kithara::host::{
+        DEFAULT_MAX_SAMPLE_RATE, FxParamDescriptor, FxSlotEdit, HostSettings, production_fx_rack,
+    };
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::pools::AppPools;
+
+    #[kithara::test]
+    fn rack_controls_use_native_domains_and_the_current_rate() {
+        let rate = HostSettings::default().sample_rate();
+        let declared = production_fx_rack::<AppPools>(rate, DEFAULT_MAX_SAMPLE_RATE);
+        let rack = FxRackSnapshot::new(declared.iter().map(|slot| slot.parameters()), []);
+        for (unit, units) in [
+            &["s", "%", "%"][..],
+            &["ms", "%", "Hz"],
+            &["ms", "Hz", "ms", "%"],
+            &["Hz", "%", "k", "%"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = FxSlotAddress::Rack(unit);
+            for (index, suffix) in units.iter().enumerate() {
+                let key = format!("rack.control@slot={unit},param={index}");
+                let scope = Scope::split(&key).1;
+                let param = rack.parameter(at, index).unwrap();
+                assert!(caption(param, rate.get()).ends_with(suffix), "{key}");
+                let (low, high) = param.descriptor().range().clone().into_inner();
+                for (dial, value) in [(0.0, low), (1.0, high)] {
+                    let change = rack_edit(&rack, unit, scope, dial).unwrap();
+                    assert_eq!(change, FxSlotChange::new(at, index, value));
+                    let mut shown = rack.clone();
+                    for cell in rack.resolve(&[change]).unwrap() {
+                        shown.apply(cell, None);
+                    }
+                    assert_eq!(travel(shown.parameter(at, index).unwrap()), dial);
+                }
+                let change = rack_edit(&rack, unit, scope, travel(param)).unwrap();
+                let FxSlotEdit::Param(edit) = change.edit else {
+                    panic!("fixed slot")
+                };
+                assert!((edit.value - param.value()).abs() < 1e-8, "{key}");
+                assert!(rack_edit(&rack, (unit + 1) % 4, scope, 0.5).is_none());
+                for bad in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
+                    assert!(rack_edit(&rack, unit, scope, bad).is_none());
+                }
+            }
+        }
+        let stepped = FxParamDescriptor::checked(1.0..=4.0, FxParamUnit::Frames, None).unwrap();
+        assert_eq!(native(&stepped, 0.51), 3.0);
+        let mut changed = rack.clone();
+        let change = FxSlotChange::new(FxSlotAddress::Rack(1), 0, 12000.0);
+        for cell in rack.resolve(&[change]).unwrap() {
+            changed.apply(cell, None);
+        }
+        let time = changed.parameter(FxSlotAddress::Rack(1), 0).unwrap();
+        assert_eq!(caption(time, 48000), "250ms");
+        assert_eq!(caption(time, 96000), "125ms");
+        for key in ["rack.control@slot=4,param=0", "rack.control@slot=1,param=3"] {
+            let scope = Scope::split(key).1;
+            assert!(
+                rack_edit(
+                    &rack,
+                    scope.get("slot").unwrap().parse().unwrap(),
+                    scope,
+                    0.5
+                )
+                .is_none()
+            );
+        }
     }
 }

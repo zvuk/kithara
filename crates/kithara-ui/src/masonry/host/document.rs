@@ -12,7 +12,7 @@ use super::super::retained::{
     custom::{HostAction, MappedCustom},
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
-    mount::{Cx, Design, NodeLayout, Viewport, alignment, pointer_owner},
+    mount::{Cx, Design, NodeLayout, alignment, pointer_owner},
     node::{Detent, Face, Faces, Node},
     picker::SharedPointer,
     popover::{PopoverLayer, PopoverState, SurfaceKind},
@@ -26,7 +26,7 @@ use crate::{
         controls::{PainterLength, declared_box},
         event::control_event,
         hosted::{HostedControlPlan, Resolving},
-        scroll::{Bar, Window},
+        scroll::Window,
         solve::{self, Alignment, Length, Padding, Size, declared},
         surface::entry_value,
         window::DragGhost,
@@ -48,7 +48,7 @@ use crate::{
     module::{HitRegion, MeasureAxis, TabSide, TextStyle},
     mount::label::text::host::Text,
     render::{
-        ArtFrame, ControlAction, InputOwner, Published, ReadValue, Reads, Skin,
+        ArtFrame, ControlAction, InputOwner, Published, ReadValue, Skin,
         custom::AxisValue,
         document::{
             About, Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
@@ -142,7 +142,7 @@ impl MasonryState {
             .map_or(0.0, |w| w.borrow().offset())
     }
 
-    fn window(&self, path: &str) -> Rc<RefCell<Window>> {
+    pub(super) fn window(&self, path: &str) -> Rc<RefCell<Window>> {
         let window = Rc::clone(
             self.windows
                 .borrow_mut()
@@ -765,7 +765,20 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
 
     fn measured(&mut self, plan: Measured, branches: Vec<Self::Output>) -> Self::Output {
         let size = declared(plan.size);
-        MasonryNode::document(NodeLayout::Measured(plan), size, branches, true, None, None)
+        let index = plan.selected(self.ctx);
+        let dynamic = plan.measure.binding().is_some();
+        let mut node = MasonryNode::document(
+            NodeLayout::Measured(plan, index),
+            size,
+            branches,
+            true,
+            None,
+            None,
+        );
+        if dynamic {
+            node.watch_snapshot();
+        }
+        node
     }
 
     fn modal(
@@ -875,38 +888,6 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
         output
     }
 
-    /// Preserve the child's height inside the scroll viewport.
-    fn scroll(
-        &mut self,
-        id: InternId,
-        child: Self::Output,
-        size: Option<SizeSpec>,
-    ) -> Self::Output {
-        let declared = size.map_or_else(|| child.declared(), declared);
-        let path = self.ctx.ui.resolve(id);
-        let view = self.state.window(path);
-        let snap = self.ctx.scroll(path);
-        view.borrow_mut().bind(path, snap);
-        let bar = Bar::new(self.skin.at(path));
-        let mut output = MasonryNode::document(
-            NodeLayout::Scroll(Viewport::new(bar, Rc::clone(&view))),
-            declared,
-            vec![child],
-            false,
-            None,
-            None,
-        );
-        output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
-        if snap.is_some() {
-            output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
-        }
-        self.state.tag_path(path, output.widget_id());
-        if snap.is_some() || bar.rack() {
-            output.hold_keys();
-        }
-        output
-    }
-
     fn slot(
         &mut self,
         children: Vec<GroupMount<Self::Output>>,
@@ -983,6 +964,14 @@ impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> 
         to self {
             #[call(mount_group)]
             fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
+            #[call(mount_scroll)]
+            fn scroll(
+                &mut self,
+                id: InternId,
+                child: Self::Output,
+                section: Option<[Self::Output; 2]>,
+                size: Option<SizeSpec>,
+            ) -> Self::Output;
             #[call(fit_window)]
             fn window(&mut self, content: Self::Output, resize_edges: bool) -> Self::Output;
         }
