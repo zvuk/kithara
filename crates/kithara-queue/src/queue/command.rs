@@ -177,7 +177,7 @@ where
             | QueueCommand::ResetEq) => self.apply_queue_settings(command, out),
             command @ (QueueCommand::Seek { .. }
             | QueueCommand::SeekEmpty { .. }
-            | QueueCommand::SeekTrack { .. }) => self.apply_seek(command, out),
+            | QueueCommand::SeekTrack { .. }) => self.apply_seek(&command, out),
             QueueCommand::Select { id, transition } => self.request_transition(
                 TransitionRequest {
                     id,
@@ -217,7 +217,7 @@ where
             QueueCommand::Pause { at } => self.pause_at(at, out),
             QueueCommand::ConfigureTrack(change, at) => self.configure_tracks(change, at, out),
             QueueCommand::StepPitch(step) => self.step_pitch(step, out),
-            QueueCommand::Fx { at, changes } => self.apply_fx(at, changes, out),
+            QueueCommand::Fx { at, changes } => self.apply_fx(at, &changes, out),
             QueueCommand::GainProgram { item, program } => {
                 self.apply_gain_program(item, program, out)
             }
@@ -281,14 +281,14 @@ where
     fn apply_fx(
         &mut self,
         at: When<SessionFrame>,
-        changes: Vec<DeckFxChange>,
+        changes: &[DeckFxChange],
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        let sent = out.fx(at, &changes)?;
+        let sent = out.fx(at, changes)?;
         if let Some(seq) = sent {
             self.deck
                 .pending
-                .extend(changes.into_iter().filter_map(|change| {
+                .extend(changes.iter().copied().filter_map(|change| {
                     let DeckFxChange::Route { unit, .. } = change else {
                         return None;
                     };
@@ -852,10 +852,10 @@ where
 {
     fn apply_seek(
         &mut self,
-        command: QueueCommand<S>,
+        command: &QueueCommand<S>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        match command {
+        match *command {
             QueueCommand::Seek { to } => {
                 if self.bind_material_seek(to, out)? {
                     Ok(None)
