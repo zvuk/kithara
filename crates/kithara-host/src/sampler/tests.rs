@@ -38,7 +38,8 @@ use ringbuf::{
 use super::{
     control::{HostedSampler, SamplerTarget},
     registration::{
-        SamplerError, SamplerOutputs, SamplerRegistration, SamplerSnapshot, SamplerState,
+        SamplerError, SamplerLink, SamplerOutputs, SamplerRegistration, SamplerSnapshot,
+        SamplerState,
     },
 };
 use crate::{
@@ -1922,7 +1923,7 @@ fn sampler_retirement_retries_after_graph_credits_return() {
             .deck
             .sampler
             .as_ref()
-            .is_some_and(|link| link.retired())
+            .is_some_and(SamplerLink::retired)
     );
     for clock in [128, 192, 256, 320] {
         live_frames(&mut graph, clock, 64);
