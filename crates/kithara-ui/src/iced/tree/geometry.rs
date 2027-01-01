@@ -95,6 +95,7 @@ impl Probe {
     }
 }
 
+struct Dismissed;
 struct Request(Option<Probe>);
 struct Report(Option<Picked>);
 struct Miss(String);
@@ -103,6 +104,7 @@ pub(crate) struct Capture(pub(crate) PointerId);
 
 pub(crate) struct Pick {
     probe: Probe,
+    pub(crate) dismissed: bool,
     pub(crate) target: Option<Picked>,
     pub(crate) misses: Vec<String>,
 }
@@ -111,6 +113,7 @@ impl Pick {
     pub(crate) const fn new(probe: Probe) -> Self {
         Self {
             probe,
+            dismissed: false,
             target: None,
             misses: Vec::new(),
         }
@@ -122,6 +125,10 @@ impl Pick {
         request.0
     }
 
+    pub(crate) fn dismissed(operation: &mut dyn Operation, bounds: Rectangle) {
+        operation.custom(None, bounds, &mut Dismissed);
+    }
+
     pub(crate) fn report(operation: &mut dyn Operation, bounds: Rectangle, target: Picked) {
         operation.custom(None, bounds, &mut Report(Some(target)));
     }
@@ -131,6 +138,9 @@ impl Pick {
     }
 
     pub(crate) fn finish(self, operation: &mut dyn Operation, bounds: Rectangle) {
+        if self.dismissed {
+            Self::dismissed(operation, bounds);
+        }
         for path in self.misses {
             operation.custom(None, bounds, &mut Miss(path));
         }
@@ -146,7 +156,9 @@ impl Pick {
 
 impl Operation for Pick {
     fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
-        if let Some(request) = state.downcast_mut::<Request>() {
+        if state.is::<Dismissed>() {
+            self.dismissed = true;
+        } else if let Some(request) = state.downcast_mut::<Request>() {
             request.0 = Some(self.probe);
         } else if let Some(report) = state.downcast_mut::<Report>() {
             if !self.vetoed()

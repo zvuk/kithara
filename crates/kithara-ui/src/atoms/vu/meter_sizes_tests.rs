@@ -15,9 +15,9 @@ use crate::{
 mod consts {
     pub(super) const BAR_HEIGHT: f32 = 9.0;
     pub(super) const BAR_MAIN_WIDTH: f32 = 129.0;
-    pub(super) const BAR_RECORDER_WIDTH: f32 = 99.0;
+    pub(super) const BAR_SHORT_WIDTH: f32 = 99.0;
     pub(super) const BAR_GROWN_MAIN_WIDTH: f32 = 141.0;
-    pub(super) const BAR_GROWN_RECORDER_WIDTH: f32 = 111.0;
+    pub(super) const BAR_GROWN_SHORT_WIDTH: f32 = 111.0;
     pub(super) const FADER_WIDTH: f32 = 38.0;
     pub(super) const FADER_LAYOUT_HEIGHT: f32 = 88.0;
     pub(super) const FADER_SIZE_HEIGHT: f32 = 120.0;
@@ -29,9 +29,9 @@ mod consts {
 }
 
 use consts::{
-    BAR_GAP, BAR_GROWN_MAIN_WIDTH, BAR_GROWN_RECORDER_WIDTH, BAR_HEIGHT, BAR_MAIN_WIDTH,
-    BAR_RECORDER_WIDTH, BAR_SEGMENT, FADER_GAP, FADER_GROWN_HEIGHT, FADER_LAYOUT_HEIGHT,
-    FADER_SIZE_HEIGHT, FADER_WIDTH, GROWN_REMAINDER,
+    BAR_GAP, BAR_GROWN_MAIN_WIDTH, BAR_GROWN_SHORT_WIDTH, BAR_HEIGHT, BAR_MAIN_WIDTH, BAR_SEGMENT,
+    BAR_SHORT_WIDTH, FADER_GAP, FADER_GROWN_HEIGHT, FADER_LAYOUT_HEIGHT, FADER_SIZE_HEIGHT,
+    FADER_WIDTH, GROWN_REMAINDER,
 };
 
 fn bounds(w: f32, h: f32) -> Rect {
@@ -281,7 +281,7 @@ fn fader_meter_segments_are_4px_with_2px_gap() {
 fn added_length_adds_whole_segments_without_scaling() {
     for (from_width, to_width, from_count, to_count) in [
         (BAR_MAIN_WIDTH, BAR_GROWN_MAIN_WIDTH, 26, 28),
-        (BAR_RECORDER_WIDTH, BAR_GROWN_RECORDER_WIDTH, 20, 22),
+        (BAR_SHORT_WIDTH, BAR_GROWN_SHORT_WIDTH, 20, 22),
     ] {
         let from_area = bounds(from_width, BAR_HEIGHT);
         let to_area = bounds(to_width, BAR_HEIGHT);
@@ -336,10 +336,9 @@ fn zone_borders_at_70_and_86_percent_for_20_and_26_segments() {
     assert_eq!(skin_doc.vu_vertical.warning_threshold, 0.70);
     assert_eq!(skin_doc.vu_vertical.danger_threshold, 0.86);
 
-    for (width, count, success_end, warning_end) in [
-        (BAR_RECORDER_WIDTH, 20, 14, 17),
-        (BAR_MAIN_WIDTH, 26, 18, 22),
-    ] {
+    for (width, count, success_end, warning_end) in
+        [(BAR_SHORT_WIDTH, 20, 14, 17), (BAR_MAIN_WIDTH, 26, 18, 22)]
+    {
         let area = bounds(width, BAR_HEIGHT);
         let full = rows_by_y(&bar_segments(
             &paint_stereo(width, BAR_HEIGHT, levels(1.0)),
@@ -375,9 +374,9 @@ fn zone_borders_at_70_and_86_percent_for_20_and_26_segments() {
             &paint_stereo(BAR_MAIN_WIDTH, BAR_HEIGHT, levels(level)),
             bounds(BAR_MAIN_WIDTH, BAR_HEIGHT),
         ));
-        let recorder = rows_by_y(&bar_segments(
-            &paint_stereo(BAR_RECORDER_WIDTH, BAR_HEIGHT, levels(level)),
-            bounds(BAR_RECORDER_WIDTH, BAR_HEIGHT),
+        let short = rows_by_y(&bar_segments(
+            &paint_stereo(BAR_SHORT_WIDTH, BAR_HEIGHT, levels(level)),
+            bounds(BAR_SHORT_WIDTH, BAR_HEIGHT),
         ));
         let expected = if level <= skin_doc.vu_stereo.warning_threshold {
             palette.success
@@ -387,11 +386,11 @@ fn zone_borders_at_70_and_86_percent_for_20_and_26_segments() {
             palette.danger
         };
         assert_eq!(main[0].len(), 26);
-        assert_eq!(recorder[0].len(), 20);
+        assert_eq!(short[0].len(), 20);
         assert_eq!(highest_lit_color(&main[0], palette.bg_inset), expected);
         assert_eq!(highest_lit_color(&main[1], palette.bg_inset), expected);
-        assert_eq!(highest_lit_color(&recorder[0], palette.bg_inset), expected);
-        assert_eq!(highest_lit_color(&recorder[1], palette.bg_inset), expected);
+        assert_eq!(highest_lit_color(&short[0], palette.bg_inset), expected);
+        assert_eq!(highest_lit_color(&short[1], palette.bg_inset), expected);
     }
 }
 
@@ -425,7 +424,7 @@ fn stated_skin_sizes_match_each_place() {
     );
     assert_eq!(
         skin_doc.vu_stereo.recorder_size,
-        SizeSpec::new(Dim::Fixed(99.0), Dim::Fixed(9.0))
+        SizeSpec::new(Dim::Fixed(79.0), Dim::Fixed(17.0))
     );
     assert_eq!(
         skin_doc.vu_vertical.layout_size,
@@ -577,5 +576,40 @@ fn meter_rectangle_is_unchanged_at_every_level() {
                 fader_size
             );
         }
+    }
+}
+
+#[kithara::test]
+fn recorder_rows_round_independently_without_a_carriage() {
+    let skin = builtin::skin();
+    let meter = StereoMeter::recorder(skin);
+    let palette = &skin.palette;
+    let area = bounds(79.0, 17.0);
+    for (l, r, lit) in [
+        (0.0, 0.0, [0, 0]),
+        (0.71, 0.86, [14, 17]),
+        (0.75, 0.88, [15, 18]),
+        (0.025, 1.2, [1, 20]),
+    ] {
+        let data = StereoLevels { l, r, volume: 0.5 };
+        let list = paint_list(|list| meter.paint(list, data, area));
+        let fills = filled_rects(&list);
+        assert_eq!(fills.len(), 41);
+        for (row, count) in fills[1..].chunks_exact(20).zip(lit) {
+            for (i, (rect, color)) in row.iter().enumerate() {
+                assert_eq!((rect.w, rect.h), (3.0, 8.0));
+                if i > 0 {
+                    assert_eq!(rect.x - row[i - 1].0.x, 4.0);
+                }
+                let expected = match i {
+                    _ if i >= count => palette.bg_inset,
+                    0..=13 => palette.success,
+                    14..=16 => palette.warning,
+                    _ => palette.danger,
+                };
+                assert_eq!(*color, expected);
+            }
+        }
+        assert_eq!(fills[21].0.y - fills[1].0.y, 9.0);
     }
 }

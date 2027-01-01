@@ -21,7 +21,7 @@ use crate::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
         message::{Message, SettingsMsg},
-        reads::{CeilingDial, MasterSlot},
+        reads::{CeilingDial, MasterSlot, RecordingGain},
     },
     mix::MixStrip,
 };
@@ -477,6 +477,10 @@ fn recording_write(state: &Kithara, id: &str, value: &WriteValue) -> Option<Mess
         ("recording.toggle", WriteValue::Trigger) => Some(Message::RecordingToggle),
         ("recording.cut", WriteValue::Trigger) => Some(Message::RecordingCut),
         ("recording.clear_clip", WriteValue::Trigger) => Some(Message::RecordingClearClip),
+        ("recording.gain_reset", WriteValue::Trigger) => Some(Message::RecordingSetGain(1.0)),
+        ("recording.gain_travel", WriteValue::Scalar(travel)) => {
+            RecordingGain::amplitude(*travel).map(Message::RecordingSetGain)
+        }
         ("recording.gain.set", WriteValue::Scalar(gain)) if gain.is_finite() => {
             Some(Message::RecordingSetGain(gain.as_()))
         }

@@ -1,6 +1,6 @@
 use crate::{module::VuStereoStyle, mount::Control, size::SizeSpec, skin::SkinDoc};
 
-/// A horizontal pair of level bars with a volume cap.
+/// A horizontal pair of level bars. Main adds a volume cap.
 pub(crate) struct VuStereo {
     pub(crate) style: VuStereoStyle,
 }
@@ -20,10 +20,13 @@ pub(crate) mod host {
         atoms::vu::StereoMeter,
         hosts::controls::{Drag, Draws, Grip, Reading},
         interact::{CursorShape, recognizers::Track},
+        module::VuStereoStyle,
         render::{Skin, StereoLevels},
     };
 
-    pub(crate) struct VuStereo;
+    pub(crate) struct VuStereo {
+        pub(crate) style: VuStereoStyle,
+    }
 
     impl Draws for VuStereo {
         type Painter = StereoMeter;
@@ -33,16 +36,25 @@ pub(crate) mod host {
         }
 
         fn grip(&self, _skin: &Skin, _data: &StereoLevels) -> Grip {
-            Grip::Drag(
-                Drag::builder()
-                    .cursor(CursorShape::ResizeH)
-                    .track(Track::AbsoluteHorizontal)
-                    .build(),
-            )
+            match self.style {
+                VuStereoStyle::Recorder => Grip::None,
+                VuStereoStyle::Main => Grip::Drag(
+                    Drag::builder()
+                        .cursor(CursorShape::ResizeH)
+                        .track(Track::AbsoluteHorizontal)
+                        .build(),
+                ),
+            }
         }
 
         fn painter(&self, skin: &Skin) -> StereoMeter {
-            StereoMeter::new(skin)
+            match self.style {
+                VuStereoStyle::Recorder => StereoMeter::recorder(skin),
+                VuStereoStyle::Main => StereoMeter::new(skin),
+            }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

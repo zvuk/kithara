@@ -36,6 +36,8 @@ impl Default for Registry {
 const fn read_kind(shape: Shape) -> ValueKind {
     match shape {
         Shape::Switch => ValueKind::Bool,
+        #[cfg(feature = "broadcast")]
+        Shape::Text => ValueKind::Text,
         Shape::Choice(_) | Shape::Integer => ValueKind::Scalar,
     }
 }
@@ -44,6 +46,8 @@ const fn read_kind(shape: Shape) -> ValueKind {
 const fn write_kind(shape: Shape) -> ValueKind {
     match shape {
         Shape::Switch => ValueKind::Trigger,
+        #[cfg(feature = "broadcast")]
+        Shape::Text => ValueKind::Text,
         Shape::Choice(_) => ValueKind::Index,
         Shape::Integer => ValueKind::Scalar,
     }

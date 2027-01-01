@@ -6,7 +6,7 @@ mod state;
 #[cfg(all(test, feature = "render"))]
 mod tests;
 
-#[cfg(feature = "iced")]
+#[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) use census::Routes;
 pub(crate) use census::{Census, Tabs, WriteAt};
 pub use census::{PageStanding, ViewWrite, ViewWrites};

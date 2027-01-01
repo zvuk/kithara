@@ -12,5 +12,6 @@ mod value;
 
 pub(super) use self::{
     mix::{CeilingDial, MasterSlot},
+    recording::RecordingGain,
     root::ReadRoot,
 };

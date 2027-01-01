@@ -2,7 +2,7 @@ use super::binding::{BindingSide, match_inert, read_kind};
 use crate::{
     expand::ControlSite,
     interact::recognizers::Edge,
-    module::{BindingRef, ControlNode, WaveStyle},
+    module::{BindingRef, ControlNode, VuStereoStyle, WaveStyle},
     registry::ValueKind,
 };
 
@@ -62,6 +62,15 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
         && !segments.is_empty()
     {
         return Some((Gesture::Text, ValueKind::Text));
+    }
+    if matches!(
+        control,
+        ControlNode::VuStereo {
+            style: VuStereoStyle::Recorder,
+            ..
+        }
+    ) {
+        return None;
     }
     match_inert!(
         control => None,

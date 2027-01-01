@@ -6,7 +6,24 @@ pub(crate) const SECTIONS: &[Section] = &[
     Section {
         id: "audio",
         document: "modules/settings/audio.kmodule.ron",
-        keys: &["app.sample_rate", "app.output_block_frames"],
+        keys: &[
+            "app.sample_rate",
+            "app.output_block_frames",
+            "limiter.release_ms",
+            "limiter.lookahead_ms",
+            "app.recording_split_frames",
+        ],
+    },
+    #[cfg(feature = "broadcast")]
+    Section {
+        id: "settings-broadcast",
+        document: "modules/settings/broadcast.kmodule.ron",
+        keys: &[
+            "broadcast.bit_rate",
+            "broadcast.window",
+            "broadcast.segment_target",
+            "broadcast.bind",
+        ],
     },
     Section {
         id: "settings-queue",

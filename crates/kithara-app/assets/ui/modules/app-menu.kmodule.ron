@@ -273,7 +273,7 @@
                             Text(id: "record-caption", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record"),
                             Text(id: "record-elapsed", size: (w: Fixed(64.0), h: Fill), align: End, elide: End, style: MicroLabel, read: Telemetry(id: "recording.elapsed")),
                         ])),
-                        Pressable(id: "record-cut", press: Command(id: "recording.cut"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
+                        Pressable(id: "record-cut", disabled: Telemetry(id: "recording.idle"), press: Command(id: "recording.cut"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
                             Glyph(id: "record-cut-icon", icon: SkipForward, style: Menu, color: Muted),
                             Text(id: "record-cut-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_cut"),
                         ])),

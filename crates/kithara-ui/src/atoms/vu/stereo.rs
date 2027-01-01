@@ -13,13 +13,28 @@ use crate::{
     draw = self.paint(list, *data, bounds)
 )]
 pub(crate) struct StereoMeter {
+    carriage: bool,
     palette: RenderPalette,
     metrics: VuStereoSkin,
 }
 
 impl StereoMeter {
     pub(crate) fn new(skin: &Skin) -> Self {
+        Self::build(skin, true)
+    }
+
+    pub(crate) fn recorder(skin: &Skin) -> Self {
+        const WIDTH: f32 = 3.0;
+        const HEIGHT: f32 = 8.0;
+        let mut meter = Self::build(skin, false);
+        meter.metrics.segment_width = WIDTH;
+        meter.metrics.segment_height = HEIGHT;
+        meter
+    }
+
+    fn build(skin: &Skin, carriage: bool) -> Self {
         Self {
+            carriage,
             metrics: skin.vu_stereo,
             palette: *skin.palette,
         }
@@ -29,15 +44,17 @@ impl StereoMeter {
         list.fill_rect(bounds, self.palette.bg_deep);
         self.paint_rows(list, &[levels.l, levels.r], bounds);
 
-        list.fill_rect(
-            Rect {
-                h: bounds.h,
-                w: self.metrics.carriage_width,
-                x: bounds.x + levels.volume.clamp(0.0, 1.0) * bounds.w,
-                y: bounds.y,
-            },
-            self.palette.accent,
-        );
+        if self.carriage {
+            list.fill_rect(
+                Rect {
+                    h: bounds.h,
+                    w: self.metrics.carriage_width,
+                    x: bounds.x + levels.volume.clamp(0.0, 1.0) * bounds.w,
+                    y: bounds.y,
+                },
+                self.palette.accent,
+            );
+        }
     }
 
     pub(crate) fn paint_rows(&self, list: &mut DrawListBuilder, rows: &[f32], bounds: Rect) {
@@ -64,8 +81,12 @@ impl StereoMeter {
     }
 
     fn paint_channel(&self, list: &mut DrawListBuilder, row: Rect, level: f32) {
-        let count_usize =
-            segment_count(row.w, self.metrics.segment_width, self.metrics.segment_gap);
+        const RECORDER_SEGMENTS: usize = 20;
+        let count_usize = if self.carriage {
+            segment_count(row.w, self.metrics.segment_width, self.metrics.segment_gap)
+        } else {
+            RECORDER_SEGMENTS
+        };
         if count_usize == 0 {
             return;
         }
@@ -74,7 +95,11 @@ impl StereoMeter {
             self.metrics.danger_threshold,
             self.metrics.warning_threshold,
         );
-        let lit = lit_segments(level, count, thresholds);
+        let lit = if self.carriage {
+            lit_segments(level, count, thresholds)
+        } else {
+            (level.clamp(0.0, 1.0) * count).round()
+        };
         let step = self.metrics.segment_width + self.metrics.segment_gap;
         for index in 0..count_usize {
             let index: f32 = index.as_();

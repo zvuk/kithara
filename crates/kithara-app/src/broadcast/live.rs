@@ -1,3 +1,5 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
 use kithara::{
     broadcast::{Broadcast, BroadcastHandle},
     output::LiveOutput,
@@ -46,6 +48,25 @@ impl BroadcastHost for AppHost {
     }
 }
 
+fn stream_config(
+    config: &AppBroadcastConfig,
+    sample_rate: u32,
+    mode: BroadcastBindMode,
+) -> AppBroadcastConfig {
+    let mut stream = config.with_sample_rate(sample_rate);
+    let bind = stream.bind.ip();
+    let ip = match (mode, bind) {
+        (BroadcastBindMode::Loopback, _) if bind.is_loopback() => bind,
+        (BroadcastBindMode::Lan, _) if !bind.is_loopback() => bind,
+        (BroadcastBindMode::Loopback, IpAddr::V4(_)) => Ipv4Addr::LOCALHOST.into(),
+        (BroadcastBindMode::Loopback, IpAddr::V6(_)) => Ipv6Addr::LOCALHOST.into(),
+        (BroadcastBindMode::Lan, IpAddr::V4(_)) => Ipv4Addr::UNSPECIFIED.into(),
+        (BroadcastBindMode::Lan, IpAddr::V6(_)) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    stream.bind.set_ip(ip);
+    stream
+}
+
 impl Packager for Backend {
     type Config = AppBroadcastConfig;
     type Live = Stream;
@@ -70,8 +91,7 @@ impl Packager for Backend {
         let Some(sample_rate) = host.output_sample_rate().measured else {
             return Ok(None);
         };
-        let mut config = config.with_sample_rate(sample_rate);
-        config.bind = bind_mode.into();
+        let config = stream_config(config, sample_rate, bind_mode);
         let (output, handle) = Broadcast::start(config)?;
         let output: Box<dyn LiveOutput> = Box::new(output);
         master.set_slot(host, MasterSlot::Broadcast, Some(output))?;
@@ -251,14 +271,12 @@ mod tests {
         shutdown.cancel();
     }
 
-    /// A document that names `broadcast: {bit_rate: ...}` must parse under
-    /// the real configuration document schema. The patch it carries must
-    /// reach a `BroadcastConfig` without disturbing fields the document left
-    /// unnamed.
     #[kithara::test(native)]
-    fn the_broadcast_section_parses_and_reaches_the_config() {
-        let document: Document = serde_yaml_ng::from_str("broadcast:\n  bit_rate: 256000\n")
-            .expect("the document types");
+    fn broadcast_tuning_reaches_the_stream_without_enabling_lan() {
+        let document: Document = serde_yaml_ng::from_str(
+            "broadcast:\n  bit_rate: 256000\n  window: 9\n  segment_target: 2s\n  bind: '192.0.2.1:8050'\n",
+        )
+        .expect("broadcast tuning");
         let shutdown = CancelToken::root();
         let mut config = AppBroadcastConfig::builder(
             Worker::new(WorkerConfig::new()),
@@ -270,10 +288,16 @@ mod tests {
 
         config.apply(document.broadcast);
 
-        assert_eq!(config.bit_rate, 256_000);
-        assert_eq!(
-            config.channels, 4,
-            "a document naming only bit_rate must not reset the seeded channel count"
-        );
+        const RATE: u32 = 44_100;
+        let local = stream_config(&config, RATE, BroadcastBindMode::Loopback);
+        assert!(local.bind.ip().is_loopback());
+        assert_eq!(local.bind.port(), 8050);
+        let shared = stream_config(&config, RATE, BroadcastBindMode::Lan);
+        assert_eq!(shared.bind.to_string(), "192.0.2.1:8050");
+        assert_eq!(shared.bit_rate, 256_000);
+        assert_eq!(shared.window, 9);
+        assert_eq!(shared.segment_target, Duration::from_secs(2));
+        assert_eq!(shared.sample_rate, RATE);
+        assert_eq!(shared.channels, 4);
     }
 }

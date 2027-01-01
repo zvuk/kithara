@@ -1,0 +1,13 @@
+(
+    schema: "kithara.module", version: 1, id: "settings-broadcast", chrome: Plain,
+    item: { "title": "@settings.broadcast", "icon": "Gear" },
+    root: Column(
+        id: "rows", size: (w: Fill, h: Shrink),
+        children: [
+            Include(id: "bit-rate", source: "number.kmodule.ron", with: { "key": "broadcast.bit_rate", "label": "@settings.audio.bit-rate", "unit": "bit/s" }),
+            Include(id: "window", source: "number.kmodule.ron", with: { "key": "broadcast.window", "label": "@settings.audio.window", "unit": "" }),
+            Include(id: "segment", source: "text.kmodule.ron", with: { "key": "broadcast.segment_target", "label": "@settings.audio.segment" }),
+            Include(id: "bind", source: "text.kmodule.ron", with: { "key": "broadcast.bind", "label": "@settings.audio.bind" }),
+        ],
+    ),
+)

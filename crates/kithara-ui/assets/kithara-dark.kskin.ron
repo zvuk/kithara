@@ -305,7 +305,7 @@
     ),
     vu_stereo: (
         size: (w: Fixed(129.0), h: Fixed(9.0)),
-        recorder_size: (w: Fixed(99.0), h: Fixed(9.0)),
+        recorder_size: (w: Fixed(79.0), h: Fixed(17.0)),
         carriage_width: 2.0,
         segment_gap: 1.0,
         segment_height: 4.0,

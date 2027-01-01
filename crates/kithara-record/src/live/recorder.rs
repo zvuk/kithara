@@ -40,8 +40,8 @@ pub struct PartCommitted {
 /// Callback invoked on the recorder worker after a part commits.
 pub type PartCommittedCallback = Arc<dyn Fn(PartCommitted) + Send + Sync>;
 
-/// Point-in-time live recorder counters and latches.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Point-in-time live recorder counters, peaks, and latches.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct LiveRecordingStatus {
     pub is_recording: bool,
@@ -51,6 +51,8 @@ pub struct LiveRecordingStatus {
     pub bytes_written: u64,
     pub clipped: bool,
     pub overflowed: bool,
+    /// Bounded linear post-gain peaks of the last accepted stereo block.
+    pub peaks: [f32; 2],
 }
 
 #[derive(Default)]
@@ -62,6 +64,7 @@ pub(super) struct Control {
     pub(super) intake: LiveIntakeControl,
     pub(super) result: ResultSlot,
     clipped: AtomicBool,
+    peaks: AtomicU64,
     pre_gain_bits: AtomicU32,
     pending_cuts: AtomicU64,
 }
@@ -141,12 +144,14 @@ impl LiveProducer for RecordingFeed {
         }
         let gain = f32::from_bits(self.control.pre_gain_bits.load(Ordering::Relaxed));
         let mut clipped = false;
+        let mut peaks = [0.0_f32; STEREO_CHANNELS];
         let pushed = pcm.push_iter(left[..frames].iter().zip(&right[..frames]).flat_map(
             |(&left, &right)| {
-                let l = left * gain;
-                let r = right * gain;
-                clipped |= l.abs() >= 1.0 || r.abs() >= 1.0;
-                [l, r]
+                let gained = [left * gain, right * gain];
+                clipped |= gained[0].abs() >= 1.0 || gained[1].abs() >= 1.0;
+                peaks[0] = peaks[0].max(linear_peak(gained[0]));
+                peaks[1] = peaks[1].max(linear_peak(gained[1]));
+                gained
             },
         ));
         if clipped {
@@ -155,7 +160,21 @@ impl LiveProducer for RecordingFeed {
         if pushed != samples {
             return self.overflow();
         }
+        let [left, right] = peaks.map(f32::to_bits);
+        self.control.peaks.store(
+            (u64::from(left) << u32::BITS) | u64::from(right),
+            Ordering::Release,
+        );
         frames
+    }
+}
+
+fn linear_peak(sample: f32) -> f32 {
+    let magnitude = sample.abs();
+    if magnitude.is_finite() {
+        magnitude.min(1.0)
+    } else {
+        0.0
     }
 }
 
@@ -199,9 +218,10 @@ impl LiveRecordingHandle {
         self.control.clipped.store(false, Ordering::Release);
     }
 
-    /// Snapshot of recorder counters and latches.
+    /// Snapshot of recorder counters, peaks, and latches.
     #[must_use]
     pub fn status(&self) -> LiveRecordingStatus {
+        let peaks = self.control.peaks.load(Ordering::Acquire);
         LiveRecordingStatus {
             is_recording: self.control.intake.is_accepting(),
             frames: self.control.intake.frames(),
@@ -210,6 +230,10 @@ impl LiveRecordingHandle {
             bytes_written: self.control.bytes_written.load(Ordering::Acquire),
             clipped: self.control.clipped.load(Ordering::Acquire),
             overflowed: self.control.overflowed.load(Ordering::Acquire),
+            peaks: [
+                f32::from_bits((peaks >> u32::BITS) as u32),
+                f32::from_bits(peaks as u32),
+            ],
         }
     }
 

@@ -10,6 +10,7 @@ pub struct RecordingPhase {
     pub parts: u64,
     pub pre_gain: f32,
     pub clipped: bool,
+    pub peaks: [f32; 2],
     pub last_error: Option<String>,
     pub committed_files: Vec<PathBuf>,
 }
@@ -23,6 +24,7 @@ impl Default for RecordingPhase {
             parts: 0,
             pre_gain: 1.0,
             clipped: false,
+            peaks: Default::default(),
             last_error: None,
             committed_files: Vec::new(),
         }
@@ -179,6 +181,7 @@ mod controller {
 
     pub(crate) struct RecordingController {
         dir: PathBuf,
+        rotation_frames: Option<std::num::NonZeroU64>,
         pools: Pools,
         worker: kithara::worker::Worker,
         pre_gain: f32,
@@ -188,13 +191,18 @@ mod controller {
     }
 
     impl RecordingController {
-        pub(crate) fn new(pools: Pools, worker: kithara::worker::Worker) -> Self {
+        pub(crate) fn new(
+            pools: Pools,
+            worker: kithara::worker::Worker,
+            split_frames: u64,
+        ) -> Self {
             let dir = dirs_next::audio_dir()
                 .or_else(dirs_next::data_local_dir)
                 .unwrap_or_else(std::env::temp_dir)
                 .join("kithara-recordings");
             Self {
                 dir,
+                rotation_frames: std::num::NonZeroU64::new(split_frames),
                 pools,
                 worker,
                 pre_gain: 1.0,
@@ -266,6 +274,7 @@ mod controller {
             if let State::Recording(h, _) = &self.state {
                 let s = h.status();
                 phase.elapsed = format_elapsed(s.frames, s.sample_rate);
+                phase.peaks = s.peaks;
                 (
                     phase.bytes_written,
                     phase.parts,
@@ -293,6 +302,7 @@ mod controller {
             let seq = SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
             let f = FilePartSinkFactory(self.dir.clone(), format!("kithara_{ms}_{seq}"), tx);
             let cfg = LiveRecordingConfig::builder(self.worker.clone(), self.pools.clone(), f)
+                .maybe_rotation_frames(self.rotation_frames)
                 .recording(RecordingConfig::builder().encode(enc).build())
                 .build();
             let (out, h) = match LiveRecorder::start(cfg) {
@@ -355,7 +365,11 @@ mod controller {
     }
 
     impl RecordingController {
-        pub(crate) fn new(_pools: Pools, _worker: kithara::worker::Worker) -> Self {
+        pub(crate) fn new(
+            _pools: Pools,
+            _worker: kithara::worker::Worker,
+            _split_frames: u64,
+        ) -> Self {
             Self {
                 pre_gain: 1.0,
                 last_error: None,
@@ -486,21 +500,30 @@ mod tests {
 
         assert_eq!(format_elapsed(0, 0), "00:00:00");
         assert_eq!(format_elapsed(48_000 * 3_661, 48_000), "01:01:01");
+        assert_eq!(format_elapsed(48_000 * 75, 48_000), "00:01:15");
         let (dir, (tx, rx)) = (tempfile::tempdir().expect("temp"), mpsc::channel());
         let pools = pools::build(&pools::PoolsSection::default()).expect("pools");
         let deadline = WallInstant::now() + Duration::from_secs(5);
-        for (seq, cuts) in [(1, true), (2, false)] {
+        const CUTS: u8 = 2;
+        const CLIPPING_GAIN: f32 = 2.5;
+        for (seq, cuts) in [CUTS, 0].into_iter().enumerate() {
             let f = FilePartSinkFactory(dir.path().into(), format!("session_{seq}"), tx.clone());
             let cfg =
                 LiveRecordingConfig::builder(Worker::new(WorkerConfig::new()), pools.clone(), f)
                     .build();
             let (mut out, h) = LiveRecorder::start(cfg).expect("start");
             let samples = [0.1, 0.2, 0.3, 0.4];
+            h.set_pre_gain(CLIPPING_GAIN);
             out.write_stereo(4, &samples, &[-0.1, -0.2, -0.3, -0.4]);
-            if cuts {
+            assert_eq!(h.status().peaks, [1.0, 1.0]);
+            assert!(h.status().clipped);
+            h.clear_clip();
+            h.set_pre_gain(1.0);
+            for _ in 0..cuts {
                 h.cut();
                 out.write_stereo(4, &samples, &[-0.1, -0.2, -0.3, -0.4]);
             }
+            assert!(!h.status().clipped);
             while h.finish().is_none() {
                 assert!(WallInstant::now() < deadline, "timeout");
                 thread::sleep(Duration::from_millis(5));
@@ -508,15 +531,19 @@ mod tests {
         }
         let c: Vec<_> = rx.try_iter().collect();
         let stem = c[0].file_stem().and_then(|s| s.to_str()).expect("stem");
-        assert_eq!(c.len(), 3);
+        assert_eq!(c.len(), 4);
         assert_eq!(
             c[1].file_name().and_then(|n| n.to_str()),
             Some(format!("{stem}-part002.wav").as_str())
         );
-        assert_ne!(c[0], c[2]);
+        assert_eq!(
+            c[2].file_name().and_then(|n| n.to_str()),
+            Some(format!("{stem}-part003.wav").as_str())
+        );
+        assert_ne!(c[0], c[3]);
         assert!(c.iter().all(|p| {
             let b = fs::read(p).expect("wav");
-            &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE"
+            b.len() == 44 + 4 * 2 * 4 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE"
         }));
     }
 }

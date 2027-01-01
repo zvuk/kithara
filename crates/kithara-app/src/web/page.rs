@@ -57,6 +57,7 @@ pub async fn run(shutdown: CancelToken) -> Result<(), FrontendError> {
         HostConfig::builder(pools.clone())
             .fx_rack(production_fx_rack(rate, DEFAULT_MAX_SAMPLE_RATE))
             .master_fx(production_master_fx())
+            .limiter(document.limiter())
             .settings(
                 HostSettings::builder()
                     .maybe_sample_rate(app.sample_rate)

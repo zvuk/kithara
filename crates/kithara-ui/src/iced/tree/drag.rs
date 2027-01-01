@@ -45,6 +45,7 @@ use crate::{
 };
 
 struct DragRoot<'a> {
+    popover_open: bool,
     routes: Arc<Routes>,
     elapsed: Duration,
     child: Element<'a, Published>,
@@ -72,6 +73,7 @@ pub(super) fn frame_root<'a>(
     ctx: Option<crate::render::Ctx<'_, '_>>,
 ) -> Element<'a, Published> {
     Element::new(DragRoot {
+        popover_open: ctx.is_some_and(|ctx| ctx.ui.views().popover_open(ctx.view)),
         routes: ctx.map_or_else(Arc::default, |ctx| Arc::clone(&ctx.ui.views().routes)),
         elapsed: ctx.map_or(Duration::ZERO, |ctx| ctx.clock.elapsed),
         child,
@@ -730,6 +732,30 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             child.operate(&mut children[0], layout, renderer, probe);
         }) {
             return;
+        }
+        if self.popover_open
+            && let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor)
+            && pointer.phase == PointerPhase::Down
+        {
+            let mut pick = Pick::new(Probe {
+                pointer,
+                clip: *viewport,
+            });
+            child.operate(&mut children[0], layout, renderer, &mut pick);
+            if pick.dismissed
+                && pointer.presses_primary()
+                && let Some(path) = pick.target.and_then(|hit| hit.route)
+                && self.routes.selects_page(&path)
+            {
+                shell.publish(Published::Gesture {
+                    path,
+                    action: crate::render::ControlAction::Activate,
+                });
+            }
+            if pick.dismissed {
+                shell.capture_event();
+                return;
+            }
         }
         let mut walk = Walk {
             child: &mut *child,

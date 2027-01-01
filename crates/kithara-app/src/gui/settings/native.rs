@@ -102,6 +102,50 @@ mod tests {
     use crate::{document::Config, engine::EngineSnapshot, gui::settings::Settings};
 
     #[kithara::test(native)]
+    fn limiter_timing_waits_for_reconstruction() {
+        const RELEASE: f32 = 173.0;
+        const LOOKAHEAD: f32 = 7.0;
+        const TOO_LONG: f64 = 21.0;
+        let directory = tempfile::tempdir().expect("private preferences");
+        let path = directory.path().join("preferences.yaml");
+        let load = || Config::load_at(None, None, &path).expect("valid preferences");
+        let document = load();
+        let initial = document.limiter();
+        let runtime = crate::gui::test_fixture::runtime();
+        let writer = document.preferences().unwrap().writer(runtime.handle());
+        let attached = Writer::attached(writer.clone(), runtime.handle().clone());
+        let mut settings = Settings::new(document.settings_source(), attached);
+        let snapshot = EngineSnapshot::unpublished();
+        for (key, value, invalid) in [
+            ("limiter.release_ms", f64::from(RELEASE), 0.0),
+            ("limiter.lookahead_ms", f64::from(LOOKAHEAD), TOO_LONG),
+        ] {
+            assert!(
+                settings
+                    .write(key, &WriteValue::Scalar(value), &snapshot)
+                    .is_none()
+            );
+            assert!(settings.pending(key));
+            assert!(
+                settings
+                    .write(key, &WriteValue::Scalar(invalid), &snapshot)
+                    .is_none()
+            );
+            assert!(!settings.refusal(key).is_empty());
+            assert_eq!(
+                settings.shown(key, &snapshot).and_then(|v| v.as_f64()),
+                Some(value)
+            );
+        }
+        assert_eq!(document.limiter(), initial);
+        runtime.block_on(writer.flush());
+        let rebuilt = load().limiter();
+        assert_eq!(f32::from(rebuilt.release_ms()), RELEASE);
+        assert_eq!(f32::from(rebuilt.lookahead_ms()), LOOKAHEAD);
+        assert_eq!(rebuilt.ceiling(), initial.ceiling());
+    }
+
+    #[kithara::test(native)]
     #[case::success_first(1, false)]
     #[case::failure_first(2, false)]
     #[case::newer_write_pending(2, true)]
@@ -109,6 +153,9 @@ mod tests {
         let key = "app.waveform_fold";
         let writer = Writer::detached();
         let answers = Arc::clone(&writer.answers);
+        const RELEASE: f32 = 173.0;
+        const LOOKAHEAD: f32 = 7.0;
+        const TOO_LONG: f64 = 21.0;
         let directory = tempfile::tempdir().expect("private preferences");
         let source = Config::load_at(None, None, &directory.path().join("preferences.yaml"))
             .expect("baked configuration")

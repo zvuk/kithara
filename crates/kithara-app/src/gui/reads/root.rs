@@ -668,6 +668,8 @@ mod tests {
         host.close().await;
     }
 
+    mod recording_tests;
+
     #[kithara::test]
     fn the_air_controls_hide_when_the_build_carries_no_packager() {
         let fixture = Fixture::new(["+0.0%", "+0.0%"]);

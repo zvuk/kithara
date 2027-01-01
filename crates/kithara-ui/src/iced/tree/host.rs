@@ -2119,6 +2119,10 @@ mod tests {
                     components.push("knob");
                 }
                 ControlSpec::DualRingKnob { .. } => components.push("route"),
+                ControlSpec::VuStereo {
+                    style: crate::module::VuStereoStyle::Recorder,
+                    ..
+                } => {}
                 ControlSpec::VuStereo { .. } => {
                     components.push("stereo-meter");
                 }
