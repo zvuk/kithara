@@ -56,7 +56,9 @@ const DEST_A: u16 = 1;
 const DEST_B: u16 = 2;
 
 type LinkedHarness = OfflineHostHarness<TestPools, LinkedOwner<TestPools>>;
-type SamplerMember = HostOwned<Unlinked<InstrumentDeck<SamplerDeck<BeatCycle>, Sampler>>>;
+type CycleDeck = InstrumentDeck<SamplerDeck<BeatCycle>, Sampler>;
+type DeckRegistration = (CycleDeck, SamplerDeckControl);
+type SamplerMember = HostOwned<Unlinked<CycleDeck>>;
 
 struct Rig {
     host: LinkedHarness,
@@ -101,13 +103,7 @@ fn sampler(pools: &PoolRegion<TestPools>) -> Sampler {
 fn sampler_deck(
     pools: &PoolRegion<TestPools>,
     destination: u16,
-) -> Result<
-    (
-        InstrumentDeck<SamplerDeck<BeatCycle>, Sampler>,
-        SamplerDeckControl,
-    ),
-    SamplerError,
-> {
+) -> Result<DeckRegistration, SamplerError> {
     let sampler = sampler(pools);
     let buses = sampler.buses().to_vec();
     SamplerDeck::try_new(
