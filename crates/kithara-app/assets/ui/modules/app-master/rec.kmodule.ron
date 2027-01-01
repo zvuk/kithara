@@ -79,7 +79,6 @@
                     Pressable(
                         id: "cut",
                         press: Command(id: "recording.cut"),
-                        disabled: Telemetry(id: "recording.idle"),
                         button: Some((name: "@master.rec.split")),
                         hint: "@master.rec.split",
                         hover_background: BgSelect,

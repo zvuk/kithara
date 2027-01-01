@@ -664,6 +664,8 @@ fn bar_and_block_follow_one_recorder_across_visibility_changes() {
 
     let mut rig = Rig::offline();
     rig.ui.ui.cache.modules.request_front("master");
+    rig.send("bar/menu/record-cut", ControlAction::Activate);
+    assert!(rig.commands.is_empty());
     rig.send("bar/rec", ControlAction::Activate);
     assert!(matches!(
         rig.commands.try_recv().unwrap().command,
@@ -692,6 +694,13 @@ fn bar_and_block_follow_one_recorder_across_visibility_changes() {
         }
     }
     rig.send("band/front/master/rec", ControlAction::Activate);
+    for path in ["bar/menu/record-cut", "band/front/master/body/rec/cut"] {
+        rig.send(path, ControlAction::Activate);
+        assert!(matches!(
+            rig.commands.try_recv().unwrap().command,
+            Command::App(AppCmd::CutRecording)
+        ));
+    }
     rig.send("band/front/master/body/rec/record", ControlAction::Activate);
     assert!(matches!(
         rig.commands.try_recv().unwrap().command,
@@ -2663,7 +2672,6 @@ mod answered {
             "broadcast.toggle_lan" => matches!(answer, Some(Message::BroadcastToggleLan)),
             "broadcast.copy_url" => matches!(answer, Some(Message::BroadcastCopyUrl)),
             "recording.toggle" => matches!(answer, Some(Message::RecordingToggle)),
-            "recording.cut" => matches!(answer, Some(Message::RecordingCut)),
             "recording.clear_clip" => matches!(answer, Some(Message::RecordingClearClip)),
             "recording.gain.set" | "recording.gain_reset" | "recording.gain_travel" => {
                 matches!(answer, Some(Message::RecordingSetGain(_)))
@@ -2726,7 +2734,8 @@ mod answered {
                         })
             }
             "deck.eq.mode" => matches!(answer, Some(Message::SetEqMode(_))),
-            "ui.notice.dismiss"
+            "recording.cut"
+            | "ui.notice.dismiss"
             | "ui.open_url.show"
             | "ui.open_url.close"
             | "ui.open_url.set_input"

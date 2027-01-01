@@ -475,7 +475,11 @@ fn broadcast_write(id: &str, value: &WriteValue) -> Option<Message> {
 fn recording_write(state: &Kithara, id: &str, value: &WriteValue) -> Option<Message> {
     match (id, value) {
         ("recording.toggle", WriteValue::Trigger) => Some(Message::RecordingToggle),
-        ("recording.cut", WriteValue::Trigger) => Some(Message::RecordingCut),
+        ("recording.cut", WriteValue::Trigger) => state
+            .snapshot
+            .recording
+            .is_recording
+            .then_some(Message::RecordingCut),
         ("recording.clear_clip", WriteValue::Trigger) => Some(Message::RecordingClearClip),
         ("recording.gain_reset", WriteValue::Trigger) => Some(Message::RecordingSetGain(1.0)),
         ("recording.gain_travel", WriteValue::Scalar(travel)) => {

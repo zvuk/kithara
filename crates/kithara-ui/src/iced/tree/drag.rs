@@ -733,30 +733,6 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }) {
             return;
         }
-        if self.popover_open
-            && let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor)
-            && pointer.phase == PointerPhase::Down
-        {
-            let mut pick = Pick::new(Probe {
-                pointer,
-                clip: *viewport,
-            });
-            child.operate(&mut children[0], layout, renderer, &mut pick);
-            if pick.dismissed
-                && pointer.presses_primary()
-                && let Some(path) = pick.target.and_then(|hit| hit.route)
-                && self.routes.selects_page(&path)
-            {
-                shell.publish(Published::Gesture {
-                    path,
-                    action: crate::render::ControlAction::Activate,
-                });
-            }
-            if pick.dismissed {
-                shell.capture_event();
-                return;
-            }
-        }
         let mut walk = Walk {
             child: &mut *child,
             children: &mut children[..],
@@ -764,7 +740,14 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             renderer,
             viewport,
         };
-        let (independent, preserve_focus) = match admit(root, &mut walk, event, cursor, shell) {
+        let (independent, preserve_focus) = match admit(
+            root,
+            &mut walk,
+            event,
+            cursor,
+            shell,
+            self.popover_open.then_some(self.routes.as_ref()),
+        ) {
             Routed::Consumed => return,
             Routed::Open {
                 independent,
@@ -863,10 +846,27 @@ fn admit(
     event: &Event,
     cursor: Cursor,
     shell: &mut Shell<'_, Published>,
+    choices: Option<&Routes>,
 ) -> Routed {
     let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
         return Routed::open();
     };
+    if let Some(routes) = choices
+        && Pick::dismiss_choice(
+            Probe {
+                pointer,
+                clip: *walk.viewport,
+            },
+            routes,
+            shell,
+            |pick| {
+                walk.child
+                    .operate(&mut walk.children[0], walk.layout, walk.renderer, pick);
+            },
+        )
+    {
+        return Routed::Consumed;
+    }
     if pointer.is_other_button()
         || !matches!(
             pointer.phase,
