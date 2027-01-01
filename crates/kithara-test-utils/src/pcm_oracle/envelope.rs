@@ -61,10 +61,8 @@ impl Envelope {
     }
 
     pub(super) fn curvature_rms(&self) -> f64 {
-        root_mean(
-            self.curvature,
-            self.frames.len().saturating_sub(consts::SECOND_ORDER),
-        )
+        let count = self.frames.len().saturating_sub(consts::SECOND_ORDER);
+        root_mean(self.curvature, count)
     }
 
     pub(super) fn predict(&self, after: &Self, pcm: &[f64], at: usize) -> (Prediction, Prediction) {
@@ -130,51 +128,54 @@ impl Trend {
 
     fn prediction(&self, length: usize) -> Prediction {
         let count = length.saturating_sub(consts::TREND_FRAMES - 1);
+        let fit = |model, error| Prediction {
+            model,
+            noise: root_mean(error, count),
+        };
+        let clamp = |factor: f64| factor.clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR);
         if count == 0 || self.power <= 0.0 {
-            return Prediction {
-                model: Model::Constant,
-                noise: root_mean(self.outer, count),
-            };
+            return fit(Model::Constant, self.outer);
         }
         let ratio = self.cross / self.power;
         let residual = self.outer - ratio * self.cross;
         if residual <= f64::from(f32::EPSILON) * self.power {
-            return Prediction {
-                model: Model::Tone(ratio.clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR)),
-                noise: root_mean(residual, count),
-            };
+            return fit(Model::Tone(clamp(ratio)), residual);
         }
         let sum = (self.far_outer - ratio * self.far_center) / residual;
         let product = sum * ratio - self.far_center / self.power - consts::PAIR_CENTER_OFFSET;
         let separation = (sum * sum - 4.0 * product).max(0.0).sqrt();
-        let high =
-            ((sum + separation) * 0.5).clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR);
-        let low =
-            ((sum - separation) * 0.5).clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR);
+        let high = clamp((sum + separation) * 0.5);
+        let low = clamp((sum - separation) * 0.5);
         let outer = high + low;
         let center = -consts::PAIR_CENTER_OFFSET - high * low;
         let error = self.far_power
             + center * (center * self.power - 2.0 * self.far_center)
             + outer * (outer * self.outer + 2.0 * (center * self.cross - self.far_outer));
-        Prediction {
-            model: Model::Pair { outer, center },
-            noise: root_mean(error, count),
-        }
+        fit(Model::Pair { outer, center }, error)
     }
 }
 
-/// Compare derivatives across both flanks. Omit differences that touch the possible defect.
+/// Compare slopes outside the gap. Check a change first to reject lags across flat regions.
 fn repeated_period(pcm: &[f64], gap: Range<usize>, power: f64) -> Option<(usize, f64)> {
     let limit = f64::from(f32::EPSILON) * power;
+    let slopes = pcm.len().saturating_sub(1);
+    let slope = |i: usize| pcm[i + 1] - pcm[i];
+    let edge = (0..slopes).find(|&i| !gap.contains(&i) && slope(i).powi(2) > limit);
     (consts::MIN_PERIOD..=pcm.len() / 2).find_map(|lag| {
+        if let Some(i) = edge {
+            let j = i.checked_sub(lag).unwrap_or(i + lag);
+            if j < slopes && !gap.contains(&j) && (slope(i) - slope(j)).powi(2) > limit {
+                return None;
+            }
+        }
         let mut error = 0.0;
         let mut count = 0;
-        for i in 0..pcm.len() - lag - 1 {
+        for i in 0..slopes - lag {
             let j = i + lag;
             if gap.contains(&i) || gap.contains(&j) {
                 continue;
             }
-            error += ((pcm[i + 1] - pcm[i]) - (pcm[j + 1] - pcm[j])).powi(2);
+            error += (slope(i) - slope(j)).powi(2);
             if error > limit {
                 return None;
             }
