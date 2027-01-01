@@ -4,7 +4,7 @@ use kithara_signal::{FrameCount, SessionFrame};
 use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
 use kithara_test_utils::kithara;
 
-use super::{
+use super::super::{
     capacity::{CycleLimits, Reservation},
     event::{
         Binding, CycleReject, DestinationId, MusicalEvent, NoteId, Pairing, PreparedEvent,
