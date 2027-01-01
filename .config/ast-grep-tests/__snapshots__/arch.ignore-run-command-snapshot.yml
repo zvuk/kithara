@@ -1,0 +1,516 @@
+id: arch.ignore-run-command
+snapshots:
+  '#[::kithara::test(native, tokio, ignore(all(), "parked"))] async fn absolute() {}':
+    labels:
+    - source: (all(), "parked")
+      style: primary
+      start: 39
+      end: 56
+    - source: ignore
+      style: secondary
+      start: 33
+      end: 39
+    - source: ::kithara::test(native, tokio, ignore(all(), "parked"))
+      style: secondary
+      start: 2
+      end: 57
+  '#[cfg_attr(all(miri, unix), ignore = "parked")] #[test] fn compound_miri() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 28
+      end: 34
+    - source: cfg_attr(all(miri, unix), ignore = "parked")
+      style: secondary
+      start: 2
+      end: 46
+    - source: (all(miri, unix), ignore = "parked")
+      style: secondary
+      start: 10
+      end: 46
+    - source: ','
+      style: secondary
+      start: 26
+      end: 27
+  ? '#[cfg_attr(feature = "flash", ignore = "real-clock run on demand")] #[kithara::test(native, flash(false))] async fn conditional() {}'
+  : labels:
+    - source: ignore
+      style: primary
+      start: 30
+      end: 36
+    - source: cfg_attr(feature = "flash", ignore = "real-clock run on demand")
+      style: secondary
+      start: 2
+      end: 66
+    - source: (feature = "flash", ignore = "real-clock run on demand")
+      style: secondary
+      start: 10
+      end: 66
+    - source: ','
+      style: secondary
+      start: 28
+      end: 29
+  '#[cfg_attr(miri, ignore = "parked")] #[test] fn miri_parked() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 17
+      end: 23
+    - source: cfg_attr(miri, ignore = "parked")
+      style: secondary
+      start: 2
+      end: 35
+    - source: (miri, ignore = "parked")
+      style: secondary
+      start: 10
+      end: 35
+    - source: ','
+      style: secondary
+      start: 15
+      end: 16
+  '#[cfg_attr(miri, ignore)] #[test] fn miri_bare() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 17
+      end: 23
+    - source: cfg_attr(miri, ignore)
+      style: secondary
+      start: 2
+      end: 24
+    - source: (miri, ignore)
+      style: secondary
+      start: 10
+      end: 24
+    - source: ','
+      style: secondary
+      start: 15
+      end: 16
+  ? |-
+    #[cfg_attr(unix, cfg_attr
+    // why
+    (debug_assertions, ignore))] #[kithara::test(native)] async fn nested_line_comment() {}
+  : labels:
+    - source: ignore
+      style: primary
+      start: 52
+      end: 58
+    - source: |-
+        cfg_attr(unix, cfg_attr
+        // why
+        (debug_assertions, ignore))
+      style: secondary
+      start: 2
+      end: 60
+    - source: cfg_attr
+      style: secondary
+      start: 17
+      end: 25
+    - source: (debug_assertions, ignore)
+      style: secondary
+      start: 33
+      end: 59
+    - source: ','
+      style: secondary
+      start: 50
+      end: 51
+  '#[cfg_attr(unix, cfg_attr /* why */ (debug_assertions, ignore))] #[kithara::test(native)] async fn nested_block_comment() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 55
+      end: 61
+    - source: cfg_attr(unix, cfg_attr /* why */ (debug_assertions, ignore))
+      style: secondary
+      start: 2
+      end: 63
+    - source: cfg_attr
+      style: secondary
+      start: 17
+      end: 25
+    - source: (debug_assertions, ignore)
+      style: secondary
+      start: 36
+      end: 62
+    - source: ','
+      style: secondary
+      start: 53
+      end: 54
+  '#[cfg_attr(unix, ignore = "parked", doc = "run: just test")] #[kithara::test(native)] async fn borrowed_reason() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 17
+      end: 23
+    - source: 'cfg_attr(unix, ignore = "parked", doc = "run: just test")'
+      style: secondary
+      start: 2
+      end: 59
+    - source: '(unix, ignore = "parked", doc = "run: just test")'
+      style: secondary
+      start: 10
+      end: 59
+    - source: ','
+      style: secondary
+      start: 15
+      end: 16
+  '#[cfg_attr(unix, ignore, doc = "run: just test")] #[kithara::test(native)] async fn bare_borrowed_reason() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 17
+      end: 23
+    - source: 'cfg_attr(unix, ignore, doc = "run: just test")'
+      style: secondary
+      start: 2
+      end: 48
+    - source: '(unix, ignore, doc = "run: just test")'
+      style: secondary
+      start: 10
+      end: 48
+    - source: ','
+      style: secondary
+      start: 15
+      end: 16
+  '#[cfg_attr(unix, r#cfg_attr /* why */ (debug_assertions, ignore = "parked"))] #[test] fn raw_nested_attribute() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 57
+      end: 63
+    - source: cfg_attr(unix, r#cfg_attr /* why */ (debug_assertions, ignore = "parked"))
+      style: secondary
+      start: 2
+      end: 76
+    - source: r#cfg_attr
+      style: secondary
+      start: 17
+      end: 27
+    - source: (debug_assertions, ignore = "parked")
+      style: secondary
+      start: 38
+      end: 75
+    - source: ','
+      style: secondary
+      start: 55
+      end: 56
+  '#[cfg_attr(unix, r#ignore = "parked")] #[test] fn raw_identifier_conditional() {}':
+    labels:
+    - source: r#ignore
+      style: primary
+      start: 17
+      end: 25
+    - source: cfg_attr(unix, r#ignore = "parked")
+      style: secondary
+      start: 2
+      end: 37
+    - source: (unix, r#ignore = "parked")
+      style: secondary
+      start: 10
+      end: 37
+    - source: ','
+      style: secondary
+      start: 15
+      end: 16
+  '#[kithara /* crate */ ::test(native, ignore(all(), "parked"))] async fn commented_macro_path() {}':
+    labels:
+    - source: (all(), "parked")
+      style: primary
+      start: 43
+      end: 60
+    - source: ignore
+      style: secondary
+      start: 37
+      end: 43
+    - source: kithara /* crate */ ::test(native, ignore(all(), "parked"))
+      style: secondary
+      start: 2
+      end: 61
+  '#[kithara::test(native, flash(false), flash(true), ignore(flash, "parked"))] async fn ambiguous_lane() {}':
+    labels:
+    - source: (flash, "parked")
+      style: primary
+      start: 57
+      end: 74
+    - source: ignore
+      style: secondary
+      start: 51
+      end: 57
+    - source: kithara::test(native, flash(false), flash(true), ignore(flash, "parked"))
+      style: secondary
+      start: 2
+      end: 75
+  '#[kithara::test(native, flash(false), ignore(all(flash, apple), "parked"))] async fn compound_lane() {}':
+    labels:
+    - source: (all(flash, apple), "parked")
+      style: primary
+      start: 44
+      end: 73
+    - source: ignore
+      style: secondary
+      start: 38
+      end: 44
+    - source: kithara::test(native, flash(false), ignore(all(flash, apple), "parked"))
+      style: secondary
+      start: 2
+      end: 74
+  '#[kithara::test(native, flash(false), ignore(all(not(android), flash = "x"), "parked"))] async fn reversed_assigned() {}':
+    labels:
+    - source: (all(not(android), flash = "x"), "parked")
+      style: primary
+      start: 44
+      end: 86
+    - source: ignore
+      style: secondary
+      start: 38
+      end: 44
+    - source: kithara::test(native, flash(false), ignore(all(not(android), flash = "x"), "parked"))
+      style: secondary
+      start: 2
+      end: 87
+  '#[kithara::test(native, flash(false), ignore(flash = "disabled", "parked"))] async fn assigned_lane() {}':
+    labels:
+    - source: (flash = "disabled", "parked")
+      style: primary
+      start: 44
+      end: 74
+    - source: ignore
+      style: secondary
+      start: 38
+      end: 44
+    - source: kithara::test(native, flash(false), ignore(flash = "disabled", "parked"))
+      style: secondary
+      start: 2
+      end: 75
+  '#[kithara::test(native, ignore /* why */ (all(), "parked"))] async fn comment_gap() {}':
+    labels:
+    - source: (all(), "parked")
+      style: primary
+      start: 41
+      end: 58
+    - source: ignore
+      style: secondary
+      start: 24
+      end: 30
+    - source: kithara::test(native, ignore /* why */ (all(), "parked"))
+      style: secondary
+      start: 2
+      end: 59
+  '#[kithara::test(native, ignore /* why */ (all(), r#"parked"#))] async fn comment_gap_raw() {}':
+    labels:
+    - source: (all(), r#"parked"#)
+      style: primary
+      start: 41
+      end: 61
+    - source: ignore
+      style: secondary
+      start: 24
+      end: 30
+    - source: kithara::test(native, ignore /* why */ (all(), r#"parked"#))
+      style: secondary
+      start: 2
+      end: 62
+  '#[kithara::test(native, ignore(all(), r#"parked raw"#))] async fn raw_reason() {}':
+    labels:
+    - source: (all(), r#"parked raw"#)
+      style: primary
+      start: 30
+      end: 54
+    - source: ignore
+      style: secondary
+      start: 24
+      end: 30
+    - source: kithara::test(native, ignore(all(), r#"parked raw"#))
+      style: secondary
+      start: 2
+      end: 55
+  '#[kithara::test(native, ignore(flash, "real-clock CPU work; runs in real-clock lane"))] async fn real_clock_without_lane() {}':
+    labels:
+    - source: (flash, "real-clock CPU work; runs in real-clock lane")
+      style: primary
+      start: 30
+      end: 85
+    - source: ignore
+      style: secondary
+      start: 24
+      end: 30
+    - source: kithara::test(native, ignore(flash, "real-clock CPU work; runs in real-clock lane"))
+      style: secondary
+      start: 2
+      end: 86
+  '#[kithara::test(native, tokio, ignore(all(), "parked"))] async fn relative() {}':
+    labels:
+    - source: (all(), "parked")
+      style: primary
+      start: 37
+      end: 54
+    - source: ignore
+      style: secondary
+      start: 31
+      end: 37
+    - source: kithara::test(native, tokio, ignore(all(), "parked"))
+      style: secondary
+      start: 2
+      end: 55
+  '#[r#cfg_attr(unix, ignore = "parked")] #[test] fn raw_conditional_attribute() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 19
+      end: 25
+    - source: r#cfg_attr(unix, ignore = "parked")
+      style: secondary
+      start: 2
+      end: 37
+    - source: (unix, ignore = "parked")
+      style: secondary
+      start: 12
+      end: 37
+    - source: ','
+      style: secondary
+      start: 17
+      end: 18
+  '#[r#ignore = "parked"] #[test] fn raw_identifier() {}':
+    labels:
+    - source: r#ignore = "parked"
+      style: primary
+      start: 2
+      end: 21
+  '#[r#kithara::test(native, ignore(all(), "parked"))] async fn raw_macro_path() {}':
+    labels:
+    - source: (all(), "parked")
+      style: primary
+      start: 32
+      end: 49
+    - source: ignore
+      style: secondary
+      start: 26
+      end: 32
+    - source: r#kithara::test(native, ignore(all(), "parked"))
+      style: secondary
+      start: 2
+      end: 50
+  '#[test] #[cfg_attr(feature = "flash", ignore = r#"parked raw"#)] fn conditional_raw() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 38
+      end: 44
+    - source: cfg_attr(feature = "flash", ignore = r#"parked raw"#)
+      style: secondary
+      start: 10
+      end: 63
+    - source: (feature = "flash", ignore = r#"parked raw"#)
+      style: secondary
+      start: 18
+      end: 63
+    - source: ','
+      style: secondary
+      start: 36
+      end: 37
+  '#[test] #[ignore /* why */ = "parked"] fn commented() {}':
+    labels:
+    - source: ignore /* why */ = "parked"
+      style: primary
+      start: 10
+      end: 37
+  '#[test] #[ignore = "run: "] fn empty_command() {}':
+    labels:
+    - source: 'ignore = "run: "'
+      style: primary
+      start: 10
+      end: 26
+  '#[test] #[ignore = r#"parked"#] fn raw_string() {}':
+    labels:
+    - source: ignore = r#"parked"#
+      style: primary
+      start: 10
+      end: 30
+  '#[test] #[ignore] fn bare() {}':
+    labels:
+    - source: ignore
+      style: primary
+      start: 10
+      end: 16
+  'cfg_if::cfg_if! { if #[cfg(unix)] { # /* why */ [cfg_attr(unix, ignore)] fn hash_comment_conditional() {} } }':
+    labels:
+    - source: ignore
+      style: primary
+      start: 64
+      end: 70
+    - source: '#'
+      style: secondary
+      start: 36
+      end: 37
+    - source: 'cfg_if::cfg_if! { if #[cfg(unix)] { # /* why */ [cfg_attr(unix, ignore)] fn hash_comment_conditional() {} } }'
+      style: secondary
+      start: 0
+      end: 109
+    - source: '[cfg_attr(unix, ignore)]'
+      style: secondary
+      start: 48
+      end: 72
+    - source: (unix, ignore)
+      style: secondary
+      start: 57
+      end: 71
+    - source: ','
+      style: secondary
+      start: 62
+      end: 63
+  'cfg_if::cfg_if! { if #[cfg(unix)] { # /* why */ [ignore] fn hash_comment_bare() {} } }':
+    labels:
+    - source: '[ignore]'
+      style: primary
+      start: 48
+      end: 56
+    - source: '#'
+      style: secondary
+      start: 36
+      end: 37
+    - source: 'cfg_if::cfg_if! { if #[cfg(unix)] { # /* why */ [ignore] fn hash_comment_bare() {} } }'
+      style: secondary
+      start: 0
+      end: 86
+  'cfg_if::cfg_if! { if #[cfg(unix)] { #[ /* why */ ignore] fn bare_in_macro() {} } }':
+    labels:
+    - source: '[ /* why */ ignore]'
+      style: primary
+      start: 37
+      end: 56
+    - source: '#'
+      style: secondary
+      start: 36
+      end: 37
+    - source: 'cfg_if::cfg_if! { if #[cfg(unix)] { #[ /* why */ ignore] fn bare_in_macro() {} } }'
+      style: secondary
+      start: 0
+      end: 82
+  'cfg_if::cfg_if! { if #[cfg(unix)] { #[test] #[ignore = "parked"] fn a() {} } }':
+    labels:
+    - source: '[ignore = "parked"]'
+      style: primary
+      start: 45
+      end: 64
+    - source: '#'
+      style: secondary
+      start: 44
+      end: 45
+    - source: 'cfg_if::cfg_if! { if #[cfg(unix)] { #[test] #[ignore = "parked"] fn a() {} } }'
+      style: secondary
+      start: 0
+      end: 78
+  'use kithara::test as ktest; #[ktest(native, tokio, ignore(all(), "parked"))] async fn parked_alias() {}':
+    labels:
+    - source: (all(), "parked")
+      style: primary
+      start: 57
+      end: 74
+    - source: ignore
+      style: secondary
+      start: 51
+      end: 57
+    - source: ktest(native, tokio, ignore(all(), "parked"))
+      style: secondary
+      start: 30
+      end: 75
