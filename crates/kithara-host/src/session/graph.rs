@@ -77,6 +77,7 @@ where
 {
     let id = registration.id;
     let buses = registration.bus_count;
+    let install_node = registration.install_node;
     let master = state
         .session_output_node_id
         .ok_or(SessionError::NoContext)?;
@@ -120,7 +121,7 @@ where
         .ctx
         .as_mut()
         .ok_or(SessionError::NoContext)
-        .and_then(|ctx| add_graph_node(ctx, sampler))
+        .and_then(|ctx| install_node(ctx, sampler))
     {
         Ok(node) => node,
         Err(error) => {

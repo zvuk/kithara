@@ -45,7 +45,7 @@ pub(crate) struct State {
     pub(super) routes: Vec<Vec<ModRoute>>,
     max_drones: usize,
     max_mod_routes: usize,
-    bus_scope: NonZeroU64,
+    pub(super) bus_scope: NonZeroU64,
     pub(super) bus_count: usize,
 }
 
@@ -95,7 +95,7 @@ impl State {
             .ok_or(Refusal::Unknown(id))
     }
 
-    fn release(&mut self, id: VoiceId, rate: NonZeroU32) -> Option<()> {
+    pub(super) fn release(&mut self, id: VoiceId, rate: NonZeroU32) -> Option<()> {
         let index = self.slot_index_of(id)?;
         let voice = self.voices[index].as_mut()?;
         voice.envelope.release(rate);
@@ -132,9 +132,12 @@ impl State {
         &mut self,
         command: &mut Start,
         config: &SlotConfig,
+        velocity: f32,
         output: &OutputContext,
     ) -> Result<(), Refusal> {
-        let start = &command.resolve(config);
+        let mut resolved = command.resolve(config);
+        resolved.gain *= velocity;
+        let start = &resolved;
         let item = &config.backing;
         let rate = output.sample_rate();
         let id = start.voice;
@@ -166,6 +169,23 @@ impl State {
         Ok(())
     }
 
+    pub(super) fn attack(
+        &mut self,
+        table: &Bank,
+        id: VoiceId,
+        slot: SlotId,
+        velocity: f32,
+        output: &OutputContext,
+    ) -> Result<(), Refusal> {
+        let config = entry(table, slot)?;
+        if !matches!(config.backing, SampleBacking::Resident(_)) {
+            return Err(Refusal::Unbuffered(id));
+        }
+        let mut start = Start::new(slot);
+        start.voice = id;
+        self.start(&mut start, config, velocity, output)
+    }
+
     pub(super) fn step(
         &mut self,
         table: &Bank,
@@ -177,7 +197,7 @@ impl State {
         match command {
             Command::Start(start) => {
                 let config = entry(table, start.slot())?;
-                self.start(start, config, output)?;
+                self.start(start, config, 1.0, output)?;
             }
             Command::Release(id) => self.release(*id, rate).ok_or(Refusal::Unknown(*id))?,
             Command::Stop(id) => {

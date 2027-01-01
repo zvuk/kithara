@@ -224,8 +224,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, PlayError, SamplerError,
-        api::Tempo,
+        BeatCycle, Binding, DestinationId, Host, HostCommand, HostConfig, HostSettings,
+        HostSettingsChange, PlayError, SamplerDeck, SamplerError, SamplerOutputs, api::Tempo,
     };
 
     #[wasm_bindgen_test]
@@ -375,6 +375,63 @@ mod tests {
             before.trajectory().beat_at(boundary),
             after.trajectory().beat_at(boundary)
         );
+        Ok(())
+    }
+
+    #[kithara_test_utils::kithara::test(wasm)]
+    async fn worklet_admits_a_sampler_deck_and_answers_live_batches() -> Result<(), JsValue> {
+        const BUDGET: Duration = Duration::from_secs(5);
+        let mut host =
+            Host::<TestPools>::new(HostConfig::builder(pools()).build()).expect("browser host");
+        let (_, owner) = host.browser_channel().expect("local owner");
+        let context = {
+            let state = owner.state.lock();
+            let Some(SessionStream::Realtime { _backend: output }) =
+                state.as_ref().expect("owner").session.stream.as_ref()
+            else {
+                panic!("browser output");
+            };
+            js_sys::Reflect::get(output.lease.as_ref(), &JsValue::from_str("context"))?
+        };
+        invoke_context(&context, "resume").await?;
+        let sampler = Sampler::new(SamplerConfig::builder().build()).expect("resident bank");
+        let buses = sampler.buses().to_vec();
+        let (deck, mut control) = SamplerDeck::try_new(
+            sampler,
+            BeatCycle::new(Binding::new(DestinationId::new(1), 0)),
+            &buses,
+            &[],
+            SamplerOutputs::new(),
+            kithara_play::DeckMixerConfig::builder()
+                .slots(0usize)
+                .build(),
+        )
+        .expect("deck");
+        let (_owned, ticket) = host.post_deck(deck).expect("registration");
+        assert!(matches!(
+            ticket.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Ok(None))
+        ));
+        wait_until(BUDGET, "worklet clock", || control.applied().is_some())
+            .await
+            .expect("clock");
+        let live = control.live().expect("producer");
+        let (_, seq) = live
+            .trigger_next(kithara_sampler::Start::new(kithara_sampler::SlotId(0)))
+            .expect("post");
+        wait_until(BUDGET, "worklet receipt", || {
+            live.receipts().any(|receipt| {
+                receipt.seq() == seq
+                    && matches!(
+                        receipt.outcome(),
+                        kithara_sampler::Outcome::Rejected(kithara_sampler::Rejection::Refused(
+                            kithara_sampler::Refusal::Unbound(_)
+                        ))
+                    )
+            })
+        })
+        .await
+        .expect("empty slot");
         Ok(())
     }
 

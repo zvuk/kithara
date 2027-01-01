@@ -4,7 +4,7 @@ use firewheel::node::{ProcInfo, ProcStore};
 use kithara_command::{Due, ScopeId, ScopedInbox};
 use kithara_config::LiveConfig;
 use kithara_render::{
-    bridge::DeckProtocol,
+    bridge::{DeckPart, DeckProtocol},
     rt::{FxSlotStore, put_fx_slots, take_fx_slots},
 };
 use kithara_signal::{SessionEpoch, SessionFrame};
@@ -90,8 +90,31 @@ pub(super) fn process_transport(
     if let Some(fx) = fx {
         put_fx_slots(store, fx);
     }
+    if result.is_ok() {
+        stage_replacements(store, info);
+    }
     publish_observation(store)?;
     result
+}
+
+fn stage_replacements(store: &mut ProcStore, info: &ProcInfo) {
+    let Some(mut inbox) = store
+        .try_get_mut::<TransportState>()
+        .and_then(|state| state.inbox.take())
+    else {
+        return;
+    };
+    inbox.visit_scopes(|level| {
+        for command in level.pending_commands() {
+            if let DeckPart::SwapSource { prepared, .. } = command {
+                prepared.stage_block(store, info);
+            }
+        }
+    });
+    store
+        .try_get_mut::<TransportState>()
+        .expect("invariant: transport remains installed during staging")
+        .inbox = Some(inbox);
 }
 
 pub(crate) fn restart_transport(store: &mut ProcStore) -> Result<(), TransportProcessError> {

@@ -107,6 +107,7 @@ impl CycleRuntime {
                     target_frame: occurrence.target,
                     dispatch_frame: occurrence.target - lead,
                     pairing: occurrence.pairing,
+                    is_gated: occurrence.is_gated,
                     event: occurrence.event,
                 });
             }
