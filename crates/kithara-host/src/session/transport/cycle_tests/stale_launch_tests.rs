@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use kithara_command::{Port, Publication, PublicationState};
+use kithara_command::{Publication, PublicationState};
 use kithara_signal::SessionEpoch;
 use kithara_test_utils::kithara;
 
