@@ -122,6 +122,7 @@ impl DeckEffect for Half {
     fn parameters(&self) -> &[FxParamDescriptor] {
         &[]
     }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         for (src, dst) in input.into_iter().zip(wet) {
             for (sample, out) in src.iter().zip(dst) {
@@ -129,11 +130,14 @@ impl DeckEffect for Half {
             }
         }
     }
+
     fn reset(&mut self) {}
     fn set(&mut self, _: FxParamChange) {}
+
     fn tail_exhausted(&self) -> bool {
         true
     }
+
     fn update_sample_rate(&mut self, _: NonZeroU32) {}
 }
 
