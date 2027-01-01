@@ -1,8 +1,11 @@
-use std::{f64::consts::TAU, ops::Range};
+use std::ops::Range;
 
 use kithara_beat::GridBeat;
 use num_traits::ToPrimitive;
 
+mod search;
+
+use self::search::{SearchBudget, refine, search};
 use super::ORDINAL_TOLERANCE_BEATS;
 use crate::consts::{self, STEADY_WINDOW_DRIFT_SECONDS};
 
@@ -33,55 +36,6 @@ pub(super) struct Placement {
     pub(super) archive_witness_eligible: bool,
 }
 
-struct SearchBudget {
-    limit: Option<usize>,
-    used: usize,
-    exceeded: bool,
-}
-
-impl SearchBudget {
-    const fn new(limit: Option<usize>) -> Self {
-        Self {
-            limit,
-            used: 0,
-            exceeded: false,
-        }
-    }
-
-    fn charge(&mut self, cost: Option<usize>) -> bool {
-        let ceiling = self.limit.unwrap_or(consts::ARCHIVE_WITNESS_MAX_FIT_EVALS);
-        if let Some(n) = cost
-            .and_then(|c| self.used.checked_add(c))
-            .filter(|&n| n <= ceiling)
-        {
-            self.used = n;
-            true
-        } else {
-            self.exceeded = true;
-            self.limit.is_none()
-        }
-    }
-
-    fn charge_loop(&mut self, (span, seed, step): (f64, f64, f64), markers: usize) -> bool {
-        if !span.is_finite()
-            || span > consts::ARCHIVE_WITNESS_MAX_SPAN_SECONDS
-            || !step.is_finite()
-            || step <= 0.0
-        {
-            self.exceeded = true;
-            return self.limit.is_none();
-        }
-        let width = seed * (1.0 + consts::FIT_PERIOD_SEARCH_RATIO)
-            - seed * (1.0 - consts::FIT_PERIOD_SEARCH_RATIO);
-        let cost = (width / step)
-            .ceil()
-            .to_usize()
-            .and_then(|n| n.checked_add(1))
-            .and_then(|n| n.checked_mul(markers));
-        self.charge(cost)
-    }
-}
-
 impl TempoLine {
     /// The lattice time of a whole beat, rounded to nanoseconds.
     pub(super) fn at(self, ordinal: i64) -> Option<f64> {
@@ -92,51 +46,6 @@ impl TempoLine {
 
     fn coordinate(self, at: f64) -> f64 {
         (at - self.intercept) / self.period
-    }
-
-    fn phase(markers: &[(u64, GridBeat)], period: f64) -> Self {
-        let origin = markers[0].1.at;
-        let (sin, cos) = markers.iter().fold((0.0, 0.0), |(sin, cos), (_, beat)| {
-            let angle = TAU * (beat.at - origin) / period;
-            let (s, c) = angle.sin_cos();
-            (sin + s, cos + c)
-        });
-        Self {
-            intercept: origin + sin.atan2(cos) * period / TAU,
-            period,
-        }
-    }
-
-    fn refine(self, markers: &[(u64, GridBeat)]) -> Self {
-        let (count, x, y) = markers
-            .iter()
-            .filter(|(_, beat)| self.supports(beat.at))
-            .fold((0.0, 0.0, 0.0), |(n, x, y), (_, beat)| {
-                (n + 1.0, x + self.coordinate(beat.at).round(), y + beat.at)
-            });
-        if count < 2.0 {
-            return self;
-        }
-        let mean_x = x / count;
-        let mean_y = y / count;
-        let (variance, covariance) = markers
-            .iter()
-            .filter(|(_, beat)| self.supports(beat.at))
-            .fold((0.0, 0.0), |(variance, covariance), (_, beat)| {
-                let dx = self.coordinate(beat.at).round() - mean_x;
-                (variance + dx * dx, covariance + dx * (beat.at - mean_y))
-            });
-        if variance <= 0.0 {
-            return self;
-        }
-        let period = covariance / variance;
-        if !period.is_finite() || period <= 0.0 {
-            return self;
-        }
-        Self {
-            intercept: mean_y - period * mean_x,
-            period,
-        }
     }
 
     fn residual(self, at: f64) -> f64 {
@@ -178,38 +87,6 @@ impl TempoLine {
         let intercept = at - ordinal.to_f64()? * self.period;
         intercept.is_finite().then_some(Self { intercept, ..self })
     }
-}
-
-fn search(markers: &[(u64, GridBeat)], seed: f64, budget: &mut SearchBudget) -> Option<TempoLine> {
-    const SEARCH_DRIFT_FRACTION: f64 = 0.25;
-
-    if !budget.charge(Some(markers.len())) {
-        return None;
-    }
-    let mut best = TempoLine::phase(markers, seed);
-    let mut score = best.score(markers);
-    let span = markers[markers.len() - 1].1.at - markers[0].1.at;
-    if span > 0.0 {
-        let step = consts::STEADY_TOLERANCE_SECONDS * seed / span * SEARCH_DRIFT_FRACTION;
-        if !budget.charge_loop((span, seed, step), markers.len()) {
-            return None;
-        }
-        let mut period = seed * (1.0 - consts::FIT_PERIOD_SEARCH_RATIO);
-        while period <= seed * (1.0 + consts::FIT_PERIOD_SEARCH_RATIO) {
-            let line = TempoLine::phase(markers, period);
-            let candidate = line.score(markers);
-            if candidate.0 > score.0 || (candidate.0 == score.0 && candidate.1 < score.1) {
-                best = line;
-                score = candidate;
-            }
-            let next = period + step;
-            if next <= period {
-                break;
-            }
-            period = next;
-        }
-    }
-    Some(best.refine(markers))
 }
 
 fn departure(markers: &[(u64, GridBeat)], line: TempoLine) -> Option<Range<usize>> {
@@ -418,7 +295,7 @@ fn stretches<'a>(
                 }
                 out.push((
                     &markers[abs_range.clone()],
-                    other.refine(&markers[abs_range.clone()]),
+                    refine(other, &markers[abs_range.clone()]),
                 ));
                 return stretches(&markers[abs_range.end..], line.period, budget, out);
             }

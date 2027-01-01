@@ -42,6 +42,7 @@ where
     let mut semantic = Sha256::new();
     semantic.update(DETECTOR_AUDIO_TAG);
     semantic.update(GRID_SEMANTICS_TAG);
+    semantic.update(b"projection:phase-coherence:v1");
     let GridParams {
         max_bar_ratio,
         median_trust_ratio,
