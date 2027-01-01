@@ -115,23 +115,17 @@ pub(super) fn proc_extra_for(id: BeatGridId) -> Extra {
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);
     let config = crate::HostConfig::builder(pools()).build().channel_config();
+    let root_capacity = config.values().root.values().capacity.get();
     let (queue, inbox) = scoped_channel(config);
     let mut store = ProcStore::with_capacity(4);
     assert!(install_render_context(&mut store, 65).is_ok());
-    assert!(
-        install_applied_spans(
-            &mut store,
-            HostSettings::default(),
-            config.values().root.values().capacity.get(),
-        )
-        .is_ok()
-    );
+    assert!(install_applied_spans(&mut store, HostSettings::default(), root_capacity).is_ok());
     assert!(
         store
             .insert(TransportState::new(
                 inbox,
                 session_grid,
-                crate::session::cycle::CycleRuntime::new(None, 0),
+                crate::session::cycle::CycleRuntime::new(None, root_capacity),
             ))
             .is_ok()
     );

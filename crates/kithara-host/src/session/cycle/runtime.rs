@@ -213,11 +213,17 @@ type Project = fn(
 pub(crate) type Finish = fn(
     &mut CycleRuntime,
     &mut LevelInbox<'_, HostProtocol>,
-    &[Span],
-    Span,
+    &AppliedSpans,
     Range<SessionFrame>,
     SessionEpoch,
 );
+
+#[derive(Clone, Copy)]
+struct Processing {
+    project: Project,
+    restart: fn(&mut CycleRuntime, SessionFrame),
+    quiescent: fn(&CycleRuntime) -> bool,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct PendingLaunch {
@@ -229,8 +235,7 @@ pub(super) struct PendingLaunch {
 }
 
 pub(crate) struct CycleRuntime {
-    /// The first accepted install supplies the projector for this transport.
-    pub(crate) projector: Option<Project>,
+    processing: Option<Processing>,
     pub(super) pending_launches: Vec<PendingLaunch>,
     pub(super) slots: [Slot; CYCLE_MAX_CYCLES],
     pub(super) outputs: [Output; CYCLE_MAX_DESTINATIONS],
@@ -337,7 +342,7 @@ fn takes(state: SlotState, operation: Operation) -> bool {
 impl CycleRuntime {
     pub(crate) fn new(observation: Option<Input<CycleObservation>>, root_capacity: usize) -> Self {
         Self {
-            projector: None,
+            processing: None,
             pending_launches: Vec::with_capacity(root_capacity),
             slots: array::from_fn(|_| Slot::empty()),
             outputs: array::from_fn(|_| Output {
@@ -358,39 +363,18 @@ impl CycleRuntime {
         }
     }
 
-    pub(crate) fn dispatch_due<'inbox>(
-        &mut self,
-        due: Due<'inbox, HostProtocol>,
-        epoch: SessionEpoch,
-        revision: TransportRevision,
-        finish: &mut Option<Finish>,
-    ) -> Option<Due<'inbox, HostProtocol>> {
-        if !due
-            .commands()
-            .iter()
-            .any(|part| matches!(part, HostPart::Cycle(_)))
-        {
-            return Some(due);
-        }
-        let Some((header, execute)) = decode(due.commands()) else {
-            due.refuse(TransportProcessError::CycleEdit);
-            return None;
-        };
-        if let Some(next) = execute(self, due, header, epoch, revision) {
-            *finish = Some(next);
-        }
-        None
-    }
-
     pub(super) fn execute(
         &mut self,
         due: Due<'_, HostProtocol>,
-        header: EditHeader,
         epoch: SessionEpoch,
         revision: TransportRevision,
     ) -> Option<Finish> {
+        let Some((header, _)) = decode(due.commands()) else {
+            due.refuse(TransportProcessError::CycleEdit);
+            return None;
+        };
         if header.operation != Operation::Install {
-            match self.apply_due(&due, epoch) {
+            match self.apply_at(header, due.commands(), due.at(), epoch) {
                 Ok(()) => due.apply(revision),
                 Err(error) => due.refuse(error),
             }
@@ -418,12 +402,18 @@ impl CycleRuntime {
         epoch: SessionEpoch,
     ) -> Result<(), TransportProcessError> {
         let parts = due.commands();
-        if !parts.iter().any(|part| matches!(part, HostPart::Cycle(_))) {
-            return Ok(());
-        }
         let (header, _) = decode(parts).ok_or(TransportProcessError::CycleEdit)?;
-        if header.operation != Operation::Ack && (header.epoch != epoch || header.target < due.at())
-        {
+        self.apply_at(header, parts, due.at(), epoch)
+    }
+
+    fn apply_at(
+        &mut self,
+        header: EditHeader,
+        parts: &[HostPart],
+        at: SessionFrame,
+        epoch: SessionEpoch,
+    ) -> Result<(), TransportProcessError> {
+        if header.operation != Operation::Ack && (header.epoch != epoch || header.target < at) {
             return Err(TransportProcessError::CycleEdit);
         }
         self.apply(header, parts)
@@ -443,7 +433,11 @@ impl CycleRuntime {
         } else {
             if header.operation == Operation::Install {
                 self.bind_outputs(index, parts)?;
-                self.projector = Some(Self::project);
+                self.processing = Some(Processing {
+                    project: Self::project,
+                    restart: Self::restart_active,
+                    quiescent: Self::active_quiescent,
+                });
             }
             self.stage(index, header, parts);
         }
@@ -536,6 +530,17 @@ impl CycleRuntime {
         let Some(cutoff) = self.cutoff.as_mut().map(|output| *output.read()) else {
             return;
         };
+        if let Some(interrupt) = cutoff.interrupt {
+            interrupt(self, root, at, cutoff);
+        }
+    }
+
+    pub(super) fn interrupt_pending(
+        &mut self,
+        root: &mut LevelInbox<'_, HostProtocol>,
+        at: SessionFrame,
+        cutoff: Cutoff,
+    ) {
         if cutoff.interrupted == 0 {
             return;
         }
@@ -560,13 +565,29 @@ impl CycleRuntime {
             && self.fences.is_empty()
     }
 
+    pub(crate) fn project_block(
+        &mut self,
+        root: &mut LevelInbox<'_, HostProtocol>,
+        spans: &AppliedSpans,
+        frames: Range<SessionFrame>,
+        epoch: SessionEpoch,
+    ) {
+        if let Some(processing) = self.processing {
+            (processing.project)(self, root, spans, frames, epoch);
+        }
+    }
+
     pub(crate) fn quiescent(&self) -> bool {
-        self.projector.is_none()
-            || (self.fences.is_empty()
-                && self
-                    .slots
-                    .iter()
-                    .all(|slot| !slot.live() && slot.outstanding.is_empty()))
+        self.processing
+            .is_none_or(|processing| (processing.quiescent)(self))
+    }
+
+    fn active_quiescent(&self) -> bool {
+        self.fences.is_empty()
+            && self
+                .slots
+                .iter()
+                .all(|slot| !slot.live() && slot.outstanding.is_empty())
     }
 
     pub(super) fn refresh_leads(&mut self) {
@@ -581,6 +602,12 @@ impl CycleRuntime {
 
     pub(crate) fn restart(&mut self, at: SessionFrame) {
         self.block = None;
+        if let Some(processing) = self.processing {
+            (processing.restart)(self, at);
+        }
+    }
+
+    fn restart_active(&mut self, at: SessionFrame) {
         self.frontier.reset();
         for index in 0..self.slots.len() {
             self.fault(index, CycleFault::AxisRestarted, at);

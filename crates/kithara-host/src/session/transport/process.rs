@@ -21,7 +21,7 @@ use crate::{
     rt::{AppliedSpans, Span, put_applied_spans, take_applied_spans},
     session::{
         activity::OutputActivity,
-        cycle::CycleRuntime,
+        cycle::{CycleRuntime, command::handler as cycle_handler},
         queue::{HostPart, HostProtocol},
     },
     settings::{HostSettings, HostSettingsChange},
@@ -254,11 +254,19 @@ impl TransportState {
                 });
             match staged {
                 Ok((staged, next, grid)) => {
-                    let Some(due) =
-                        cycles.dispatch_due(due, session_grid.epoch(), next, &mut finish)
-                    else {
-                        continue;
-                    };
+                    match cycle_handler(due.commands()) {
+                        Ok(Some(execute)) => {
+                            if let Some(next) = execute(cycles, due, session_grid.epoch(), next) {
+                                finish = Some(next);
+                            }
+                            continue;
+                        }
+                        Err(error) => {
+                            due.refuse(error);
+                            continue;
+                        }
+                        Ok(None) => {}
+                    }
                     commit_due(&due, &staged, (closed, current), fx.as_deref_mut());
                     *revision = next;
                     if let Some(grid) = grid {
@@ -273,8 +281,7 @@ impl TransportState {
             finish(
                 cycles,
                 &mut root,
-                closed,
-                *current,
+                spans,
                 start..start + FrameCount::new(info.frames),
                 session_grid.epoch(),
             );
@@ -393,16 +400,13 @@ impl TransportState {
             .ok_or(TransportProcessError::InvalidBeatRange)?;
         let (frames, beats) = Self::block_span(anchor, info)?;
         self.boundary = Some(frames.end);
-        if let Some(project) = self.cycles.projector
-            && !self.cycles.is_empty()
-        {
-            let epoch = self.session_grid.epoch();
-            let inbox = self
-                .inbox
-                .as_mut()
-                .ok_or(TransportProcessError::MissingState)?;
-            project(&mut self.cycles, &mut inbox.root(), spans, frames, epoch);
-        }
+        let epoch = self.session_grid.epoch();
+        let inbox = self
+            .inbox
+            .as_mut()
+            .ok_or(TransportProcessError::MissingState)?;
+        self.cycles
+            .project_block(&mut inbox.root(), spans, frames, epoch);
         self.snapshot = Some(SessionTransportSnapshot::new(
             beats.end,
             spans.current.settings.tempo(),

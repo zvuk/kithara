@@ -291,6 +291,9 @@ impl CycleRuntime {
         frames: Range<SessionFrame>,
         epoch: SessionEpoch,
     ) {
+        if self.is_empty() {
+            return;
+        }
         for output in &mut self.outputs {
             output.scheduled.clear();
             output.releases.clear();

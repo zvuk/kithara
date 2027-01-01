@@ -18,6 +18,7 @@ use super::{
         CycleRevision as Revision, CycleState,
     },
     launch::{launch_window, resolve_launch, validate_bindings},
+    runtime::CycleRuntime,
     snapshot::CycleSnapshot,
 };
 use crate::{
@@ -653,6 +654,7 @@ impl CyclePass<'_> {
             cutoff.write(Cutoff {
                 interrupted: self.cycles.next_generation,
                 retired: self.cycles.retired,
+                interrupt: Some(CycleRuntime::interrupt_pending),
             });
         }
     }

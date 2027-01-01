@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     consts::{CYCLE_LAUNCH_POINTS_PER_FRAME, CYCLE_MAX_BINDINGS},
-    rt::Span,
+    rt::{AppliedSpans, Span},
     session::{queue::HostProtocol, transport::TransportProcessError},
 };
 
@@ -136,8 +136,7 @@ impl CycleRuntime {
     pub(super) fn finish_launches(
         &mut self,
         root: &mut LevelInbox<'_, HostProtocol>,
-        closed: &[Span],
-        current: Span,
+        spans: &AppliedSpans,
         frames: Range<SessionFrame>,
         epoch: SessionEpoch,
     ) {
@@ -151,8 +150,8 @@ impl CycleRuntime {
         };
         let Range { start, end } = frames;
         let bound = end.max(target + FrameCount::new(1));
-        self.collect_applied(closed, current, start);
-        let mut ready = self.collect_pending(root, current, bound, epoch);
+        self.collect_applied(&spans.closed, spans.current, start);
+        let mut ready = self.collect_pending(root, spans.current, bound, epoch);
         if ready.is_ok() {
             let accepted = self
                 .pending_launches
@@ -160,8 +159,8 @@ impl CycleRuntime {
                 .filter(|pending| self.verify_launch(pending.origin, pending.target).is_ok());
             if let Some(target) = accepted.map(|pending| pending.target).max() {
                 root.abort_undecided(target + FrameCount::new(1));
-                self.collect_applied(closed, current, start);
-                ready = self.collect_pending(root, current, bound, epoch);
+                self.collect_applied(&spans.closed, spans.current, start);
+                ready = self.collect_pending(root, spans.current, bound, epoch);
             }
         }
         for index in 0..self.pending_launches.len() {

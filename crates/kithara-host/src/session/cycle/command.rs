@@ -1,4 +1,4 @@
-use kithara_command::{Batch, Due};
+use kithara_command::{Batch, Due, LevelInbox};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::{
@@ -10,7 +10,10 @@ use super::{
 use crate::{
     api::TransportRevision,
     consts::{CYCLE_MAX_BINDINGS, CYCLE_MAX_EVENTS},
-    session::queue::{HostPart, HostProtocol},
+    session::{
+        queue::{HostPart, HostProtocol},
+        transport::TransportProcessError,
+    },
 };
 
 /// Generations below `interrupted` stop. Those below `retired` need no acknowledgement.
@@ -18,7 +21,10 @@ use crate::{
 pub(crate) struct Cutoff {
     pub(crate) interrupted: u32,
     pub(crate) retired: u32,
+    pub(crate) interrupt: Option<Interrupt>,
 }
+
+type Interrupt = fn(&mut CycleRuntime, &mut LevelInbox<'_, HostProtocol>, SessionFrame, Cutoff);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
@@ -74,13 +80,8 @@ impl EditHeader {
     }
 }
 
-type Execute = fn(
-    &mut CycleRuntime,
-    Due<'_, HostProtocol>,
-    EditHeader,
-    SessionEpoch,
-    TransportRevision,
-) -> Option<Finish>;
+type Execute =
+    fn(&mut CycleRuntime, Due<'_, HostProtocol>, SessionEpoch, TransportRevision) -> Option<Finish>;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CyclePart {
@@ -113,6 +114,16 @@ pub(crate) fn encode(
     Batch {
         commands,
         basis: Vec::new(),
+    }
+}
+
+pub(crate) fn handler(parts: &[HostPart]) -> Result<Option<Execute>, TransportProcessError> {
+    match parts.first() {
+        Some(HostPart::Cycle(CyclePart::Header(_, execute))) => Ok(Some(*execute)),
+        _ if parts.iter().any(|part| matches!(part, HostPart::Cycle(_))) => {
+            Err(TransportProcessError::CycleEdit)
+        }
+        _ => Ok(None),
     }
 }
 

@@ -64,7 +64,11 @@ fn stale_launch_keeps_other_cycles_and_bindings() {
     let (mut state, bus, mut events) = ses();
     let other = (3, 0);
     let kept = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[other], 1.0));
-    run(&mut state, 1, 60, &[other]);
+    let initial_hits = run(&mut state, 1, 60, &[other]);
+    assert_eq!(hit(&initial_hits, other, kept), [frame(24_000)]);
+    let initial = take(&mut events);
+    assert_eq!(settled_all(&initial, kept), [Ok(frame(24_000))]);
+    assert_eq!(faulted(&initial, kept), None);
     let stale = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A, LEAD], 4.0));
     begin_pass_at(&mut state, bf(61));
     state
@@ -178,4 +182,35 @@ fn launch_finisher_survives_an_ordinary_batch(#[case] stale_first: bool) {
     let after = take(&mut events);
     assert!(settled_all(&after, valid).is_empty());
     assert!(settled_all(&after, stale).is_empty());
+}
+
+#[kithara::test]
+fn interruption_before_activation_keeps_new_launches() {
+    let (mut state, bus, mut events) = ses();
+    let first = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A], 4.0));
+    raw_step(&mut state, 120.0, bf(2));
+    let second = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[LEAD], 4.0));
+    state.interrupt_cycles();
+    assert!(run(&mut state, 1, 1, &[A, LEAD]).is_empty());
+    let interrupted = take(&mut events);
+    for cycle in [first, second] {
+        assert_eq!(
+            settled_all(&interrupted, cycle),
+            [Err(CycleReject::Aborted)]
+        );
+        assert_eq!(faulted(&interrupted, cycle), None);
+    }
+    assert_eq!(state.cycles.demand(), 0);
+    assert!(!state.cycles.retained());
+    assert!(!running(&mut state));
+    begin_pass_at(&mut state, bf(2));
+    let fresh = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A], 4.0));
+    let hits = run(&mut state, 2, 200, &[A, LEAD]);
+    let applied = take(&mut events);
+    assert_eq!(settled_all(&applied, fresh), [Ok(frame(96_000))]);
+    assert_eq!(faulted(&applied, fresh), None);
+    assert_eq!(hit(&hits, A, fresh), [frame(96_000)]);
+    assert!(hit(&hits, LEAD, second).is_empty());
+    assert!(settled_all(&applied, first).is_empty());
+    assert!(settled_all(&applied, second).is_empty());
 }
