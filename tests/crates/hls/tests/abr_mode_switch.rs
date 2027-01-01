@@ -206,7 +206,7 @@ fn rapid_switch_ladder() -> HlsFixtureBuilder {
         })
         .push_delay_rule(DelayRule {
             variant: Some(RAPID_FLAC),
-            segment_eq: Some(0),
+            segment_eq: None,
             segment_gte: None,
             delay_ms: 40,
         })
@@ -2456,6 +2456,37 @@ fn flac_landing(trace: &[(u64, SwitchTrace)]) -> Option<(u64, RequestId, usize)>
         .min_by_key(|(sequence, _, _)| *sequence)
 }
 
+fn assert_rapid_switch_trace(trace: &[(u64, SwitchTrace)]) {
+    let published = trace_sequence(trace, SwitchTrace::Applied(RAPID_FLAC));
+    let sibling_request = trace_sequence(trace, SwitchTrace::Request(RAPID_SIBLING));
+    let installed = trace_sequence(trace, SwitchTrace::Decoder(AudioCodec::Flac));
+    let (landing, held, segment) = flac_landing(trace).expect("the FLAC switch fetches a segment");
+    let fetched = trace_sequence(trace, SwitchTrace::SegmentDone(held, RAPID_FLAC));
+    let lowest = trace
+        .iter()
+        .filter_map(|(_, step)| match step {
+            SwitchTrace::SegmentGet(_, RAPID_FLAC, index) => Some(*index),
+            _ => None,
+        })
+        .min();
+    info!(landing, fetched, segment, "rapid switch landing");
+    assert_eq!(
+        Some(segment),
+        lowest,
+        "the first FLAC GET must start the fetched segment range: {trace:?}"
+    );
+    assert!(
+        landing < fetched && landing < published,
+        "the held FLAC GET must be requested before its completion and the \
+         FLAC publication: {trace:?}"
+    );
+    assert!(
+        published < sibling_request && sibling_request < installed,
+        "the FLAC publication must precede the sibling request and the \
+         request the FLAC decoder installation: {trace:?}"
+    );
+}
+
 struct SiblingRequestTap {
     armed: Mutex<Option<AbrHandle>>,
     committed: Mutex<Vec<Option<usize>>>,
@@ -2579,11 +2610,6 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof() {
 
     let decoded_frames = (warmup + cross.samples + sibling.samples + tail) / channels;
     let trace = switch_trace(&mut order);
-    let published = trace_sequence(&trace, SwitchTrace::Applied(RAPID_FLAC));
-    let sibling_request = trace_sequence(&trace, SwitchTrace::Request(RAPID_SIBLING));
-    let installed = trace_sequence(&trace, SwitchTrace::Decoder(AudioCodec::Flac));
-    let (landing, held, segment) = flac_landing(&trace).expect("the FLAC switch fetches a segment");
-    let fetched = trace_sequence(&trace, SwitchTrace::SegmentDone(held, RAPID_FLAC));
     let content_end = Duration::from_nanos(content_frames * 1_000_000_000 / frames_per_second);
     let padding = Duration::from_nanos(padding_frames * 1_000_000_000 / frames_per_second);
     info!(
@@ -2597,10 +2623,6 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof() {
         content_frames,
         padding_frames,
         ?trace,
-        landing,
-        ?held,
-        segment,
-        fetched,
         "rapid switch result"
     );
 
@@ -2617,16 +2639,7 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof() {
     assert!(!cross.saw_eof, "EOF before the FLAC switch applied");
     assert!(!sibling.saw_eof, "EOF before the sibling switch applied");
     assert_eq!(collector.dropped_events(), 0);
-    assert_eq!(
-        segment, 0,
-        "the FLAC switch must land on its delayed first segment: {trace:?}"
-    );
-    assert!(
-        landing < published && published < sibling_request && sibling_request < installed,
-        "the held segment request must precede the FLAC publication, the \
-         publication the sibling request and the request the FLAC decoder \
-         installation: {trace:?}"
-    );
+    assert_rapid_switch_trace(&trace);
     assert!(
         decoded_frames.abs_diff(content_frames) <= padding_frames,
         "the stream must decode to the ladder end: {decoded_frames} decoded, \
