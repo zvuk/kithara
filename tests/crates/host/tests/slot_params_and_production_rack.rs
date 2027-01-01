@@ -26,10 +26,10 @@ use super::{
     FxRackSnapshot, FxSlot, FxSlotChange, FxSlotParamSnapshot, GlueCompressorConfig, HostConfig,
     HostSettings, LEVEL, LimiterConfig, Loud, Master, MasterFx, NonZeroU32, NonZeroUsize,
     OfflinePlayer, OfflinePlayerOptions, PlayError, PlayWorker, PlayWorkerConfig, Queue,
-    QueueConfig, ResourcePrep, RouteKnob, SAMPLE_RATE, SessionDuckingMode, SessionFrame, Switch,
-    TestPools, Transition, When, append_source_loaded, asset_source, assets, control, fx_slot,
-    left, mastered_deck, play_source, pools, production_master_fx, render_blocks, right, route_to,
-    second_deck, select, session, set_fx, switch,
+    QueueConfig, QueueControl, ResourcePrep, RouteKnob, SAMPLE_RATE, SessionDuckingMode,
+    SessionFrame, Switch, TestPools, Transition, When, append_source_loaded, asset_source, assets,
+    control, fx_slot, left, mastered_deck, play_source, pools, production_master_fx, render_blocks,
+    right, route_to, second_deck, select, session, set_fx, switch,
 };
 use crate::fx_programs::EqInbox;
 
@@ -183,11 +183,18 @@ async fn slot_values_seed_closed_and_later_decks_while_programs_override_until_t
     let queue = Queue::new(QueueConfig::builder().prep(prep).build());
     let (obs, _, mut receipts) = EqInbox::new(queue);
     let (auto_owned, auto_snap) = h.host().insert_observed(obs).await.expect("auto");
-    let ap = || auto_snap.lock().parameter(PARAM_0).expect("p");
-    let auto_c = auto_owned.control().clone();
+    let auto_c = auto_owned.control();
+    let observed = async || {
+        h.run(auto_c, QueueControl::tick).await.expect("tick");
+        let snapshot = auto_snap.lock();
+        let (at, param) = (snapshot.at, snapshot.parameter(PARAM_0));
+        drop(snapshot);
+        assert_eq!(at, frame_after(&h, 0));
+        param.expect("slot parameter")
+    };
     let src = asset_source(&assets::fixed_constant_wav_cd_fifth_1323000());
-    let id = append_source_loaded(&h, &auto_c, src).await;
-    h.run(&auto_c, move |q| {
+    let id = append_source_loaded(&h, auto_c, src).await;
+    h.run(auto_c, move |q| {
         q.select(id, Transition::None).expect("s");
         q.fx(When::Next, route_to(0, RouteKnob::MAX)).expect("o");
         q.play();
@@ -198,17 +205,17 @@ async fn slot_values_seed_closed_and_later_decks_while_programs_override_until_t
     let mr = h.run(&manual_c, move |q| q.fx(When::Next, open)).await;
     mr.expect("o");
     let _ = h.render(512).await;
-    assert_eq!(ap().value(), Some(0.5));
+    assert_eq!(observed().await.value(), Some(0.5));
     let s = frame_after(&h, 64);
     let e = SessionFrame::new(i64::from(s) + 4_096);
     let k0 = ParameterKnot::new(s, 1.5, CurveShape::LINEAR).expect("s");
     let k1 = ParameterKnot::new(e, 1.5, CurveShape::HOLD).expect("e");
     let progs = vec![DeckProgram::new(PARAM_0, vec![k0, k1]).expect("program")];
-    let pr = h.run(&auto_c, move |q| q.deck_programs(progs)).await;
+    let pr = h.run(auto_c, move |q| q.deck_programs(progs)).await;
     pr.expect("p");
     assert_level(&left(&h.render(256).await)[128..], 3.5);
     assert_eq!(h.host().fx_snapshot().await.value(Rack(0), 0), Some(0.5));
-    assert!(ap().program().is_some() && receipts.try_recv().is_err());
+    assert!(observed().await.program().is_some() && receipts.try_recv().is_err());
     set_slot(&h, When::At(frame_after(&h, 101)), 0.25).await;
     let after = left(&h.render(256).await);
     assert_level(&after[100..101], 3.5);
@@ -231,12 +238,13 @@ async fn slot_values_seed_closed_and_later_decks_while_programs_override_until_t
         Some((PARAM_0, ProgramVerdict::Superseded))
     );
     let rs = h.host().fx_snapshot().await;
-    let (root_auth, dp) = (rs.parameter(Rack(0), 0).expect("s").authority(), ap());
+    let root_auth = rs.parameter(Rack(0), 0).expect("s").authority();
+    let dp = observed().await;
     assert!(root_auth.is_some() && dp.program().is_none());
     assert_eq!((dp.value(), dp.authority()), (Some(applied[0]), root_auth));
-    let settled = left(&h.render(4096).await);
-    assert_level(&settled[4032..], 1.75);
-    assert_eq!((ap().value(), ap().authority()), (Some(0.25), root_auth));
+    assert_level(&left(&h.render(4096).await)[4032..], 1.75);
+    let end = observed().await;
+    assert_eq!((end.value(), end.authority()), (Some(0.25), root_auth));
     drop((manual_owned, auto_owned));
     h.close().await;
 }
