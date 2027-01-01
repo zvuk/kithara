@@ -39,6 +39,7 @@ impl Operation for Focus {
             }
         }
     }
+
     fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
         if let Some(path) = self
             .candidates
@@ -61,6 +62,7 @@ impl Operation for Focus {
             }
         }
     }
+
     fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
         visit(self);
     }

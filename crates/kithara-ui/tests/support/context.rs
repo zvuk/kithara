@@ -139,6 +139,7 @@ impl Reads for Board {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         (endpoint == "eq.open").then_some(ReadValue::Bool(self.open.get()))
     }
+
     fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
         self.snap.as_ref()
     }
@@ -148,18 +149,23 @@ impl App for Board {
     fn context_menu(&self, request: &ContextRequest) -> Option<Menu> {
         Some(answer(&request.menu)).filter(|menu| !menu.is_empty())
     }
+
     fn document(&self) -> &str {
         "page.klayout.ron"
     }
+
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         with(self)
     }
+
     fn skin(&self) -> &Skin {
         builtin::skin()
     }
+
     fn tick(&mut self) {
         self.apply();
     }
+
     fn update(&mut self, event: UiEvent) {
         self.apply();
         if matches!(&event, UiEvent::Write { key, value: WriteValue::Trigger } if key == "eq.toggle")

@@ -170,6 +170,7 @@ impl Session {
         }
         Drive::Pass
     }
+
     fn pointer(
         &mut self,
         pointer: crate::interact::PointerInput,

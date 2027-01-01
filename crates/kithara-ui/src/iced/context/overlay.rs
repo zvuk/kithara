@@ -120,6 +120,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
                 .collect(),
         )
     }
+
     fn draw(
         &self,
         renderer: &mut Renderer,
@@ -142,6 +143,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
             crate::iced::layer::draw_host_layer(renderer, layer, self.skin.text_resources.as_ref());
         }
     }
+
     fn mouse_interaction(
         &self,
         layout: Layout<'_>,
@@ -163,6 +165,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
                 c.mouse_interaction(node, pointer, renderer)
             })
     }
+
     fn update(
         &mut self,
         event: &Event,

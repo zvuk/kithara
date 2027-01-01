@@ -66,19 +66,24 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.child)]
     }
+
     fn tag(&self) -> Tag {
         Tag::of::<Held>()
     }
+
     fn state(&self) -> State {
         State::new(Held::default())
     }
+
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
+
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(std::slice::from_ref(&self.child));
         tree.state.downcast_ref::<Held>().fresh.set(true);
     }
+
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> Node {
         let child = self
             .child
@@ -89,6 +94,7 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
             vec![child],
         )
     }
+
     fn draw(
         &self,
         tree: &Tree,
@@ -111,6 +117,7 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
             );
         }
     }
+
     fn mouse_interaction(
         &self,
         tree: &Tree,
@@ -132,6 +139,7 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
                 )
             })
     }
+
     fn operate(
         &mut self,
         tree: &mut Tree,
@@ -145,6 +153,7 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
                 .operate(&mut tree.children[0], child, renderer, operation);
         }
     }
+
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut Tree,
@@ -191,6 +200,7 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
             child: RefCell::new(child.map(Nested::new)),
         })))
     }
+
     fn update(
         &mut self,
         tree: &mut Tree,

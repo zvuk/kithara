@@ -345,7 +345,7 @@ fn finish_control(
             #[cfg(feature = "render")]
             art: art.as_ref(),
             #[cfg(feature = "render")]
-            artworks: artworks.each_ref().map(|name| name.as_deref()),
+            artworks: artworks.each_ref().map(Option::as_deref),
             read: read.as_ref(),
             write: write.as_ref(),
             columns_state: extra.columns_state,
