@@ -93,8 +93,8 @@ where
                 to,
             },
             None => QueueCommand::SeekEmpty {
-                revision: self.revision,
                 to,
+                revision: self.revision,
             },
         })
     }

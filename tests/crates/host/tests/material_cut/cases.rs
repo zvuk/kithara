@@ -1,5 +1,3 @@
-mod waveform;
-
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     task::Waker,
@@ -28,7 +26,8 @@ use kithara_integration_tests::{
     offline::{LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions, append_source_loaded},
 };
 use num_traits::AsPrimitive;
-use waveform::{Cut, ENTRIES, Frame, HEADS, Law, OLD};
+
+use super::waveform::{Cut, ENTRIES, Frame, HEADS, Law, OLD};
 
 type Control = QueueControl<TestPools>;
 type Source = TrackSource<TestPools>;
@@ -159,14 +158,13 @@ impl Rig {
         let mixer = DeckMixerConfig::builder()
             .slots(NonZeroUsize::new(slots).expect("nonzero slots"))
             .build();
-        let queue = Queue::new(
-            QueueConfig::builder()
-                .action_at_item_end(kithara::queue::ActionAtItemEnd::None)
-                .prep(harness.resource_prep().clone())
-                .store(memory_asset_store())
-                .mixer(mixer)
-                .build(),
-        );
+        let config = QueueConfig::builder()
+            .action_at_item_end(kithara::queue::ActionAtItemEnd::None)
+            .prep(harness.resource_prep().clone())
+            .store(memory_asset_store())
+            .mixer(mixer)
+            .build();
+        let queue = Queue::new(config);
         let seen = Arc::new(Mutex::new(Seen::default()));
         let probe = Probe {
             queue,
@@ -246,14 +244,12 @@ impl Rig {
         let mut playing = slots.iter().filter(|s| s.state == SlotState::Playing);
         let slot = playing.next();
         assert!(playing.next().is_none(), "two materials sound together");
+        let last = self.witnesses.last().map(|witness| witness.attachment);
         if let Some(slot) = slot
             && let Some(binding) = slot.binding
             && let (Some(mark), Some(source)) = (slot.mark, slot.source)
             && mark.lane.frame > 0
-            && self
-                .witnesses
-                .last()
-                .is_none_or(|last| last.attachment != binding.attachment())
+            && last != Some(binding.attachment())
         {
             assert_eq!(source.segment, binding.segment());
             assert_eq!(mark.lane.segment, binding.segment());
@@ -339,10 +335,8 @@ impl Rig {
             let witness = &self.witnesses[index + 1];
             let entry: i64 = cut.entry.as_();
             let media = self.spec.frame_at(to).expect("seek frame");
-            let prepared = ready
-                .iter()
-                .any(|&at| self.spec.frame_at(at).ok() == Some(media));
-            assert!(prepared, "no ready incoming segment at {to:?}");
+            let at = |&time| self.spec.frame_at(time).ok() == Some(media);
+            assert!(ready.iter().any(at), "no ready incoming segment at {to:?}");
             assert!(witness.entry.abs_diff(entry) <= 2, "mark and PCM disagree");
             assert_eq!(witness.media, media);
             assert!(self.published[index + 1].2 >= cut.entry, "published early");
@@ -376,14 +370,10 @@ async fn material_seek_enters(
     #[case] rate: u32,
     #[case] slots: usize,
     #[case] separate: bool,
-    #[case] distinct: bool,
+    #[case] new_id: bool,
 ) {
     let mut rig = Rig::open(rate, slots, false).await;
-    let id = if distinct {
-        TrackId::allocate()
-    } else {
-        rig.id
-    };
+    let id = if new_id { TrackId::allocate() } else { rig.id };
     rig.replace(1, separate, id).await;
     rig.close().await;
 }

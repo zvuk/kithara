@@ -1,6 +1,5 @@
 #[path = "admission.rs"]
 mod admission;
-mod projection;
 
 use std::{
     mem,
@@ -12,9 +11,8 @@ use std::{
 use kithara_platform::{thread, tokio::sync::oneshot};
 use kithara_test_utils::kithara;
 
-use super::{SendError, Sender, Step, channel};
 use crate::{
-    ChannelConfig, Inbox,
+    ChannelConfig, Due, Inbox, SendError, Sender, Step, channel,
     protocol::{Batch, Protocol, Seq, Target, When},
     receipt::{Outcome, Rejection},
     wakes::waker,
@@ -28,7 +26,7 @@ type Parts = (Outcome<Test>, Batch<Test>);
 enum Test {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Slot(usize);
+pub(super) struct Slot(pub(super) usize);
 
 impl Target for Slot {
     fn index(self) -> usize {
@@ -83,7 +81,7 @@ fn run_block(inbox: &mut Inbox<Test>, start: u64, frames: usize) -> Vec<(usize, 
     applied
 }
 
-fn outcomes<P: Protocol>(sender: &mut Sender<P>) -> Vec<(Seq, Outcome<P>)> {
+pub(super) fn outcomes<P: Protocol>(sender: &mut Sender<P>) -> Vec<(Seq, Outcome<P>)> {
     sender
         .receipts()
         .map(|receipt| {
@@ -1250,7 +1248,7 @@ impl DerefMut for BasisAt {
 struct ResumeAt(Inbox<Test>);
 
 impl ResumeAt {
-    fn resume(&mut self, seq: Seq, at: Frame) -> Option<super::Due<'_, Test>> {
+    fn resume(&mut self, seq: Seq, at: Frame) -> Option<Due<'_, Test>> {
         self.0.resume(seq, at, at)
     }
 }

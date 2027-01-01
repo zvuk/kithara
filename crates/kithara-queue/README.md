@@ -66,10 +66,9 @@ queue.play();
 `replace_source(current_id, source)` prepares another source for the current
 track, retaining its identity, metadata, position and play/pause state. The
 accepted URL changes when the replacement enters the deck. Preparation failure
-keeps the accepted resource. Replacements wait in order. One `QueueCommand::Seek`
-can set the entry of the last replacement. The shown track rejects `seek` until
-all replacements settle. The queue refuses a cut if delivery, fades and minimum
-play time require more than 20 ms.
+keeps the accepted resource. Replacements run in order, and one `QueueCommand::Seek`
+can set the last replacement's entry. The shown track rejects `seek` until all replacements settle.
+The queue refuses a cut if delivery, fades and minimum play time exceed 20 ms.
 
 `next` starts the prepared automatic successor without waiting for track end.
 An accepted manual target remains the cursor for later `next` calls.

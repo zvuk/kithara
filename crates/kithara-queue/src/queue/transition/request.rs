@@ -33,12 +33,12 @@ pub(in crate::queue) struct TransitionRequest {
 impl TransitionRequest {
     pub(in crate::queue) fn replacement(id: TrackId, playing: bool) -> Self {
         Self {
-            at: When::Next,
             id,
+            playing,
+            at: When::Next,
             transition: Transition::None,
             reason: AdvanceReason::RemovedCurrent,
             auto: false,
-            playing,
         }
     }
 }

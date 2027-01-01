@@ -1,8 +1,12 @@
-use super::{
-    Batch, ChannelConfig, NonZeroUsize, Outcome, Protocol, Rejection, Seq, Slot, When, channel,
-    kithara, outcomes,
+use std::num::NonZeroUsize;
+
+use kithara_test_utils::kithara;
+
+use super::cases::{Slot, outcomes};
+use crate::{
+    Batch, ChannelConfig, Outcome, Port, Protocol, Publication, PublicationState, Rejection,
+    ScopedConfig, Seq, When, channel, scoped_channel,
 };
-use crate::{Publication, PublicationState};
 
 #[derive(Debug, Eq, PartialEq)]
 struct Held;
@@ -49,13 +53,11 @@ fn held_entry_orders_dependencies(#[case] intervene: bool, #[case] parked: bool)
         due.commands_mut().clear();
         assert_eq!(due.defer(), held);
     }
-    let other = if intervene {
+    let other = intervene.then(|| {
         let seq = sender.send(When::At(7), entry(7, None)).unwrap();
         assert_eq!(sender.basis(Slot(0), When::At(10)), Some(seq));
-        Some(seq)
-    } else {
-        None
-    };
+        seq
+    });
     let (proposal, mut votes) = Publication::new(NonZeroUsize::MIN);
     let next = entry(12, other.or(Some(held)));
     sender.propose(12, next, votes.pop().unwrap()).unwrap();
@@ -83,12 +85,9 @@ fn held_entry_orders_dependencies(#[case] intervene: bool, #[case] parked: bool)
 
 #[kithara::test]
 fn scoped_sender_projects_the_entry_frame() {
-    use crate::{Port, ScopedConfig, scoped_channel};
-    let (mut sender, _inbox) = scoped_channel::<Held, Held>(
-        ScopedConfig::builder()
-            .scope(ChannelConfig::builder().targets(1).build())
-            .build(),
-    );
+    let scope_config = ChannelConfig::builder().targets(1).build();
+    let config = ScopedConfig::builder().scope(scope_config).build();
+    let (mut sender, _inbox) = scoped_channel::<Held, Held>(config);
     let scope = sender.open(1).unwrap();
     let mut port = sender.scope(scope).unwrap();
     let seq = port.send(When::At(5), entry(10, None)).unwrap();
