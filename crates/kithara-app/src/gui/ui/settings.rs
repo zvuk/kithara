@@ -213,6 +213,35 @@ fn the_core_sections_stand_ahead_of_the_plugins_under_a_label() {
 }
 
 #[kithara::test(native)]
+fn preferences_expose_timing_without_duplicating_master_controls() {
+    studio(Vec::new(), consts::TALL, |ui| {
+        open(ui, "bar");
+        assert_eq!(standing(ui), ["bar"]);
+        assert!(scalar(ui, "limiter.release_ms") > 0.0);
+        assert!(scalar(ui, "limiter.lookahead_ms").is_finite());
+        ui.app().reads(|reads| {
+            for key in [
+                "recording.folder",
+                "recording.format",
+                "recording.pre_gain",
+                "recording.gain",
+                "limiter.ceiling",
+                "master.limiter.ceiling",
+                "broadcast.on",
+                "broadcast.on_air",
+                "broadcast.lan",
+                "broadcast.lan_enabled",
+            ] {
+                for endpoint in ["value", "text"] {
+                    let id = format!("settings.{endpoint}.{key}@key={key}");
+                    assert!(reads.get(&id).is_none(), "{id}");
+                }
+            }
+        });
+    });
+}
+
+#[kithara::test(native)]
 fn a_row_shows_the_value_the_app_is_configured_with() {
     for (preferences, expected) in [
         ("", 100.0),

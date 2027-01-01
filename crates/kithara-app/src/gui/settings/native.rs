@@ -153,9 +153,6 @@ mod tests {
         let key = "app.waveform_fold";
         let writer = Writer::detached();
         let answers = Arc::clone(&writer.answers);
-        const RELEASE: f32 = 173.0;
-        const LOOKAHEAD: f32 = 7.0;
-        const TOO_LONG: f64 = 21.0;
         let directory = tempfile::tempdir().expect("private preferences");
         let source = Config::load_at(None, None, &directory.path().join("preferences.yaml"))
             .expect("baked configuration")
