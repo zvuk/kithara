@@ -668,10 +668,28 @@ fn replacing_the_source_refuses_the_displaced_banks_future_attack() {
     check_level(&mut host, 0..8192, 0.125);
     let output = control.applied().expect("playing").clone();
     let at = output.output_frames().end + FrameCount::new(1024);
-    let (_, seq) = control.live().expect("producer").trigger_at(&output, at, Start::new(SlotId(0))).expect("future");
+    let (_, seq) = control
+        .live()
+        .expect("producer")
+        .trigger_at(&output, at, Start::new(SlotId(0)))
+        .expect("future");
     let (next, _next_control) = sampler_deck(&pools(), DEST_B).expect("next deck");
-    let mut swap = host.replace_source(owned.id(), SourceGeneration::INITIAL, When::Next, next).expect("replacement");
+    let mut swap = host
+        .replace_source(owned.id(), SourceGeneration::INITIAL, When::Next, next)
+        .expect("replacement");
     check_level(&mut host, 8192..16384, 0.0);
     assert!(swap.try_activation().expect("activation").is_some());
-    assert!(control.live().expect("old producer").receipts().any(|receipt| receipt.seq() == seq && matches!(receipt.outcome(), kithara::sampler::Outcome::Rejected(kithara::sampler::Rejection::Refused(kithara::sampler::Refusal::Inactive)))));
+    assert!(
+        control
+            .live()
+            .expect("old producer")
+            .receipts()
+            .any(|receipt| receipt.seq() == seq
+                && matches!(
+                    receipt.outcome(),
+                    kithara::sampler::Outcome::Rejected(kithara::sampler::Rejection::Refused(
+                        kithara::sampler::Refusal::Inactive
+                    ))
+                ))
+    );
 }
