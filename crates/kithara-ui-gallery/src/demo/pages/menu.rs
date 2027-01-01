@@ -255,8 +255,7 @@ impl MenuState {
         self.rebuild();
     }
 
-    /// Answers one write the application menu declares. A window, module or
-    /// layout is named by the scope the menu row filled in.
+    /// Applies a menu write to its scoped window, module, or layout.
     pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
         if *value != WriteValue::Trigger {
             return;
@@ -349,19 +348,17 @@ pub(crate) fn drawn_menu(id: &str, scope: &BTreeMap<String, String>) -> Option<M
 }
 
 fn item_menu(scope: &BTreeMap<String, String>) -> Menu {
-    let mut load = Menu::new();
-    load.push(Item::Command(command(
-        "Deck A",
-        "gallery.menu.load",
-        with_deck(scope, "a"),
-        true,
-    )));
-    load.push(Item::Command(command(
-        "Deck B",
-        "gallery.menu.load",
-        with_deck(scope, "b"),
-        true,
-    )));
+    let load = [("Deck A", "a"), ("Deck B", "b")]
+        .into_iter()
+        .map(|(title, deck)| {
+            Item::Command(command(
+                title,
+                "gallery.menu.load",
+                with_deck(scope, deck),
+                true,
+            ))
+        })
+        .collect();
     [
         Item::Header("ITEM".to_owned()),
         Item::Check(Check {

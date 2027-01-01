@@ -37,7 +37,6 @@ impl<'document> MenuPresenter<'document> {
         Self { menu, skin, state }
     }
 
-    /// Draws surfaces and hits inside `viewport`, starting at the gesture point.
     pub(crate) fn layer(
         &mut self,
         text: &mut TextContext,
