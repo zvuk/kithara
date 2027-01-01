@@ -264,7 +264,12 @@ async fn open_rig() -> Rig {
     );
     let queue = Queue::new(
         QueueConfig::with_factory(factory)
-            .prep(ResourcePrep::builder().worker(worker).build())
+            .prep(
+                ResourcePrep::builder()
+                    .worker(worker)
+                    .block_on_underrun(true)
+                    .build(),
+            )
             .build(),
     );
     let host: LinkedHarness = OfflineHostHarness::layered(config, None, |core| {
