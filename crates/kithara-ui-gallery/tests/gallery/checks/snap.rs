@@ -48,6 +48,7 @@ fn the_gallery_preserves_the_external_column_bounds_and_actions_in_two_skins() {
         .resolver(&resolver)
         .text(builtin::text_doc())
         .kinds(&kinds)
+        .settings(custom::config())
         .build();
     let skins = demo::reads::skins();
     assert_ne!(skins[0].id(), skins[1].id());

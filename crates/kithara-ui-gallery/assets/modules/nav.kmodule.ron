@@ -48,6 +48,7 @@
                     Include(id: "library2", source: "nav/item.kmodule.ron", with: { "icon": "Playlist", "label": "LIBRARY V2", "page": "library2" }),
                     Include(id: "stress", source: "nav/item.kmodule.ron", with: { "icon": "SpeakerHigh", "label": "STRESS", "page": "stress" }),
                     Include(id: "menu", source: "nav/item.kmodule.ron", with: { "icon": "Menu", "label": "MENU", "page": "menu" }),
+                    Include(id: "context", source: "nav/item.kmodule.ron", with: { "icon": "Menu", "label": "CONTEXT", "page": "context" }),
                     Include(id: "modal", source: "nav/item.kmodule.ron", with: { "icon": "Gear", "label": "MODAL", "page": "modal" }),
                     Include(id: "fill", source: "nav/item.kmodule.ron", with: { "icon": "Playlist", "label": "FILL", "page": "fill" }),
                     Include(id: "clock", source: "nav/item.kmodule.ron", with: { "icon": "Clock", "label": "CLOCK", "page": "clock" }),

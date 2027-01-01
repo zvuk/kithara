@@ -40,6 +40,7 @@ use crate::{
 /// The window a viewport keeps between frames, and whether the last press
 /// landed inside it. Keys reach a rack only after such a press.
 struct Held {
+    path: String,
     skin_id: String,
     scroll: ScrollSkin,
     retired: Option<Published>,
@@ -78,12 +79,20 @@ pub(super) fn window(tag: Tag, state: &State) -> Option<&Window> {
     (tag == Tag::of::<Held>()).then(|| &state.downcast_ref::<Held>().window)
 }
 
+pub(crate) fn context_scroll(tree: &Tree) -> Option<(&str, f32)> {
+    (tree.tag == Tag::of::<Held>()).then(|| {
+        let held = tree.state.downcast_ref::<Held>();
+        (held.path.as_str(), held.window.offset())
+    })
+}
+
 /// A window over a child taller than itself.
 ///
 /// Iced's built-in scrollable hides its offset, which would force duplicate
 /// state for a scrollbar. This viewport shares the common window with Masonry,
 /// keeping wheel distance and scrollbar math identical.
 pub(crate) struct Viewport<'a> {
+    path: &'a str,
     snap: Option<(&'a str, ScrollSnap)>,
     skin: &'a Skin,
     child: Element<'a, Published>,
@@ -99,6 +108,7 @@ impl<'a> Viewport<'a> {
         skin: &'a Skin,
     ) -> Self {
         Self {
+            path: "",
             snap: None,
             skin,
             child,
@@ -108,11 +118,13 @@ impl<'a> Viewport<'a> {
     }
 
     pub(crate) fn bind(mut self, path: &'a str, binding: Option<&ScrollSnap>) -> Self {
+        self.path = path;
         self.snap = binding.map(|snap| (path, snap.clone()));
         self
     }
 
     fn reconcile(&self, held: &mut Held) {
+        self.path.clone_into(&mut held.path);
         if held.skin_id != self.skin.id() || held.scroll != self.skin.scroll {
             self.skin.id().clone_into(&mut held.skin_id);
             held.scroll = self.skin.scroll;
@@ -360,6 +372,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
 
     fn state(&self) -> State {
         let mut held = Held {
+            path: self.path.to_owned(),
             skin_id: self.skin.id().to_owned(),
             scroll: self.skin.scroll,
             retired: None,

@@ -272,13 +272,16 @@ fn mounted_wave(module: &str, source: &str, layout: &str, studio: bool) -> Vec<M
     } else {
         kithara_ui::mock::player_registry()
     };
+    let config = UiConfig::builder()
+        .context_menus(["reset".to_owned()].into())
+        .build();
     let ui = compile(
         "wave-document.klayout.ron",
         &resolver,
         &registry,
         builtin::skin_doc(),
         &text,
-        &UiConfig::default(),
+        &config,
         &view::EMPTY,
     )
     .unwrap_or_else(|error| panic!("{module} must compile: {error}"));

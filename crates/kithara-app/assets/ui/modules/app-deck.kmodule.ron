@@ -123,6 +123,7 @@
                         child: Include(id: "signal-path", source: "app-deck/signal-path.kmodule.ron", with: { "deck": "$deck" }))])),
                     Row(
                         id: "tempo",
+                        context: (menu: "reset", with: { "id": "deck.tempo.reset", "deck": "$deck" }),
                         gap: 7.0,
                         pad_x: 11.0,
                         frame: (top: false, right: false, bottom: false, left: true),

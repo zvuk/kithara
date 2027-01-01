@@ -27,8 +27,14 @@ pub const LADDER: &str = "level-ladder";
 /// against the exact set hosts can mount, avoiding a second list.
 #[must_use]
 pub fn config() -> &'static UiConfig {
-    static CONFIG: LazyLock<UiConfig> =
-        LazyLock::new(|| UiConfig::builder().custom_kinds(kinds().names()).build());
+    static CONFIG: LazyLock<UiConfig> = LazyLock::new(|| {
+        UiConfig::builder()
+            .custom_kinds(kinds().names())
+            .context_menus(std::collections::BTreeSet::from(
+                ["gallery-item".to_owned()],
+            ))
+            .build()
+    });
     &CONFIG
 }
 

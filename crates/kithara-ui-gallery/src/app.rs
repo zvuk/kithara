@@ -7,7 +7,7 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     registry::EndpointRegistry,
     render::{
-        Clock, Ctx, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds,
+        Clock, Ctx, OpenContext, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds,
         presentation::Presentation, tree,
     },
     skin::SkinDoc,
@@ -41,6 +41,7 @@ pub struct Gallery {
     pub capture: Option<Capture>,
     pub screens: Screens,
     pub view: ViewState,
+    open: Option<OpenContext>,
 }
 
 impl Gallery {
@@ -79,6 +80,7 @@ impl Gallery {
         let skin = self.skin().document();
         let ui = compiled(&resolver, &endpoints, skin, &self.view);
         self.screens.reset(ui);
+        self.open = None;
     }
 
     /// The gallery with no window of iced's: the offscreen capture rasterises
@@ -103,6 +105,7 @@ impl Gallery {
             kinds: crate::custom::kinds(),
             capture: None,
             view,
+            open: None,
         }
     }
 
@@ -125,6 +128,7 @@ impl Gallery {
         self.clock = Clock::default();
         self.reads = DemoReads::default();
         self.view = shot.standing();
+        self.open = None;
         self.turn();
     }
 
@@ -164,6 +168,15 @@ impl Gallery {
                 Task::none()
             }
             Some(UiEvent::Window(command)) => self.window(command),
+            Some(UiEvent::Context(request)) => {
+                self.open = crate::demo::drawn_menu(&request.menu, &request.scope)
+                    .map(|menu| OpenContext::new(request, menu));
+                Task::none()
+            }
+            Some(UiEvent::ContextClosed) => {
+                self.open = None;
+                Task::none()
+            }
             _ => Task::none(),
         }
     }
@@ -233,15 +246,14 @@ pub fn view(state: &Gallery, _window: Id) -> Element<'_, Message> {
             Some((screens, view, _)) => (screens.shown(), view),
             None => (state.compiled(), &state.view),
         };
-        tree::render(
-            &ui.root,
-            Ctx::new(ui, &state.reads, view, state.skin().document(), state.clock)
-                .with_kinds(&state.kinds)
-                .with_presentation(&state.presentation)
-                .with_viewport(Some(Rectangle::with_size(size).into())),
-            state.skin(),
-        )
-        .map(Message::Ui)
+        let mut ctx = Ctx::new(ui, &state.reads, view, state.skin().document(), state.clock)
+            .with_kinds(&state.kinds)
+            .with_presentation(&state.presentation)
+            .with_viewport(Some(Rectangle::with_size(size).into()));
+        if let Some(open) = &state.open {
+            ctx = ctx.with_context(open);
+        }
+        tree::render(&ui.root, ctx, state.skin()).map(Message::Ui)
     })
     .into()
 }

@@ -7292,6 +7292,7 @@ dependencies = [
  "kithara-ui-draw",
  "kithara-ui-input",
  "kithara-ui-lottie",
+ "kithara-ui-menu",
  "kithara-ui-shaping",
  "lucide-icons",
  "masonry",
@@ -7310,6 +7311,7 @@ dependencies = [
  "velato",
  "vello",
  "vello_encoding",
+ "web-sys",
  "wgpu 26.0.1",
  "window_clipboard",
  "winit",
@@ -7410,6 +7412,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "velato",
+]
+
+[[package]]
+name = "kithara-ui-menu"
+version = "0.0.1-alpha5"
+dependencies = [
+ "kithara-test-utils",
+ "kithara-workspace-hack",
 ]
 
 [[package]]

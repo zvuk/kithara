@@ -32,7 +32,8 @@ struct Grab {
 /// The host owns the offset, not the document. The document declares the
 /// window, and layout determines how far content can travel. Both hosts keep one
 /// instance so wheel distance and scrollbar drawing match.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub(crate) struct Window {
     pub(super) snap: Option<Box<Alignment>>,
     pub(super) accum: f32,
@@ -40,6 +41,7 @@ pub(crate) struct Window {
     extent: f32,
     grab: Option<Grab>,
     moved: Option<Instant>,
+    #[field(get(copy, const_fn), vis = "pub(crate)")]
     pub(super) offset: f32,
 }
 

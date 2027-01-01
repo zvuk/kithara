@@ -9,7 +9,8 @@ mod frontend;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 mod media;
-mod message;
+mod menu;
+pub(crate) mod message;
 mod open_url;
 mod overlay;
 #[cfg(all(test, not(target_arch = "wasm32")))]

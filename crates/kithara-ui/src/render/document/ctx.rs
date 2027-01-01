@@ -91,6 +91,8 @@ pub struct Ctx<'a: 'r, 'r> {
     reads: &'r dyn Reads,
     #[field(with, vis = "pub")]
     viewport: Option<Rect>,
+    #[field(with, option_set_some, vis = "pub")]
+    pub context: Option<&'r crate::render::OpenContext>,
     #[field(with, vis = "pub")]
     os_drop_zone: Option<&'a str>,
 }
@@ -148,6 +150,7 @@ impl<'a, 'r> Ctx<'a, 'r> {
             kinds: None,
             viewport: None,
             os_drop_zone: None,
+            context: None,
         }
     }
 
@@ -161,6 +164,17 @@ impl<'a, 'r> Ctx<'a, 'r> {
                 _ => *base,
             }),
         }
+    }
+
+    /// Every declaring context zone after `offset` moves each scroll path.
+    #[cfg(feature = "masonry")]
+    #[must_use]
+    pub(crate) fn context_zones_scrolled(
+        self,
+        viewport: Rect,
+        mut offset: impl FnMut(&str) -> f32,
+    ) -> Vec<crate::render::ContextZoneHit> {
+        crate::render::context::collect(self, viewport, &mut offset, true)
     }
 
     /// The instance of the module that takes drops and contains `at`.
@@ -257,8 +271,15 @@ impl<'a, 'r> Ctx<'a, 'r> {
             &mut Boxes(&sizes),
         );
         for (node, item) in cells.into_iter().zip(layout.items) {
-            let (w, h) = (item.size.width, item.size.height);
-            output.push((node, Rect { w, h, ..room }));
+            output.push((
+                node,
+                Rect {
+                    x: room.x + item.offset.x,
+                    y: room.y + item.offset.y,
+                    w: item.size.width,
+                    h: item.size.height,
+                },
+            ));
         }
         Some(output)
     }

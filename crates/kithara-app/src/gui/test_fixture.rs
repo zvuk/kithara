@@ -153,7 +153,12 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
     let preferences = TempDir::new().expect("a private preferences directory");
     let ui_wake = super::wake::UiWake::new();
     let boot = Boot {
-        ui: AppUi::new(package, &UiConfig::default(), runtime.clone()).expect("the UI compiles"),
+        ui: AppUi::new(
+            package,
+            &super::menu::prepared(&UiConfig::default()),
+            runtime.clone(),
+        )
+        .expect("the UI compiles"),
         snapshots: Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished())),
         library,
         #[cfg(not(target_arch = "wasm32"))]
@@ -161,7 +166,7 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
         palette: Palette::default(),
         settings: settings(runtime, &preferences.path().join("preferences.yaml")),
         #[cfg(feature = "masonry")]
-        ui_config: UiConfig::default(),
+        ui_config: super::menu::prepared(&UiConfig::default()),
         commands,
         config_path: String::new(),
         ui_wake,
@@ -437,9 +442,11 @@ pub(super) mod retained {
             settings,
         );
         let package = Rc::clone(&boot.ui.package);
+        let ui_config = boot.ui_config.clone();
         let mut ui = Ui::new(
             Studio::new(boot),
             Config::builder()
+                .settings(&ui_config)
                 .endpoints(package.registry())
                 .resolver(package.resolver())
                 .text(package.text())

@@ -1,5 +1,7 @@
 //! What only the retained host reads of the parts both hosts share.
 
+pub(crate) mod context;
+
 pub(crate) mod engine;
 pub(crate) mod event;
 pub mod external;

@@ -57,6 +57,10 @@ pub enum Key<'a> {
     PageDown,
     PageUp,
     Space,
+    /// The platform context-menu key.
+    ContextMenu,
+    /// The F10 function key.
+    F10,
     /// A key that types `text` in the active layout. Shortcuts match on
     /// `latin`: the typed character when it is one Latin-script character,
     /// otherwise the letter on the physical key.

@@ -32,8 +32,19 @@ where
 
     /// Tells the document that its window lost the focus.
     pub fn blur(&mut self) {
+        self.state.context.surface.borrow_mut().session.focused = false;
+        self.close_context();
         self.text(TextEvent::WindowFocusChange(false));
         self.lose_pointer();
+        self.settle();
+    }
+
+    /// Restores document focus after the window becomes active.
+    pub fn focus(&mut self) {
+        self.state.context.surface.borrow_mut().session.focused = true;
+        self.text(TextEvent::WindowFocusChange(true));
+        self.sync_context();
+        self.restore_context_focus();
         self.settle();
     }
 
@@ -108,8 +119,13 @@ where
         if self.root.suspended() {
             return Handled::No;
         }
-        if matches!(input,Input::Pointer(p) if p==PointerInput::cancel_every()) {
+        let cancelled = matches!(input, Input::Pointer(p) if p == PointerInput::cancel_every());
+        if cancelled {
             self.root.retire_presses();
+        }
+        if self.context_input(input) && !cancelled {
+            self.settle();
+            return Handled::Yes;
         }
         if self.root.take_pointer_reset() {
             self.pointers.retire();
@@ -176,7 +192,11 @@ where
 
     #[must_use]
     pub fn needs_frame(&self) -> bool {
-        self.presentation.needs_frame() || self.root.needs_frame()
+        let context = self.state.context.surface.borrow();
+        self.presentation.needs_frame()
+            || self.root.needs_frame()
+            || context.open.is_some()
+            || context.session.deadline().is_some()
     }
 
     /// Lights the drop zone under an OS file drag and hands the event to the application.
@@ -204,6 +224,7 @@ where
     }
 
     fn press_batch(&mut self, inclusive: bool) {
+        self.context_tick(inclusive);
         while self.root.fire_due(self.clock.elapsed, inclusive) {
             self.settle();
         }
@@ -265,9 +286,6 @@ where
             /// A host that owns a window applies it; a host without one can
             /// drop it, but takes it either way so the queue stays bounded.
             pub fn take_cursor(&mut self) -> Option<CursorIcon>;
-            /// Earliest pending gesture in elapsed UI time.
-            #[must_use]
-            pub fn next_press_deadline(&self)->Option<Duration>;
         }
     }
 }

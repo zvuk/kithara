@@ -1,4 +1,7 @@
-use std::{any::Any, cell::RefCell};
+#[path = "../drag/follow.rs"]
+mod follow;
+
+use std::{any::Any, cell::RefCell, rc::Rc};
 
 use iced::{
     Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
@@ -27,20 +30,16 @@ use super::{
     host::{Zone, blur_skipped},
 };
 use crate::{
-    hosts::{
-        drag::{Carried, DragSession},
-        window::DragGhost,
-    },
+    hosts::{context::Snapshot, drag::DragSession, window::DragGhost},
     iced::{
+        context,
         immediate::{Admission, Pressed, Release, Retired, cancel_captures, captured},
         layer::draw_host_layer,
-        table::carried,
     },
     interact::{
-        Input, LeadPointer, PointerButton, PointerInput, PointerPhase, PressKind::Cancel,
-        iced as iced_interact,
+        Input, LeadPointer, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
     },
-    render::{Published, Skin, UiEvent, presentation::Presentation},
+    render::{Published, Skin, presentation::Presentation},
     shaping::TextContext,
     view::Routes,
 };
@@ -51,9 +50,10 @@ struct DragRoot<'a> {
     child: Element<'a, Published>,
     skin: &'a Skin,
     presentation: Option<Presentation>,
-    ticket: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+    ticket: Option<Rc<std::cell::Cell<bool>>>,
     automatic: bool,
     skipped: usize,
+    snapshot: Option<Snapshot>,
 }
 
 #[cfg(test)]
@@ -80,10 +80,12 @@ pub(super) fn frame_root<'a>(
         ticket: presentation.map(Presentation::ready),
         automatic,
         skipped: 0,
+        snapshot: ctx.map(|ctx| Snapshot::capture(ctx, ctx.stage_room())),
     })
 }
 
 pub(super) struct Root {
+    menu: Rc<context::Held>,
     clock: PressClock,
     pub(super) session: DragSession,
     ghost: DragGhost,
@@ -182,61 +184,6 @@ impl Root {
         cursor
     }
 
-    fn follow(
-        &mut self,
-        event: &Event,
-        shell: &mut Shell<'_, Published>,
-        update: impl FnOnce(&mut Shell<'_, Published>),
-        mut operate: impl FnMut(&mut dyn Operation),
-    ) {
-        let mut published = Vec::new();
-        let mut local = Shell::new(&mut published);
-        update(&mut local);
-        super::host::absorb_shell(shell, &local);
-        if local.is_event_captured()
-            && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
-        {
-            let mut release = Release::default();
-            operate(&mut release);
-            self.retire(release.0);
-        }
-        let mut followed = false;
-        for event in published {
-            if matches!(&event, Published::Host(UiEvent::Window(command)) if command.takes_pointer())
-            {
-                self.lead.admits(PointerInput::cancel_every());
-            }
-            if let Published::Host(UiEvent::Press { event: p, .. }) = &event
-                && p.kind == Cancel
-            {
-                let up = PointerInput::new(p.contact, Some(p.button), PointerPhase::Up, None, 1);
-                self.lead.routes(up);
-            }
-            if !matches!(event, Published::Carry { .. }) {
-                shell.publish(event);
-                continue;
-            }
-            followed = true;
-            let dropped = self.session.follow(&event, |table, index| {
-                let mut lookup = Lookup {
-                    table,
-                    index,
-                    found: None,
-                };
-                operate(&mut lookup);
-                lookup.found
-            });
-            if let Some(dropped) = dropped {
-                shell.publish(dropped);
-            }
-        }
-        if !followed {
-            return;
-        }
-        self.ghost.carry(self.session.label());
-        shell.request_redraw();
-    }
-
     fn retire(&mut self, retired: Retired) {
         for (id, action) in retired {
             self.lead.admits(PointerInput {
@@ -290,6 +237,9 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
+        if self.root.menu.cancel.get() {
+            return;
+        }
         if self.pending {
             if let Some(count) = &mut self.skipped {
                 **count += 1;
@@ -343,26 +293,6 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
             #[expr(if self.pending { mouse::Interaction::None } else { $ })]
             fn mouse_interaction(&self, layout: Layout<'_>, cursor: Cursor, renderer: &Renderer) -> mouse::Interaction;
             fn index(&self) -> f32;
-        }
-    }
-}
-
-struct Lookup<'p> {
-    table: &'p str,
-    index: usize,
-    found: Option<Carried>,
-}
-
-impl Operation for Lookup<'_> {
-    fn custom(&mut self, _id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
-        if self.found.is_none() {
-            self.found = carried(state, self.table, self.index);
-        }
-    }
-
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        if self.found.is_none() {
-            operate(self);
         }
     }
 }
@@ -534,12 +464,15 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
 
     fn diff(&self, tree: &mut Tree) {
         let refused = tree.state.downcast_ref::<Root>().refused;
+        let menu = Rc::clone(&tree.state.downcast_ref::<Root>().menu);
+        menu.fresh.set(true);
         if tree.children.len() > 1 {
             *tree = tree.children.remove(1);
         }
         if self.pending() {
             let widget: &dyn IcedWidget<Published, Theme, Renderer> = self;
             let prior = std::mem::replace(tree, Tree::new(widget));
+            tree.state.downcast_mut::<Root>().menu = menu;
             tree.state.downcast_mut::<Root>().refused = refused;
             if !prior.state.downcast_ref::<Root>().refused {
                 tree.children.push(prior);
@@ -690,28 +623,48 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         } = tree;
         let root = state.downcast_mut::<Root>();
         let pending = self.pending() || children.len() > 1 || !root.clock.deferred.is_empty();
-        let Some(overlay) = self.child.as_widget_mut().overlay(
+        let menu = Rc::clone(&root.menu);
+        if let Some(snapshot) = &self.snapshot {
+            context::prepare(
+                &mut self.child,
+                &mut children[0],
+                layout,
+                renderer,
+                &menu,
+                snapshot.clone(),
+            );
+        }
+        let child = self.child.as_widget_mut().overlay(
             &mut children[0],
             layout,
             renderer,
             viewport,
             translation,
-        ) else {
+        );
+        if child.is_some() {
+            root.overlay_mouse = root.overlay_mouse.or(root.mouse);
+        } else {
             root.overlay_mouse = None;
-            return None;
-        };
-        root.overlay_mouse = root.overlay_mouse.or(root.mouse);
-        Some(overlay::Element::new(Box::new(DragOverlay {
-            pending,
-            skipped: Some(&mut self.skipped),
-            overlay,
-            root,
-            nested: false,
-        })))
+        }
+        let child = child.map(|overlay| {
+            overlay::Element::new(Box::new(DragOverlay {
+                pending,
+                skipped: Some(&mut self.skipped),
+                overlay,
+                root,
+                nested: false,
+            }))
+        });
+        if self.snapshot.is_some() {
+            Some(context::layer(child, menu, self.skin))
+        } else {
+            child
+        }
     }
 
     fn state(&self) -> State {
         State::new(Root {
+            menu: Rc::default(),
             clock: PressClock::new(self.elapsed, &self.routes),
             session: DragSession::default(),
             ghost: DragGhost::new(None, self.skin),
@@ -743,6 +696,14 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
+        let root = tree.state.downcast_mut::<Root>();
+        if root.menu.cancel.replace(false) {
+            let mut lost = Vec::new();
+            cancel_captures(&mut tree.children[0], &mut lost);
+            root.retire(lost);
+            root.session.cancel();
+            root.ghost.carry(None);
+        }
         let input = (event, cursor);
         let area = (layout, viewport);
         if self.replay(tree, input, area, renderer, clipboard, shell) {
@@ -962,15 +923,29 @@ fn settle_started(
     let at = pointer
         .at
         .map_or(Cursor::Unavailable, |point| Cursor::Available(point.into()));
-    if admission.preserve_focus.is_none() {
-        walk.child.operate(
-            &mut walk.children[0],
-            walk.layout,
-            walk.renderer,
-            &mut focusable::unfocus(),
-        );
+    if let Some(target) = &admission.target
+        && target.kind == super::geometry::PressKind::Activation
+        && let Some(path) = target.route.as_deref()
+    {
+        if admission.preserve_focus.is_none() {
+            walk.child.operate(
+                &mut walk.children[0],
+                walk.layout,
+                walk.renderer,
+                &mut focusable::unfocus(),
+            );
+        }
+        blur_skipped(&mut walk.children[0], admission.shell);
+        let mut focus =
+            super::widget_state_sync(path, (), |engine: &mut crate::engine::Engine, path, ()| {
+                if engine.focus_paths().any(|key| key == path) {
+                    engine.focus_path(Some(path));
+                }
+            });
+        let tree = &mut walk.children[0];
+        walk.child
+            .operate(tree, walk.layout, walk.renderer, &mut focus);
     }
-    blur_skipped(&mut walk.children[0], admission.shell);
     if let Some(mut pressed) = Pressed::of(Some(Input::Pointer(pointer)), at) {
         walk.child.operate(
             &mut walk.children[0],

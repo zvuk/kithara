@@ -45,6 +45,10 @@ pub struct UiConfig {
     #[builder(default)]
     #[patch(skip)]
     pub custom_kinds: BTreeSet<String>,
+    /// Registered context menu ids; unknown document ids fail compilation.
+    #[builder(default)]
+    #[patch(skip)]
+    pub context_menus: BTreeSet<String>,
     #[builder(default)]
     #[patch(nested)]
     pub limits: Limits,

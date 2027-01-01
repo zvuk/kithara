@@ -277,6 +277,7 @@ mod retained {
             .resolver(&resolver)
             .text(builtin::text_doc())
             .kinds(&kinds)
+            .settings(custom::config())
             .build();
         let mut off = Offscreen::new(width, height)
             .unwrap_or_else(|error| panic!("the page must rasterise: {error}"));
