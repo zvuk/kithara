@@ -78,10 +78,6 @@ impl Session {
         self.release = Some(id);
     }
 
-    pub(crate) fn cancel_hold(&mut self) {
-        self.hold = None;
-    }
-
     pub(crate) fn deadline(&self) -> Option<Duration> {
         self.hold.as_ref()?.state.next_deadline()
     }
@@ -150,7 +146,7 @@ impl Session {
     ) -> Drive {
         match input {
             Input::ModifiersChanged(modifiers) => self.modifiers = modifiers,
-            Input::Wheel(_) => self.cancel_hold(),
+            Input::Wheel(_) => self.hold = None,
             Input::KeyPressed { key, modifiers, .. } if opens_key(key, modifiers) => {
                 return focused.and_then(|key| snapshot.of(key)).map_or(
                     if open { Drive::Close } else { Drive::Pass },
@@ -184,12 +180,12 @@ impl Session {
             return Drive::Capture;
         }
         if pointer == crate::interact::PointerInput::cancel_every() {
-            self.cancel_hold();
+            self.hold = None;
             self.release = None;
             return if open { Drive::Close } else { Drive::Pass };
         }
         if opens_pointer(pointer, self.modifiers) {
-            self.cancel_hold();
+            self.hold = None;
             return pointer
                 .at
                 .and_then(|at| snapshot.at(at).map(|zone| (zone, at)))

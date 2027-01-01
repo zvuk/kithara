@@ -56,21 +56,18 @@ fn eq_radio(scope: &BTreeMap<String, String>, title: &str, bands: &str, selected
 
 fn module_header_menu(scope: &BTreeMap<String, String>) -> Option<Menu> {
     scope.get("module")?;
-    let mut menu = Menu::new();
-    menu.push(Item::Command(command(
+    Some(Menu::from_iter([Item::Command(command(
         "Hide module",
         "ui.module.toggle",
         scope.clone(),
-    )));
-    Some(menu)
+    ))]))
 }
 
 fn reset_menu(scope: &BTreeMap<String, String>) -> Option<Menu> {
     let mut written = scope.clone();
     let id = written.remove("id")?;
-    let mut menu = Menu::new();
-    menu.push(Item::Command(command("Reset", &id, written)));
-    Some(menu)
+    let item = Item::Command(command("Reset", &id, written));
+    Some(Menu::from_iter([item]))
 }
 
 fn command(title: &str, id: &str, scope: BTreeMap<String, String>) -> Command {

@@ -28,7 +28,6 @@ pub(crate) struct MenuPresenter<'document> {
 }
 
 impl<'document> MenuPresenter<'document> {
-    /// Builds the presenter for one open menu.
     pub(crate) fn new(
         menu: &'document Menu,
         skin: &'document Skin,
