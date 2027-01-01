@@ -595,7 +595,7 @@ fn recorder_rows_round_independently_without_a_carriage() {
         let list = paint_list(|list| meter.paint(list, data, area));
         let fills = filled_rects(&list);
         assert_eq!(fills.len(), 41);
-        for (row, count) in fills[1..].chunks_exact(20).zip(lit) {
+        for (row, count) in fills[1..].as_chunks::<20>().0.iter().zip(lit) {
             for (i, (rect, color)) in row.iter().enumerate() {
                 assert_eq!((rect.w, rect.h), (3.0, 8.0));
                 if i > 0 {
