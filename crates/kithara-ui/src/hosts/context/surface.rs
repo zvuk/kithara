@@ -18,6 +18,7 @@ pub(crate) struct Surface {
     pub(crate) state: MenuState,
     pub(crate) open: Option<OpenContext>,
     pub(crate) layers: Vec<HostLayer<MenuHit>>,
+    #[cfg(feature = "masonry")]
     pub(crate) fit: Option<crate::layout::FittedViewport>,
     text: Option<TextContext>,
 }

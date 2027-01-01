@@ -28,9 +28,10 @@ impl<Application: App> Ui<'_, Application> {
             );
             Snapshot {
                 clock: self.clock,
-                open: self.state.context.open_context(),
                 zones: ctx.context_zones_scrolled(viewport, |path| self.state.scroll_offset(path)),
                 viewport,
+                #[cfg(feature = "iced")]
+                open: None,
             }
         });
         self.state.context.surface.borrow_mut().fit = fit;

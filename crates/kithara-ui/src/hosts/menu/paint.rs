@@ -82,14 +82,14 @@ impl<'document> MenuPresenter<'document> {
             let left = parent.bounds.x - viewport.x;
             let right = parent.bounds.x + parent.bounds.w - viewport.x;
             let (origin, size, in_place) =
-                match place_beside(left, right, row.y - viewport.y, child, view) {
-                    Some(at) => (at, child, false),
-                    None => {
+                place_beside(left, right, row.y - viewport.y, child, view).map_or_else(
+                    || {
                         let size = self.measure(text, &submenu.menu, true, viewport);
                         let origin = pt(parent.bounds.x - viewport.x, parent.bounds.y - viewport.y);
                         (clamp_menu(origin, size, view), size, true)
-                    }
-                };
+                    },
+                    |at| (at, child, false),
+                );
             let placed = pt(origin.x + viewport.x, origin.y + viewport.y);
             if in_place {
                 surfaces.pop();

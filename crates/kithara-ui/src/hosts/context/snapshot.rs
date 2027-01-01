@@ -1,18 +1,22 @@
 use super::session::Anchor;
+#[cfg(feature = "iced")]
+use crate::render::{OpenContext, document::Ctx};
 use crate::{
     draw::{Pt, Rect},
-    render::{Clock, ContextRequest, ContextZoneHit, OpenContext, document::Ctx},
+    render::{Clock, ContextRequest, ContextZoneHit},
 };
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Snapshot {
     pub(crate) clock: Clock,
+    #[cfg(feature = "iced")]
     pub(crate) open: Option<OpenContext>,
     pub(crate) zones: Vec<ContextZoneHit>,
     pub(crate) viewport: Rect,
 }
 
 impl Snapshot {
+    #[cfg(feature = "iced")]
     pub(crate) fn capture(ctx: Ctx<'_, '_>, viewport: Rect) -> Self {
         Self {
             clock: ctx.clock,

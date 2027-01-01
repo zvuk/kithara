@@ -140,7 +140,7 @@ impl Engine {
         self.components
             .iter()
             .filter(|c| c.focusable())
-            .map(|c| c.path())
+            .map(RetainedComponent::path)
     }
 
     /// Focuses the text input at `path` with its whole text selected.

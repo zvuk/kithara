@@ -40,19 +40,15 @@ pub(super) struct Held {
 }
 
 #[cfg(target_arch = "wasm32")]
-impl Held {
-    fn attach_browser(&self) {
-        let mut browser = self.browser.borrow_mut();
-        if browser.is_none() {
-            *browser = browser::attach();
-        }
+fn attach_browser(held: &Held) {
+    let mut browser = held.browser.borrow_mut();
+    if browser.is_none() {
+        *browser = browser::attach();
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Held {
-    fn attach_browser(&self) {}
-}
+fn attach_browser(_: &Held) {}
 
 pub(crate) fn mount<'document>(
     child: Element<'document, Published>,
@@ -158,7 +154,7 @@ impl Widget<Published, Theme, Renderer> for Host<'_> {
         translation: Vector,
     ) -> Option<overlays::Element<'b, Published, Theme, Renderer>> {
         let child_layout = layout.children().next()?;
-        tree.state.downcast_ref::<Held>().attach_browser();
+        attach_browser(tree.state.downcast_ref::<Held>());
         focus::prepare(
             &mut self.child,
             &mut tree.children[0],

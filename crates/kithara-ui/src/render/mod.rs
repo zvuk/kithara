@@ -1,5 +1,6 @@
 pub mod address;
-pub mod context;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) mod context;
 pub mod custom;
 pub mod document;
 pub mod event;
@@ -14,7 +15,8 @@ pub mod theme;
 mod zoom;
 
 pub use address::{Node, Scope, Walk};
-pub use context::ContextZoneHit;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) use context::ContextZoneHit;
 pub use document::{Clock, Ctx, PlacedMount, Snap};
 pub use event::{
     Carry, ContextRequest, ControlAction, OpenContext, OsFileEvent, Published, UiEvent,

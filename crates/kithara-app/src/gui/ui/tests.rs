@@ -3694,58 +3694,65 @@ mod strip_geometry {
 
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn eq_menu_opens_only_from_secondary_press_on_the_eq_zone() {
-        let renderer = renderer().await;
+        let mut renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
-        let window = Size::new(1280.0, 900.0);
-        let boxes = lay_out_root_mixer(&ui, &renderer, window, 3);
+        let size = Size::new(1280.0, 900.0);
+        let boxes = lay_out_root_mixer(&ui, &renderer, size, 3);
         let reads = StripReads { bands: 3 };
-        let view = ViewState::default();
-        let ctx = Ctx::new(&ui, &reads, &view, builtin::skin_doc(), Clock::default());
-        let viewport = ::kithara::ui::draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: window.width,
-            h: window.height,
-        };
-        let at = |rect: Rect| ::kithara::ui::draw::Pt {
-            x: rect.x + rect.w * 0.5,
-            y: rect.y + rect.h * 0.5,
-        };
-
-        for path in ["mixer/a/channel", "mixer/a/volume"] {
-            let hit = ctx.context_zone_at(viewport, at(boxes[path]));
-            assert!(
-                hit.as_ref().is_none_or(|zone| zone.menu != "eq"),
-                "{path} must not answer the EQ menu"
+        let request = |at: Point, button: Button, renderer: &mut Renderer| {
+            let mut view = ViewState::default();
+            let ctx = Ctx::new(&ui, &reads, &view, builtin::skin_doc(), Clock::default())
+                .with_viewport(Some(iced::Rectangle::with_size(size).into()));
+            let element = tree::render(&ui.root, ctx, builtin::skin());
+            let mut interface = UserInterface::build(element, size, Cache::default(), renderer);
+            let mut messages = Vec::new();
+            let _ = interface.update(
+                &[
+                    Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                    Event::Mouse(mouse::Event::ButtonPressed(button)),
+                ],
+                Cursor::Available(at),
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
             );
+            messages
+                .into_iter()
+                .filter_map(|published| ui.views().settle(published, &reads, &mut view))
+                .find_map(|event| match event {
+                    UiEvent::Context(request) => Some(request),
+                    _ => None,
+                })
+        };
+        for path in ["mixer/a/channel", "mixer/a/volume"] {
+            let hit = request(center(boxes[path]), Button::Right, &mut renderer);
+            assert!(hit.is_none_or(|hit| hit.menu != "eq"), "{path}");
         }
         let outer = boxes["mixer/a/outer"];
-        let on_outer = ctx.context_zone_at(
-            viewport,
-            ::kithara::ui::draw::Pt {
-                x: outer.x + outer.w * 0.5,
-                y: outer.y + 20.0,
-            },
+        assert!(
+            request(
+                Point::new(outer.x + outer.w / 2.0, outer.y + 20.0),
+                Button::Right,
+                &mut renderer
+            )
+            .is_none_or(|hit| hit.menu != "eq")
         );
-        assert!(on_outer.as_ref().is_none_or(|zone| zone.menu != "eq"));
-
-        let eq = boxes["mixer/a/eq"];
-        let press = at(eq);
-        let hit = ctx
-            .context_zone_at(viewport, press)
-            .expect("the EQ block answers a context request");
-        assert_eq!(hit.menu, "eq");
-        assert_eq!(hit.scope.get("deck").map(String::as_str), Some("a"));
-        assert!(hit.key.contains("/eq"));
-        assert!(press.x >= hit.bounds.x && press.x <= hit.bounds.x + hit.bounds.w);
-        assert!(press.y >= hit.bounds.y && press.y <= hit.bounds.y + hit.bounds.h);
-        let other = ctx
-            .context_zone_at(viewport, at(boxes["mixer/b/eq"]))
-            .expect("deck B EQ answers");
-        assert_eq!(other.scope.get("deck").map(String::as_str), Some("b"));
-        let knob = ctx
-            .context_zone_at(viewport, at(boxes["mixer/a/three-band/high-3"]))
-            .expect("an EQ knob answers reset");
+        for deck in ["a", "b"] {
+            let eq = boxes[&format!("mixer/{deck}/eq")];
+            let at = Point::new(eq.x + eq.w / 2.0, eq.y + 2.0);
+            assert!(request(at, Button::Left, &mut renderer).is_none());
+            let hit = request(at, Button::Right, &mut renderer).expect("the EQ padding answers");
+            assert_eq!(hit.menu, "eq");
+            assert_eq!(hit.scope.get("deck").map(String::as_str), Some(deck));
+            assert!(hit.key.ends_with("/eq"));
+            assert_eq!((hit.at.x, hit.at.y), (at.x, at.y));
+        }
+        let knob = request(
+            center(boxes["mixer/a/three-band/high-3"]),
+            Button::Right,
+            &mut renderer,
+        )
+        .expect("the EQ knob answers");
         assert_eq!(knob.menu, "reset");
     }
 

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use iced::{
-    Event, Rectangle, Renderer, Size, Theme,
+    Event, Renderer, Size, Theme,
     advanced::{
         Clipboard, Shell,
         layout::{Layout, Node},
@@ -173,11 +173,10 @@ impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
         shell: &mut Shell<'_, Published>,
     ) {
         self.drive(event, pointer, shell);
-        if !shell.is_event_captured() {
-            if let Some((child, node)) = self.child.get_mut().as_mut().zip(layout.children().next())
-            {
-                child.update(event, node, pointer, renderer, clipboard, shell);
-            }
+        if !shell.is_event_captured()
+            && let Some((child, node)) = self.child.get_mut().as_mut().zip(layout.children().next())
+        {
+            child.update(event, node, pointer, renderer, clipboard, shell);
         }
     }
 }

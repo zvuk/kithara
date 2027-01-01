@@ -166,15 +166,8 @@ impl<'a, 'r> Ctx<'a, 'r> {
         }
     }
 
-    /// Every declaring context zone in this viewport, unscrolled.
-    #[cfg(any(feature = "iced", feature = "masonry"))]
-    #[must_use]
-    pub fn context_zones(self, viewport: Rect) -> Vec<crate::render::ContextZoneHit> {
-        self.context_zones_scrolled(viewport, |_| 0.0)
-    }
-
     /// Every declaring context zone after `offset` moves each scroll path.
-    #[cfg(any(feature = "iced", feature = "masonry"))]
+    #[cfg(feature = "masonry")]
     #[must_use]
     pub(crate) fn context_zones_scrolled(
         self,
@@ -182,28 +175,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
         mut offset: impl FnMut(&str) -> f32,
     ) -> Vec<crate::render::ContextZoneHit> {
         crate::render::context::collect(self, viewport, &mut offset, true)
-    }
-
-    /// The deepest declaring zone under `at`. A nested child wins on equal area.
-    #[cfg(any(feature = "iced", feature = "masonry"))]
-    #[must_use]
-    pub fn context_zone_at(self, viewport: Rect, at: Pt) -> Option<crate::render::ContextZoneHit> {
-        self.context_zones(viewport)
-            .into_iter()
-            .rfind(|hit| crate::render::context::hit_at(hit, at))
-    }
-
-    /// The zone an expansion key names, when it still stands in this viewport.
-    #[cfg(any(feature = "iced", feature = "masonry"))]
-    #[must_use]
-    pub fn context_zone_of(
-        self,
-        viewport: Rect,
-        key: &str,
-    ) -> Option<crate::render::ContextZoneHit> {
-        self.context_zones(viewport)
-            .into_iter()
-            .rfind(|hit| hit.key == key)
     }
 
     /// The instance of the module that takes drops and contains `at`.

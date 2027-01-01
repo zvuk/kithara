@@ -23,9 +23,6 @@ impl ContextMenuHost {
     pub(crate) fn is_open(&self) -> bool {
         self.surface.borrow().is_open()
     }
-    pub(crate) fn open_context(&self) -> Option<crate::render::OpenContext> {
-        self.surface.borrow().open.clone()
-    }
     pub(crate) fn deadline(&self) -> Option<kithara_platform::time::Duration> {
         self.surface.borrow().deadline()
     }

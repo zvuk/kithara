@@ -205,7 +205,7 @@ impl MenuState {
         let len = self.level().map_or(0, Menu::len);
         let start = self
             .highlight
-            .unwrap_or(if delta > 0 { len.saturating_sub(1) } else { 0 });
+            .unwrap_or_else(|| if delta > 0 { len.saturating_sub(1) } else { 0 });
         let next = (1..=len)
             .map(|step| {
                 if delta > 0 {

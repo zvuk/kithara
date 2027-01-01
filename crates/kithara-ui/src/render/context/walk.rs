@@ -156,10 +156,10 @@ impl Walk<'_, '_, '_> {
             ExpandedNode::Optional { child, .. }
             | ExpandedNode::Reveal { child, .. }
             | ExpandedNode::Pressable { child, .. } => {
-                self.visit(child, room, clip, transform, scrolls)
+                self.visit(child, room, clip, transform, scrolls);
             }
             ExpandedNode::Popover { anchor, .. } => {
-                self.visit(anchor, room, clip, transform, scrolls)
+                self.visit(anchor, room, clip, transform, scrolls);
             }
             ExpandedNode::Stage { children, .. } => {
                 for child in children {
@@ -285,10 +285,11 @@ fn content_box(ctx: Ctx<'_, '_>, node: &ExpandedNode, room: Rect, snapshot: &dyn
 fn resolve_dim(dim: crate::size::Dim, least: f32, room: f32) -> f32 {
     match dim {
         crate::size::Dim::Fixed(value) => value,
-        crate::size::Dim::Range { min, max } => room.clamp(min, max.unwrap_or(room.max(min))),
-        crate::size::Dim::Fill => room,
+        crate::size::Dim::Range { min, max } => {
+            room.clamp(min, max.unwrap_or_else(|| room.max(min)))
+        }
         crate::size::Dim::Shrink if least > 0.0 => least,
-        crate::size::Dim::Shrink => room,
+        crate::size::Dim::Fill | crate::size::Dim::Shrink => room,
     }
 }
 

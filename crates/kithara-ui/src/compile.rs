@@ -23,7 +23,7 @@ use crate::{
     layout::{Axis, FrameCorners, FrameSides, LayoutNode, SplitChild, Viewport, parse_layout},
     module::{Behavior, ChromeStyle, MeasureAxis},
     registry::{BuiltinEndpoints, EndpointRegistry},
-    resolve::load_module_graph,
+    resolve::{ModuleSet, load_module_graph},
     room,
     size::{
         BlockNode, Cell, Cells, SizeSpec, Snapshot, at_least, axis_min, combine_horizontal,
@@ -492,6 +492,19 @@ impl Compiler<'_> {
         }
     }
 
+    fn load_module(
+        &self,
+        source: &str,
+        layout_uri: &SourceUri,
+    ) -> Result<(SourceUri, ModuleSet), UiDocError> {
+        let graph =
+            load_module_graph(self.resolver, Some(layout_uri), source, &self.config.limits)?;
+        for (origin, doc) in &graph.1.defs {
+            validate::check_context_tree(&doc.root, origin, &self.config.context_menus)?;
+        }
+        Ok(graph)
+    }
+
     fn build_module(
         &mut self,
         at: ModuleAt<'_>,
@@ -499,15 +512,9 @@ impl Compiler<'_> {
     ) -> Result<CompiledNode, UiDocError> {
         let instance = &at.instance.0;
         let args = substitute_map(&BTreeMap::new(), layout_uri, at.with, instance)?;
-        let (module_uri, set) = load_module_graph(
-            self.resolver,
-            Some(layout_uri),
-            at.source,
-            &self.config.limits,
-        )?;
+        let (module_uri, set) = self.load_module(at.source, layout_uri)?;
         let endpoints = self.endpoints;
         let kinds = &self.config.custom_kinds;
-        let menus = &self.config.context_menus;
         let states = &mut *self.states;
         let mut visitor = |site: ControlSite<'_>, origin: &SourceUri| {
             validate::check_controls(site, origin, endpoints, kinds)?;
@@ -531,9 +538,6 @@ impl Compiler<'_> {
             states.note_site(site, instance, origin, site.path)?;
             Ok(None)
         };
-        for (origin, doc) in &set.defs {
-            validate::check_context_tree(&doc.root, origin, menus)?;
-        }
         let document = set.def(&module_uri)?;
         validate::check_module_bindings(document, &module_uri, self.endpoints)?;
         let mut expander = Expander::new(

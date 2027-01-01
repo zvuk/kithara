@@ -37,7 +37,6 @@ fn row(index: usize) -> MenuHit {
 
 fn ready(menu: &Menu) -> MenuState {
     let mut state = MenuState::default();
-    state.reset();
     let _ = MenuPresenter::new(menu, builtin::skin(), &mut state);
     state
 }

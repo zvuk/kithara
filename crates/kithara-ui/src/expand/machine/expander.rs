@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use super::{
     super::{
         BlockSpec, Budget, ButtonSpec, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
-        ExpandedModule, ExpandedNode, MagnetSpec, MeasureSpec, SlotWrites,
+        ExpandedModule, ExpandedNode, HintSpec, MagnetSpec, MeasureSpec, SlotWrites,
         binding_subst::{
             intern_binding, intern_module_text, intern_module_text_opt, intern_optional_binding,
             intern_text, resolve_optional_param, resolve_param, substitute_binding,
@@ -632,6 +632,19 @@ impl Presses<'_> {
     }
 }
 
+fn pressable_about(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    declared: &Presses<'_>,
+    extra: &ExtraBindings,
+    path: &str,
+) -> Result<(Option<ButtonSpec>, Option<HintSpec>), UiDocError> {
+    Ok((
+        intern_button(context, machine, declared.name, extra.active.as_ref(), path)?,
+        intern_hint(context, machine, extra.hint.as_ref(), path)?,
+    ))
+}
+
 fn expand_pressable(
     context: &Context<'_>,
     node: &ControlNode,
@@ -678,6 +691,7 @@ fn expand_pressable(
         },
         &context.origin,
     )?;
+    let (button, hint) = pressable_about(context, machine, declared, &extra, &path)?;
     Ok(ExpandedNode::Pressable {
         art,
         path: machine
@@ -687,8 +701,8 @@ fn expand_pressable(
         press: intern_binding(machine.interner, &press, &context.origin)?,
         secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
-        button: intern_button(context, machine, declared.name, active, &path)?,
-        hint: intern_hint(context, machine, extra.hint.as_ref(), &path)?,
+        button,
+        hint,
         hover_background: declared.hover_background,
         child: boxed_child(context, child, depth, machine)?,
     })

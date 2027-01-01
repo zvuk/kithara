@@ -96,7 +96,7 @@ fn with_pair(
 
 #[cfg(test)]
 mod tests {
-    use kithara::platform::sync::Arc;
+    use kithara_platform::sync::Arc;
     use kithara_test_utils::kithara;
 
     use super::*;

@@ -29,6 +29,15 @@ enum Lead {
     Prev,
 }
 
+struct RowInk<'item> {
+    title: &'item str,
+    shortcut: Option<&'item str>,
+    icon: Option<&'item IconId>,
+    lead: Lead,
+    lit: bool,
+    is_enabled: bool,
+}
+
 impl MenuPresenter<'_> {
     pub(super) fn paint_slot(
         &self,
@@ -48,12 +57,14 @@ impl MenuPresenter<'_> {
                     text,
                     list,
                     row,
-                    "Back",
-                    None,
-                    None,
-                    Lead::Prev,
-                    lit,
-                    true,
+                    &RowInk {
+                        title: "Back",
+                        shortcut: None,
+                        icon: None,
+                        lead: Lead::Prev,
+                        lit,
+                        is_enabled: true,
+                    },
                 );
             }
             Slot::Item(index) => {
@@ -73,12 +84,14 @@ impl MenuPresenter<'_> {
                         text,
                         list,
                         row,
-                        &command.title,
-                        hint,
-                        command.icon.as_ref(),
-                        lead,
-                        lit,
-                        command.is_enabled,
+                        &RowInk {
+                            title: &command.title,
+                            shortcut: hint,
+                            icon: command.icon.as_ref(),
+                            lead,
+                            lit,
+                            is_enabled: command.is_enabled,
+                        },
                     );
                     return;
                 }
@@ -104,12 +117,14 @@ impl MenuPresenter<'_> {
                         text,
                         list,
                         row,
-                        &submenu.title,
-                        None,
-                        submenu.icon.as_ref(),
-                        Lead::Next,
-                        lit,
-                        submenu.is_enabled,
+                        &RowInk {
+                            title: &submenu.title,
+                            shortcut: None,
+                            icon: submenu.icon.as_ref(),
+                            lead: Lead::Next,
+                            lit,
+                            is_enabled: submenu.is_enabled,
+                        },
                     ),
                     Item::Command(_) | Item::Check(_) | Item::Radio(_) => {}
                 }
@@ -118,62 +133,48 @@ impl MenuPresenter<'_> {
     }
 }
 
-fn row_color(skin: &Skin, is_enabled: bool, lit: bool) -> Rgba {
-    if !is_enabled {
-        skin.rgba(ColorRole::Disabled)
-    } else if lit {
-        skin.rgba(skin.tree.scope_selected_text)
-    } else {
-        skin.rgba(skin.dual_ring_knob.menu_text.color)
-    }
-}
-
 fn paint_ink(
     skin: &Skin,
     text: &mut TextContext,
     list: &mut DrawListBuilder,
     row: Rect,
-    title: &str,
-    shortcut: Option<&str>,
-    icon: Option<&IconId>,
-    lead: Lead,
-    lit: bool,
-    is_enabled: bool,
+    ink: &RowInk<'_>,
 ) {
-    if lit {
+    if ink.lit {
         list.fill_rect(row, skin.rgba(skin.tree.scope_selected_background));
     }
-    let color = row_color(skin, is_enabled, lit);
-    match lead {
-        Lead::None => {
-            if let Some(icon) = icon {
-                paint_icon(skin, text, list, row, icon, color);
-            }
-        }
+    let role_color = match (ink.is_enabled, ink.lit) {
+        (false, _) => ColorRole::Disabled,
+        (true, true) => skin.tree.scope_selected_text,
+        (true, false) => skin.dual_ring_knob.menu_text.color,
+    };
+    let color = skin.rgba(role_color);
+    if matches!(ink.lead, Lead::None | Lead::Next)
+        && let Some(icon) = ink.icon
+    {
+        paint_icon(skin, text, list, row, icon, color);
+    }
+    match ink.lead {
         Lead::Check => mark_check(list, row, color),
         Lead::Dot => list.fill_circle(
             pt(row.x + PAD + MARK / 2.0, row.y + row.h / 2.0),
             skin.dual_ring_knob.mark_size / 2.0,
             color,
         ),
-        Lead::Next => {
-            if let Some(icon) = icon {
-                paint_icon(skin, text, list, row, icon, color);
-            }
-            chevron(list, row, color, false);
-        }
+        Lead::Next => chevron(list, row, color, false),
         Lead::Prev => chevron(list, row, color, true),
+        Lead::None => {}
     }
     let role = skin.dual_ring_knob.menu_text;
     written(
         (list, text),
-        (title, role),
+        (ink.title, role),
         color,
         (row.x + PAD + MARK, row),
     );
-    if let Some(shortcut) = shortcut {
+    if let Some(shortcut) = ink.shortcut {
         let run = text.shape(shortcut, role, None);
-        let trail = if lead == Lead::Next {
+        let trail = if ink.lead == Lead::Next {
             CHEVRON + PAD
         } else {
             0.0

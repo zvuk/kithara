@@ -165,75 +165,80 @@ impl Session {
                     },
                 );
             }
-            Input::Pointer(pointer) => {
-                if self.release == Some(pointer.id)
-                    && matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel)
-                {
-                    self.release = None;
-                    return Drive::Capture;
-                }
-                if pointer == crate::interact::PointerInput::cancel_every() {
-                    self.cancel_hold();
-                    self.release = None;
-                    return if open { Drive::Close } else { Drive::Pass };
-                }
-                if opens_pointer(pointer, self.modifiers) {
-                    self.cancel_hold();
-                    return pointer
-                        .at
-                        .and_then(|at| snapshot.at(at).map(|zone| (zone, at)))
-                        .map_or(
-                            if open { Drive::Close } else { Drive::Pass },
-                            |(zone, at)| {
-                                self.release = Some(pointer.id);
-                                Drive::Open(self.issue(zone, at))
-                            },
-                        );
-                }
-                if open {
-                    return Drive::Pass;
-                }
-                if pointer.id != MOUSE && pointer.presses_primary() {
-                    if let Some((zone, at)) =
-                        pointer.at.and_then(|at| snapshot.at(at).map(|z| (z, at)))
-                    {
-                        let Ok(policy) = PressPolicy::new(
-                            Some(Duration::from_millis(zone.hold_ms)),
-                            None,
-                            None,
-                            HOLD_TOLERANCE,
-                        ) else {
-                            return Drive::Pass;
-                        };
-                        let mut state = PressState::default();
-                        let _ = state.input(
-                            &policy,
-                            pointer,
-                            Hit::new(Some(at), zone.bounds),
-                            snapshot.clock.elapsed,
-                            |_| {},
-                        );
-                        self.hold = Some(Hold {
-                            policy,
-                            state,
-                            zone: zone.clone(),
-                            at,
-                        });
-                    }
-                } else if let Some(hold) = &mut self.hold {
-                    let _ = hold.state.input(
-                        &hold.policy,
-                        pointer,
-                        Hit::new(pointer.at, hold.zone.bounds),
-                        snapshot.clock.elapsed,
-                        |_| {},
-                    );
-                    if !hold.state.is_pressed() {
-                        self.hold = None;
-                    }
-                }
-            }
+            Input::Pointer(pointer) => return self.pointer(pointer, snapshot, open),
             _ => {}
+        }
+        Drive::Pass
+    }
+    fn pointer(
+        &mut self,
+        pointer: crate::interact::PointerInput,
+        snapshot: &Snapshot,
+        open: bool,
+    ) -> Drive {
+        if self.release == Some(pointer.id)
+            && matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel)
+        {
+            self.release = None;
+            return Drive::Capture;
+        }
+        if pointer == crate::interact::PointerInput::cancel_every() {
+            self.cancel_hold();
+            self.release = None;
+            return if open { Drive::Close } else { Drive::Pass };
+        }
+        if opens_pointer(pointer, self.modifiers) {
+            self.cancel_hold();
+            return pointer
+                .at
+                .and_then(|at| snapshot.at(at).map(|zone| (zone, at)))
+                .map_or(
+                    if open { Drive::Close } else { Drive::Pass },
+                    |(zone, at)| {
+                        self.release = Some(pointer.id);
+                        Drive::Open(self.issue(zone, at))
+                    },
+                );
+        }
+        if open {
+            return Drive::Pass;
+        }
+        if pointer.id != MOUSE && pointer.presses_primary() {
+            if let Some((zone, at)) = pointer.at.and_then(|at| snapshot.at(at).map(|z| (z, at))) {
+                let Ok(policy) = PressPolicy::new(
+                    Some(Duration::from_millis(zone.hold_ms)),
+                    None,
+                    None,
+                    HOLD_TOLERANCE,
+                ) else {
+                    return Drive::Pass;
+                };
+                let mut state = PressState::default();
+                let _ = state.input(
+                    &policy,
+                    pointer,
+                    Hit::new(Some(at), zone.bounds),
+                    snapshot.clock.elapsed,
+                    |_| {},
+                );
+                self.hold = Some(Hold {
+                    policy,
+                    state,
+                    zone: zone.clone(),
+                    at,
+                });
+            }
+        } else if let Some(hold) = &mut self.hold {
+            let _ = hold.state.input(
+                &hold.policy,
+                pointer,
+                Hit::new(pointer.at, hold.zone.bounds),
+                snapshot.clock.elapsed,
+                |_| {},
+            );
+            if !hold.state.is_pressed() {
+                self.hold = None;
+            }
         }
         Drive::Pass
     }

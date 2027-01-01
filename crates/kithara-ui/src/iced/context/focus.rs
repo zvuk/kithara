@@ -111,14 +111,13 @@ pub(super) fn prepare(
         surface.close();
     }
     if let Some(open) = snapshot.open {
-        if surface.session.accepts(&open.request, &surface.snapshot) {
-            if surface
+        if surface.session.accepts(&open.request, &surface.snapshot)
+            && surface
                 .open
                 .as_ref()
                 .is_none_or(|o| o.request.token != open.request.token)
-            {
-                surface.show(open.request, open.menu);
-            }
+        {
+            surface.show(open.request, open.menu);
         }
     } else if surface.open.is_some() {
         surface.close();

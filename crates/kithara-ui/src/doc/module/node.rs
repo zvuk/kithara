@@ -24,46 +24,30 @@ use crate::{
 #[non_exhaustive]
 pub enum ControlNode {
     Row {
-        #[serde(default)]
         id: Option<NodeId>,
-        /// The context menu this node answers with.
-        #[serde(default)]
         context: Option<ContextMenu>,
-        #[serde(default)]
         side: Option<Param<RowSide>>,
-        #[serde(default)]
         size: Option<SizeSpec>,
         /// Measures the declared box on this axis and reveals the children
         /// whose threshold it reaches.
-        #[serde(default)]
         measure: Option<MeasureAxis>,
-        #[serde(default)]
         gap: Option<f32>,
         /// Where a child shorter than the row sits across it. Centred unless
         /// the document says otherwise, which is what every row said before
         /// this field existed.
         #[serde(default = "node_parts::centred")]
         align: TextAlign,
-        #[serde(default)]
         pad: Option<f32>,
         /// Per-axis override of `pad`.
-        #[serde(default)]
         pad_x: Option<f32>,
-        #[serde(default)]
         pad_y: Option<f32>,
         /// Hairlines on the requested sides; absent means no border.
-        #[serde(default)]
         frame: Option<FrameSides>,
         /// Fill behind the children; absent means transparent.
-        #[serde(default)]
         background: Option<ColorRole>,
-        #[serde(default)]
         background_alpha: Option<f32>,
-        #[serde(default)]
         active: Option<BindingRef>,
-        #[serde(default)]
         active_background: Option<ColorSource>,
-        #[serde(default)]
         frame_color: Option<ColorRole>,
         #[serde(default)]
         active_frame_color: Option<ColorRole>,
@@ -81,8 +65,6 @@ pub enum ControlNode {
     Column {
         #[serde(default)]
         id: Option<NodeId>,
-        /// The context menu this node answers with.
-        #[serde(default)]
         context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,
@@ -189,8 +171,6 @@ pub enum ControlNode {
     /// Makes its child a click target that publishes on this node's path.
     Pressable {
         id: NodeId,
-        /// The context menu this node answers with.
-        #[serde(default)]
         context: Option<ContextMenu>,
         #[serde(default)]
         disabled: Option<BindingRef>,
@@ -528,7 +508,6 @@ pub enum ControlNode {
     },
     Crossfader {
         id: NodeId,
-        #[serde(default)]
         context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,
@@ -867,8 +846,6 @@ pub enum ControlNode {
     },
     Knob {
         id: NodeId,
-        /// The context menu this node answers with.
-        #[serde(default)]
         context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,

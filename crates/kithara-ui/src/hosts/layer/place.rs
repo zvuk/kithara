@@ -11,10 +11,11 @@ pub(crate) fn place_popover(
     viewport: solve::Size,
     align: PopoverAlign,
 ) -> Pt {
+    const FRAME_OVERHANG: f32 = 1.0;
+
     if let Some(point) = pointer {
         return place_context_menu(point, surface, viewport);
     }
-    const FRAME_OVERHANG: f32 = 1.0;
 
     let from = anchor;
     let below = from.y + from.h;
