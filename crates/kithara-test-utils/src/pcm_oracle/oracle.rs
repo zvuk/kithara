@@ -20,6 +20,8 @@ mod consts {
     pub(super) const MICROS_PER_MS: u32 = 1_000;
     pub(super) const MICROS_PER_SECOND: u64 = 1_000_000;
     pub(super) const MS_PER_SECOND: f64 = 1_000.0;
+    /// Pair residual weights sum to at most 16 in absolute value. Double this bound for rounding.
+    pub(super) const RESIDUAL_BOUND: f64 = 32.0;
     pub(super) const SILENCE: f64 = 1e-7;
     pub(super) const STREAMING_GAP_US: u32 = 1_500;
 }
@@ -84,22 +86,16 @@ impl ContinuityOracle {
         assert!(!samples.is_empty(), "empty PCM capture");
         assert!(samples.len().is_multiple_of(channels), "partial PCM frame");
         if let Some(i) = samples.iter().position(|sample| !sample.is_finite()) {
-            panic!(
-                "nonfinite PCM at frame {}, channel {}",
-                i / channels,
-                i % channels
-            );
+            let (frame, channel) = (i / channels, i % channels);
+            panic!("nonfinite PCM at frame {frame}, channel {channel}");
         }
         let oracle = Self::new(profile.into(), sample_rate);
         let mut artifacts = Vec::new();
         let mut pcm = Vec::with_capacity(samples.len() / channels);
         for channel in 0..channels {
             pcm.clear();
-            pcm.extend(
-                samples
-                    .chunks_exact(channels)
-                    .map(|frame| f64::from(frame[channel])),
-            );
+            let frames = samples.chunks_exact(channels);
+            pcm.extend(frames.map(|frame| f64::from(frame[channel])));
             oracle.edges(&pcm, channel, &mut artifacts);
             oracle.dropouts(&pcm, channel, &mut artifacts);
         }
@@ -114,9 +110,8 @@ impl ContinuityOracle {
             assert!(bound.is_finite() && bound > 0.0, "invalid step bound");
         }
         let frames = |micros: u32| -> usize {
-            (u64::from(sample_rate) * u64::from(micros))
-                .div_ceil(consts::MICROS_PER_SECOND)
-                .as_()
+            let scaled = u64::from(sample_rate) * u64::from(micros);
+            scaled.div_ceil(consts::MICROS_PER_SECOND).as_()
         };
         let min_gap = match config.profile {
             OracleProfile::StrictUnit => frames(consts::MICROS_PER_MS),
@@ -136,18 +131,32 @@ impl ContinuityOracle {
         count * consts::MS_PER_SECOND / f64::from(self.sample_rate)
     }
 
+    /// Cover every lag after a large slope. Check the first DC pair even on smooth spans.
     fn edges(&self, pcm: &[f64], channel: usize, artifacts: &mut Vec<ContinuityArtifact>) {
         let floor = self.config.step_floor;
-        let mut before = Envelope::default();
-        let mut after = Envelope::default();
+        let limit = floor.min(consts::DC_THRESHOLD) / consts::RESIDUAL_BOUND;
+        let window = self.dc_window;
+        let mut changed = 0;
+        let candidates = (1..pcm.len()).filter(|&i| {
+            if (pcm[i] - pcm[i - 1]).abs() > limit {
+                changed = i;
+            }
+            i - changed <= window + consts::FLANK_START
+                || (pcm[i] - pcm[i - window]).abs() > consts::DC_THRESHOLD
+        });
+        let flank = |i: usize| {
+            let start = (i + consts::FLANK_START).min(pcm.len());
+            start..(start + window).min(pcm.len())
+        };
+        let (mut before, mut after) = (Envelope::default(), Envelope::default());
         let mut last_click = None;
-        for frame in 1..pcm.len() {
-            let end = frame - 1;
-            let start = (frame + consts::FLANK_START).min(pcm.len());
-            let stop = (start + self.dc_window).min(pcm.len());
-            before.slide(pcm, end.saturating_sub(self.dc_window)..end);
-            after.slide(pcm, start..stop);
-
+        let mut cursor = 0;
+        for frame in candidates {
+            for end in cursor..frame {
+                before.slide(pcm, end.saturating_sub(window)..end);
+                after.slide(pcm, flank(end + 1));
+            }
+            cursor = frame;
             let delta = pcm[frame] - pcm[frame - 1];
             let first = delta.abs();
             let second = pcm[..frame]
@@ -169,7 +178,7 @@ impl ContinuityOracle {
             let curvature = consts::DIFFERENCE_RATIO * curvature_before.max(curvature_after);
             let bound = floor.max(level * self.config.envelope_ratio);
             let pulse = if head {
-                head_residual(&pcm[frame..], &future, &pcm[start..stop], rms_after)
+                head_residual(&pcm[frame..], &future, &pcm[flank(frame)], rms_after)
             } else if forward.abs() <= bound.max(noise) {
                 0.0
             } else if !after.has_trend_window() && past.can_extrapolate(rms_before) {
@@ -187,7 +196,7 @@ impl ContinuityOracle {
                     artifacts.push(ContinuityArtifact {
                         channel,
                         duration_ms: self.duration_ms(1),
-                        frame: if at_step { frame } else { frame - 1 },
+                        frame: frame - usize::from(!at_step),
                         kind: ContinuityArtifactKind::StepClick,
                         magnitude: first.max(second).max(centered).max(pulse),
                         rms_after,
@@ -220,8 +229,7 @@ impl ContinuityOracle {
         if !short_edge && !aligned {
             return None;
         }
-        let mut past = Envelope::default();
-        let mut future = Envelope::default();
+        let (mut past, mut future) = (Envelope::default(), Envelope::default());
         past.slide(pcm, frame - self.dc_window..frame);
         future.slide(pcm, frame..frame + self.dc_window);
         let (past, future) = past.predict(&future, pcm, frame);
@@ -297,13 +305,9 @@ fn same_phase(before: &[f64], after: &[f64]) -> bool {
         return false;
     }
     let offset = after[middle] - before[middle];
-    before
-        .iter()
-        .zip(after)
-        .filter(|&(a, b)| (b - a - offset).abs() > 2.0 * f64::from(f32::EPSILON))
-        .take(consts::MAX_CLICK_FRAMES + 1)
-        .count()
-        <= consts::MAX_CLICK_FRAMES
+    let pairs = before.iter().zip(after);
+    let mut errors = pairs.filter(|&(a, b)| (b - a - offset).abs() > 2.0 * f64::from(f32::EPSILON));
+    errors.nth(consts::MAX_CLICK_FRAMES).is_none()
 }
 
 /// Use the opposite cycle at a capture edge. Two exact cycles meet at their wrap.
