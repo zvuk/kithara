@@ -1,7 +1,7 @@
 use std::{array, ops::Range};
 
 use firewheel::node::{ProcInfo, ProcStore};
-use kithara_command::{Due, LevelInbox};
+use kithara_command::{Due, LevelInbox, Seq};
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::SessionAnchor;
 use triple_buffer::Input;
@@ -15,6 +15,7 @@ use super::{
     frontier::Frontier,
 };
 use crate::{
+    api::TransportRevision,
     consts::{
         CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES,
         CYCLE_MAX_DESTINATIONS, CYCLE_MAX_EVENTS, CYCLE_OUTSTANDING_EVENTS,
@@ -178,7 +179,6 @@ pub(super) struct Slot {
     pub(super) generation: u32,
     pub(super) epoch: SessionEpoch,
     pub(super) order: u32,
-    pub(super) verify: bool,
     pub(super) period: f64,
     pub(super) origin: f64,
     pub(super) frame: SessionFrame,
@@ -210,9 +210,19 @@ type Project = fn(
     SessionEpoch,
 );
 
+#[derive(Clone, Copy)]
+pub(super) struct PendingLaunch {
+    pub(super) seq: Seq,
+    pub(super) at: SessionFrame,
+    pub(super) target: SessionFrame,
+    pub(super) origin: f64,
+    pub(super) revision: TransportRevision,
+}
+
 pub(crate) struct CycleRuntime {
     /// The first accepted install supplies the projector for this transport.
     pub(crate) projector: Option<Project>,
+    pub(super) pending_launches: Vec<PendingLaunch>,
     pub(super) slots: [Slot; CYCLE_MAX_CYCLES],
     pub(super) outputs: [Output; CYCLE_MAX_DESTINATIONS],
     pub(super) fences: Vec<Fence>,
@@ -234,7 +244,6 @@ impl Slot {
             generation: 0,
             epoch: SessionEpoch::new(0),
             order: 0,
-            verify: false,
             period: 0.0,
             origin: 0.0,
             frame: SessionFrame::new(0),
@@ -288,7 +297,6 @@ impl Slot {
         self.state = SlotState::Empty;
         self.outputs = 0;
         self.lead = 0;
-        self.verify = false;
         self.frame = SessionFrame::new(0);
         self.active = 0;
         self.sequence = None;
@@ -321,6 +329,7 @@ impl CycleRuntime {
     pub(crate) fn new(observation: Option<Input<CycleObservation>>, root_capacity: usize) -> Self {
         Self {
             projector: None,
+            pending_launches: Vec::with_capacity(root_capacity),
             slots: array::from_fn(|_| Slot::empty()),
             outputs: array::from_fn(|_| Output {
                 plan: Vec::with_capacity(CYCLE_DESTINATION_EVENTS),
@@ -338,6 +347,33 @@ impl CycleRuntime {
             max_lead: 0,
             published: false,
         }
+    }
+
+    pub(crate) fn park_launch<'inbox>(
+        &mut self,
+        due: Due<'inbox, HostProtocol>,
+        revision: TransportRevision,
+    ) -> Option<Due<'inbox, HostProtocol>> {
+        let Some((header, _)) = decode(due.commands()) else {
+            return Some(due);
+        };
+        if header.operation != Operation::Install {
+            return Some(due);
+        }
+        if self.pending_launches.len() == self.pending_launches.capacity() {
+            due.refuse(TransportProcessError::CycleCapacity);
+            return None;
+        }
+        let at = due.at();
+        let seq = due.defer();
+        self.pending_launches.push(PendingLaunch {
+            seq,
+            at,
+            target: header.target,
+            origin: header.origin,
+            revision,
+        });
+        None
     }
 
     pub(crate) fn apply_due(
@@ -552,7 +588,6 @@ impl CycleRuntime {
         }
         if header.operation == Operation::Install {
             slot.order = self.registrations;
-            slot.verify = true;
             slot.id = header.cycle;
             slot.generation = header.generation;
             slot.epoch = header.epoch;

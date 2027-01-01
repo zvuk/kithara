@@ -17,7 +17,7 @@ use triple_buffer::{Input, Output, triple_buffer};
 use super::{SamplerError, SamplerOutputs, SamplerRegistration, projection::Projection};
 use crate::{
     BeatCycle, EventBatch, EventSink, EventSource, InstrumentDeck, MusicalEvent, OccurrenceId,
-    PrepareInstrument, ReleaseScope, open_cycle_block,
+    PrepareInstrument, ReleaseScope, SequencedSource,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -222,13 +222,6 @@ fn sum(planes: &[&mut [f32]], mut mask: u32, [left, right]: [&mut [f32]; 2], ran
     }
 }
 
-/// One event producer and its prepared instrument.
-#[non_exhaustive]
-pub struct SequencedSource<Seq, Inst> {
-    seq: Seq,
-    instrument: Inst,
-}
-
 impl<S: HasPool<f32>, Seq: EventSource<Event = MusicalEvent> + Send + 'static>
     PrepareInstrument<S, SamplerDeck<Seq>> for Sampler
 {
@@ -272,34 +265,7 @@ impl<S: HasPool<f32>, Seq: EventSource<Event = MusicalEvent> + Send + 'static>
             enabled: false,
         };
         let _ = deck.send.try_push(live);
-        Ok((
-            SequencedSource {
-                seq: deck.seq,
-                instrument,
-            },
-            layout,
-        ))
-    }
-}
-
-impl<Seq, Inst> DeckSource for SequencedSource<Seq, Inst>
-where
-    Seq: EventSource<Event = MusicalEvent> + Send,
-    Inst: EventSink<MusicalEvent> + DeckSource,
-{
-    fn stage_block(&mut self, store: &ProcStore, info: &ProcInfo) {
-        self.instrument.stage_block(store, info);
-        if let Some(block) = open_cycle_block(store, info) {
-            self.instrument.handle_batch(self.seq.events(&block));
-        }
-    }
-
-    delegate::delegate! {
-        to self.instrument {
-            fn release_notes(&mut self, at: SessionFrame);
-            fn render_stereo(&mut self, bus: [&mut [f32]; 2], range: Range<usize>, context: Option<&RenderContext<'_>>, bypass: Option<[&mut [f32]; 2]>) -> bool;
-            fn set_sample_rate(&mut self, rate: NonZeroU32);
-        }
+        Ok((SequencedSource::new(deck.seq, instrument), layout))
     }
 }
 

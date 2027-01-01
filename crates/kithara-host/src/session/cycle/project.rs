@@ -6,12 +6,17 @@ use kithara_sync::{SessionAnchor, SessionBeat};
 use num_traits::cast::ToPrimitive;
 
 use super::{
-    command::Operation,
+    command::{Operation, decode},
     event::{CycleFault, CycleObservation, CycleState, CycleSummary},
+    frontier::Frontier,
     launch::lead_frames,
     runtime::{CycleRuntime, Occurrence, Sequence, SlotState, Staged},
 };
-use crate::{consts::CYCLE_OUTSTANDING_EVENTS, rt::AppliedSpans, session::queue::HostProtocol};
+use crate::{
+    consts::CYCLE_OUTSTANDING_EVENTS,
+    rt::{AppliedSpans, Span},
+    session::{queue::HostProtocol, transport::TransportProcessError},
+};
 
 fn push_law(
     laws: &mut Vec<(SessionFrame, SessionAnchor)>,
@@ -82,11 +87,18 @@ impl CycleRuntime {
     }
 
     fn collect_laws(&mut self, spans: &AppliedSpans, start: SessionFrame) -> bool {
+        self.collect_applied(&spans.closed, spans.current, start);
+        for &(frame, anchor) in &self.frontier.laws {
+            push_law(&mut self.laws, frame, anchor);
+        }
+        self.laws.is_empty()
+    }
+
+    fn collect_applied(&mut self, closed: &[Span], current: Span, start: SessionFrame) {
         self.laws.clear();
-        let applied = spans
-            .closed
+        let applied = closed
             .iter()
-            .chain(std::iter::once(&spans.current))
+            .chain(std::iter::once(&current))
             .filter_map(|span| {
                 span.anchor
                     .map(|anchor| (start + FrameCount::new(span.offset), anchor))
@@ -94,10 +106,87 @@ impl CycleRuntime {
         for (frame, anchor) in applied {
             push_law(&mut self.laws, frame, anchor);
         }
-        for &(frame, anchor) in &self.frontier.laws {
-            push_law(&mut self.laws, frame, anchor);
+    }
+
+    pub(crate) fn finish_launches(
+        &mut self,
+        root: &mut LevelInbox<'_, HostProtocol>,
+        closed: &[Span],
+        current: Span,
+        start: SessionFrame,
+        frames: usize,
+        epoch: SessionEpoch,
+    ) {
+        let Some(target) = self
+            .pending_launches
+            .iter()
+            .map(|pending| pending.target)
+            .max()
+        else {
+            return;
+        };
+        let end = start + FrameCount::new(frames);
+        let bound = end.max(target + FrameCount::new(1));
+        self.collect_applied(closed, current, start);
+        let mut ready = self.collect_pending(root, current, bound, epoch);
+        if ready.is_ok() {
+            let accepted = self
+                .pending_launches
+                .iter()
+                .filter(|pending| self.verify_launch(pending.origin, pending.target).is_ok());
+            if let Some(target) = accepted.map(|pending| pending.target).max() {
+                root.abort_undecided(target + FrameCount::new(1));
+                self.collect_applied(closed, current, start);
+                ready = self.collect_pending(root, current, bound, epoch);
+            }
         }
-        self.laws.is_empty()
+        for index in 0..self.pending_launches.len() {
+            let pending = self.pending_launches[index];
+            let Some(due) = root.resume(pending.seq, start, pending.at) else {
+                continue;
+            };
+            let valid = ready.and_then(|()| {
+                let (header, _) = decode(due.commands()).ok_or(TransportProcessError::CycleEdit)?;
+                self.verify_launch(header.origin, header.target)
+            });
+            match valid.and_then(|()| self.apply_due(&due, epoch)) {
+                Ok(()) => due.apply(pending.revision),
+                Err(error) => due.refuse(error),
+            }
+        }
+        self.pending_launches.clear();
+    }
+
+    fn collect_pending(
+        &mut self,
+        root: &LevelInbox<'_, HostProtocol>,
+        current: Span,
+        bound: SessionFrame,
+        epoch: SessionEpoch,
+    ) -> Result<(), TransportProcessError> {
+        Frontier::collect(root, current, bound, epoch, &mut self.laws).map_err(
+            |fault| match fault {
+                CycleFault::Capacity => TransportProcessError::CycleCapacity,
+                _ => TransportProcessError::InvalidBeatRange,
+            },
+        )
+    }
+
+    fn verify_launch(
+        &self,
+        origin: f64,
+        target: SessionFrame,
+    ) -> Result<(), TransportProcessError> {
+        if self.laws.is_empty() {
+            return Err(TransportProcessError::InvalidBeatRange);
+        }
+        let frame = self
+            .frame_at(origin)
+            .map_err(|_| TransportProcessError::InvalidBeatRange)?;
+        if frame != target {
+            return Err(TransportProcessError::CycleStaleProjection);
+        }
+        Ok(())
     }
 
     fn cursor_at(
@@ -298,11 +387,7 @@ impl CycleRuntime {
         }
         self.block = Some((epoch, frames));
         for index in 0..self.slots.len() {
-            let fault = sealed.err().or_else(|| {
-                self.verify(index)
-                    .and_then(|()| self.generate(index, end))
-                    .err()
-            });
+            let fault = sealed.err().or_else(|| self.generate(index, end).err());
             if self.slots[index].taken()
                 && let Some(fault) = fault
             {
@@ -392,17 +477,5 @@ impl CycleRuntime {
         } else {
             (cursor.0.checked_add(1).ok_or(CycleFault::Timing)?, 0)
         })
-    }
-
-    fn verify(&mut self, index: usize) -> Result<(), CycleFault> {
-        if !self.slots[index].verify {
-            return Ok(());
-        }
-        self.slots[index].verify = false;
-        let slot = &self.slots[index];
-        if self.frame_at(slot.origin)? != slot.frame {
-            return Err(CycleFault::StaleProjection);
-        }
-        Ok(())
     }
 }

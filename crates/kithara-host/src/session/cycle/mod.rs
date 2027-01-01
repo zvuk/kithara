@@ -11,6 +11,7 @@ pub(crate) mod launch;
 pub(crate) mod project;
 pub(crate) mod runtime;
 pub(crate) mod snapshot;
+mod source;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -27,3 +28,4 @@ pub use launch::{ResolvedLaunch, resolve_launch};
 pub(crate) use runtime::CycleRuntime;
 pub use runtime::{BeatCycle, CycleBlock, EventSink, EventSource, open_cycle_block};
 pub use snapshot::CycleSnapshot;
+pub use source::SequencedSource;

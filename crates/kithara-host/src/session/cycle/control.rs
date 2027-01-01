@@ -326,6 +326,9 @@ fn rejected(reason: Rejection<TransportProcessError>) -> CycleReject {
             required: 1,
             available: 0,
         },
+        Rejection::Refused(TransportProcessError::CycleStaleProjection) => {
+            CycleReject::StaleProjection
+        }
         Rejection::Refused(_) => CycleReject::Refused,
         Rejection::Stale => CycleReject::StaleRevision,
     }

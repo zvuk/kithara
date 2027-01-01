@@ -253,6 +253,9 @@ impl TransportState {
                 });
             match staged {
                 Ok((staged, next, grid)) => {
+                    let Some(due) = cycles.park_launch(due, next) else {
+                        continue;
+                    };
                     if let Err(error) = cycles.apply_due(&due, session_grid.epoch()) {
                         due.refuse(error);
                         continue;
@@ -267,6 +270,14 @@ impl TransportState {
                 Err(error) => due.refuse(error),
             }
         }
+        cycles.finish_launches(
+            &mut root,
+            closed,
+            *current,
+            start,
+            info.frames,
+            session_grid.epoch(),
+        );
         Ok(())
     }
 
