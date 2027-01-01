@@ -142,5 +142,5 @@ pub(super) fn decode(parts: &[HostPart]) -> Option<(EditHeader, Execute)> {
         Operation::Replace => events > 0 && bindings == 0,
         _ => events == 0 && bindings == 0,
     };
-    (shaped && counted).then_some((*header, *apply))
+    (shaped && counted).then_some((*header, *execute))
 }
