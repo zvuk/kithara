@@ -46,19 +46,21 @@ fn eq_menu(state: &Kithara, scope: &BTreeMap<String, String>) -> Option<Menu> {
 }
 
 fn eq_radio(scope: &BTreeMap<String, String>, title: &str, bands: &str, selected: &str) -> Item {
+    let mut written = scope.clone();
+    written.insert("bands".to_owned(), bands.to_owned());
     Item::Radio(Radio {
-        command: command(title, "deck.eq.mode", with_pair(scope, "bands", bands)),
+        command: command(title, "deck.eq.mode", written),
         is_selected: bands == selected,
     })
 }
 
 fn module_header_menu(scope: &BTreeMap<String, String>) -> Option<Menu> {
-    let module = scope.get("module")?;
+    scope.get("module")?;
     let mut menu = Menu::new();
     menu.push(Item::Command(command(
         "Hide module",
         "ui.module.toggle",
-        with_pair(scope, "module", module),
+        scope.clone(),
     )));
     Some(menu)
 }
@@ -82,16 +84,6 @@ fn command(title: &str, id: &str, scope: BTreeMap<String, String>) -> Command {
         shortcut: None,
         is_enabled: true,
     }
-}
-
-fn with_pair(
-    scope: &BTreeMap<String, String>,
-    name: &str,
-    value: &str,
-) -> BTreeMap<String, String> {
-    let mut next = scope.clone();
-    next.insert(name.to_owned(), value.to_owned());
-    next
 }
 
 #[cfg(test)]

@@ -42,9 +42,6 @@ pub(in crate::expand) struct Context<'a> {
     pub(in crate::expand) text: &'a TextDoc,
     pub(in crate::expand) args: BTreeMap<String, String>,
     pub(in crate::expand) origin: SourceUri,
-    /// The module instance this expansion belongs to, which every include
-    /// under it shares. State a document keeps is named under it, so a close
-    /// button an included surface carries turns the flag its includer reads.
     pub(in crate::expand) instance: String,
     pub(in crate::expand) prefix: String,
     /// Fill mounted in the template `content` slot.
@@ -89,8 +86,6 @@ impl Context<'_> {
     }
 }
 
-/// Cross-cutting expansion state threaded through recursion, including the
-/// structural address used to preserve expanded include roots.
 pub(crate) struct Expander<'m, 'v> {
     pub(in crate::expand) interner: &'m mut Interner,
     pub(in crate::expand) shaders: &'m mut ShaderCache,
@@ -100,6 +95,7 @@ pub(crate) struct Expander<'m, 'v> {
     pub(super) budget: &'m mut Budget,
     pub(super) visitor: &'m mut ControlVisitor<'v>,
     declarations: BTreeMap<String, Option<Interaction>>,
+    contextual: bool,
     pub(crate) interactions: BTreeMap<String, Behavior>,
     text: &'m TextDoc,
     surface: Option<Surface>,
@@ -130,6 +126,7 @@ impl<'m, 'v> Expander<'m, 'v> {
             text,
             visitor,
             declarations: BTreeMap::new(),
+            contextual: false,
             interactions: BTreeMap::new(),
             surface: None,
             address: Vec::new(),
@@ -709,8 +706,6 @@ struct Track<'a> {
     to: Option<&'a Pose>,
 }
 
-/// The pose survives expansion rather than being folded into the control, so
-/// the render pass can move it between frames from whatever drives it.
 fn expand_object(
     context: &Context<'_>,
     node: &ControlNode,
@@ -862,7 +857,17 @@ pub(in crate::expand) fn walk(
     depth: usize,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
-    match node {
+    let outer = machine.contextual;
+    machine.contextual |= node.context().is_some();
+    if machine.contextual
+        && let ControlNode::Pressable { id, double, .. } = node
+    {
+        machine
+            .declarations
+            .entry(child_path(&context.prefix, id))
+            .or_insert_with(|| Some(super::press::contextual(double.is_some())));
+    }
+    let result = match node {
         row @ ControlNode::Row { .. } => expand_row(context, row, depth, machine),
         column @ ControlNode::Column { .. } => expand_column(context, column, depth, machine),
         ControlNode::Scroll { id, size, child } => {
@@ -979,5 +984,7 @@ pub(in crate::expand) fn walk(
             };
             expand_control(context, control, id, depth, machine)
         }
-    }
+    };
+    machine.contextual = outer;
+    result
 }

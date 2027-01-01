@@ -87,8 +87,10 @@ fn popover_menu_hit_enablement_and_keyboard_agree() {
     iced.secondary_at(INNER);
     let after = capture(&mut ui);
     let (left, top, right, bottom) = before
-        .chunks_exact(4)
-        .zip(after.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<4>().0.iter())
         .enumerate()
         .filter(|(_, (a, b))| a != b)
         .map(|(i, _)| {
@@ -203,8 +205,16 @@ fn hold_scroll_reorder_reuse_and_late_answer_agree() {
         iced.finger_at(3, P::Down, INNER);
         ui.frame(MS(ms));
         tick(&mut iced, INNER, ms);
+        assert!(writes(ui.app()).is_empty() && writes(iced.app()).is_empty());
+        finger(&mut ui, P::Up, INNER);
+        iced.finger_at(3, P::Up, INNER);
         assert_eq!(requests(ui.app()).len(), usize::from(ms == 600));
         assert_eq!(requests(iced.app()).len(), usize::from(ms == 600));
+        let taps = usize::from(ms == 599);
+        assert_eq!(
+            (writes(ui.app()).len(), writes(iced.app()).len()),
+            (taps, taps)
+        );
     }
     let (mut ui, mut iced) = both(HOLD, &["row"], Board::default());
     finger(&mut ui, P::Down, INNER);
@@ -228,18 +238,6 @@ fn hold_scroll_reorder_reuse_and_late_answer_agree() {
     finger(&mut ui, P::Up, moved);
     iced.finger_at(3, P::Up, moved);
     assert!(requests(ui.app()).is_empty() && requests(iced.app()).is_empty());
-    let (mut ui, mut iced) = both(HOLD, &["row"], Board::default());
-    finger(&mut ui, P::Down, INNER);
-    iced.finger_at(3, P::Down, INNER);
-    ui.frame(MS(600));
-    tick(&mut iced, INNER, 600);
-    finger(&mut ui, P::Up, INNER);
-    iced.finger_at(3, P::Up, INNER);
-    assert_eq!(
-        (requests(ui.app()).len(), requests(iced.app()).len()),
-        (1, 1)
-    );
-    assert!(writes(ui.app()).is_empty() && writes(iced.app()).is_empty());
     let (mut ui, mut iced) = both(KEYS, &["row"], keyed(10, Some(20)));
     secondary(&mut ui, INNER);
     iced.secondary_at(INNER);

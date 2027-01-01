@@ -8,6 +8,7 @@ use iced::{
         mouse::{self, Cursor},
         overlay::{self, Nested},
         renderer,
+        widget::Operation,
     },
 };
 
@@ -106,7 +107,8 @@ impl Menu<'_, '_> {
             Drive::Pass => {}
         }
         self.held.surface.borrow_mut().layout(self.skin);
-        if self.held.surface.borrow().deadline().is_some() || self.held.surface.borrow().is_open() {
+        let surface = self.held.surface.borrow();
+        if surface.session.deadline().is_some() || surface.open.is_some() {
             shell.request_redraw();
         }
     }
@@ -114,15 +116,16 @@ impl Menu<'_, '_> {
 
 impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
-        Node::with_children(
-            bounds,
-            self.child
-                .get_mut()
-                .as_mut()
-                .map(|c| c.layout(renderer, bounds))
-                .into_iter()
-                .collect(),
-        )
+        self.child
+            .get_mut()
+            .as_mut()
+            .map_or_else(|| Node::new(bounds), |child| child.layout(renderer, bounds))
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        if let Some(child) = self.child.get_mut().as_mut() {
+            child.operate(layout, renderer, operation);
+        }
     }
 
     fn draw(
@@ -133,13 +136,8 @@ impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
         layout: Layout<'_>,
         pointer: Cursor,
     ) {
-        if let Some((child, node)) = self
-            .child
-            .borrow_mut()
-            .as_mut()
-            .zip(layout.children().next())
-        {
-            child.draw(renderer, theme, style, node, pointer);
+        if let Some(child) = self.child.borrow_mut().as_mut() {
+            child.draw(renderer, theme, style, layout, pointer);
         }
         let mut surface = self.held.surface.borrow_mut();
         surface.layout(self.skin);
@@ -164,9 +162,8 @@ impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
         self.child
             .borrow_mut()
             .as_mut()
-            .zip(layout.children().next())
-            .map_or(mouse::Interaction::None, |(c, node)| {
-                c.mouse_interaction(node, pointer, renderer)
+            .map_or(mouse::Interaction::None, |child| {
+                child.mouse_interaction(layout, pointer, renderer)
             })
     }
 
@@ -181,9 +178,9 @@ impl overlay::Overlay<Published, Theme, Renderer> for Menu<'_, '_> {
     ) {
         self.drive(event, pointer, shell);
         if !shell.is_event_captured()
-            && let Some((child, node)) = self.child.get_mut().as_mut().zip(layout.children().next())
+            && let Some(child) = self.child.get_mut().as_mut()
         {
-            child.update(event, node, pointer, renderer, clipboard, shell);
+            child.update(event, layout, pointer, renderer, clipboard, shell);
         }
     }
 }

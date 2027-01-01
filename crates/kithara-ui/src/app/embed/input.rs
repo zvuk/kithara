@@ -192,10 +192,11 @@ where
 
     #[must_use]
     pub fn needs_frame(&self) -> bool {
+        let context = self.state.context.surface.borrow();
         self.presentation.needs_frame()
             || self.root.needs_frame()
-            || self.state.context.is_open()
-            || self.state.context.deadline().is_some()
+            || context.open.is_some()
+            || context.session.deadline().is_some()
     }
 
     /// Lights the drop zone under an OS file drag and hands the event to the application.

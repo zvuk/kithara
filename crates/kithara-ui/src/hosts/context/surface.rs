@@ -1,5 +1,3 @@
-use kithara_platform::time::Duration;
-
 use super::{Drive, Session, Snapshot};
 use crate::{
     hosts::{
@@ -24,10 +22,6 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
-    pub(crate) fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
     pub(crate) fn sync(&mut self, snapshot: Snapshot) -> bool {
         let valid = self.session.sync(&snapshot);
         if self.snapshot.clock.frame != snapshot.clock.frame {
@@ -72,7 +66,7 @@ impl Surface {
                 Input::KeyPressed { .. } | Input::KeyReleased { .. } | Input::InputMethod(_)
             )
         {
-            return (Drive::Capture, None);
+            return (Drive::Pass, None);
         }
         let snapshot = self.snapshot.clone();
         let open = self.open.is_some();
@@ -130,9 +124,5 @@ impl Surface {
                 self.snapshot.viewport,
             );
         }
-    }
-
-    pub(crate) fn deadline(&self) -> Option<Duration> {
-        self.session.deadline()
     }
 }

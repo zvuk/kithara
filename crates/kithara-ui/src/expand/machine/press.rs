@@ -7,7 +7,7 @@ use super::{
     },
     expander::{Context, Expander},
 };
-use crate::error::UiDocError;
+use crate::{error::UiDocError, module::Interaction};
 
 pub(super) fn pressable_about(
     context: &Context<'_>,
@@ -32,4 +32,18 @@ pub(super) fn pressable_about(
         button,
         intern_hint(context, machine, extra.hint.as_ref(), path)?,
     ))
+}
+
+mod consts {
+    pub(super) const DOUBLE_MS: u64 = 300;
+    pub(super) const TOLERANCE: f32 = 8.0;
+}
+
+pub(super) fn contextual(double: bool) -> Interaction {
+    Interaction::Press {
+        hold_ms: None,
+        stages: None,
+        double_ms: double.then_some(consts::DOUBLE_MS),
+        tolerance: consts::TOLERANCE,
+    }
 }

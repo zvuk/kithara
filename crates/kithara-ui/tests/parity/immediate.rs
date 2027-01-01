@@ -195,10 +195,10 @@ impl<'a, A: App> Immediate<'a, A> {
             let frame = Rectangle::with_size(self.size);
             let ctx = Ctx::new(ui, reads, &self.view, skin.document(), self.clock)
                 .with_viewport(Some(frame.into()));
-            let ctx = match self.open.as_ref() {
-                Some(open) => ctx.with_context(open),
-                None => ctx,
-            };
+            let ctx = self
+                .open
+                .as_ref()
+                .map_or(ctx, |open| ctx.with_context(open));
             if ui.has_layers {
                 let rule = self.app.transition();
                 tree::try_present(&ui.root, ctx, skin, &self.presentation, rule)

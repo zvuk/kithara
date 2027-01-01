@@ -164,7 +164,7 @@ impl<Application: App> Ui<'_, Application> {
         self.root
             .next_press_deadline()
             .into_iter()
-            .chain(self.state.context.deadline())
+            .chain(self.state.context.surface.borrow().session.deadline())
             .min()
     }
 }
