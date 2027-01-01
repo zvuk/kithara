@@ -126,7 +126,9 @@ impl Decks {
         // they sound, so the summed decks never reach the session limiter.
         let mute = |muted| {
             move |queue: &QueueControl<TestPools>| {
-                queue.mix(When::Next, DeckMixSettingsChange::Muted(muted))
+                queue
+                    .mix(When::Next, DeckMixSettingsChange::Muted(muted))
+                    .map(drop)
             }
         };
         for (control, _) in decks.slots.iter().skip(1) {

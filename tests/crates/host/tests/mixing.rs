@@ -385,10 +385,12 @@ impl MixHarness {
         self.host
             .run(move || {
                 players.iter().zip(levels).try_for_each(|(player, level)| {
-                    player.mix(
-                        When::Next,
-                        DeckMixSettingsChange::Crossfader(crossfader(level)),
-                    )
+                    player
+                        .mix(
+                            When::Next,
+                            DeckMixSettingsChange::Crossfader(crossfader(level)),
+                        )
+                        .map(drop)
                 })
             })
             .await

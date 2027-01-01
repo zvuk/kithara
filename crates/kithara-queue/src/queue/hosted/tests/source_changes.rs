@@ -632,7 +632,7 @@ async fn burst(#[by_ref] worker_owner: &WorkerOwner, #[case] hosted: bool, #[cas
                 let ticket = rig.queue.control().post(command).unwrap();
                 with_pass(&mut rig.queue, &mut rig.deck, HostedDeck::drain);
                 let answer = spawn_sync(move || ticket.wait_until(Instant::now()));
-                assert!(matches!(answer.await.unwrap(), Ok(Ok(()))));
+                assert!(matches!(answer.await.unwrap(), Ok(Ok(_))));
             } else {
                 rig.submit(command);
             }

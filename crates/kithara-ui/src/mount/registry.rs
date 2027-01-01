@@ -165,7 +165,7 @@ macro_rules! controls {
                     .label(*label)
                     .options(options)
                     .build();
-            StatusDot {} { label, dot_size, tone, active_tone, active } => painted
+            StatusDot {} { label, dot_size, tone, active_tone, active } => apply
                 $crate::mount::StatusDot,
                 $crate::mount::badge::status_dot::host::StatusDot::builder()
                     .maybe_active(active.as_ref())

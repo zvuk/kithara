@@ -23,7 +23,7 @@ pub use preview::LayoutPreview;
 pub(crate) use text::Text;
 pub(crate) use tree::{Tree, search_bar};
 pub(crate) use viewport::{
-    Admission, Pressed, Viewport, blur_window, clipped, project_capture, viewport_window,
+    Admission, Pressed, Viewport, blur_window, project_capture, viewport_window,
 };
 pub(crate) use wave::MiniWave;
 pub(crate) use wheel::WheelSurface;

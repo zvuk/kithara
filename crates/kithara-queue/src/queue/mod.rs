@@ -19,12 +19,12 @@ mod transition;
 mod types;
 mod view;
 
-pub(crate) use command::QueuePostbox;
+pub(crate) use command::{QueueMailbox, QueuePostbox};
 #[cfg(test)]
 pub(crate) use state::tests::{WorkerOwner, worker_owner};
 
 pub use self::{
-    command::QueueCommand,
+    command::{QueueCommand, QueueTicket},
     meter::OutputMeter,
     state::{Queue, QueueControl},
     types::{PlaybackView, Transition},

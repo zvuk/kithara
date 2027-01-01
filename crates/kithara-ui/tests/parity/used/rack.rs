@@ -1,25 +1,28 @@
-use std::sync::LazyLock;
+use std::{cell::Cell, sync::LazyLock};
 
 use iced::{
     keyboard::key::{Code, Named},
     time::Instant,
     window::Event::RedrawRequested,
 };
+use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
+    app::{App, Ui},
     builtin,
     draw::{Pt, Rect},
     ids::SourceUri,
-    interact::{Input, Key, MOUSE, PointerButton, PointerInput, PointerPhase},
-    render::{Skin, UiEvent, WriteValue},
+    interact::{Input, Key, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase},
+    render::{ReadValue, Reads, Skin, UiEvent, WriteValue},
     skin::parse_skin_over,
     source::MemResolver,
 };
 
 use super::{
+    dial::{config as dial_config, endpoints as dial_endpoints, write as dial_write},
     modal::{
-        Holds, Page, Step, WINDOW, both, centre, compiled, laid, modal, page, play_retained, query,
-        with_retained,
+        Holds, Page, Step, WINDOW, both, centre, compile_page, compiled, laid, modal, page,
+        play_retained, query, with_retained,
     },
     press::trigger,
 };
@@ -721,5 +724,368 @@ fn a_rail_over_a_full_width_field_takes_the_press() {
             &[query("b")],
             "a rail press over a full-width field, then a press in the field",
         );
+    }
+}
+
+#[kithara::test]
+fn the_section_header_covers_rows_only_after_it_reaches_the_edge() {
+    let source = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+        child: Pressable(id: "start", press: Command(id: "fixture.row0"),
+            child: Spacer(id: "start-face", size: (w: Fill, h: Fixed(40.0)))),
+        section: Some((
+            header: Pressable(id: "head", press: Command(id: "fixture.shut"),
+                child: Spacer(id: "head-face", size: (w: Fill, h: Fixed(20.0)))),
+            rows: Column(gap: 0.0, pad: 0.0, children: [
+                Pressable(id: "first", press: Command(id: "fixture.row1"),
+                    child: Spacer(id: "first-face", size: (w: Fill, h: Fixed(100.0)))),
+                Pressable(id: "last", press: Command(id: "fixture.row2"),
+                    child: Spacer(id: "last-face", size: (w: Fill, h: Fixed(40.0))))]),
+        ))), Spacer(id: "foot", size: (w: Fill, h: Fill))])"#;
+    let resolver = page("page", source, false);
+    let top = pt(100.0, 10.0);
+    let lower = pt(100.0, 50.0);
+    assert_both(
+        &resolver,
+        &[
+            Step::Click(top),
+            Step::Click(lower),
+            END,
+            Step::Click(top),
+            Step::Click(pt(100.0, 25.0)),
+            Step::Click(lower),
+            HOME,
+            Step::Click(top),
+            Step::Click(lower),
+        ],
+        &[
+            trigger("fixture.row0"),
+            trigger("fixture.shut"),
+            trigger("fixture.shut"),
+            trigger("fixture.row1"),
+            trigger("fixture.row2"),
+            trigger("fixture.row0"),
+            trigger("fixture.shut"),
+        ],
+        "the header takes the covered press and returns to its flow position",
+    );
+}
+
+#[kithara::test]
+fn the_pinned_header_does_not_take_a_held_dial_when_the_dock_collapses() {
+    use super::dial::write;
+    let source = r#"Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Fill), children: [
+        Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+            child: Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Shrink), children: [
+                Spacer(id: "short", size: (w: Fill, h: Fixed(40.0))),
+                Optional(id: "dock", hidden: Model(id: "fixture.open"),
+                    child: Spacer(id: "tall", size: (w: Fill, h: Fixed(60.0))))]),
+            section: Some((
+                header: Pressable(id: "head", press: Command(id: "fixture.shut"),
+                    child: Spacer(id: "head-face", size: (w: Fill, h: Fixed(20.0)))),
+                rows: Column(gap: 0.0, pad: 0.0, children: [
+                    BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+                        write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.burger")),
+                    Spacer(id: "tail", size: (w: Fill, h: Fixed(160.0)))]),
+            ))),
+        Spacer(id: "foot", size: (w: Fill, h: Fill)),
+    ])"#;
+    let resolver = page("page", source, false);
+    let start = [Step::Click(pt(100.0, 10.0)), PAGE_DOWN];
+    let dial = with_retained(&resolver, app(), |ui| {
+        play_retained(ui, &start);
+        centre(laid(ui, "demo/dial"))
+    });
+    let over = pt(dial.x, dial.y - 35.0);
+    let steps = [
+        start.as_slice(),
+        &[
+            Step::Touch(1, PointerPhase::Down, dial),
+            Step::Touch(1, PointerPhase::Move, over),
+            Step::Touch(1, PointerPhase::Cancel, over),
+            Step::Resize((360, 320)),
+            Step::Click(pt(100.0, 10.0)),
+        ],
+    ]
+    .concat();
+    assert_both(
+        &resolver,
+        &steps,
+        &[
+            trigger("fixture.burger"),
+            write("fixture.dial", WriteValue::Scalar(0.75)),
+            write("fixture.dial", WriteValue::Scalar(0.5)),
+            trigger("fixture.shut"),
+        ],
+        "a covered dial keeps its finger until cancellation",
+    );
+}
+
+struct DockApp {
+    dial: Cell<f64>,
+    gain: Cell<f64>,
+    hidden: Cell<bool>,
+    slot: Cell<usize>,
+    published: Vec<UiEvent>,
+}
+
+impl DockApp {
+    fn new() -> Self {
+        Self {
+            dial: Cell::new(0.5),
+            gain: Cell::new(0.5),
+            hidden: Cell::new(false),
+            slot: Cell::new(0),
+            published: Vec::new(),
+        }
+    }
+}
+
+impl Reads for DockApp {
+    fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        match endpoint {
+            "fixture.mode" => Some(ReadValue::Scalar(if self.slot.get() == 0 {
+                0.0
+            } else {
+                1.0
+            })),
+            "fixture.disabled" => Some(ReadValue::Bool(self.hidden.get())),
+            "fixture.dial" => Some(ReadValue::Scalar(self.dial.get())),
+            "fixture.gain" => Some(ReadValue::Scalar(self.gain.get())),
+            _ => None,
+        }
+    }
+}
+
+impl App for DockApp {
+    fn document(&self) -> &str {
+        "page.klayout.ron"
+    }
+
+    fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
+        with(self)
+    }
+
+    fn skin(&self) -> &Skin {
+        racked()
+    }
+
+    fn update(&mut self, event: UiEvent) {
+        match &event {
+            UiEvent::Write {
+                key,
+                value: WriteValue::Scalar(value),
+            } if key == "fixture.dial" => self.dial.set(*value),
+            UiEvent::Write {
+                key,
+                value: WriteValue::Scalar(value),
+            } if key == "fixture.gain" => self.gain.set(*value),
+            UiEvent::Write {
+                key,
+                value: WriteValue::Trigger,
+            } if key == "fixture.show1" => self.slot.set(1),
+            _ => {}
+        }
+        self.published.push(event);
+    }
+}
+
+fn dock_rack() -> MemResolver {
+    let mut resolver = page(
+        "page",
+        r#"Optional(id: "rack", hidden: Model(id: "fixture.disabled"),
+            child: Scroll(id: "list", size: (w: Fill, h: Fixed(180.0)),
+                child: Adaptive(id: "dock", measure: Read(Model(id: "fixture.mode")),
+                    base: Include(id: "dock0", source: "dock0.kmodule.ron"),
+                    steps: [(from: 1.0, node: Include(id: "dock1", source: "dock1.kmodule.ron"))]),
+                section: Some((
+                    header: Spacer(id: "head", size: (w: Fill, h: Fixed(20.0))),
+                    rows: Column(gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
+                        BipolarKnob(id: "cell", read: Model(id: "fixture.dial"),
+                            write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.show1")),
+                        Spacer(id: "tail", size: (w: Fill, h: Fixed(120.0))),
+                    ]),
+                ))))"#,
+        false,
+    );
+    for (file, id, param) in [
+        ("dock0.kmodule.ron", "dock-zero", "fixture.dial"),
+        ("dock1.kmodule.ron", "dock-one", "fixture.gain"),
+    ] {
+        resolver.insert(
+            file,
+            &format!(
+                r#"(schema: "kithara.module", version: 1, id: "{id}",
+                    root: Row(size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
+                        Knob(id: "p0", size: (w: Fixed(34.0), h: Fixed(34.0)),
+                            read: Model(id: "{param}"), write: Parameter(id: "{param}")),
+                    ]))"#
+            ),
+        );
+    }
+    resolver
+}
+
+fn retained_dock_events(resolver: &MemResolver, end_with_cancel: bool) -> (Pt, Pt, Vec<UiEvent>) {
+    let endpoints = dial_endpoints();
+    let mut ui = Ui::new(
+        DockApp::new(),
+        dial_config(&endpoints, resolver),
+        WINDOW,
+        1.0,
+    )
+    .expect("retained dock mounts");
+    let knob = centre(laid(&ui, "demo/dock0/p0"));
+    let cell = centre(laid(&ui, "demo/cell"));
+    let knob_up = pt(knob.x, knob.y - 14.0);
+    let knob_more = pt(knob.x, knob.y - 28.0);
+    let cell_up = pt(cell.x, cell.y - 35.0);
+    let touch = |ui: &mut Ui<'_, DockApp>, id, phase, at| {
+        let input = PointerInput::new(PointerId::finger(id), None, phase, Some(at), 1);
+        ui.input(Input::Pointer(input));
+    };
+    let step_frame = |ui: &mut Ui<'_, DockApp>| {
+        ui.frame(Duration::ZERO);
+        ui.scene().expect("retained dock draws");
+    };
+
+    touch(&mut ui, 1, PointerPhase::Down, knob);
+    touch(&mut ui, 1, PointerPhase::Move, knob_up);
+    ui.app().slot.set(1);
+    step_frame(&mut ui);
+    touch(&mut ui, 1, PointerPhase::Move, knob_more);
+    if end_with_cancel {
+        touch(&mut ui, 1, PointerPhase::Cancel, knob_more);
+    }
+    touch(&mut ui, 1, PointerPhase::Up, knob_more);
+
+    touch(&mut ui, 1, PointerPhase::Down, knob);
+    touch(&mut ui, 1, PointerPhase::Move, knob_up);
+    if end_with_cancel {
+        touch(&mut ui, 1, PointerPhase::Cancel, knob_up);
+    }
+    touch(&mut ui, 1, PointerPhase::Up, knob_up);
+
+    ui.app().slot.set(0);
+    ui.app().dial.set(0.5);
+    step_frame(&mut ui);
+    touch(&mut ui, 2, PointerPhase::Down, cell);
+    touch(&mut ui, 2, PointerPhase::Move, cell_up);
+    touch(&mut ui, 2, PointerPhase::Up, cell_up);
+
+    ui.app().dial.set(0.5);
+    ui.app().gain.set(0.5);
+    step_frame(&mut ui);
+    touch(&mut ui, 3, PointerPhase::Down, knob);
+    touch(&mut ui, 3, PointerPhase::Move, knob_up);
+    ui.app().hidden.set(true);
+    step_frame(&mut ui);
+    touch(&mut ui, 3, PointerPhase::Move, knob_more);
+    if end_with_cancel {
+        touch(&mut ui, 3, PointerPhase::Cancel, knob_more);
+    }
+    touch(&mut ui, 3, PointerPhase::Up, knob_more);
+    ui.app().hidden.set(false);
+    step_frame(&mut ui);
+    touch(&mut ui, 4, PointerPhase::Down, knob);
+    touch(&mut ui, 4, PointerPhase::Move, knob_up);
+    touch(&mut ui, 4, PointerPhase::Up, knob_up);
+
+    (knob, cell, ui.app().published.clone())
+}
+
+fn immediate_dock_events(
+    resolver: &MemResolver,
+    knob: Pt,
+    cell: Pt,
+    end_with_cancel: bool,
+) -> Vec<UiEvent> {
+    let endpoints = dial_endpoints();
+    let compiled_ui = compile_page(resolver, &endpoints).expect("dock fixture compiles");
+    let mut host = Immediate::mount(DockApp::new(), &compiled_ui, racked(), WINDOW);
+    let knob_up = pt(knob.x, knob.y - 14.0);
+    let knob_more = pt(knob.x, knob.y - 28.0);
+    let cell_up = pt(cell.x, cell.y - 35.0);
+
+    host.finger_at(1, PointerPhase::Down, knob);
+    host.finger_at(1, PointerPhase::Move, knob_up);
+    host.app().slot.set(1);
+    host.finger_at(1, PointerPhase::Move, knob_more);
+    if end_with_cancel {
+        host.finger_at(1, PointerPhase::Cancel, knob_more);
+    }
+    host.finger_at(1, PointerPhase::Up, knob_more);
+
+    host.finger_at(1, PointerPhase::Down, knob);
+    host.finger_at(1, PointerPhase::Move, knob_up);
+    if end_with_cancel {
+        host.finger_at(1, PointerPhase::Cancel, knob_up);
+    }
+    host.finger_at(1, PointerPhase::Up, knob_up);
+
+    host.app().slot.set(0);
+    host.app().dial.set(0.5);
+    host.finger_at(2, PointerPhase::Down, cell);
+    host.finger_at(2, PointerPhase::Move, cell_up);
+    host.finger_at(2, PointerPhase::Up, cell_up);
+
+    host.app().dial.set(0.5);
+    host.app().gain.set(0.5);
+    host.finger_at(3, PointerPhase::Down, knob);
+    host.finger_at(3, PointerPhase::Move, knob_up);
+    host.app().hidden.set(true);
+    host.finger_at(3, PointerPhase::Move, knob_more);
+    if end_with_cancel {
+        host.finger_at(3, PointerPhase::Cancel, knob_more);
+    }
+    host.finger_at(3, PointerPhase::Up, knob_more);
+    host.app().hidden.set(false);
+    host.finger_at(4, PointerPhase::Down, knob);
+    host.finger_at(4, PointerPhase::Move, knob_up);
+    host.finger_at(4, PointerPhase::Up, knob_up);
+
+    host.app().published.clone()
+}
+
+fn assert_close_events(host: &str, actual: &[UiEvent], expected: &[UiEvent]) {
+    assert_eq!(actual.len(), expected.len(), "{host}: {actual:?}");
+    for (got, want) in actual.iter().zip(expected) {
+        let matches = match (got, want) {
+            (
+                UiEvent::Write {
+                    key: got_key,
+                    value: WriteValue::Scalar(got_val),
+                },
+                UiEvent::Write {
+                    key: want_key,
+                    value: WriteValue::Scalar(want_val),
+                },
+            ) => got_key == want_key && (got_val - want_val).abs() < 1.0e-5,
+            _ => got == want,
+        };
+        assert!(matches, "{host}: {got:?} != {want:?}");
+    }
+}
+
+#[kithara::test]
+fn model_driven_dock_replacement_and_rack_removal_revoke_only_the_replaced_knob_capture() {
+    let resolver = dock_rack();
+    for end_with_cancel in [false, true] {
+        let (knob, cell, retained) = retained_dock_events(&resolver, end_with_cancel);
+        let immediate = immediate_dock_events(&resolver, knob, cell, end_with_cancel);
+        let mut expected = vec![
+            dial_write("fixture.dial", WriteValue::Scalar(0.6)),
+            dial_write("fixture.gain", WriteValue::Scalar(0.6)),
+        ];
+        if end_with_cancel {
+            expected.push(dial_write("fixture.gain", WriteValue::Scalar(0.5)));
+        }
+        expected.extend([
+            trigger("fixture.show1"),
+            dial_write("fixture.dial", WriteValue::Scalar(0.75)),
+            dial_write("fixture.gain", WriteValue::Scalar(0.6)),
+            dial_write("fixture.gain", WriteValue::Scalar(0.7)),
+        ]);
+        assert_close_events("retained", &retained, &expected);
+        assert_close_events("immediate", &immediate, &expected);
     }
 }

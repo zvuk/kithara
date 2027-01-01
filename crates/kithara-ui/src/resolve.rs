@@ -212,8 +212,14 @@ impl Loader<'_> {
             | ControlNode::Placed { child, .. }
             | ControlNode::Pressable { child, .. }
             | ControlNode::Reveal { child, .. }
-            | ControlNode::Scroll { child, .. }
             | ControlNode::Modal { content: child, .. } => self.walk(origin, module, child, depth),
+            ControlNode::Scroll { child, section, .. } => {
+                self.walk(origin, module, child, depth)?;
+                if let Some(section) = section {
+                    self.walk_children(origin, module, [&section.header, &section.rows], depth)?;
+                }
+                Ok(())
+            }
             ControlNode::Popover {
                 anchor, content, ..
             } => self.walk_children(origin, module, [&**anchor, &**content], depth),

@@ -2,7 +2,7 @@ use kithara::{
     events::TrackId,
     host::{DeckId, HostOwned},
     link::LinkedHostCommand,
-    platform::CancelToken,
+    platform::{CancelToken, sync::Arc},
     play::{CrossfadeLength, CrossfadeSettings, DeckMixSettingsChange, PlayError},
     queue::{QueueError, Transition},
 };
@@ -12,9 +12,10 @@ use tracing::{debug, error};
 use super::{DeckRecord, EqMode, record::EqModeChange};
 use crate::{
     config::AppConfig,
-    engine::DeckCmd,
+    engine::{DeckCmd, DeckSnapshot},
     mix::{MixState, MixStrip},
-    pools::{AppHost, AppQueue},
+    pools::{AppHost, AppQueue, AppQueueSnapshot},
+    signal::SignalOutputContext,
     state::{GridPost, StateController},
 };
 
@@ -287,6 +288,18 @@ impl DeckSet {
                 record.strip
             }
         })
+    }
+
+    pub(crate) fn snapshots(
+        &mut self,
+        deck_views: &[(DeckId, Arc<AppQueueSnapshot>)],
+        sig_out: &SignalOutputContext,
+    ) -> Vec<DeckSnapshot> {
+        self.records
+            .iter_mut()
+            .zip(deck_views)
+            .map(|(record, (_, view))| record.snapshot(view, sig_out.clone()))
+            .collect()
     }
 
     fn toggle_sync(host: &AppHost, record: &mut DeckRecord) {

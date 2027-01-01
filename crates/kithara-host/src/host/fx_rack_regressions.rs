@@ -36,7 +36,6 @@ use crate::{
 };
 
 const OFFLINE_BLOCK: usize = 512;
-const QUIET_RENDERS: u64 = 4;
 
 #[derive(Clone, Copy)]
 struct Silent;
@@ -124,6 +123,11 @@ impl RackHost {
         Self::with_rack_and_rates(44_100, 44_100, vec![Arc::new(Silent)])
     }
 
+    fn settle(&mut self) {
+        self.owner.begin_pass();
+        self.owner.pass();
+    }
+
     fn with_rack_and_rates(requested_hz: u32, actual_hz: u32, fx_rack: FxRack<TestPools>) -> Self {
         Self::with_slots_and_rates(requested_hz, actual_hz, fx_rack, Vec::new())
     }
@@ -166,11 +170,6 @@ impl RackHost {
             owner: HostCore::new(state, inbox),
             _messages: messages,
         }
-    }
-
-    fn settle(&mut self) {
-        self.owner.begin_pass();
-        self.owner.pass();
     }
 }
 
@@ -239,6 +238,8 @@ fn closing_the_last_deck_of_a_suspended_fx_rack_idles_without_a_restart() {
 
 #[kithara::test]
 fn an_offline_fx_rack_with_no_decks_stays_prepared_through_quiet_renders() {
+    const QUIET_RENDERS: u64 = 4;
+
     let mut host = RackHost::new();
     host.owner.prepare_offline().expect("prepare");
     assert!(
@@ -389,13 +390,20 @@ fn production_fx2_delay_initializes_from_negotiated_rate_and_preserves_user_over
 
     let rack = crate::production_fx_rack(requested, crate::consts::DEFAULT_MAX_SAMPLE_RATE);
     let mut custom = RackHost::with_rack_and_rates(44_100, 48_000, rack);
-    custom
+    let admission = custom
         .owner
         .apply(HostCommand::Fx {
             at: When::Next,
             changes: vec![FxSlotChange::new(Rack(1), 0, 12_345.0)],
         })
         .expect("explicit FX2 delay before activation");
+    assert_eq!(admission, None);
+    let view = &custom.owner.session.root_view;
+    assert!(view.unsettled().is_empty());
+    let direct = view.fx_snapshot();
+    let time = direct.parameter(Rack(1), 0).expect("Delay TIME");
+    assert_eq!(time.value(), 12_345.0);
+    assert_eq!(time.authority(), None);
     custom.owner.prepare_offline().expect("prepare at 48 kHz");
     assert_eq!(
         custom

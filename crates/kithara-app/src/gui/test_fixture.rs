@@ -6,7 +6,10 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use kithara::{
     assets::StorageBackend,
     download::{Downloader, DownloaderConfig},
-    host::{FxRackSnapshot, production_master_fx},
+    host::{
+        DEFAULT_MAX_SAMPLE_RATE, FxRackSnapshot, HostSettings, production_fx_rack,
+        production_master_fx,
+    },
     net::{HttpClient, NetOptions},
     platform::{
         CancelToken,
@@ -72,12 +75,16 @@ pub(super) fn config(runtime: &Handle) -> AppConfig {
         .build()
 }
 
-pub(super) fn master_rack() -> FxRackSnapshot {
+pub(super) fn studio_rack() -> FxRackSnapshot {
     let master = production_master_fx::<AppPools>();
     let slots = master
         .iter()
         .map(|slot| (slot.parameters(), slot.choices()));
-    FxRackSnapshot::new([], slots)
+    let rack = production_fx_rack::<AppPools>(
+        HostSettings::default().sample_rate(),
+        DEFAULT_MAX_SAMPLE_RATE,
+    );
+    FxRackSnapshot::new(rack.iter().map(|slot| slot.parameters()), slots)
 }
 
 pub(super) fn runtime() -> Runtime {
@@ -236,15 +243,6 @@ impl Probe {
         })
     }
 
-    pub(super) fn registered(label: &'static str) -> (Registration, Rc<RefCell<Calls>>) {
-        let calls = Rc::new(RefCell::new(Calls::default()));
-        let told = Rc::clone(&calls);
-        let registration = super::library::listed(Self::ID, move |text| {
-            Ok(Box::new(Self::new(label, text, told)?))
-        });
-        (registration, calls)
-    }
-
     pub(super) fn faulted(
         label: &'static str,
         reason: kithara_app_library::SourceFault,
@@ -256,23 +254,32 @@ impl Probe {
             }))
         })
     }
+
+    pub(super) fn registered(label: &'static str) -> (Registration, Rc<RefCell<Calls>>) {
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let told = Rc::clone(&calls);
+        let registration = super::library::listed(Self::ID, move |text| {
+            Ok(Box::new(Self::new(label, text, told)?))
+        });
+        (registration, calls)
+    }
 }
 
 impl LibrarySource for Probe {
-    fn capabilities(&self) -> kithara_app_library::SourceCapabilities {
-        kithara_app_library::SourceCapabilities {
-            can_search: true,
-            offline_supported: true,
-            ..kithara_app_library::SourceCapabilities::default()
-        }
-    }
-
     fn analysis_key(&self, _row: usize) -> Option<&str> {
         None
     }
 
     fn branch(&self) -> &BranchNode {
         &self.branch
+    }
+
+    fn capabilities(&self) -> kithara_app_library::SourceCapabilities {
+        kithara_app_library::SourceCapabilities {
+            can_search: true,
+            offline_supported: true,
+            ..kithara_app_library::SourceCapabilities::default()
+        }
     }
 
     fn expand(&mut self, node: &str) {

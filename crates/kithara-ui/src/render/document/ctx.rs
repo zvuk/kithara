@@ -20,7 +20,7 @@ use crate::{
 use crate::{
     expand::ExpandedNode,
     layout::FrameCorners,
-    size::{compute_size, floats},
+    size::{Dim, compute_size, floats, min_size},
 };
 
 /// The host's reading of time for one frame.
@@ -245,8 +245,13 @@ impl<'a, 'r> Ctx<'a, 'r> {
             if floats(child) {
                 output.push((child, room));
             } else {
-                let size = compute_size(child, self.skin, &self);
-                let (min, max) = super::facade::main_bounds(child, axis, self.skin, &self);
+                let mut size = compute_size(child, self.skin, &self);
+                if size.w == Dim::Shrink || size.h == Dim::Shrink {
+                    let content = min_size(child, self.skin);
+                    size.w = size.w.or_content(content.w);
+                    size.h = size.h.or_content(content.h);
+                }
+                let (min, max) = super::cell::main_bounds(child, axis, self.skin, &self);
                 items.push(Item::new(solve::declared(size), min, max));
                 sizes.push(size);
                 cells.push(child);

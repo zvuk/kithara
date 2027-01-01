@@ -1,0 +1,38 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-fx-param",
+    parameters: ["slot", "param", "name"],
+    root: Column(
+        size: (w: Fill, h: Shrink),
+        align: Center,
+        gap: 5.0,
+        pad: 0.0,
+        children: [
+            Knob(
+                id: "knob",
+                size: (w: Fixed(34.0), h: Fixed(34.0)),
+                origin: Start,
+                read: Parameter(id: "rack.control", with: { "slot": "$slot", "param": "$param" }),
+                write: Parameter(id: "rack.control", with: { "slot": "$slot", "param": "$param" }),
+                disabled: Telemetry(id: "rack.absent", with: { "slot": "$slot", "param": "$param" }),
+            ),
+            Row(
+                size: (w: Fixed(44.0), h: Fixed(18.0)),
+                frame: (top: true, right: true, bottom: true, left: true),
+                background: BgInset,
+                children: [
+                    Text(
+                        id: "value",
+                        size: (w: Fill, h: Fill),
+                        align: Center,
+                        style: Mono,
+                        color: Text,
+                        read: Telemetry(id: "rack.caption", with: { "slot": "$slot", "param": "$param" }),
+                    ),
+                ],
+            ),
+            Text(id: "caption", size: (w: Fill, h: Fixed(10.0)), style: MicroLabel, align: Center, label: "$name"),
+        ],
+    ),
+)

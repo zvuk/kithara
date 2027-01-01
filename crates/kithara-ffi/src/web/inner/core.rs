@@ -5,17 +5,29 @@ use ::kithara::{
         tokio::task::spawn,
     },
     play::PlayError,
-    queue::{QueueCommand, QueueError},
+    queue::{QueueCommand, QueueTicket, TrackId},
 };
-use kithara_command::{Refused, Ticket};
+use kithara_command::{Refused, Seq, Ticket};
 use kithara_test_utils::kithara;
 
 use super::items::ItemRegistry;
 use crate::{
-    pools::FfiPools,
+    observer::SeekCallback,
+    pools::{FfiPools, FfiQueueControl},
     types::FfiError,
     web::{bridge::QueueBridge, observer::router::Routes},
 };
+
+pub(super) enum Completion {
+    Command,
+    Item(Seq),
+    Replace {
+        old: TrackId,
+        queue: FfiQueueControl,
+        seq: Seq,
+    },
+    Seek(Arc<dyn SeekCallback>),
+}
 
 /// Caller object custody and main-thread continuations for the Queue's postbox.
 pub(crate) struct WasmInner {
@@ -39,10 +51,12 @@ impl Default for WasmInner {
 pub(crate) type Inner = WasmInner;
 
 impl WasmInner {
-    pub(super) fn post(
-        &self,
-        command: QueueCommand<FfiPools>,
-    ) -> Result<Ticket<QueueError>, FfiError> {
+    pub(super) fn complete(&self, ticket: QueueTicket, completion: Completion) {
+        let routes = self.routes.clone();
+        drop(spawn(settle(routes, ticket, completion)));
+    }
+
+    pub(super) fn post(&self, command: QueueCommand<FfiPools>) -> Result<QueueTicket, FfiError> {
         if !self.routes.arm() {
             return Err(FfiError::Internal {
                 description: "player event channel unavailable".into(),
@@ -51,6 +65,7 @@ impl WasmInner {
         self.bridge.post(command)
     }
 
+    #[inline(never)]
     pub(super) fn report(&self, result: Result<(), FfiError>) {
         if let Err(error) = result {
             self.routes.error(error.to_string());
@@ -58,27 +73,46 @@ impl WasmInner {
     }
 
     pub(super) fn send(&self, command: QueueCommand<FfiPools>) {
-        if let Err(error) = self.submit(command) {
-            self.routes.error(error.to_string());
-        }
+        self.report(self.submit(command));
     }
 
     pub(super) fn submit(&self, command: QueueCommand<FfiPools>) -> Result<(), FfiError> {
         let ticket = self.post(command)?;
-        let routes = self.routes.clone();
-        spawn(async move {
-            if let Err(error) = answer(ticket).await {
-                routes.error(error.to_string());
-            }
-        });
+        self.complete(ticket, Completion::Command);
         Ok(())
     }
 }
 
-pub(super) async fn answer(ticket: Ticket<QueueError>) -> Result<(), FfiError> {
-    wait(ticket).await.map_err(|error| FfiError::Internal {
-        description: error.to_string(),
-    })
+async fn settle(routes: Routes, ticket: QueueTicket, completion: Completion) {
+    let mut result = answer(ticket).await;
+    match completion {
+        Completion::Command => {}
+        Completion::Item(seq) => routes.complete(seq),
+        Completion::Replace { old, queue, seq } => {
+            if result.is_ok() {
+                result = match queue.post(QueueCommand::Remove(old)) {
+                    Ok(remove) => answer(remove).await,
+                    Err(error) => Err(FfiError::Internal {
+                        description: error.to_string(),
+                    }),
+                };
+            }
+            routes.complete(seq);
+        }
+        Completion::Seek(callback) => callback.on_complete(result.is_ok()),
+    }
+    if let Err(error) = result {
+        routes.error(error.to_string());
+    }
+}
+
+pub(super) async fn answer(ticket: QueueTicket) -> Result<(), FfiError> {
+    wait(ticket)
+        .await
+        .map(drop)
+        .map_err(|error| FfiError::Internal {
+            description: error.to_string(),
+        })
 }
 
 #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]

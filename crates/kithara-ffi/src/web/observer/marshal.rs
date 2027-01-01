@@ -11,20 +11,24 @@ pub(crate) mod consts {
     pub(crate) const RETRY_AFTER_SECS: &str = "retry_after_secs";
 }
 
+#[inline(never)]
 pub(crate) fn set_str(obj: &Object, key: &str, val: &str) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_str(val));
 }
 
+#[inline(never)]
 pub(crate) fn set_f64(obj: &Object, key: &str, val: f64) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_f64(val));
 }
 
+#[inline(never)]
 pub(crate) fn set_bool(obj: &Object, key: &str, val: bool) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_bool(val));
 }
 
 /// Set `key` to a lossless `u64`. A `Number` rounds above 2^53, so the wire
 /// carries a `BigInt`.
+#[inline(never)]
 pub(crate) fn set_u64(obj: &Object, key: &str, val: u64) {
     let _ = Reflect::set(
         obj,
@@ -34,6 +38,7 @@ pub(crate) fn set_u64(obj: &Object, key: &str, val: u64) {
 }
 
 /// Read a `u64` set by [`set_u64`], tolerating a whole `Number` below 2^53.
+#[inline(never)]
 pub(crate) fn get_u64(val: &JsValue, key: &str) -> Option<u64> {
     let raw = Reflect::get(val, &JsValue::from_str(key)).ok()?;
     if let Some(big) = raw.dyn_ref::<js_sys::BigInt>() {
@@ -48,46 +53,54 @@ pub(crate) fn get_u64(val: &JsValue, key: &str) -> Option<u64> {
     }
 }
 
+#[inline(never)]
 pub(crate) fn set_opt_f64(obj: &Object, key: &str, val: Option<f64>) {
     if let Some(val) = val {
         set_f64(obj, key, val);
     }
 }
 
+#[inline(never)]
 pub(crate) fn set_opt_str(obj: &Object, key: &str, val: Option<&str>) {
     if let Some(val) = val {
         set_str(obj, key, val);
     }
 }
 
+#[inline(never)]
 pub(crate) fn set_opt_id(obj: &Object, key: &str, id: Option<TrackId>) {
     if let Some(id) = id {
         set_f64(obj, key, num_traits::cast(id.as_u64()).unwrap_or(0.0));
     }
 }
 
+#[inline(never)]
 pub(crate) fn get_str(val: &JsValue, key: &str) -> Option<String> {
     Reflect::get(val, &JsValue::from_str(key))
         .ok()
         .and_then(|v| v.as_string())
 }
 
+#[inline(never)]
 pub(crate) fn get_f64(val: &JsValue, key: &str) -> Option<f64> {
     Reflect::get(val, &JsValue::from_str(key))
         .ok()
         .and_then(|v| v.as_f64())
 }
 
+#[inline(never)]
 pub(crate) fn get_bool(val: &JsValue, key: &str) -> Option<bool> {
     Reflect::get(val, &JsValue::from_str(key))
         .ok()
         .and_then(|v| v.as_bool())
 }
 
+#[inline(never)]
 pub(crate) fn get_opt_id(val: &JsValue, key: &str) -> Option<TrackId> {
     get_f64(val, key).map(|raw| TrackId(num_traits::cast(raw.max(0.0)).unwrap_or(0)))
 }
 
+#[inline(never)]
 pub(crate) fn get_id_req(val: &JsValue, key: &str) -> Option<TrackId> {
     Some(TrackId(
         num_traits::cast(get_f64(val, key)?.max(0.0)).unwrap_or(0),
@@ -102,6 +115,7 @@ pub(crate) fn discriminant(code: f64) -> u32 {
     num_traits::cast(code).unwrap_or(0)
 }
 
+#[inline(never)]
 pub(crate) fn crossfade_length(value: &JsValue) -> Option<FfiCrossfadeLength> {
     let unit = get_str(value, "unit")?;
     let value = get_f64(value, "value")?;
@@ -116,6 +130,7 @@ pub(crate) fn crossfade_length(value: &JsValue) -> Option<FfiCrossfadeLength> {
     }
 }
 
+#[inline(never)]
 pub(crate) fn encode_crossfade_duration(
     obj: &Object,
     duration: FfiCrossfadeLength,
@@ -133,6 +148,7 @@ pub(crate) fn encode_crossfade_duration(
 
 /// Set `key` to a failure's wire shape: `{ kind, detail }`, plus
 /// `retry_after_secs` as a number or `null` when the kind is rate limited.
+#[inline(never)]
 pub(crate) fn set_failure(obj: &Object, key: &str, failure: &FfiSourceFailure) {
     let wire = Object::new();
     set_str(&wire, consts::KIND, source_failure_kind_str(failure.kind));
@@ -152,6 +168,7 @@ pub(crate) fn set_failure(obj: &Object, key: &str, failure: &FfiSourceFailure) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), &wire);
 }
 
+#[inline(never)]
 pub(crate) fn get_failure(val: &JsValue, key: &str) -> Option<FfiSourceFailure> {
     decode_source_failure(Reflect::get(val, &JsValue::from_str(key)).ok().as_ref()?)
 }

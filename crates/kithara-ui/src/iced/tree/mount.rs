@@ -23,7 +23,7 @@ use crate::{
     module::{DualRingSelector, TextAlign},
     mount,
     mount::{
-        badge::deck_tag::host::DeckTag,
+        badge::{deck_tag::host::DeckTag, status_dot::host::StatusDot},
         deck::{summary::host::Summary, wave::host::Wave},
         label::{glyph::host::Glyph, select::host::Select},
         panel::{
@@ -118,6 +118,12 @@ impl ViewControl for Select<'_> {
 }
 
 impl ViewControl for Glyph<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(self, cx)
+    }
+}
+
+impl ViewControl for StatusDot<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }

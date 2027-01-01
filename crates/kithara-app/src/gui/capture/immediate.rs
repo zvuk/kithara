@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use iced::Theme;
 use kithara::ui::{
-    builtin,
     capture::{Geometry, Photographer, Stage},
     compile::CompiledUi,
     render::{Clock, Ctx, tree},
@@ -61,7 +60,7 @@ impl Stage for Immediate {
             .open
             .as_ref()
             .ok_or_else(|| "no layout is open: turn to one before photographing".to_owned())?;
-        let skin = builtin::skin();
+        let skin = self.package.skin();
         let draw = || {
             tree::render(
                 &compiled.root,

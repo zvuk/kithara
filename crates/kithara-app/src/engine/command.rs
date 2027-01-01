@@ -1,8 +1,8 @@
 use kithara::{
     assets::OfflinePinKey,
     effects::GainDb,
-    host::{DeckId, FxSlotChange, HostSettingsChange},
-    play::{CrossfadeLength, PitchStep},
+    host::{DeckId, FxSlotChange, HostSettingsChange, OutputDeviceSelection},
+    play::{CrossfadeLength, FilterKnob, PitchStep, RouteKnob},
     queue::TrackId,
 };
 use kithara_app_library::{Playable, ResolvedStream};
@@ -74,12 +74,19 @@ pub(crate) enum MixCmd {
     Gain(DeckId, f32),
     /// Channel fader, `0.0..=1.0`, the deck's volume after its FX units.
     Fader(DeckId, f32),
+    Filter(DeckId, FilterKnob),
+    Route {
+        deck: DeckId,
+        unit: usize,
+        amount: RouteKnob,
+        zero_position: f32,
+    },
     MasterVolume(f32),
 }
 
 #[derive(Debug, Clone)]
 pub enum AppCmd {
-    SetOutputDevice(kithara::host::OutputDeviceSelection),
+    SetOutputDevice(OutputDeviceSelection),
     RefreshOutputDevices,
     SetEqMode(EqMode),
     ResetEqMode(EqMode),

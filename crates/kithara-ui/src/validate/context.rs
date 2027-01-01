@@ -33,8 +33,15 @@ pub(crate) fn check_context_tree(
             check_context_tree(anchor, origin, menus)?;
             check_context_tree(content, origin, menus)
         }
-        ControlNode::Scroll { child, .. }
-        | ControlNode::Reveal { child, .. }
+        ControlNode::Scroll { child, section, .. } => {
+            check_context_tree(child, origin, menus)?;
+            if let Some(section) = section {
+                check_context_tree(&section.header, origin, menus)?;
+                check_context_tree(&section.rows, origin, menus)?;
+            }
+            Ok(())
+        }
+        ControlNode::Reveal { child, .. }
         | ControlNode::Optional { child, .. }
         | ControlNode::Pressable { child, .. }
         | ControlNode::Object { child, .. }

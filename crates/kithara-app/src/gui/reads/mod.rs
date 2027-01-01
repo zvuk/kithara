@@ -12,7 +12,7 @@ mod ui;
 mod value;
 
 pub(super) use self::{
-    mix::{CeilingDial, MasterSlot},
+    mix::{CeilingDial, MasterSlot, rack_edit, rack_slot, route_dial},
     recording::RecordingGain,
     root::ReadRoot,
 };
