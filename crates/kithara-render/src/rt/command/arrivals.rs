@@ -13,6 +13,30 @@ use crate::bridge::{
     DeckFxChange, DeckParameter, DeckPart, DeckProtocol, DeckRefusal, FxTarget, Returned, Slot,
 };
 
+fn validate_program_starts(commands: &[DeckPart], at: SessionFrame) -> Result<(), DeckRefusal> {
+    for part in commands {
+        let DeckPart::Program { program, .. } = part else {
+            continue;
+        };
+        if program.start() != at {
+            return Err(DeckRefusal::ProgramClock {
+                parameter: program.parameter(),
+            });
+        }
+    }
+    if let Some(slot) = commands.iter().find_map(|part| match part {
+        DeckPart::GainProgram { slot, program, .. }
+            if program.manual_target().is_some() && program.start() != at =>
+        {
+            Some(*slot)
+        }
+        _ => None,
+    }) {
+        return Err(DeckRefusal::Outdated { slot });
+    }
+    Ok(())
+}
+
 impl Deck {
     pub(crate) fn arrivals(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
         self.release_armed(level);
@@ -265,9 +289,7 @@ impl Deck {
             due.apply(());
         }
     }
-}
 
-impl Deck {
     pub(in crate::rt) fn validate(&mut self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
         self.generation.validate(commands)?;
         self.validate_output_programs(commands)?;
@@ -363,17 +385,7 @@ impl Deck {
         }
         self.validate(commands)?;
         self.programs.validate_manual(commands, seq)?;
-        Self::validate_program_at(commands, at)?;
-        if let Some(slot) = commands.iter().find_map(|part| match part {
-            DeckPart::GainProgram { slot, program, .. }
-                if program.manual_target().is_some() && program.start() != at =>
-            {
-                Some(*slot)
-            }
-            _ => None,
-        }) {
-            return Err(DeckRefusal::Outdated { slot });
-        }
+        validate_program_starts(commands, at)?;
         if !clock.is_valid()
             && commands.iter().any(|part| {
                 matches!(
@@ -385,20 +397,6 @@ impl Deck {
             return Err(DeckRefusal::AxisRestarted);
         }
         Ok(musical_anchor)
-    }
-
-    fn validate_program_at(commands: &[DeckPart], at: SessionFrame) -> Result<(), DeckRefusal> {
-        for part in commands {
-            let DeckPart::Program { program, .. } = part else {
-                continue;
-            };
-            if program.start() != at {
-                return Err(DeckRefusal::ProgramClock {
-                    parameter: program.parameter(),
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Check an FX change against the unit it names.
