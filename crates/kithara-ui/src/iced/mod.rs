@@ -1,5 +1,7 @@
 //! What only the immediate host reads of the parts both hosts share.
 
+pub(crate) mod context;
+
 pub(crate) mod controls;
 pub mod fonts;
 pub(crate) mod hover;

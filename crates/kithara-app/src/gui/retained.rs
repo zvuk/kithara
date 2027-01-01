@@ -6,7 +6,8 @@ use kithara::{
     ui::{
         app,
         app::{App, Config, RunError},
-        render::{Reads, Skin, UiEvent, Walk},
+        menu::Menu,
+        render::{ContextRequest, Reads, Skin, UiEvent, Walk},
         source::UiConfig,
     },
 };
@@ -77,6 +78,10 @@ impl App for Studio {
         if let Some(message) = ui::translate(&mut self.state, event) {
             drop(update::update(&mut self.state, message));
         }
+    }
+
+    fn context_menu(&self, request: &ContextRequest) -> Option<Menu> {
+        crate::gui::menu::answer(&self.state, &request.menu, &request.scope)
     }
 }
 
@@ -155,6 +160,7 @@ mod tests {
     fn the_studio_draws_under_the_retained_host() {
         let package = crate::gui::test_fixture::package(None)
             .expect("the app package must answer for both decks");
+        let ui_config = crate::gui::menu::prepared(&::kithara::ui::source::UiConfig::default());
         let mut ui = Ui::new(
             Empty {
                 package: Rc::clone(&package),
@@ -163,6 +169,7 @@ mod tests {
                 .endpoints(package.registry())
                 .resolver(package.resolver())
                 .text(package.text())
+                .settings(&ui_config)
                 .build(),
             (1280, 760),
             1.0,

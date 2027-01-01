@@ -20,7 +20,7 @@ pub use self::{
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Easing, LayerClip, Motion, Pose, Repeat},
     node::ControlNode,
-    node_parts::{AdaptiveStep, CrossfaderSide, Include, Magnet, PressButton},
+    node_parts::{AdaptiveStep, ContextMenu, CrossfaderSide, Include, Magnet, PressButton},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle,
         IconName, KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat,

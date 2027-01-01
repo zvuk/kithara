@@ -65,6 +65,7 @@ fn every_page_leaves_the_renderer_room_to_spare() {
         .resolver(&resolver)
         .text(builtin::text_doc())
         .kinds(&kinds)
+        .settings(custom::config())
         .build();
     let mut ui = Ui::new(Gallery::default(), config, (width, height), 1.0)
         .unwrap_or_else(|error| panic!("the gallery must mount: {error}"));

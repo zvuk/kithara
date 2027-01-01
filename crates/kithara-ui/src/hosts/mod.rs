@@ -1,3 +1,4 @@
+pub(crate) mod context;
 pub(crate) mod controls;
 pub(crate) mod custom;
 pub(crate) mod drag;
@@ -7,6 +8,7 @@ pub(crate) mod event;
 pub(crate) mod hosted;
 pub(crate) mod icons;
 pub(crate) mod layer;
+pub(crate) mod menu;
 pub(crate) mod model;
 pub(crate) mod picker;
 pub(crate) mod scroll;

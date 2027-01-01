@@ -6,7 +6,7 @@ mod modal;
 mod preview;
 mod text;
 mod tree;
-mod viewport;
+pub(crate) mod viewport;
 mod wave;
 mod wheel;
 

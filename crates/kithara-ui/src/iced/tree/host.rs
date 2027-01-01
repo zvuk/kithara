@@ -1831,6 +1831,7 @@ mod tests {
             "library2",
             "stress",
             "menu",
+            "context",
             "modal",
             "fill",
             "clock",
@@ -4566,7 +4567,7 @@ mod tests {
         assert_eq!(ui.resolve(*module), "gallery-nav");
         let mut components = Vec::new();
         claimed_components(root, &mut components);
-        assert_eq!(components, ["activation"; 35]);
+        assert_eq!(components, ["activation"; 36]);
 
         let full = render_compiled(&ui.root, ctx(&ui, &reads), builtin::skin());
         let full_tree = Tree::new(full.as_widget());
@@ -4602,6 +4603,7 @@ mod tests {
                 "gallery/library2/item",
                 "gallery/stress/item",
                 "gallery/menu/item",
+                "gallery/context/item",
                 "gallery/modal/item",
                 "gallery/fill/item",
                 "gallery/clock/item",

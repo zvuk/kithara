@@ -16,6 +16,7 @@
                 children: [
                     Knob(
                         id: "dial",
+                        context: (menu: "reset", with: { "id": "master.slot.control_reset", "slot": "$slot", "choice": "$choice", "param": "0" }),
                         style: Small,
                         origin: Start,
                         hint: "@master.$choice.$name.title",

@@ -13,24 +13,28 @@
         children: [
             Knob(
                 id: "high-4",
+                context: (menu: "reset", with: { "id": "deck.eq.high", "deck": "$deck" }),
                 label: Some("@strip.eq.high"),
                 read: Parameter(id: "deck.eq.high", with: { "deck": "$deck" }),
                 write: Parameter(id: "deck.eq.high", with: { "deck": "$deck" }),
             ),
             Knob(
                 id: "high-mid-4",
+                context: (menu: "reset", with: { "id": "deck.eq.high_mid", "deck": "$deck" }),
                 label: Some("@strip.eq.hi_mid"),
                 read: Parameter(id: "deck.eq.high_mid", with: { "deck": "$deck" }),
                 write: Parameter(id: "deck.eq.high_mid", with: { "deck": "$deck" }),
             ),
             Knob(
                 id: "low-mid-4",
+                context: (menu: "reset", with: { "id": "deck.eq.low_mid", "deck": "$deck" }),
                 label: Some("@strip.eq.lo_mid"),
                 read: Parameter(id: "deck.eq.low_mid", with: { "deck": "$deck" }),
                 write: Parameter(id: "deck.eq.low_mid", with: { "deck": "$deck" }),
             ),
             Knob(
                 id: "low-4",
+                context: (menu: "reset", with: { "id": "deck.eq.low", "deck": "$deck" }),
                 label: Some("@strip.eq.low"),
                 read: Parameter(id: "deck.eq.low", with: { "deck": "$deck" }),
                 write: Parameter(id: "deck.eq.low", with: { "deck": "$deck" }),

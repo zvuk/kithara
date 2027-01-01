@@ -25,7 +25,10 @@ use kithara_ui::{
     compile::CompiledUi,
     draw::{Pt, Unsupported},
     interact::PointerPhase,
-    render::{Clock, Ctx, Published, Skin, fonts::load_once, presentation::Presentation, tree},
+    render::{
+        Clock, Ctx, OpenContext, Published, Skin, UiEvent, fonts::load_once,
+        presentation::Presentation, tree,
+    },
     view::ViewState,
 };
 use num_traits::cast::AsPrimitive;
@@ -56,6 +59,8 @@ pub(crate) struct Immediate<'a, A> {
     pub(super) state: State,
     #[field(get, vis = "pub(crate)")]
     view: ViewState,
+    pub(crate) open: Option<OpenContext>,
+    pub(crate) defer_open: bool,
 }
 
 impl<'a, A: App> Immediate<'a, A> {
@@ -190,6 +195,10 @@ impl<'a, A: App> Immediate<'a, A> {
             let frame = Rectangle::with_size(self.size);
             let ctx = Ctx::new(ui, reads, &self.view, skin.document(), self.clock)
                 .with_viewport(Some(frame.into()));
+            let ctx = self
+                .open
+                .as_ref()
+                .map_or(ctx, |open| ctx.with_context(open));
             if ui.has_layers {
                 let rule = self.app.transition();
                 tree::try_present(&ui.root, ctx, skin, &self.presentation, rule)
@@ -341,6 +350,8 @@ impl<'a, A: App> Immediate<'a, A> {
             size: Size::new(size.0.as_(), size.1.as_()),
             state: State::Outdated,
             view: ViewState::default(),
+            open: None,
+            defer_open: false,
         }
     }
 
@@ -364,6 +375,7 @@ impl<'a, A: App> Immediate<'a, A> {
 
 impl<'a, A: App> Immediate<'a, A> {
     pub(super) fn play(&mut self, cursor: Point, event: &Event) -> bool {
+        self.app.tick();
         let (published, captured) = self.dispatch(cursor, event);
         for event in published {
             self.settle(event);
@@ -391,11 +403,53 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     fn settle(&mut self, published: Published) {
-        let Self { app, ui, view, .. } = self;
-        let delivered = app.reads(|reads| ui.views().settle(published, reads, view));
+        let delivered = {
+            let Self { app, ui, view, .. } = self;
+            app.reads(|reads| ui.views().settle(published, reads, view))
+        };
         if let Some(event) = delivered {
+            match &event {
+                UiEvent::Context(request) if !self.defer_open => {
+                    if let Some(menu) = self
+                        .app
+                        .context_menu(request)
+                        .filter(|menu| !menu.is_empty())
+                    {
+                        self.open = Some(OpenContext::new(request.clone(), menu));
+                    }
+                }
+                UiEvent::ContextClosed => self.open = None,
+                _ => {}
+            }
             self.app.update(event);
         }
+    }
+
+    pub(crate) fn secondary_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        [
+            Event::Mouse(mouse::Event::CursorMoved { position: cursor }),
+            Event::Mouse(mouse::Event::ButtonPressed(Button::Right)),
+            Event::Mouse(mouse::Event::ButtonReleased(Button::Right)),
+        ]
+        .into_iter()
+        .fold(false, |took, event| self.play(cursor, &event) | took)
+    }
+
+    pub(crate) fn shift_f10_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        self.play(
+            cursor,
+            &Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::F10),
+                modified_key: keyboard::Key::Named(keyboard::key::Named::F10),
+                physical_key: Physical::Code(Code::F10),
+                location: Location::Standard,
+                modifiers: Modifiers::SHIFT,
+                text: None,
+                repeat: false,
+            }),
+        )
     }
 
     /// One wheel notch over a window point after moving the pointer there.

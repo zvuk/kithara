@@ -9,7 +9,10 @@ use kithara::{
         error::UiDocError,
         expand::ExpandedNode,
         ids::SourceUri,
-        render::{Clock, Ctx, Published, Scope, UiEvent, Walk, presentation::Presentation, tree},
+        render::{
+            Clock, Ctx, OpenContext, Published, Scope, UiEvent, Walk, presentation::Presentation,
+            tree,
+        },
         source::UiConfig,
         view::ViewState,
     },
@@ -37,6 +40,7 @@ pub(crate) struct AppUi {
     single: CompiledUi,
     #[field(get, vis = "pub(in crate::gui)")]
     view: ViewState,
+    pub(in crate::gui) open: Option<OpenContext>,
 }
 
 impl AppUi {
@@ -56,6 +60,7 @@ impl AppUi {
             package,
             runtime,
             view,
+            open: None,
         })
     }
 
@@ -206,7 +211,7 @@ pub(in crate::gui) fn compile_package(
     compile_screen(
         package,
         layout,
-        &UiConfig::default(),
+        &crate::gui::menu::prepared(&UiConfig::default()),
         &kithara::ui::view::EMPTY,
     )
 }
@@ -284,5 +289,6 @@ pub(crate) fn view(state: &Kithara) -> Element<'_, Message> {
             "b" => "deck-b",
             _ => "deck-a",
         }));
+    let ctx = ui.open.as_ref().map_or(ctx, |open| ctx.with_context(open));
     tree::render(&compiled.root, ctx, skin).map(Message::Ui)
 }

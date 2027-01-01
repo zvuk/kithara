@@ -1,7 +1,7 @@
 mod contract;
 pub(crate) mod modal;
 mod model;
-mod place;
+pub(crate) mod place;
 
 pub(crate) use contract::WindowLayerProgram;
 #[cfg(feature = "iced")]

@@ -122,13 +122,14 @@ impl Boot {
             })
             .map(|registration| registration.page().id.to_string());
         let settings = settings.with_plugin_head(plugin_head);
+        let ui_config = super::menu::prepared(ui_config);
         let package = Package::load(
             package,
             SourceAdditions::new(&registered),
             &ui_config.limits,
         )?;
         let library = Library::new(registered, package.text())?;
-        let mut ui = AppUi::new(package, ui_config, runtime)?;
+        let mut ui = AppUi::new(package, &ui_config, runtime)?;
         ui.cache.window.set_chrome_hidden(chrome_hidden);
         Ok(Self {
             ui,
@@ -140,7 +141,7 @@ impl Boot {
             commands,
             settings,
             #[cfg(feature = "masonry")]
-            ui_config: ui_config.clone(),
+            ui_config,
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
             ui_wake,

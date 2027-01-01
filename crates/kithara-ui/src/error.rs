@@ -229,6 +229,20 @@ pub enum UiDocError {
         path: String,
         kind: String,
     },
+    /// A node declares a context menu the configuration does not name.
+    #[error("{origin}: {path} declares the unknown context menu {menu}")]
+    UnknownContextMenu {
+        origin: SourceUri,
+        path: String,
+        menu: String,
+    },
+    /// A node declares a long-press threshold that is not positive.
+    #[error("{origin}: {path} declares a context hold of {hold_ms} ms")]
+    InvalidContextHold {
+        origin: SourceUri,
+        path: String,
+        hold_ms: u64,
+    },
     #[error("{origin}: shader at {path}: {detail}")]
     Shader {
         origin: SourceUri,

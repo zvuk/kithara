@@ -4,17 +4,18 @@ use serde::de::DeserializeOwned;
 
 use super::{
     super::{
-        BlockSpec, Budget, ButtonSpec, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
+        BlockSpec, Budget, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
         ExpandedModule, ExpandedNode, MagnetSpec, MeasureSpec, SlotWrites,
         binding_subst::{
             intern_binding, intern_module_text, intern_module_text_opt, intern_optional_binding,
-            intern_text, resolve_optional_param, resolve_param, substitute_binding,
+            resolve_optional_param, resolve_param, substitute_binding,
         },
         site::{ControlFields, ExtraBindingRefs, ExtraBindings, substituted},
-        spec::{control_spec, intern_hint},
+        spec::control_spec,
         structural::{expand_include, walk_child, walk_children},
     },
-    container::{expand_column, expand_row},
+    container::{context_zone, expand_column, expand_row},
+    press::pressable_about,
     slot::expand_slot,
 };
 use crate::{
@@ -41,9 +42,6 @@ pub(in crate::expand) struct Context<'a> {
     pub(in crate::expand) text: &'a TextDoc,
     pub(in crate::expand) args: BTreeMap<String, String>,
     pub(in crate::expand) origin: SourceUri,
-    /// The module instance this expansion belongs to, which every include
-    /// under it shares. State a document keeps is named under it, so a close
-    /// button an included surface carries turns the flag its includer reads.
     pub(in crate::expand) instance: String,
     pub(in crate::expand) prefix: String,
     /// Fill mounted in the template `content` slot.
@@ -88,8 +86,6 @@ impl Context<'_> {
     }
 }
 
-/// Cross-cutting expansion state threaded through recursion, including the
-/// structural address used to preserve expanded include roots.
 pub(crate) struct Expander<'m, 'v> {
     pub(in crate::expand) interner: &'m mut Interner,
     pub(in crate::expand) shaders: &'m mut ShaderCache,
@@ -99,6 +95,7 @@ pub(crate) struct Expander<'m, 'v> {
     pub(super) budget: &'m mut Budget,
     pub(super) visitor: &'m mut ControlVisitor<'v>,
     declarations: BTreeMap<String, Option<Interaction>>,
+    contextual: bool,
     pub(crate) interactions: BTreeMap<String, Behavior>,
     text: &'m TextDoc,
     surface: Option<Surface>,
@@ -129,6 +126,7 @@ impl<'m, 'v> Expander<'m, 'v> {
             text,
             visitor,
             declarations: BTreeMap::new(),
+            contextual: false,
             interactions: BTreeMap::new(),
             surface: None,
             address: Vec::new(),
@@ -345,7 +343,7 @@ fn finish_control(
             #[cfg(feature = "render")]
             art: art.as_ref(),
             #[cfg(feature = "render")]
-            artworks: artworks.each_ref().map(|name| name.as_deref()),
+            artworks: artworks.each_ref().map(Option::as_deref),
             read: read.as_ref(),
             write: write.as_ref(),
             columns_state: extra.columns_state,
@@ -372,6 +370,7 @@ fn finish_control(
             .interner
             .control_path(path, occurrence, &context.origin)?,
         id: machine.interner.intern(&fields.id.0, &context.origin)?,
+        context: context_zone(control.context(), context, path)?,
         size: fields.size,
         read: intern_optional_binding(machine.interner, read.as_ref(), &context.origin)?,
         write: intern_optional_binding(machine.interner, write.as_ref(), &context.origin)?,
@@ -677,35 +676,21 @@ fn expand_pressable(
         },
         &context.origin,
     )?;
+    let (button, hint) = pressable_about(context, machine, declared.name, &extra, &path)?;
     Ok(ExpandedNode::Pressable {
         art,
         path: machine
             .interner
             .control_path(&path, occurrence, &context.origin)?,
+        context: context_zone(node.context(), context, &path)?,
         press: intern_binding(machine.interner, &press, &context.origin)?,
         secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
-        button: intern_button(context, machine, declared.name, active, &path)?,
-        hint: intern_hint(context, machine, extra.hint.as_ref(), &path)?,
+        button,
+        hint,
         hover_background: declared.hover_background,
         child: boxed_child(context, child, depth, machine)?,
     })
-}
-
-fn intern_button(
-    context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    name: Option<&str>,
-    active: Option<&BindingRef>,
-    path: &str,
-) -> Result<Option<ButtonSpec>, UiDocError> {
-    name.map(|name| {
-        Ok(ButtonSpec {
-            active: intern_optional_binding(machine.interner, active, &context.origin)?,
-            name: intern_text(context, machine.interner, name, path, &context.origin)?,
-        })
-    })
-    .transpose()
 }
 
 #[derive(Clone, Copy)]
@@ -721,8 +706,6 @@ struct Track<'a> {
     to: Option<&'a Pose>,
 }
 
-/// The pose survives expansion rather than being folded into the control, so
-/// the render pass can move it between frames from whatever drives it.
 fn expand_object(
     context: &Context<'_>,
     node: &ControlNode,
@@ -874,7 +857,17 @@ pub(in crate::expand) fn walk(
     depth: usize,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
-    match node {
+    let outer = machine.contextual;
+    machine.contextual |= node.context().is_some();
+    if machine.contextual
+        && let ControlNode::Pressable { id, double, .. } = node
+    {
+        machine
+            .declarations
+            .entry(child_path(&context.prefix, id))
+            .or_insert_with(|| Some(super::press::contextual(double.is_some())));
+    }
+    let result = match node {
         row @ ControlNode::Row { .. } => expand_row(context, row, depth, machine),
         column @ ControlNode::Column { .. } => expand_column(context, column, depth, machine),
         ControlNode::Scroll { id, size, child } => {
@@ -991,5 +984,7 @@ pub(in crate::expand) fn walk(
             };
             expand_control(context, control, id, depth, machine)
         }
-    }
+    };
+    machine.contextual = outer;
+    result
 }

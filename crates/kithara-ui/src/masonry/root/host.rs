@@ -282,6 +282,27 @@ where
             .min()
     }
 
+    pub(crate) fn focused_path(&self) -> Option<String> {
+        self.engines
+            .iter()
+            .filter(|e| self.root.focused_widget() == Some(e.item.owner()))
+            .find_map(|e| e.item.focused_path())
+    }
+
+    pub(crate) fn focus_widget(&mut self, id: Option<WidgetId>, path: Option<&str>) {
+        for entry in &self.engines {
+            entry.item.focus_path(path);
+        }
+        self.root.focus_on(id);
+    }
+
+    pub(crate) fn paint_context(&mut self, layer: Option<WidgetId>) {
+        if let Some(id) = layer.filter(|id| self.root.has_widget(*id)) {
+            self.root
+                .edit_widget(id, |mut layer| layer.ctx.request_render());
+        }
+    }
+
     pub(crate) fn press_time(&self, now: Duration) {
         for engine in &self.engines {
             engine.item.set_press_time(now);

@@ -37,6 +37,7 @@ pub(super) fn show(args: &Args) -> Result<(), String> {
         .resolver(&resolver)
         .text(builtin::text_doc())
         .kinds(&kinds)
+        .settings(custom::config())
         .decorations(false)
         .min_size(pixels(args.min_size))
         .title("Kithara UI Gallery")
@@ -82,6 +83,7 @@ pub(super) fn shoot(args: &Args, dir: &Path) -> Result<usize, String> {
         .resolver(&resolver)
         .text(builtin::text_doc())
         .kinds(&kinds)
+        .settings(custom::config())
         .build();
     let mut stage = Masonry::new(config, args.frame(dir), args.step())?;
     match part {

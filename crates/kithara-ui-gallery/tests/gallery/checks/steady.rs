@@ -284,6 +284,7 @@ mod retained {
             .resolver(&resolver)
             .text(builtin::text_doc())
             .kinds(&kinds)
+            .settings(custom::config())
             .build();
         let (width, height) = physical();
         let mut ui = Ui::new(Gallery::default(), config, (width, height), 1.0)

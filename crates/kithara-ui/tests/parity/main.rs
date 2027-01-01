@@ -8,6 +8,11 @@ mod artwork;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod census;
 #[cfg(all(feature = "masonry", feature = "capture"))]
+mod context;
+#[cfg(all(feature = "masonry", feature = "capture"))]
+#[path = "../support/context.rs"]
+mod context_fixture;
+#[cfg(all(feature = "masonry", feature = "capture"))]
 mod curved_press;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod immediate;
