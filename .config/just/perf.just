@@ -24,7 +24,8 @@ audio-cache:
 materialized-audio:
     just perf bench run --bench-target kithara-integration-tests:materialized_audio
 
-# Host metronome callback measured through the offline engine.
+# Materialized Host metronome callback against per-frame click synthesis,
+# both measured through the offline engine.
 materialized-metronome:
     just perf bench run --bench-target kithara-integration-tests:materialized_metronome
 

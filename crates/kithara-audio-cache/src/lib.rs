@@ -20,8 +20,6 @@ pub use contract::{
     MaterializationKey, TrackScope,
 };
 pub use disk::{AudioDisk, DiskCodec, DiskRetentionPolicy, SpillStatus, WirePolicy, WireRepr};
-pub use reader::{
-    AudioCacheReader, MaterializedAudio, PageMiss, PageView, ReadOutcome, ReservedAudio,
-};
+pub use reader::{AudioCacheReader, MaterializedAudio, PageMiss, PageView, ReadOutcome};
 pub use timeline::{PacketTimeline, ScanReuse};
 pub use writer::{AudioCacheWriter, WriteStatus};
