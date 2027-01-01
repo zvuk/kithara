@@ -6,6 +6,8 @@ mod node;
 mod process;
 
 #[cfg(test)]
+pub(super) mod cycle_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use commit::{SessionGridGeneration, TransportObservation, TransportProcessError};

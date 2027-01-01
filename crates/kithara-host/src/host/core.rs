@@ -27,6 +27,7 @@ use crate::{
     HostSettled, PassClock,
     session::{
         SessionError,
+        cycle::CycleRequest,
         decks::{Deck, DeckInbox, DeckMsg, DeckWake, Decks, DispatchWork},
         dispatch::tick_session,
         graph,
@@ -486,6 +487,7 @@ where
             }
             HostCommand::SamplerInterruption(kind) => {
                 self.session.sampler_interruption = Some(kind);
+                self.session.interrupt_cycles();
                 let links = self
                     .session
                     .deck_nodes
@@ -520,6 +522,12 @@ where
                     .map_err(Into::into)
             }
             HostCommand::Restart => self.restart().map(|()| None),
+            HostCommand::Cycle(mut envelope) => match envelope.take::<CycleRequest>() {
+                Some(request) => self.session.apply_cycle(request).map(|()| None),
+                None => Err(PlayError::Internal(
+                    "the cycle envelope holds a foreign request".to_owned(),
+                )),
+            },
         }
     }
 
@@ -612,6 +620,7 @@ where
         if self.session.stream.is_none()
             && !held
             && !root_pending
+            && !self.session.cycles.retained()
             && let Err(error) = graph::drop_idle_context(&mut self.session)
         {
             tracing::warn!(%error, "empty stopped host context could not retire");
