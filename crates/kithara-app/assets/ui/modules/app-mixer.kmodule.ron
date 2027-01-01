@@ -26,6 +26,7 @@
             ),
             Crossfader(
                 id: "xfade",
+                context: (menu: "reset", with: { "id": "mix.crossfader" }),
                 size: (w: Fill, h: Fixed(64.0)),
                 ticks: true,
                 read: Parameter(id: "mix.crossfader"),

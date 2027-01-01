@@ -1,3 +1,4 @@
+mod context;
 mod input;
 mod lifecycle;
 mod mount;
@@ -15,3 +16,6 @@ use crate::{
     },
     view::{Screens, ViewState},
 };
+
+#[cfg(test)]
+mod tests;

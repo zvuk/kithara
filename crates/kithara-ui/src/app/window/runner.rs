@@ -81,7 +81,6 @@ struct Live<'config, Application> {
     window: Arc<Window>,
     clicks: Clicks,
     frames: FrameClock,
-    idle: IdleClock,
     modifiers: Modifiers,
     pointer: PhysicalPosition<f64>,
     pointer_known: bool,
@@ -118,26 +117,14 @@ impl FrameClock {
     }
 }
 
-pub(super) struct IdleClock {
-    next: WallInstant,
-}
-
-impl IdleClock {
-    pub(super) const PERIOD: Duration = Duration::from_millis(500);
-
-    pub(super) fn new(now: WallInstant) -> Self {
-        Self {
-            next: now + Self::PERIOD,
-        }
-    }
-
-    pub(super) fn wake(&mut self, now: WallInstant) -> bool {
-        if now < self.next {
-            return false;
-        }
-        self.next = now + Self::PERIOD;
-        true
-    }
+pub(super) fn wake_at(
+    last: WallInstant,
+    elapsed: Duration,
+    app: Option<Duration>,
+    transition: Option<Duration>,
+) -> Option<WallInstant> {
+    let deadline = app.into_iter().chain(transition).min()?;
+    last.checked_add(deadline.saturating_sub(elapsed))
 }
 
 pub(super) const fn surface_recovery(error: &SurfaceError) -> SurfaceRecovery {
@@ -192,10 +179,25 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
-        if live.idle.wake(WallInstant::now()) {
-            live.request_redraw();
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(live.idle.next));
+        let next = wake_at(
+            live.frames.last,
+            live.ui.clock().elapsed,
+            live.ui.app().next_wake(),
+            live.ui
+                .next_transition_deadline()
+                .into_iter()
+                .chain(live.ui.next_press_deadline())
+                .min(),
+        );
+        let flow = match next {
+            Some(at) if at <= WallInstant::now() => {
+                live.request_redraw();
+                ControlFlow::Wait
+            }
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        };
+        event_loop.set_control_flow(flow);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -225,6 +227,22 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
+        let now = WallInstant::now();
+        let elapsed = now.saturating_duration_since(live.frames.last);
+        if live.ui.timestamp_input(elapsed) && !matches!(event, WindowEvent::RedrawRequested) {
+            live.request_redraw();
+        }
+        if matches!(
+            event,
+            WindowEvent::MouseInput { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Focused(_)
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            live.ui.advance_input(live.frames.step(now));
+        }
         match event {
             WindowEvent::Resized(size) => live.resize(size),
             WindowEvent::ScaleFactorChanged { .. } => live.resize(live.window.inner_size()),
@@ -252,13 +270,13 @@ where
                 live.request_redraw();
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some((phase, button)) = mouse_event(state, button) {
-                    live.point(phase, Some(button));
-                }
+                let (phase, button) = mouse_event(state, button);
+                live.point(phase, Some(button));
             }
             WindowEvent::MouseWheel { delta, .. } => live.wheel(delta),
             WindowEvent::Touch(touch) => live.touch(&touch),
             WindowEvent::Focused(false) => live.ui.blur(),
+            WindowEvent::Focused(true) => live.ui.focus(),
             WindowEvent::KeyboardInput { event, .. } => live.key(&event),
             WindowEvent::ModifiersChanged(modifiers) => live.modifiers_changed(modifiers),
             WindowEvent::Ime(event) => live.ime(&event),
@@ -271,10 +289,10 @@ where
     }
 }
 
-pub(super) const fn mouse_event(
+pub(super) fn mouse_event(
     state: ElementState,
     button: MouseButton,
-) -> Option<(PointerPhase, PointerButton)> {
+) -> (PointerPhase, PointerButton) {
     let phase = match state {
         ElementState::Pressed => PointerPhase::Down,
         ElementState::Released => PointerPhase::Up,
@@ -285,9 +303,9 @@ pub(super) const fn mouse_event(
         MouseButton::Middle => PointerButton::Auxiliary,
         MouseButton::Back => PointerButton::Back,
         MouseButton::Forward => PointerButton::Forward,
-        MouseButton::Other(_) => return None,
+        MouseButton::Other(id) => PointerButton::Other(u32::from(id)),
     };
-    Some((phase, button))
+    (phase, button)
 }
 
 /// Turns a physical window pointer into the logical point the UI speaks in.
@@ -421,7 +439,6 @@ where
             window,
             clicks: Clicks::default(),
             frames: FrameClock::new(WallInstant::now()),
-            idle: IdleClock::new(WallInstant::now()),
             modifiers: Modifiers::default(),
             placeholders: Placeholders::default(),
             pointer: PhysicalPosition::new(0.0, 0.0),
@@ -444,17 +461,19 @@ where
     fn draw(&mut self) {
         let elapsed = self.frames.step(WallInstant::now());
         self.ui.frame(elapsed);
+        if let Some(error) = self.ui.take_transition_error() {
+            tracing::error!(%error,"presentation rejected");
+        }
         if !self.ui.needs_frame() {
             return;
         }
-        let Ok(frame) = self
+        let frame = self
             .ui
             .render()
-            .inspect_err(|error| tracing::error!(%error, "redraw"))
-        else {
-            return;
-        };
-        if self.present(&frame) && self.ui.complete_frame() {
+            .inspect_err(|error| tracing::error!(%error, "redraw"));
+        if !frame.is_ok_and(|frame| self.present(&frame)) {
+            self.ui.presentation.discard_frame();
+        } else if self.ui.complete_frame() {
             self.request_redraw();
         }
     }
@@ -713,6 +732,8 @@ fn portable_key(key: &WinitKey, physical: PhysicalKey) -> Key<'_> {
         WinitKey::Named(WinitNamedKey::PageDown) => Key::PageDown,
         WinitKey::Named(WinitNamedKey::PageUp) => Key::PageUp,
         WinitKey::Named(WinitNamedKey::Space) => Key::Space,
+        WinitKey::Named(WinitNamedKey::ContextMenu) => Key::ContextMenu,
+        WinitKey::Named(WinitNamedKey::F10) => Key::F10,
         WinitKey::Named(_) | WinitKey::Unidentified(_) | WinitKey::Dead(_) => Key::Other,
         WinitKey::Character(text) if text.as_str() == " " => Key::Space,
         WinitKey::Character(text) => Key::character(text.as_str(), letter(physical)),

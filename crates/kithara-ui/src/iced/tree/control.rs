@@ -16,6 +16,7 @@ use crate::{
     hosts::{
         controls::Draws,
         hosted::{HostedControlPlan, HostedState, Resolving, TablePlan, TreePlan},
+        picker::Menu,
     },
     iced::paint::PainterLength,
     ids::InternId,
@@ -48,7 +49,10 @@ pub(super) fn render_control<'a>(
     let cx = Cx {
         stretch: placed.stretch
             && matches!(spec, ControlSpec::Text { .. } | ControlSpec::Scalar { .. }),
-        owner: placed.owner,
+        owner: ctx
+            .ui
+            .curve(route)
+            .map_or(placed.owner, |_| InputOwner::Leaf),
         takes_focus: spec.takes_focus(),
         transform: placed.transform,
         path: route,
@@ -151,6 +155,7 @@ impl HostedControl {
             HostedControlPlan::Fader {
                 style,
                 labelled,
+                curve: None,
                 metrics,
                 ..
             } => rail_bounds(bounds, *style, *labelled, *metrics),
@@ -175,15 +180,9 @@ impl HostedControl {
         Self { plan, table }
     }
 
-    pub(super) fn picker(&self) -> Option<(&str, usize, f32)> {
-        match &self.plan {
-            HostedControlPlan::Picker {
-                path,
-                items,
-                item_height,
-                ..
-            } => Some((path, items.len(), *item_height)),
-            _ => None,
+    delegate::delegate! {
+        to self.plan {
+            pub(super) fn menu(&self) -> Option<Menu<'_>>;
         }
     }
 
@@ -236,6 +235,9 @@ pub(super) fn append_control_targets<'a>(
             return;
         };
         table.append_targets(layout, cursor, engine, plan, targets);
+    } else if let HostedControlPlan::Knob(plan) = &control.plan {
+        let point = cursor.position().map(Into::into);
+        plan.append_targets(layout.bounds().into(), point, targets);
     } else {
         let bounds = control.input_bounds(layout.bounds().into());
         let hit = Hit::new(cursor.position().map(Into::into), bounds);

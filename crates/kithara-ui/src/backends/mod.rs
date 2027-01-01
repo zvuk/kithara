@@ -21,12 +21,12 @@ mod offscreen;
 ))]
 mod readback;
 #[cfg(any(feature = "iced", feature = "vello"))]
-mod uploads;
+pub(crate) mod uploads;
 #[cfg(feature = "vello")]
 mod vello;
 
 #[cfg(feature = "iced")]
-pub(crate) use geometry::finish;
+pub(crate) use geometry::{LinearGeometry, finish};
 #[cfg(feature = "iced")]
 pub(crate) use iced_canvas::{
     font, layer_ranges, path, rect_rectangle, replay_ordered, replay_slice_ordered_in,
@@ -54,3 +54,8 @@ pub(crate) use readback::{read_back, vello_instance};
 pub(crate) use vello::affine;
 #[cfg(feature = "vello")]
 pub use vello::{VelloBackend, paint_color};
+
+#[cfg(all(test, feature = "capture", feature = "masonry"))]
+mod group_tests;
+#[cfg(feature = "iced")]
+pub(crate) mod iced_group;

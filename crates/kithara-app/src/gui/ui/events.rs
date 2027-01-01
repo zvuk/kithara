@@ -5,7 +5,8 @@ use kithara::{
     host::{HostSettingsChange, OutputDeviceSelection, api::Tempo},
     play::{CrossfadeLength, PitchStep},
     ui::render::{
-        DEFAULT_ZOOM, Scope, UiEvent, WindowCommand, WriteValue, Zoom, zoom_in, zoom_out,
+        ContextRequest, DEFAULT_ZOOM, OpenContext, Scope, UiEvent, WindowCommand, WriteValue, Zoom,
+        zoom_in, zoom_out,
     },
 };
 use kithara_app_library::Playable;
@@ -30,8 +31,21 @@ pub(crate) fn translate(state: &mut Kithara, event: UiEvent) -> Option<Message> 
         UiEvent::Write { key, value } => write(state, &key, value),
         UiEvent::Window(command) => Some(Message::Window(command)),
         UiEvent::OsFile(os) => Some(Message::OsFile(os)),
+        UiEvent::Context(request) => {
+            answer_context(state, request);
+            None
+        }
+        UiEvent::ContextClosed => {
+            state.ui.open = None;
+            None
+        }
         _ => None,
     }
+}
+
+fn answer_context(state: &mut Kithara, request: ContextRequest) {
+    state.ui.open = crate::gui::menu::answer(state, &request.menu, &request.scope)
+        .map(|menu| OpenContext::new(request, menu));
 }
 
 fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
@@ -111,6 +125,9 @@ fn deck_write(
             DeckMsg::SetTempo(TempoPercent::from(steps.mul_add(TEMPO_STEP, tempo)))
         }
         ("deck.tempo.reset", WriteValue::Trigger) => DeckMsg::SetTempo(TempoPercent::DEFAULT),
+        (id, WriteValue::Trigger) if id.starts_with("deck.eq.") && id != "deck.eq.mode" => {
+            eq_band(state, id.strip_prefix("deck.eq.")?, 0.5)?
+        }
         (id, WriteValue::Scalar(knob)) => eq_band(state, id.strip_prefix("deck.eq.")?, knob)?,
         _ => return None,
     };
@@ -267,6 +284,7 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         ("player.output.volume", WriteValue::Scalar(volume)) if volume.is_finite() => {
             MixCmd::MasterVolume(volume.clamp(0.0, 1.0).as_())
         }
+        ("mix.crossfader", WriteValue::Trigger) => MixCmd::Crossfader(0.5),
         ("mix.crossfader", WriteValue::Scalar(position)) => {
             MixCmd::Crossfader(position.clamp(0.0, 1.0).as_())
         }
@@ -278,6 +296,9 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         }
         ("mix.crossfade_duration_value", WriteValue::Step(steps)) => {
             MixCmd::CrossfadeDuration(step_crossfade_value(current, *steps)?)
+        }
+        ("mixer.gain", WriteValue::Trigger) => {
+            MixCmd::Gain(deck_snapshot(state, scope)?.id, MixStrip::gain_at_knob(0.5))
         }
         ("mixer.gain", WriteValue::Scalar(knob)) => MixCmd::Gain(
             deck_snapshot(state, scope)?.id,

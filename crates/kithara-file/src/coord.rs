@@ -97,7 +97,7 @@ impl FileCoord {
     }
 
     /// Recompute and publish contiguous cached coverage on one serializer.
-    pub(crate) fn publish_cached<F>(&self, mut compute_end: F)
+    pub(crate) fn publish_cached<F>(&self, total: u64, mut compute_end: F)
     where
         F: FnMut(u64, u64) -> u64,
     {
@@ -111,12 +111,10 @@ impl FileCoord {
         loop {
             self.cached_publish
                 .swap(Self::CACHED_PUBLISHING, Ordering::AcqRel);
-            if let Some(total) = self.total_bytes() {
-                let cursor = self.position().min(total);
-                let end = compute_end(cursor, total);
-                if self.cached_publish.load(Ordering::Acquire) == Self::CACHED_PUBLISHING {
-                    self.set_download_pos(end);
-                }
+            let cursor = self.position().min(total);
+            let end = compute_end(cursor, total);
+            if self.cached_publish.load(Ordering::Acquire) == Self::CACHED_PUBLISHING {
+                self.set_download_pos(end, total);
             }
             if self
                 .cached_publish
@@ -155,13 +153,11 @@ impl FileCoord {
 
     /// Publish the end of contiguous cached coverage from the active reader cursor.
     #[kithara::probe(value)]
-    pub(crate) fn set_download_pos(&self, value: u64) {
-        if let Some(total) = self.total_bytes() {
-            self.playhead.set_cached(CachedSpan::BytePrefix {
-                cached: value,
-                total,
-            });
-        }
+    pub(crate) fn set_download_pos(&self, value: u64, total: u64) {
+        self.playhead.set_cached(CachedSpan::BytePrefix {
+            cached: value,
+            total,
+        });
     }
 
     pub(crate) fn set_position(&self, pos: u64) {

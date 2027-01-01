@@ -14,6 +14,18 @@ pub use format::{Error, Limits};
 pub use web::WebDecoder;
 pub use writer::Writer;
 
+#[cfg(feature = "runtime")]
+mod loader;
+#[cfg(feature = "runtime")]
+mod ready;
+#[cfg(feature = "runtime")]
+mod transfer;
+
+#[cfg(feature = "runtime")]
+pub use loader::{LoadError, PackLoader};
+#[cfg(feature = "runtime")]
+pub use ready::{PackEntry, ReadyPack};
+
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 mod readme {}

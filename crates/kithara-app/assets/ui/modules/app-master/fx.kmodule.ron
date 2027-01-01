@@ -82,6 +82,7 @@
                                         gap: 1.0, align: Center,
                                         children: [
                                             Knob(id: "ceiling", style: Small, origin: Start,
+                                                context: (menu: "reset", with: { "id": "master.limiter.ceiling_reset" }),
                                                 hint: Telemetry(id: "master.limiter.ceiling_title"),
                                                 read: Parameter(id: "master.limiter.ceiling"),
                                                 write: Parameter(id: "master.limiter.ceiling"),

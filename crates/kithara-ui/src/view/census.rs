@@ -1,5 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use kithara_platform::sync::Arc;
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
+use crate::render::ControlAction;
 use crate::{
     error::UiDocError,
     expand::{ControlSite, scoped_key},
@@ -55,13 +59,16 @@ pub struct PageStanding {
     pub shown: Option<String>,
 }
 
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct Routes(BTreeMap<String, BTreeMap<Gesture, Target>>);
+
 /// Where each press writes, by the path of the control that publishes it.
 ///
 /// Hosts check this map before notifying the application. Document
 /// state transitions need no application code.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewWrites {
-    by_path: BTreeMap<String, BTreeMap<Gesture, Target>>,
+    pub(crate) routes: Arc<Routes>,
     popovers: BTreeMap<String, BTreeSet<String>>,
     pages: BTreeMap<String, PageStanding>,
     named: BTreeSet<String>,
@@ -69,7 +76,8 @@ pub struct ViewWrites {
 
 impl ViewWrites {
     pub(crate) fn declares(&self, key: &str) -> bool {
-        self.by_path
+        self.routes
+            .0
             .values()
             .flat_map(BTreeMap::values)
             .any(|target| matches!(target, Target::Endpoint(declared) if declared.key == key))
@@ -93,7 +101,7 @@ impl ViewWrites {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.by_path.is_empty()
+        self.routes.0.is_empty()
     }
 
     /// Every state this screen names, on either side.
@@ -116,8 +124,19 @@ impl ViewWrites {
         Some(view.page(state).unwrap_or(&at.initial))
     }
 
+    /// The endpoint a gesture of `action` on the control at `path` writes to.
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn endpoint(&self, path: &str, action: &ControlAction) -> Option<&str> {
+        match self.routes.target(path, action.gesture())? {
+            Target::Endpoint(declared) => Some(declared.key.as_str()),
+            Target::View(..) => None,
+        }
+    }
+}
+
+impl Routes {
     pub(super) fn target(&self, path: &str, gesture: Gesture) -> Option<&Target> {
-        self.by_path.get(path)?.get(&gesture)
+        self.0.get(path)?.get(&gesture)
     }
 }
 
@@ -273,7 +292,7 @@ impl Census {
             .collect();
         Ok(ViewWrites {
             named,
-            by_path: self.writes,
+            routes: Arc::new(Routes(self.writes)),
             popovers: self.popovers,
             pages: self.pages,
         })
@@ -339,6 +358,7 @@ impl Census {
             site.status,
             site.query,
             site.scope,
+            site.mode,
             site.zoom,
         ]
         .into_iter()

@@ -26,6 +26,7 @@ use crate::{
         picture::{illustrated::Illustrated, lottie::Lottie, sprite::Sprite},
         pivot::{map::PortalMap, range::Range},
         readout::Readout,
+        route::{DualRingKnob, RouteBar, RouteData},
         tab::TabLarge,
         toggle::Binary,
         vu::{StereoMeter, VerticalVu},
@@ -41,7 +42,7 @@ use crate::{
 /// Built-ins take this route rather than the public custom-component contract
 /// because they need direct cursor and capture ownership, which that contract
 /// does not expose.
-pub(crate) trait MasonryControl {
+pub(crate) trait MasonryControl: std::any::Any {
     fn accepts_input(&self) -> bool;
 
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {
@@ -71,6 +72,14 @@ pub(crate) trait MasonryControl {
     }
 
     fn hover(&mut self, _hovered: bool) -> bool {
+        false
+    }
+
+    fn hit_test(&self, _hit: Hit) -> bool {
+        true
+    }
+
+    fn inherit(&mut self, _old: &mut dyn std::any::Any) -> bool {
         false
     }
 
@@ -449,11 +458,7 @@ impl Retained for Crossfader {
     }
 }
 
-impl Retained for Fader {
-    fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
-        set_scalar(&mut data.value, value)
-    }
-}
+impl Retained for Fader {}
 
 impl Retained for Meter {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
@@ -521,6 +526,35 @@ impl Retained for BipolarKnob {
         if data.disabled {
             node.set_disabled();
         }
+    }
+}
+
+fn describe_route(data: &RouteData, node: &mut AccessNode) {
+    const PERCENT: f64 = 100.0;
+
+    node.set_role(Role::Slider);
+    node.set_min_numeric_value(0.0);
+    node.set_max_numeric_value(PERCENT);
+    if let Some(amount) = data.amount {
+        node.set_numeric_value((f64::from(amount) * PERCENT).round());
+    }
+    if let (Some(code), Some(amount)) = (data.code(), data.percent()) {
+        node.set_value(format!("{code} {amount}%"));
+    }
+    if data.disabled {
+        node.set_disabled();
+    }
+}
+
+impl Retained for DualRingKnob {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        describe_route(data, node);
+    }
+}
+
+impl Retained for RouteBar {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        describe_route(data, node);
     }
 }
 

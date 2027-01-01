@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct PickerSnapshot {
     pub(crate) highlighted: Option<usize>,
     pub(crate) open: bool,
@@ -84,6 +84,8 @@ impl PickerComponent {
             | Key::Character { .. }
             | Key::End
             | Key::Home
+            | Key::ContextMenu
+            | Key::F10
             | Key::Other
             | Key::PageDown
             | Key::PageUp => Outcome::IGNORED,
@@ -95,6 +97,13 @@ impl PickerComponent {
         if self.highlighted.is_none() {
             self.highlighted = self.selected.or_else(|| (self.item_count > 0).then_some(0));
         }
+    }
+
+    /// Open at the live selection after a previous visit to another row.
+    pub(super) fn open_selected(&mut self) {
+        self.blur();
+        self.highlighted = self.selected;
+        self.open();
     }
 
     fn pointer_down(&mut self, hit: &Hit, index: Option<usize>) -> Outcome<EngineEvent> {
@@ -180,7 +189,12 @@ impl Component for PickerComponent {
         _now: Instant,
     ) -> (Outcome<EngineEvent>, Option<&'static str>) {
         let outcome = match input {
-            Input::Pointer(pointer) if pointer.presses_primary() => self.pointer_down(hit, index),
+            Input::Pointer(pointer)
+                if pointer.phase == PointerPhase::Down
+                    && (!pointer.is_other_button() || !hit.over()) =>
+            {
+                self.pointer_down(hit, index)
+            }
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Move => {
                 self.pointer_moved(hit, index)
             }

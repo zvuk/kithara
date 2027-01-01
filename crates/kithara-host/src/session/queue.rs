@@ -13,6 +13,10 @@ use tracing::{error, warn};
 use super::{
     SessionError,
     context::SessionGraph,
+    cycle::{
+        command::{CyclePart, Operation},
+        launch::lead_frames,
+    },
     dispatch::invalidate_audio_route,
     state::{OutputPhase, SessionState},
     timeline::Accepted,
@@ -29,6 +33,7 @@ pub(crate) enum HostPart {
     Settings(HostSettingsChange),
     Fx(FxCellChange),
     TempoProposal { value: Tempo, epoch: SessionEpoch },
+    Cycle(CyclePart),
 }
 
 impl HostPart {
@@ -36,12 +41,19 @@ impl HostPart {
         match self {
             Self::Settings(change) => Some(change),
             Self::TempoProposal { value, .. } => Some(HostSettingsChange::Tempo(value)),
-            Self::Fx(_) => None,
+            Self::Cycle(_) | Self::Fx(_) => None,
         }
     }
 
     pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
-        if matches!(self, Self::TempoProposal { epoch, .. } if epoch != actual) {
+        let epoch = match self {
+            Self::TempoProposal { epoch, .. } => Some(epoch),
+            Self::Cycle(CyclePart::Header(header, _)) if header.operation != Operation::Ack => {
+                Some(header.epoch)
+            }
+            _ => None,
+        };
+        if epoch.is_some_and(|epoch| epoch != actual) {
             return Err(TransportProcessError::SessionAxisRestarted);
         }
         Ok(())
@@ -182,10 +194,18 @@ impl<T, S> SessionState<T, S> {
             .transport_observation
             .as_mut()
             .map(|observation| observation.read().session_grid().epoch());
+        let tempo = matches!(change, HostSettingsChange::Tempo(_));
+        let lead = if tempo { self.cycles.tempo_lead() } else { 0 };
         let bound = self
             .iteration_clock
             .filter(|_| self.timeline.confirms(epoch))
-            .map(|clock| clock.now + clock.delivery);
+            .map(|clock| clock.now + clock.delivery + lead_frames(lead));
+        if let (When::At(frame), Some(bound)) = (at, bound)
+            && tempo
+            && frame < bound
+        {
+            return Err(PlayError::Late);
+        }
         let when = match (at, bound) {
             (When::Next, Some(bound)) => When::At(bound),
             (at, _) => at,
@@ -282,6 +302,9 @@ pub(crate) fn settle_receipt<T, S>(
     if state.tempo_admission.receipt(receipt) {
         return;
     }
+    if super::cycle::control::settle_cycle_receipt(state, receipt) {
+        return;
+    }
     if settle_fx_receipt(state, receipt) {
         return;
     }
@@ -352,6 +375,7 @@ pub(crate) fn settle_receipt<T, S>(
 }
 
 pub(crate) fn place_moved<T, S>(state: &mut SessionState<T, S>, moved: Vec<Moved>) {
+    state.post_acks();
     for Moved {
         accepted,
         change,

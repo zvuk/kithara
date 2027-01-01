@@ -13,15 +13,27 @@ pub(crate) struct PickerPaint<'a> {
     #[field(get, vis = "pub(crate)")]
     selected: Option<usize>,
     items: Vec<&'a str>,
+    menu: PickerMenu,
 }
 
 impl<'a> PickerPaint<'a> {
-    pub(crate) const fn new(items: Vec<&'a str>, selected: Option<usize>, skin: &'a Skin) -> Self {
+    pub(crate) fn new(
+        items: Vec<&'a str>,
+        selected: Option<usize>,
+        skin: &'a Skin,
+        menu: PickerMenu,
+    ) -> Self {
         Self {
             skin,
             selected,
             items,
+            menu,
         }
+    }
+
+    /// Where the menu stands in this room for this face.
+    pub(crate) fn bounds(&self, face: Rect, room: Option<Rect>) -> Rect {
+        self.menu.shape.bounds(face, self.item_count(), room)
     }
 
     pub(crate) const fn item_count(&self) -> usize {
@@ -29,16 +41,18 @@ impl<'a> PickerPaint<'a> {
     }
 
     pub(crate) const fn item_height(&self) -> f32 {
-        self.skin.tree.scope_item_height
+        self.menu.shape.item_height()
     }
 
     pub(crate) fn popup_layer(
         &self,
         text: &mut TextContext,
-        anchor: Rect,
+        bounds: Rect,
         highlighted: Option<usize>,
     ) -> HostLayer<usize> {
-        PickerMenu::new(self.skin).layer(text, anchor, self.items.iter().copied(), highlighted)
+        let items = self.items.iter().copied();
+        self.menu
+            .layer(text, bounds, items, (highlighted, self.selected))
     }
 }
 
@@ -52,7 +66,7 @@ mod tests {
     #[kithara::test]
     fn popup_commands_are_a_separate_unclipped_frame_list() {
         let skin = builtin::skin();
-        let paint = PickerPaint::new(vec!["ZVUK", "LOCAL"], Some(0), skin);
+        let paint = PickerPaint::new(vec!["ZVUK", "LOCAL"], Some(0), skin, PickerMenu::new(skin));
         let mut text = TextContext::from(skin.text_resources.as_ref());
         let bounds = Rect {
             h: skin.tree.scope_item_height,
@@ -60,7 +74,7 @@ mod tests {
             x: 0.0,
             y: 0.0,
         };
-        let popup = paint.popup_layer(&mut text, bounds, Some(1));
+        let popup = paint.popup_layer(&mut text, paint.bounds(bounds, None), Some(1));
 
         assert!(
             popup

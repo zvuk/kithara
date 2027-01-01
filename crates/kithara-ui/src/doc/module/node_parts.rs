@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -60,6 +62,21 @@ pub struct AdaptiveStep {
 pub struct Magnet {
     pub to: Vec<NodeId>,
     pub within: f32,
+}
+
+/// The context menu a node answers with, and the scope it applies to.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ContextMenu {
+    /// The menu id the application answers a request with.
+    pub menu: String,
+    /// The scope pairs the request carries, with `$parameter` values.
+    #[serde(default)]
+    pub with: BTreeMap<String, String>,
+    /// Long-press threshold on the UI clock. Absent means the default.
+    #[serde(default)]
+    pub hold_ms: Option<u64>,
 }
 
 pub(super) const fn empty_items() -> Param<Vec<String>> {

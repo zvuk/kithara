@@ -2,8 +2,14 @@ use kithara_command::Target;
 use kithara_effects::filter::{FilterEffect, FilterKnob};
 
 use super::{
-    filter::{bits, knob, prepared, reference, turn},
-    *,
+    A, BLOCK, CrossfadeCurve, CrossfadeSettings, DeckEvent, DeckMixerConfig, DeckPart, DeckRefusal,
+    Fade, Outcome, Rejection, SegmentId, SessionEpoch, SlotState, TestEnds, ToPrimitive, When,
+    assert_applied_at, at,
+    filter::{bits, prepared, reference, turn},
+    frame_at, kithara, mixer_with_config, mixer_without_declick, outcome_of, pcm_samples,
+    programs::send_pair,
+    receipts, render_frames, render_frames_in, send, shape,
+    takeover::reference_glide,
 };
 use crate::{
     CrossfadeLength::Seconds,
@@ -30,7 +36,6 @@ fn program_part(ends: &mut TestEnds, program: DeckProgram) -> DeckPart {
     }
 }
 
-/// The knob of a linear segment on frame `frame`, as the program computes it.
 fn position(frame: usize, start: usize, end: usize, left: f64, right: f64) -> f64 {
     if frame >= end {
         return right;
@@ -40,7 +45,6 @@ fn position(frame: usize, start: usize, end: usize, left: f64, right: f64) -> f6
     left + (right - left) * (elapsed / duration)
 }
 
-/// Runs `knobs` through `filter` on a constant input, one value per frame.
 fn programmed(filter: &mut FilterEffect, knobs: &[f64]) -> Vec<f32> {
     let mut planes = [vec![1.0; knobs.len()], vec![1.0; knobs.len()]];
     filter
@@ -132,7 +136,37 @@ fn the_high_pass_and_volume_follow_their_simultaneous_programs() {
 }
 
 #[kithara::test]
-fn a_manual_turn_takes_over_from_the_last_applied_position() {
+fn a_new_epoch_preserves_the_manual_filter_glide() {
+    let take = |epoch| {
+        let (mut mixer, mut ends) = prepared();
+        let sweep = program_part(&mut ends, linear(BLOCK, BLOCK + 32, -0.2, -0.8));
+        send(&mut ends, at(BLOCK), vec![sweep]);
+        let owner = send(&mut ends, at(BLOCK + 8), vec![turn(-0.75)]);
+        render_frames(&mut mixer, BLOCK, 11);
+        let before = ends.deck.snapshot.read().filter.knob();
+        let epoch = SessionEpoch::new(epoch);
+        let mut pcm = render_frames_in(&mut mixer, epoch, BLOCK + 11, BLOCK);
+        let moving = ends.deck.snapshot.read().filter.knob();
+        assert!((-0.75..before).contains(&moving));
+        for block in 2..=6 {
+            pcm.extend(render_frames_in(
+                &mut mixer,
+                epoch,
+                block * BLOCK + 11,
+                BLOCK,
+            ));
+        }
+        let filter = ends.deck.snapshot.read().filter;
+        assert_eq!(filter.authority(), Some(owner));
+        assert_eq!(filter.program(), None);
+        assert_eq!(filter.knob(), -0.75);
+        bits(&pcm)
+    };
+    assert_eq!(take(1), take(0));
+}
+
+#[kithara::test]
+fn a_manual_turn_takes_over_at_the_admitted_frame() {
     let mut outputs = Vec::new();
     for manual_first in [false, true] {
         let (mut mixer, mut ends) = prepared();
@@ -142,23 +176,25 @@ fn a_manual_turn_takes_over_from_the_last_applied_position() {
         let mut actual = render_frames(&mut mixer, origin, 8);
         let replacement = program_part(&mut ends, linear(origin + 10, origin + 12, 1.0, 1.0));
         let manual = turn(0.5);
-        let (manual_seq, replacement_seq) = if manual_first {
-            let manual = send(&mut ends, at(origin + 10), vec![manual]);
-            (manual, send(&mut ends, at(origin + 10), vec![replacement]))
-        } else {
-            let replacement = send(&mut ends, at(origin + 10), vec![replacement]);
-            (send(&mut ends, at(origin + 10), vec![manual]), replacement)
-        };
+        let (manual_seq, replacement_seq) =
+            send_pair(&mut ends, origin + 10, manual, replacement, manual_first);
         actual.extend(render_frames(&mut mixer, origin + 8, 24));
         let knobs: Vec<_> = (0..10)
             .map(|frame| position(frame, 0, 16, -0.2, -0.8))
             .collect();
         let mut filter = reference(shape().sample_rate, FilterKnob::DEFAULT);
         let mut expected = programmed(&mut filter, &knobs);
-        filter.configure(knob(0.5));
-        let mut planes = [vec![1.0; 22], vec![1.0; 22]];
-        filter.process(&mut planes, 0..22).expect("manual glide");
-        expected.extend_from_slice(&planes[0]);
+        let takeover_knob = position(10, 0, 16, -0.2, -0.8);
+        assert_ne!(filter.knob(), takeover_knob);
+        let mut glide = reference_glide(takeover_knob, 0.5);
+        let values: Vec<_> = (0..22)
+            .map(|_| {
+                glide.next_smoothed();
+                glide.settle();
+                glide.current_value()
+            })
+            .collect();
+        expected.extend(programmed(&mut filter, &values));
         assert_eq!(bits(&actual), bits(&expected));
         let replies = receipts(&mut ends);
         assert_applied_at(outcome_of(&replies, seq), origin);
@@ -310,8 +346,6 @@ fn a_filter_tail_and_program_outlive_eof_until_the_owner_closes() {
     assert!(ends.events.drain().next().is_none());
 }
 
-/// A program that slams the knob between both ends for its whole length is
-/// admitted and keeps normalized PCM finite.
 #[kithara::test]
 fn a_program_switching_between_the_knob_ends_is_admitted_and_stays_finite() {
     const PERIOD: usize = 552;
@@ -365,4 +399,26 @@ fn a_program_switching_between_the_knob_ends_is_admitted_and_stays_finite() {
     let snapshot = ends.deck.snapshot.read();
     assert_eq!(snapshot.metrics.underruns(), 0);
     assert_eq!(snapshot.slots[A.index()].state, SlotState::Playing);
+}
+
+#[kithara::test]
+fn repeated_filter_turns_on_a_knot_retain_its_position() {
+    let (mut mixer, mut ends) = prepared();
+    let sweep = DeckProgram::new(
+        DeckParameter::Filter,
+        vec![
+            ParameterKnot::new(frame_at(BLOCK), -0.75, CurveShape::HOLD).expect("left"),
+            ParameterKnot::new(frame_at(BLOCK + 8), 0.75, CurveShape::HOLD).expect("right"),
+        ],
+    )
+    .expect("step");
+    let command = program_part(&mut ends, sweep);
+    send(&mut ends, at(BLOCK), vec![command]);
+    send(&mut ends, at(BLOCK + 8), vec![turn(-0.5)]);
+    let owner = send(&mut ends, at(BLOCK + 8), vec![turn(0.25)]);
+    render_frames(&mut mixer, BLOCK, 9);
+    let mut glide = reference_glide(0.75, 0.25);
+    let filter = ends.deck.snapshot.read().filter;
+    assert_eq!(filter.knob(), glide.next_smoothed());
+    assert_eq!((filter.authority(), filter.program()), (Some(owner), None));
 }

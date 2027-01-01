@@ -55,12 +55,10 @@ impl Default for AssetLayoutRegistry {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
-
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{AssetResource, AssetSource};
+    use crate::{AssetResource, AssetSource, consts};
 
     #[derive(Debug)]
     struct FixedLayout(&'static str);
@@ -80,7 +78,7 @@ mod tests {
 
     fn source() -> AssetSource {
         AssetSource::Local {
-            path: env::temp_dir().join("track.mp3"),
+            path: consts::TEST_LOCAL_PATH.into(),
         }
     }
 

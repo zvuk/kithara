@@ -58,12 +58,16 @@ impl LeadPointer {
         &self.held
     }
 
+    /// Check the pointer identity without taking or releasing a button.
+    #[must_use]
+    pub fn can_route(&self, id: PointerId) -> bool {
+        self.lead
+            .is_none_or(|lead| lead == id || id == PointerId::EVERY)
+    }
+
     /// Route all buttons of the leading pointer until the last release.
     pub fn routes(&mut self, input: PointerInput) -> bool {
-        if self
-            .lead
-            .is_some_and(|lead| input.id != lead && input.id != PointerId::EVERY)
-        {
+        if !self.can_route(input.id) {
             return false;
         }
         let button = input.button.unwrap_or(PointerButton::Primary);

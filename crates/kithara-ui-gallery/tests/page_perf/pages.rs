@@ -5,7 +5,7 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     draw::Pt,
     registry::EndpointRegistry,
-    source::{MemResolver, OverlayResolver, UiConfig},
+    source::{MemResolver, OverlayResolver},
     view::ViewState,
 };
 
@@ -317,7 +317,7 @@ impl Fixture {
             self.registry.as_ref(),
             builtin::skin_doc(),
             builtin::text_doc(),
-            &UiConfig::default(),
+            kithara_ui_gallery::custom::config(),
             &page.standing(),
         )
         .unwrap_or_else(|error| panic!("the page-perf document {entry} must compile: {error}"))
@@ -328,6 +328,7 @@ impl Fixture {
             .endpoints(self.registry.as_ref())
             .resolver(&self.resolver)
             .text(builtin::text_doc())
+            .settings(kithara_ui_gallery::custom::config())
             .build()
     }
 }

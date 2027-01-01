@@ -8,10 +8,10 @@ use crate::{
     layout::FrameSides,
     module::{
         BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
-        DeckSummaryStyle, FaderStyle, GlyphStyle, HitRegion, IconName, KnobOrigin, KnobStyle,
-        MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn,
-        TableFrame, TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
-        WindowControlsStyle,
+        DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle, HitRegion, IconName,
+        KnobOrigin, KnobStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat,
+        TabSide, TableColumn, TableFrame, TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle,
+        VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
     resolve::Filled,
     shader::ShaderSpec,
@@ -22,11 +22,23 @@ use crate::{
 /// A compiled colour source: either a fixed palette role or an Open Key read.
 pub type ColorSpec = ColorSource<Binding>;
 
+/// One compiled context zone: the menu it names, the scope it resolved to,
+/// the expansion path that identifies it, and the hold that opens it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ContextZone {
+    pub menu: String,
+    pub with: BTreeMap<String, String>,
+    pub key: String,
+    pub hold_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ExpandedNode {
     Row {
         id: Option<InternId>,
+        context: Option<ContextZone>,
         size: Option<SizeSpec>,
         measure: Option<MeasureAxis>,
         gap: Option<f32>,
@@ -46,6 +58,7 @@ pub enum ExpandedNode {
     },
     Column {
         id: Option<InternId>,
+        context: Option<ContextZone>,
         size: Option<SizeSpec>,
         measure: Option<MeasureAxis>,
         gap: Option<f32>,
@@ -68,6 +81,9 @@ pub enum ExpandedNode {
     },
     /// A local pose and input policy for the subtree.
     Object {
+        layer: Option<InternId>,
+        layer_clip: Option<crate::geom::Rect>,
+        layer_opacity: Option<f32>,
         path: InternId,
         hit_region: Option<Box<HitRegion>>,
         decorative: bool,
@@ -116,6 +132,7 @@ pub enum ExpandedNode {
     Pressable {
         art: Option<usize>,
         path: InternId,
+        context: Option<ContextZone>,
         press: Binding,
         secondary: Option<Binding>,
         double: Option<Binding>,
@@ -156,6 +173,7 @@ pub enum ExpandedNode {
         art: Option<usize>,
         path: InternId,
         id: InternId,
+        context: Option<ContextZone>,
         spec: ControlSpec,
         size: Option<SizeSpec>,
         read: Option<Binding>,
@@ -338,6 +356,22 @@ pub enum ControlSpec {
         codes: Option<[InternId; 3]>,
         /// Whether a press is a command of its own.
         presses: bool,
+        disabled: Option<Binding>,
+        hint: Option<HintSpec>,
+    },
+    DualRingKnob {
+        selector: DualRingSelector,
+        title: Option<InternId>,
+        mode: Binding,
+        items: Vec<InternId>,
+        off: Option<usize>,
+        disabled: Option<Binding>,
+        hint: Option<HintSpec>,
+    },
+    RouteBar {
+        mode: Binding,
+        items: Vec<InternId>,
+        off: Option<usize>,
         disabled: Option<Binding>,
         hint: Option<HintSpec>,
     },
@@ -524,9 +558,11 @@ impl ControlSpec {
     pub(crate) fn hint(&self) -> Option<HintSpec> {
         match self {
             Self::NavItem { hint, .. } => hint.map(HintSpec::Text),
-            Self::Knob { hint, .. } | Self::BipolarKnob { hint, .. } | Self::Text { hint, .. } => {
-                hint.clone()
-            }
+            Self::Knob { hint, .. }
+            | Self::BipolarKnob { hint, .. }
+            | Self::DualRingKnob { hint, .. }
+            | Self::RouteBar { hint, .. }
+            | Self::Text { hint, .. } => hint.clone(),
             _ => None,
         }
     }
@@ -564,6 +600,8 @@ impl ControlSpec {
             | Self::Glyph { .. }
             | Self::Knob { .. }
             | Self::BipolarKnob { .. }
+            | Self::DualRingKnob { .. }
+            | Self::RouteBar { .. }
             | Self::Lottie { .. }
             | Self::Meter
             | Self::NavItem { .. }
@@ -602,6 +640,8 @@ impl ControlSpec {
             self,
             Self::Knob { .. }
                 | Self::BipolarKnob { .. }
+                | Self::DualRingKnob { .. }
+                | Self::RouteBar { .. }
                 | Self::TabLarge {
                     side: TabSide::Left,
                     ..
@@ -612,6 +652,7 @@ impl ControlSpec {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Unprompted {
+    pub(crate) keyed: bool,
     pub(crate) continuous: bool,
     /// Something here is placed by an endpoint rather than by the document
     /// alone, so re-reading the endpoints can move a tree already mounted.
@@ -625,6 +666,7 @@ pub(crate) struct Unprompted {
 
 impl Unprompted {
     const DRIVEN: Self = Self {
+        keyed: false,
         driven: true,
         continuous: false,
     };
@@ -635,6 +677,7 @@ impl Unprompted {
 
     pub(crate) fn or(self, other: Self) -> Self {
         Self {
+            keyed: self.keyed || other.keyed,
             driven: self.driven || other.driven,
             continuous: self.continuous || other.continuous,
         }
@@ -644,17 +687,19 @@ impl Unprompted {
 pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
     match node {
         ExpandedNode::Object {
+            layer,
             to,
             phase,
             motion,
             child,
             ..
         } => {
-            let own = if to.is_some() && (phase.is_some() || motion.is_some()) {
+            let mut own = if to.is_some() && (phase.is_some() || motion.is_some()) {
                 Unprompted::DRIVEN
             } else {
                 Unprompted::default()
             };
+            own.keyed = layer.is_some();
             own.or(motion_of(child))
         }
         ExpandedNode::Row { children, .. }
@@ -675,6 +720,7 @@ pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
             .map(|(_, branch)| motion_of(branch))
             .fold(motion_of(base), Unprompted::or),
         ExpandedNode::Control { spec, .. } => Unprompted {
+            keyed: false,
             driven: false,
             continuous: spec.paints_every_frame(),
         },
@@ -710,6 +756,7 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) query: Option<&'a BindingRef>,
     pub(crate) read: Option<&'a BindingRef>,
     pub(crate) scope: Option<&'a BindingRef>,
+    pub(crate) mode: Option<&'a BindingRef>,
     pub(crate) write: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,
     pub(crate) writes: SlotWrites<'a>,
@@ -747,6 +794,7 @@ impl<'a> ControlSite<'a> {
             query: None,
             read: None,
             scope: None,
+            mode: None,
             write: None,
             zoom: None,
             writes: SlotWrites::default(),
@@ -761,6 +809,7 @@ impl<'a> ControlSite<'a> {
 pub(crate) struct SlotWrites<'a> {
     pub(crate) secondary: Option<&'a BindingRef>,
     pub(crate) double: Option<&'a BindingRef>,
+    pub(crate) mode: Option<&'a BindingRef>,
     pub(crate) press: Option<&'a BindingRef>,
     pub(crate) reset: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,

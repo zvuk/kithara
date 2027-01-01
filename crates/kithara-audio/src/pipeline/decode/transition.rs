@@ -421,6 +421,7 @@ impl super::core::ActiveDecode {
         };
         let (active, blender) = (&self.active, &self.blender);
         let Some(IncomingDecode::Priming {
+            transition,
             frontier,
             generation,
             ..
@@ -462,6 +463,10 @@ impl super::core::ActiveDecode {
             PromotionReadiness::Ready(_) | PromotionReadiness::AwaitingOutgoingPcm { .. }
         ) {
             *frontier = candidate;
+            kithara::probe_event!(
+                incoming_frontier_covered,
+                variant = transition.incoming_variant().get(),
+            );
         }
         match readiness {
             PromotionReadiness::Ready(_) => return IncomingPrime::Ready,

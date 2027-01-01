@@ -147,7 +147,9 @@ mod tests {
             assert!((rig.scalar("deck.eq.mid@deck=a") - 0.75).abs() < consts::KNOB);
             assert_eq!(rig.queues[0].eq_gain(1), Some(mid));
 
-            rig.send("mixer/a/eq-4", ControlAction::Activate);
+            rig.message(crate::gui::message::Message::SetEqMode(
+                crate::deck::EqMode::FourBand,
+            ));
             rig.send("mixer/a/three-band/high-3", ControlAction::SetScalar(0.0));
             let applied = rig.pump();
             crate::mock::render_rig(rig, 128);

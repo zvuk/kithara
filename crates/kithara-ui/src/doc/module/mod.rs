@@ -18,13 +18,15 @@ pub use self::{
     doc::{ChromeStyle, ModuleDoc, ModuleDrop, parse_module},
     hit::HitRegion,
     measure::{Measure, MeasureAxis, RowSide},
-    motion::{Easing, Motion, Pose, Repeat},
+    motion::{Easing, LayerClip, Motion, Pose, Repeat},
     node::ControlNode,
-    node_parts::{AdaptiveStep, CrossfaderSide, Include, Magnet, PressButton},
+    node_parts::{AdaptiveStep, ContextMenu, CrossfaderSide, Include, Magnet, PressButton},
     style::{
-        ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,
-        TableColumn, TableColumnStyle, TableFrame, TextAlign, TextStyle, Tone, VuStereoStyle,
-        VuVerticalStyle, WaveStyle, WindowControlsStyle,
+        ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle,
+        IconName, KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat,
+        TabSide, TableColumn, TableColumnStyle, TableFrame, TextAlign, TextStyle, Tone,
+        VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
 };
+pub(crate) use super::interaction::{Behavior, BoundPress};
+pub use super::interaction::{DetentSpec, Interaction, StageSpec};

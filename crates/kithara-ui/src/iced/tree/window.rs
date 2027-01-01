@@ -6,7 +6,7 @@ use iced::{
     widget,
 };
 
-use super::{drag::drag_root, node::IcedHost};
+use super::{drag::frame_root, node::IcedHost};
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Rect, Unsupported},
@@ -19,13 +19,14 @@ use crate::{
     render::{
         Published, Skin,
         document::{self, Ctx},
+        presentation::{AdmissionError, Presentation, Rejected, Transition},
     },
 };
 
 /// Checks a candidate before the host replaces its live document.
 ///
 /// # Errors
-/// Returns the first image operation that Iced cannot draw.
+/// Returns the first unsupported image.
 pub fn admit(ui: &CompiledUi) -> Result<(), Unsupported> {
     ui.art.assets.iced_refusal.map_or(Ok(()), Err)
 }
@@ -36,7 +37,11 @@ pub fn admit(ui: &CompiledUi) -> Result<(), Unsupported> {
 pub fn render<'a>(node: &CompiledNode, ctx: Ctx<'a, '_>, skin: &'a Skin) -> Element<'a, Published> {
     try_render(node, ctx, skin).unwrap_or_else(|error| {
         tracing::error!(%error, "Iced refused the initial document");
-        widget::text(error.to_string()).into()
+        let child = widget::text(error.to_string()).into();
+        if ctx.presentation.is_none() {
+            return child;
+        }
+        frame_root(child, skin, None, true, Some(ctx))
     })
 }
 
@@ -48,12 +53,17 @@ pub fn try_render<'a>(
     node: &CompiledNode,
     ctx: Ctx<'a, '_>,
     skin: &'a Skin,
-) -> Result<Element<'a, Published>, Unsupported> {
+) -> Result<Element<'a, Published>, AdmissionError> {
+    if let Some(p) = ctx.presentation {
+        if ctx.ui.has_layers || !p.matches("") {
+            return try_present(node, ctx, skin, p, None).map_err(|e| e.cause);
+        }
+    } else if ctx.ui.has_layers {
+        return Err(Unsupported::Group.into());
+    }
     admit(ctx.ui)?;
-    Ok(drag_root(
-        document::render(node, ctx, IcedHost::new(ctx, skin)),
-        skin,
-    ))
+    let child = document::render(node, ctx, IcedHost::new(ctx, skin));
+    Ok(frame_root(child, skin, None, false, Some(ctx)))
 }
 
 pub(super) fn titlebar<'a>(
@@ -155,4 +165,28 @@ impl Operation for Semantics {
             control.value = Some(text.to_owned());
         }
     }
+}
+
+/// Prepares a destination. Set [`Ctx::with_viewport`] for measured stages.
+/// Call [`Presentation::try_complete_frame`] after drawing to commit it.
+///
+/// # Errors
+/// Returns the rejected revision without replacing the active flight.
+pub fn try_present<'a>(
+    node: &CompiledNode,
+    ctx: Ctx<'a, '_>,
+    skin: &'a Skin,
+    presentation: &Presentation,
+    transition: Option<&Transition>,
+) -> Result<Element<'a, Published>, Rejected> {
+    presentation.reject_backend();
+    presentation.advance(ctx.clock.elapsed);
+    admit(ctx.ui).map_err(|e| Rejected::new(transition, e))?;
+    presentation.admit(node, ctx, crate::render::ArtBackend::Iced, transition)?;
+    presentation.sync_input();
+    let automatic = ctx.presentation.is_some();
+    let ctx = ctx.with_presentation(presentation);
+    let child = document::render(node, ctx, IcedHost::new(ctx, skin));
+    let active = (automatic || !presentation.matches("")).then_some(presentation);
+    Ok(frame_root(child, skin, active, automatic, Some(ctx)))
 }

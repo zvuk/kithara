@@ -49,6 +49,7 @@ impl EnergyMap {
     }
 
     pub(crate) fn write_section(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
+        self.validate_source_layout()?;
         let mut writer = Writer::new(out);
         write_layout(&mut writer, self.channel_layout());
         writer.write_u8(u8::try_from(self.bands()).map_err(|_| BlobError::Corrupt)?);

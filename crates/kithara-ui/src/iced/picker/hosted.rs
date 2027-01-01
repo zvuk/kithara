@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use iced::{
     Event, Renderer, Size, Theme,
@@ -16,22 +16,25 @@ use crate::render::Published;
 
 pub(crate) fn hosted_picker_overlay<'a>(
     child: Element<'a, Published, Theme, Renderer>,
-    route: impl for<'b> FnMut(&Event, mouse::Cursor, &mut Shell<'b, Published>) -> bool + 'a,
+    route: impl for<'b> FnMut(&Event, (mouse::Cursor, Size), &mut Shell<'b, Published>) -> bool + 'a,
 ) -> Element<'a, Published, Theme, Renderer> {
     Element::new(Box::new(HostedPickerPortal {
         route,
         child: RefCell::new(Nested::new(child)),
+        room: Cell::new(Size::ZERO),
     }))
 }
 
 struct HostedPickerPortal<'a, F> {
     route: F,
     child: RefCell<Nested<'a, Published, Theme, Renderer>>,
+    /// The window as the last layout saw it.
+    room: Cell<Size>,
 }
 
 impl<F> overlay::Overlay<Published, Theme, Renderer> for HostedPickerPortal<'_, F>
 where
-    F: for<'a> FnMut(&Event, mouse::Cursor, &mut Shell<'a, Published>) -> bool,
+    F: for<'a> FnMut(&Event, (mouse::Cursor, Size), &mut Shell<'a, Published>) -> bool,
 {
     fn draw(
         &self,
@@ -54,6 +57,7 @@ where
     ) -> Option<Element<'a, Published, Theme, Renderer>> {
         Some(Element::new(Box::new(HostedPickerLayer {
             child: &self.child,
+            room: &self.room,
             route: &mut self.route,
         })))
     }
@@ -62,12 +66,18 @@ where
 struct HostedPickerLayer<'a, 'child, F> {
     route: &'a mut F,
     child: &'a RefCell<Nested<'child, Published, Theme, Renderer>>,
+    room: &'a Cell<Size>,
 }
 
 impl<F> overlay::Overlay<Published, Theme, Renderer> for HostedPickerLayer<'_, '_, F>
 where
-    F: for<'a> FnMut(&Event, mouse::Cursor, &mut Shell<'a, Published>) -> bool,
+    F: for<'a> FnMut(&Event, (mouse::Cursor, Size), &mut Shell<'a, Published>) -> bool,
 {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
+        self.room.set(bounds);
+        self.child.borrow_mut().layout(renderer, bounds)
+    }
+
     fn update(
         &mut self,
         event: &Event,
@@ -77,7 +87,7 @@ where
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
-        if (self.route)(event, cursor, shell) {
+        if (self.route)(event, (cursor, self.room.get()), shell) {
             return;
         }
         self.child
@@ -87,7 +97,6 @@ where
 
     delegate::delegate! {
         to self.child.borrow_mut() {
-            fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node;
             fn mouse_interaction(
                 &self,
                 layout: Layout<'_>,

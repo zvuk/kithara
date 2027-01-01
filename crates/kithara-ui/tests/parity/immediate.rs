@@ -25,7 +25,10 @@ use kithara_ui::{
     compile::CompiledUi,
     draw::{Pt, Unsupported},
     interact::PointerPhase,
-    render::{Clock, Ctx, Published, Skin, fonts::load_once, tree},
+    render::{
+        Clock, Ctx, OpenContext, Published, Skin, UiEvent, fonts::load_once,
+        presentation::Presentation, tree,
+    },
     view::ViewState,
 };
 use num_traits::cast::AsPrimitive;
@@ -40,6 +43,8 @@ pub(crate) struct Immediate<'a, A> {
     skin: &'a Skin,
     #[field(get, vis = "pub(crate)")]
     app: A,
+    pub(crate) presentation: Presentation,
+    pub(crate) clock: Clock,
     /// What the interface kept of the tree it built last time. An immediate
     /// host forgets the tree between frames. Widget gesture state (a started
     /// press or latched surface) lives only here.
@@ -50,9 +55,12 @@ pub(crate) struct Immediate<'a, A> {
     size: Size,
     #[field(get(copy), vis = "pub(crate)")]
     frames: usize,
-    state: State,
+    now: Instant,
+    pub(super) state: State,
     #[field(get, vis = "pub(crate)")]
     view: ViewState,
+    pub(crate) open: Option<OpenContext>,
+    pub(crate) defer_open: bool,
 }
 
 impl<'a, A: App> Immediate<'a, A> {
@@ -69,7 +77,7 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
-    fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
+    pub(super) fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
         self.deliver_with(cursor, events, None)
     }
 
@@ -79,32 +87,15 @@ impl<'a, A: App> Immediate<'a, A> {
         events: &[Event],
         semantics: Option<&mut tree::Semantics>,
     ) -> (Vec<Published>, bool) {
+        let element = self.element();
         let Self {
-            app,
             cache,
             hand,
             renderer,
             size,
-            skin,
             state,
-            ui,
-            view,
             ..
         } = self;
-        let element = app.reads(|reads| {
-            tree::render(
-                &ui.root,
-                Ctx::new(ui, reads, view, skin.document(), Clock::default()).with_viewport(Some(
-                    kithara_ui::geom::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: size.width,
-                        h: size.height,
-                    },
-                )),
-                skin,
-            )
-        });
         let mut interface = UserInterface::build(element, *size, std::mem::take(cache), renderer);
         let mut published: Vec<Published> = Vec::new();
         let (settled, statuses) = interface.update(
@@ -139,6 +130,9 @@ impl<'a, A: App> Immediate<'a, A> {
     /// so does this, with no event the second time so nothing is delivered
     /// twice.
     fn dispatch(&mut self, cursor: Point, event: &Event) -> (Vec<Published>, bool) {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            self.now = *now;
+        }
         let (mut published, mut captured) = self.deliver(cursor, std::slice::from_ref(event));
         if matches!(self.state, State::Outdated) {
             let (again, took) = self.deliver(cursor, &[]);
@@ -153,7 +147,7 @@ impl<'a, A: App> Immediate<'a, A> {
             }
         ) {
             self.frames += 1;
-            let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+            let redraw = Event::Window(window::Event::RedrawRequested(self.now));
             let (drawn, _) = self.deliver(cursor, std::slice::from_ref(&redraw));
             published.extend(drawn);
         }
@@ -165,30 +159,13 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     fn draw_at(&mut self, cursor: Cursor) -> &mut iced_tiny_skia::Renderer {
+        let element = self.element();
         let Self {
-            app,
             cache,
             renderer,
             size,
-            skin,
-            ui,
-            view,
             ..
         } = self;
-        let element = app.reads(|reads| {
-            tree::render(
-                &ui.root,
-                Ctx::new(ui, reads, view, skin.document(), Clock::default()).with_viewport(Some(
-                    kithara_ui::geom::Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: size.width,
-                        h: size.height,
-                    },
-                )),
-                skin,
-            )
-        });
         let mut interface = UserInterface::build(element, *size, std::mem::take(cache), renderer);
         drop(interface.update(
             &[],
@@ -210,6 +187,26 @@ impl<'a, A: App> Immediate<'a, A> {
             panic!("the parity harness draws through the software renderer");
         };
         software
+    }
+
+    pub(crate) fn element(&self) -> iced::Element<'a, Published> {
+        let (ui, skin) = (self.ui, self.skin);
+        self.app.reads(|reads| {
+            let frame = Rectangle::with_size(self.size);
+            let ctx = Ctx::new(ui, reads, &self.view, skin.document(), self.clock)
+                .with_viewport(Some(frame.into()));
+            let ctx = self
+                .open
+                .as_ref()
+                .map_or(ctx, |open| ctx.with_context(open));
+            if ui.has_layers {
+                let rule = self.app.transition();
+                tree::try_present(&ui.root, ctx, skin, &self.presentation, rule)
+                    .expect("valid stage")
+            } else {
+                tree::render(&ui.root, ctx, skin)
+            }
+        })
     }
 
     pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
@@ -344,12 +341,17 @@ impl<'a, A: App> Immediate<'a, A> {
             skin,
             ui,
             cache: Cache::default(),
+            clock: Clock::default(),
+            presentation: Presentation::new(),
             hand: Interaction::None,
             frames: 0,
+            now: Instant::now(),
             renderer: renderer(),
             size: Size::new(size.0.as_(), size.1.as_()),
             state: State::Outdated,
             view: ViewState::default(),
+            open: None,
+            defer_open: false,
         }
     }
 
@@ -373,6 +375,7 @@ impl<'a, A: App> Immediate<'a, A> {
 
 impl<'a, A: App> Immediate<'a, A> {
     pub(super) fn play(&mut self, cursor: Point, event: &Event) -> bool {
+        self.app.tick();
         let (published, captured) = self.dispatch(cursor, event);
         for event in published {
             self.settle(event);
@@ -400,11 +403,53 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     fn settle(&mut self, published: Published) {
-        let Self { app, ui, view, .. } = self;
-        let delivered = app.reads(|reads| ui.views().settle(published, reads, view));
+        let delivered = {
+            let Self { app, ui, view, .. } = self;
+            app.reads(|reads| ui.views().settle(published, reads, view))
+        };
         if let Some(event) = delivered {
+            match &event {
+                UiEvent::Context(request) if !self.defer_open => {
+                    if let Some(menu) = self
+                        .app
+                        .context_menu(request)
+                        .filter(|menu| !menu.is_empty())
+                    {
+                        self.open = Some(OpenContext::new(request.clone(), menu));
+                    }
+                }
+                UiEvent::ContextClosed => self.open = None,
+                _ => {}
+            }
             self.app.update(event);
         }
+    }
+
+    pub(crate) fn secondary_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        [
+            Event::Mouse(mouse::Event::CursorMoved { position: cursor }),
+            Event::Mouse(mouse::Event::ButtonPressed(Button::Right)),
+            Event::Mouse(mouse::Event::ButtonReleased(Button::Right)),
+        ]
+        .into_iter()
+        .fold(false, |took, event| self.play(cursor, &event) | took)
+    }
+
+    pub(crate) fn shift_f10_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        self.play(
+            cursor,
+            &Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::F10),
+                modified_key: keyboard::Key::Named(keyboard::key::Named::F10),
+                physical_key: Physical::Code(Code::F10),
+                location: Location::Standard,
+                modifiers: Modifiers::SHIFT,
+                text: None,
+                repeat: false,
+            }),
+        )
     }
 
     /// One wheel notch over a window point after moving the pointer there.

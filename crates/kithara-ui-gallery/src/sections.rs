@@ -3,7 +3,6 @@ use std::sync::LazyLock;
 use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
-    source::UiConfig,
     view::{PageStanding, ViewState},
 };
 
@@ -85,7 +84,7 @@ fn screen(view: &ViewState) -> CompiledUi {
         &crate::demo::registry(),
         builtin::skin_doc(),
         builtin::text_doc(),
-        &UiConfig::default(),
+        crate::custom::config(),
         view,
     )
     .unwrap_or_else(|error| panic!("the gallery screen must compile: {error}"))

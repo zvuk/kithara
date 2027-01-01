@@ -1,0 +1,12 @@
+pub(super) const HEADER: f32 = 22.0;
+pub(super) const MARK: f32 = 12.0;
+pub(super) const ARROW: f32 = 18.0;
+pub(super) const RULE: f32 = 9.0;
+pub(super) const PAD: f32 = 10.0;
+pub(super) const HAIR: f32 = 1.0;
+pub(super) const PEN: f32 = 1.0;
+pub(super) const CHEVRON: f32 = 5.0;
+pub(super) const CHECK_STEP: f32 = 3.0;
+pub(super) const CHECK_END: f32 = 8.0;
+pub(super) const ARROW_TIP: f32 = 2.0;
+pub(super) const CHEVRON_HALF: f32 = 4.0;

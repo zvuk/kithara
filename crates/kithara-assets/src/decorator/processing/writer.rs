@@ -8,7 +8,7 @@ use kithara_storage::{StorageError, StorageResult};
 use super::{contract::ProcessCtx, gate::ReadinessGate, guard::GateGuard, reader::ProcessedReader};
 use crate::{
     consts,
-    resource::{RawWriteHandle, ReadSide, WriteSide},
+    resource::{DiscardCoverage, RawWriteHandle, ReadSide, WriteSide},
 };
 
 fn run_process<W, S>(
@@ -125,6 +125,12 @@ where
             self.chunk_size,
             self.gate_poll_interval,
         )
+    }
+}
+
+impl<W: DiscardCoverage, S> DiscardCoverage for ProcessedWriter<W, S> {
+    fn discard_coverage(&self) {
+        self.inner.discard_coverage();
     }
 }
 

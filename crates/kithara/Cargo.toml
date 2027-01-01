@@ -69,6 +69,7 @@ all = [
     "offline",
     "output",
     "pack",
+    "pack-runtime",
     "platform",
     "play",
     "queue",
@@ -116,6 +117,7 @@ key = ["dep:kithara-key"]
 net = ["dep:kithara-net"]
 output = ["dep:kithara-output"]
 pack = ["dep:kithara-pack"]
+pack-runtime = ["pack", "assets", "bufpool", "download", "net", "platform", "kithara-pack/runtime"]
 platform = ["dep:kithara-platform"]
 play = ["effects", "dep:kithara-play"]
 queue = ["dep:kithara-queue"]
@@ -149,6 +151,7 @@ client-reqwest = [
     "kithara-hls?/client-reqwest",
     "kithara-host?/client-reqwest",
     "kithara-link?/client-reqwest",
+    "kithara-pack?/client-reqwest",
     "kithara-play?/client-reqwest",
     "kithara-queue?/client-reqwest",
     "kithara-render?/client-reqwest",
@@ -170,6 +173,7 @@ client-wreq = [
     "kithara-hls?/client-wreq",
     "kithara-host?/client-wreq",
     "kithara-link?/client-wreq",
+    "kithara-pack?/client-wreq",
     "kithara-play?/client-wreq",
     "kithara-queue?/client-wreq",
     "kithara-render?/client-wreq",
@@ -191,6 +195,7 @@ tls-rustls = [
     "kithara-hls?/tls-rustls",
     "kithara-host?/tls-rustls",
     "kithara-link?/tls-rustls",
+    "kithara-pack?/tls-rustls",
     "kithara-play?/tls-rustls",
     "kithara-queue?/tls-rustls",
     "kithara-render?/tls-rustls",
@@ -212,6 +217,7 @@ tls-native = [
     "kithara-hls?/tls-native",
     "kithara-host?/tls-native",
     "kithara-link?/tls-native",
+    "kithara-pack?/tls-native",
     "kithara-play?/tls-native",
     "kithara-queue?/tls-native",
     "kithara-render?/tls-native",

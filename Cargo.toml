@@ -82,6 +82,7 @@ members = [
     "crates/kithara-ui-gallery",
     "crates/kithara-ui-input",
     "crates/kithara-ui-lottie",
+    "crates/kithara-ui-menu",
     "crates/kithara-ui-shaping",
     "crates/kithara-warp",
     "crates/kithara-waveform",
@@ -419,6 +420,7 @@ kithara-ui-capture = { path = "crates/kithara-ui-capture", version = "0.0.1-alph
 kithara-ui-draw = { path = "crates/kithara-ui-draw", version = "0.0.1-alpha5", default-features = false }
 kithara-ui-input = { path = "crates/kithara-ui-input", version = "0.0.1-alpha5" }
 kithara-ui-lottie = { path = "crates/kithara-ui-lottie", version = "0.0.1-alpha5" }
+kithara-ui-menu = { path = "crates/kithara-ui-menu", version = "0.0.1-alpha5" }
 kithara-ui-shaping = { path = "crates/kithara-ui-shaping", version = "0.0.1-alpha5", default-features = false }
 kithara-warp = { path = "crates/kithara-warp", version = "0.0.1-alpha5", default-features = false }
 kithara-waveform = { path = "crates/kithara-waveform", version = "0.0.1-alpha5", default-features = false }
@@ -568,6 +570,7 @@ ndk-context = "0.1.1"
 # so a filterset is rejected exactly when the runner would reject it.
 nextest-filtering = "=0.23.0"
 nix = { version = "0.32", features = ["poll", "resource", "signal"] }
+num-bigint = { version = "0.4.8", default-features = false }
 num-complex = { version = "0.4.6", features = ["bytemuck"] }
 num-traits = { version = "0.2", default-features = false }
 obfstr = "0.4.6"
@@ -707,7 +710,7 @@ windows-sys = "0.101"
 # already builds this exact version, so it costs no extra compilation.
 winit = "0.30"
 wreq = "=6.0.0-rc.31"
-zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
+zbus = { version = "6.12", default-features = false, features = ["tokio", "service"] }
 
 # Source lint gates run from the cached dev binary and spend most CPU in analysis and parsing.
 [profile.dev.package.kithara-devtools-ratchet]

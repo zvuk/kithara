@@ -3,6 +3,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     assets::AssetStore,
     command::When,
+    dsp::param::{SmoothedParam64, SmootherConfig},
     effects::filter::{FilterEffect, FilterKnob, FilterSettings},
     host::Tap,
     play::{
@@ -19,11 +20,11 @@ use kithara_test_fixtures::assets;
 use super::cases::{ROOMY_CAPACITY, SAMPLE_RATE, load_source, render_effect_window};
 use crate::underrun::Underruns;
 
-fn frame(at: u64) -> SessionFrame {
+pub(super) fn frame(at: u64) -> SessionFrame {
     SessionFrame::new(i64::try_from(at).expect("fixture frame"))
 }
 
-fn point(at: u64, value: f64, shape: CurveShape) -> ParameterKnot {
+pub(super) fn point(at: u64, value: f64, shape: CurveShape) -> ParameterKnot {
     ParameterKnot::new(frame(at), value, shape).expect("finite fixture point")
 }
 
@@ -31,8 +32,6 @@ fn knob(value: f64) -> FilterKnob {
     FilterKnob::checked(value).expect("knob position")
 }
 
-/// The knob of an S-shaped program from `left` at `start` to `right` after
-/// `frames`, as the deck computes it.
 fn s_curve(at: u64, start: u64, frames: u64, left: f64, right: f64) -> f64 {
     if at >= start + frames {
         return right;
@@ -53,7 +52,12 @@ fn s_program(start: u64, frames: u64, left: f64, right: f64) -> DeckProgram {
     .expect("knob program")
 }
 
-/// One frame of the reference deck filter on a constant stereo input.
+pub(super) fn control_glide(from: f64, to: f64, rate: NonZeroU32) -> SmoothedParam64 {
+    let mut glide = SmoothedParam64::new(from, (to - from).abs(), SmootherConfig::default(), rate);
+    glide.set_value(to);
+    glide
+}
+
 fn tick(reference: &mut FilterEffect, input: f32, program: Option<f64>) -> [f32; 2] {
     let (mut left, mut right) = ([input], [input]);
     let planes = &mut [&mut left[..], &mut right[..]];
@@ -65,7 +69,7 @@ fn tick(reference: &mut FilterEffect, input: f32, program: Option<f64>) -> [f32;
     [left[0], right[0]]
 }
 
-fn bits(pcm: &[f32]) -> Vec<u32> {
+pub(super) fn bits(pcm: &[f32]) -> Vec<u32> {
     pcm.iter().map(|sample| sample.to_bits()).collect()
 }
 
@@ -189,7 +193,6 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
         })
         .await
         .expect("public return to center");
-    // The manual glide to center lasts 62 ms, about 2734 frames.
     let returned = render_effect_window(&harness, 4096).await;
     assert_eq!(tap.drain(), returned);
     assert_eq!(
@@ -201,17 +204,43 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
     assert_eq!(harness.host().position(), start + 7168);
     assert_eq!(harness.deck_snapshot().filter.knob(), 0.0);
 
+    let takeover_knob = s_curve(manual, curve, 512, -0.2, -0.8);
+    assert_ne!(takeover_knob, s_curve(manual - 1, curve, 512, -0.2, -0.8));
+    assert_ne!(takeover_knob, -0.2);
+    let mut manual_glide: Option<SmoothedParam64> = None;
     let mut expected = Vec::with_capacity(take.len());
     for offset in 0_u64..7168 {
         let at = start + offset;
-        for (frame, position) in [(turn, -0.5), (manual, 0.25), (center, 0.0)] {
-            if at == frame {
-                reference.configure(knob(position));
-            }
+        if at == turn {
+            reference.configure(knob(-0.5));
         }
-        let program = (curve..manual)
-            .contains(&at)
-            .then(|| s_curve(at, curve, 512, -0.2, -0.8));
+        if at == manual {
+            manual_glide = Some(control_glide(takeover_knob, 0.25, actual_rate));
+        }
+        if at == center {
+            let from = manual_glide
+                .as_ref()
+                .map_or_else(|| reference.knob(), SmoothedParam64::current_value);
+            manual_glide = Some(control_glide(from, 0.0, actual_rate));
+        }
+        let manual_value = manual_glide.as_mut().map(|glide| {
+            if !glide.has_settled() {
+                glide.next_smoothed();
+                glide.settle();
+            }
+            glide.current_value()
+        });
+        if manual_glide
+            .as_ref()
+            .is_some_and(SmoothedParam64::has_settled)
+        {
+            manual_glide = None;
+        }
+        let program = manual_value.or_else(|| {
+            (curve..manual)
+                .contains(&at)
+                .then(|| s_curve(at, curve, 512, -0.2, -0.8))
+        });
         expected.extend(tick(&mut reference, 0.5, program));
     }
     assert_ne!(

@@ -27,13 +27,29 @@ pub(crate) struct Choices {
 
 impl Choices {
     pub(super) fn detect(content: &ExpandedNode, ctx: Ctx<'_, '_>, open: bool) -> Option<Self> {
-        let ExpandedNode::Column { children, .. } = content else {
+        let mut selected = None;
+        let count = content.choice_rows(|path, active| {
+            if open && selected.is_none() && ctx.flag(Some(active)) {
+                selected = Some(path);
+            }
+            ctx.ui.views().closes_on_press(ctx.ui.route(path))
+        })?;
+        Some(Self { count, selected })
+    }
+}
+
+impl ExpandedNode {
+    pub(crate) fn choice_rows<F: FnMut(InternId, &Binding) -> bool>(
+        &self,
+        mut accept: F,
+    ) -> Option<usize> {
+        let Self::Column { children, .. } = self else {
             return None;
         };
         let mut group = None;
-        let mut rows = Self::default();
+        let mut count = 0;
         for child in children {
-            let ExpandedNode::Pressable {
+            let Self::Pressable {
                 path,
                 press,
                 button,
@@ -50,16 +66,13 @@ impl Choices {
                 || press.with.is_empty()
                 || press.with != active.with
                 || *group.get_or_insert(pair) != pair
-                || !ctx.ui.views().closes_on_press(ctx.ui.route(*path))
+                || !accept(*path, active)
             {
                 return None;
             }
-            rows.count += 1;
-            if open && rows.selected.is_none() && ctx.flag(Some(active)) {
-                rows.selected = Some(*path);
-            }
+            count += 1;
         }
-        (rows.count > 1).then_some(rows)
+        (count > 1).then_some(count)
     }
 }
 

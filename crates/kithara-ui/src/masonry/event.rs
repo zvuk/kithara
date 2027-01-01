@@ -134,6 +134,7 @@ where
                     self.push_action(Box::new(action))?;
                 }
             }
+            self.flush_presses();
         }
         Ok(())
     }

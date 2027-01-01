@@ -7,7 +7,7 @@ use kithara_output::{
     OfflineRenderError, OfflineRenderReport, OfflineRenderRequest, OfflineRenderer, RenderSink,
 };
 use kithara_platform::{CancelToken, maybe_send::MaybeSend, sync::Arc, time::Duration};
-use kithara_play::PlayError;
+use kithara_play::{PlayError, SlotCount};
 use kithara_render::rt::DeckMixerConfig;
 use kithara_signal::AudioSpec;
 use kithara_worker::{DispatcherConfig, TaskConfig, Worker, WorkerConfig};
@@ -65,7 +65,7 @@ impl<S> HostConfig<S> {
         #[builder(default = Duration::ZERO)] declared_latency: Duration,
         #[builder(default = crate::consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = crate::consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
-        #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
+        #[builder(default = DeckMixerConfig::default().slots(), into)] max_deck_slots: SlotCount,
         #[builder(default)] fx_rack: crate::rt::FxRack<S>,
         #[builder(default)] master_fx: crate::rt::FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,

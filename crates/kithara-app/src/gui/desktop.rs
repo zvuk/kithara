@@ -102,7 +102,6 @@ pub fn run(
                 }),
         ))
         .build()?;
-    let boot = media.mount(boot);
     let snapshot_tx = media.snapshot_tx();
     let driver = engine::spawn(
         runtime,
@@ -114,7 +113,7 @@ pub fn run(
         receiver,
         shutdown.child(),
     )?;
-    media.start(runtime, spawner);
+    media.start(runtime, spawner, boot.ui_wake.clone());
     let result = match host {
         Host::Immediate => immediate(boot),
         #[cfg(feature = "masonry")]

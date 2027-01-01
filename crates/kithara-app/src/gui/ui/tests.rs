@@ -812,43 +812,6 @@ fn a_band_count_that_is_no_number_draws_the_three_band_bank() {
 }
 
 #[kithara::test]
-fn the_mode_menu_asks_the_key_the_deck_answers() {
-    let ui = dual_ui();
-    let mut asked = Vec::new();
-    each_node(&ui, &mut |node| {
-        if let ExpandedNode::Row {
-            active: Some(binding),
-            ..
-        } = node
-        {
-            asked.push(ui.resolve(binding.key));
-        }
-    });
-
-    for letter in ["a", "b"] {
-        for bands in [3, 4] {
-            let want = format!("deck.eq.selected@bands={bands},deck={letter}");
-            assert!(
-                asked.contains(&want.as_str()),
-                "no menu row reads `{want}`, saw {asked:?}",
-            );
-        }
-    }
-}
-
-#[kithara::test]
-fn every_eq_bank_carries_its_pointer_menu() {
-    let ui = dual_ui();
-    let paths = control_paths(&ui);
-    for letter in ["a", "b"] {
-        for name in ["eq-menu-anchor", "eq-3", "eq-4"] {
-            let want = format!("mixer/{letter}/{name}");
-            assert!(paths.contains(&want.as_str()), "missing control `{want}`");
-        }
-    }
-}
-
-#[kithara::test]
 fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
     const SINGLE_HOSTED_CLAIMS: [(&str, &str); 10] = [
         ("band/front/master/body/fx/ceiling", "knob"),
@@ -954,34 +917,36 @@ fn settle(
 
 #[kithara::test]
 fn a_secondary_press_opens_the_eq_menu_of_its_own_strip_and_a_mode_row_shuts_it() {
-    let mode = |bands: u8, deck: &str| UiEvent::Write {
-        key: format!("deck.eq.mode@bands={bands},deck={deck}"),
-        value: WriteValue::Trigger,
-    };
     let ui = dual_ui();
-    let mut view = ViewState::default();
-
-    let opened = settle(
-        &ui,
-        &mut view,
-        "mixer/a/eq-menu-anchor",
-        ControlAction::SecondaryActivate,
+    let mut zones = Vec::new();
+    each_node(&ui, &mut |node| {
+        let ExpandedNode::Column {
+            id: Some(id),
+            context: Some(zone),
+            ..
+        } = node
+        else {
+            return;
+        };
+        if ui.resolve(*id) == "eq" {
+            zones.push((zone.menu.clone(), zone.with.get("deck").cloned()));
+        }
+    });
+    zones.sort();
+    assert_eq!(
+        zones,
+        [
+            ("eq".to_owned(), Some("a".to_owned())),
+            ("eq".to_owned(), Some("b".to_owned())),
+        ]
     );
-    assert_eq!(opened, None);
-    let picked = settle(&ui, &mut view, "mixer/b/eq-3", ControlAction::Activate);
-    assert_eq!(picked, Some(mode(3, "b")));
-    assert!(
-        view.flag("mixer/a"),
-        "deck B's row leaves deck A's menu open"
-    );
-    assert!(!view.flag("mixer/b"));
-
-    let picked = settle(&ui, &mut view, "mixer/a/eq-4", ControlAction::Activate);
-    assert_eq!(picked, Some(mode(4, "a")));
-    assert!(
-        !view.flag("mixer/a"),
-        "a mode row shuts the menu it sits in"
-    );
+    let paths = control_paths(&ui);
+    for letter in ["a", "b"] {
+        for name in ["eq-menu-anchor", "eq-3", "eq-4"] {
+            let gone = format!("mixer/{letter}/{name}");
+            assert!(!paths.contains(&gone.as_str()), "obsolete control `{gone}`");
+        }
+    }
 }
 
 #[kithara::test(timeout(Long))]
@@ -1933,8 +1898,9 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 
 #[kithara::test]
 fn each_deck_toggles_its_own_signal_path_popover() {
+    let pkg = test_fixture::package(None).expect("embedded package");
     for layout in LAYOUTS {
-        let (ui, mut view) = (compile_ui(layout).expect("ui"), ViewState::new());
+        let (ui, mut view) = (compile_package(&pkg, layout).expect("ui"), ViewState::new());
         for &l in layout.letters() {
             let cell = format!("deck-{l}/signal-path/cell");
             let flag = format!("deck-{l}/signal-path");
@@ -1948,7 +1914,6 @@ fn each_deck_toggles_its_own_signal_path_popover() {
             assert!(!view.flag(&flag));
         }
     }
-    let pkg = test_fixture::package(None).expect("embedded package");
     let title = pkg.text().get("deck.signal_path.title");
     assert_eq!(title, Some("SIGNAL PATH"));
 }
@@ -2017,8 +1982,12 @@ fn the_shipped_package_compiles_from_disk() {
         test_fixture::package(Some(&root)).expect("the shipped package must load from disk");
     let runtime = test_fixture::runtime();
     drop(
-        AppUi::new(package, &UiConfig::default(), runtime.handle().clone())
-            .expect("the shipped package must compile from disk"),
+        AppUi::new(
+            package,
+            &crate::gui::menu::prepared(&UiConfig::default()),
+            runtime.handle().clone(),
+        )
+        .expect("the shipped package must compile from disk"),
     );
 }
 
@@ -2028,8 +1997,12 @@ fn settings_size_window_minimum_holds_the_modal_in_every_layout() {
     let package =
         test_fixture::package(Some(&root)).expect("the shipped package must load from disk");
     let runtime = test_fixture::runtime();
-    let ui = AppUi::new(package, &UiConfig::default(), runtime.handle().clone())
-        .expect("the shipped package must compile from disk");
+    let ui = AppUi::new(
+        package,
+        &crate::gui::menu::prepared(&UiConfig::default()),
+        runtime.handle().clone(),
+    )
+    .expect("the shipped package must compile from disk");
     let min = ui.window_min();
 
     assert!(
@@ -2143,8 +2116,12 @@ fn a_package_path_that_was_never_laid_out_leaves_the_built_in_documents_drawing(
     let package = test_fixture::package(Some(&root)).expect("a package nobody laid out must load");
     let runtime = test_fixture::runtime();
     drop(
-        AppUi::new(package, &UiConfig::default(), runtime.handle().clone())
-            .expect("a package nobody laid out must leave the build drawing"),
+        AppUi::new(
+            package,
+            &crate::gui::menu::prepared(&UiConfig::default()),
+            runtime.handle().clone(),
+        )
+        .expect("a package nobody laid out must leave the build drawing"),
     );
 }
 
@@ -2258,7 +2235,7 @@ fn compiled_from(root: &Path) -> Result<AppUi, UiDocError> {
     let package = test_fixture::package(Some(root)).expect("the edited package must load");
     AppUi::new(
         package,
-        &UiConfig::default(),
+        &crate::gui::menu::prepared(&UiConfig::default()),
         test_fixture::runtime().handle().clone(),
     )
 }
@@ -3719,61 +3696,64 @@ mod strip_geometry {
     async fn eq_menu_opens_only_from_secondary_press_on_the_eq_zone() {
         let mut renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
-        let size = Size::new(224.0, 392.0);
-        let boxes = lay_out_mixer(&ui, &renderer, size, 3);
+        let size = Size::new(1280.0, 900.0);
+        let boxes = lay_out_root_mixer(&ui, &renderer, size, 3);
         let reads = StripReads { bands: 3 };
-
-        let right_click = |at: Point, renderer: &mut Renderer| -> ViewState {
-            let mut state = ViewState::default();
-            let mut messages = Vec::new();
-            let ctx = Ctx::new(&ui, &reads, &state, builtin::skin_doc(), Clock::default());
-            let element = tree::render(module(&ui, "mixer"), ctx, builtin::skin());
+        let request = |at: Point, button: Button, renderer: &mut Renderer| {
+            let mut view = ViewState::default();
+            let ctx = Ctx::new(&ui, &reads, &view, builtin::skin_doc(), Clock::default())
+                .with_viewport(Some(iced::Rectangle::with_size(size).into()));
+            let element = tree::render(&ui.root, ctx, builtin::skin());
             let mut interface = UserInterface::build(element, size, Cache::default(), renderer);
-            let events = [
-                Event::Mouse(mouse::Event::CursorMoved { position: at }),
-                Event::Mouse(mouse::Event::ButtonPressed(Button::Right)),
-            ];
+            let mut messages = Vec::new();
             let _ = interface.update(
-                &events,
+                &[
+                    Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                    Event::Mouse(mouse::Event::ButtonPressed(button)),
+                ],
                 Cursor::Available(at),
                 renderer,
                 &mut clipboard::Null,
                 &mut messages,
             );
-            for published in messages {
-                let _ = ui.views().settle(published, &reads, &mut state);
-            }
-            state
+            messages
+                .into_iter()
+                .filter_map(|published| ui.views().settle(published, &reads, &mut view))
+                .find_map(|event| match event {
+                    UiEvent::Context(request) => Some(request),
+                    _ => None,
+                })
         };
-
-        let on_letter = right_click(center(boxes["mixer/a/channel"]), &mut renderer);
+        for path in ["mixer/a/channel", "mixer/a/volume"] {
+            let hit = request(center(boxes[path]), Button::Right, &mut renderer);
+            assert!(hit.is_none_or(|hit| hit.menu != "eq"), "{path}");
+        }
+        let outer = boxes["mixer/a/outer"];
         assert!(
-            !on_letter.flag("mixer/a"),
-            "secondary press on the channel letter must not open the EQ menu"
+            request(
+                Point::new(outer.x + outer.w / 2.0, outer.y + 20.0),
+                Button::Right,
+                &mut renderer
+            )
+            .is_none_or(|hit| hit.menu != "eq")
         );
-
-        let outer_top = Point::new(
-            boxes["mixer/a/outer"].x + boxes["mixer/a/outer"].w * 0.5,
-            boxes["mixer/a/outer"].y + 20.0,
-        );
-        let on_outer = right_click(outer_top, &mut renderer);
-        assert!(
-            !on_outer.flag("mixer/a"),
-            "secondary press on the outer column must not open the EQ menu"
-        );
-
-        let on_fader = right_click(center(boxes["mixer/a/volume"]), &mut renderer);
-        assert!(
-            !on_fader.flag("mixer/a"),
-            "secondary press on the fader must not open the EQ menu"
-        );
-
-        let on_eq = right_click(center(boxes["mixer/a/eq"]), &mut renderer);
-        assert!(
-            on_eq.flag("mixer/a"),
-            "secondary press on the EQ block must open that strip's EQ menu"
-        );
-        assert!(!on_eq.flag("mixer/b"));
+        for deck in ["a", "b"] {
+            let eq = boxes[&format!("mixer/{deck}/eq")];
+            let at = Point::new(eq.x + eq.w / 2.0, eq.y + 2.0);
+            assert!(request(at, Button::Left, &mut renderer).is_none());
+            let hit = request(at, Button::Right, &mut renderer).expect("the EQ padding answers");
+            assert_eq!(hit.menu, "eq");
+            assert_eq!(hit.scope.get("deck").map(String::as_str), Some(deck));
+            assert!(hit.key.ends_with("/eq"));
+            assert_eq!((hit.at.x, hit.at.y), (at.x, at.y));
+        }
+        let knob = request(
+            center(boxes["mixer/a/three-band/high-3"]),
+            Button::Right,
+            &mut renderer,
+        )
+        .expect("the EQ knob answers");
+        assert_eq!(knob.menu, "reset");
     }
 
     #[::kithara::test(native, tokio, timeout(Long))]
@@ -6328,7 +6308,7 @@ mod size_stability {
                 package.registry(),
                 package.skin().document(),
                 package.text(),
-                &UiConfig::default(),
+                &crate::gui::menu::prepared(&UiConfig::default()),
                 &view,
             )
             .unwrap();
@@ -6729,6 +6709,28 @@ mod master_unit {
         assert_eq!(drawn.0, enabled, "{drawn:?}, {gestures:?}, {commands:?}");
         assert_eq!(Some(drawn), expected);
         assert_eq!(commands.len(), 1);
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_second_drag_starts_where_the_first_released_the_ceiling() {
+        let acts = [
+            Act::Down(CEILING, 0.0, -6.0),
+            Act::Rise(-6.0),
+            Act::Up,
+            Act::Sweep(STATE, true),
+        ];
+        let mut trace = Vec::new();
+        let mut expected = None;
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &session(), &acts);
+            expected = Some(ui.app().reads(limiter));
+        });
+        let mut rig = Rig::offline();
+        let gestures = replay(&mut rig, &acts, &trace);
+        let drawn = limiter(&Walk::new(&ReadRoot::new(&rig.ui)));
+        assert_eq!(gestures, [CEILING, CEILING]);
+        assert!(drawn.0, "{drawn:?}, {gestures:?}");
+        assert_eq!(Some(drawn), expected);
     }
 
     #[kithara::test(native, timeout(Long))]

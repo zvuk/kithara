@@ -1,25 +1,23 @@
-use std::{net::SocketAddr, num::NonZeroU32};
+use std::{io, net::SocketAddr, num::NonZeroU32, thread::JoinHandle};
 
-use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
-use kithara_output::LiveOutput;
-use kithara_pcm_intake::{
-    LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
-    stereo_sample_capacities,
-};
+use kithara_bufpool::HasPool;
+use kithara_pcm_intake::{MarkerWriter, is_stereo_channels, stereo_sample_capacities};
 use kithara_platform::{
     CancelGroup, CancelScope, CancelToken,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::Ordering,
         mpsc::{self, RecvTimeoutError},
     },
     time::{Duration, Instant},
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake};
-use ringbuf::{HeapProd, HeapRb, traits::Split};
 
-use super::task::BroadcastTask;
+use super::{
+    feed::{BroadcastFeed, BroadcastOutput, Control},
+    task::BroadcastTask,
+};
 use crate::{
     BroadcastError, BroadcastResult,
     config::BroadcastConfig,
@@ -27,18 +25,17 @@ use crate::{
     window::PlaylistSnapshot,
 };
 
-mod consts {
-    pub(super) const CHANNELS: u16 = 2;
+fn join_server_thread(thread: JoinHandle<()>) {
+    if thread.join().is_err() {
+        tracing::error!("the broadcast server thread panicked");
+    }
 }
-
-pub(crate) use kithara_pcm_intake::FormatChange;
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BroadcastStatus {
     pub url: Arc<str>,
-    /// The stream is still taking audio; `false` once the tail is a VOD
-    /// playlist.
+    /// False after the server publishes the final playlist.
     pub is_live: bool,
     pub dropped_samples: u64,
     pub segments: u64,
@@ -49,91 +46,6 @@ pub struct BroadcastStatus {
     pub active_listeners: u32,
     pub served_requests: u64,
     pub last_error: Option<Arc<str>>,
-}
-
-#[derive(Default)]
-pub(crate) struct Control {
-    pub(crate) intake: LiveIntakeControl,
-    dropped: AtomicU64,
-}
-
-impl Control {
-    pub(crate) fn dropped(&self) -> u64 {
-        self.dropped.load(Ordering::Acquire)
-    }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Counters {
-    pub(crate) dropped: AtomicU64,
-    pub(crate) segments: AtomicU64,
-}
-
-pub struct BroadcastOutput {
-    control: Arc<Control>,
-    spec: AudioSpec,
-    formats: HeapProd<FormatChange>,
-    pcm: RingProd<SampleBuffer>,
-    wake: Wake,
-    written_frames: u64,
-}
-
-impl BroadcastOutput {
-    fn report_drop(&self, dropped: usize) {
-        let dropped = u64::try_from(dropped).unwrap_or(u64::MAX);
-        let mut total = self.control.dropped.load(Ordering::Relaxed);
-        while let Err(current) = self.control.dropped.compare_exchange_weak(
-            total,
-            total.saturating_add(dropped),
-            Ordering::Release,
-            Ordering::Relaxed,
-        ) {
-            total = current;
-        }
-    }
-}
-
-impl LiveOutput for BroadcastOutput {
-    fn reconfigure(&mut self, spec: AudioSpec) {
-        let Some(spec) = self.control.intake.format_boundary(self.spec, spec) else {
-            return;
-        };
-        let change = FormatChange {
-            spec,
-            frame: self.written_frames,
-        };
-        if self
-            .control
-            .intake
-            .reconfigure(&mut self.formats, change, ReconfigurePolicy::Finish)
-        {
-            self.spec = spec;
-        }
-        self.wake.defer();
-    }
-
-    fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        let Some(guard) = self.control.intake.try_begin_write(frames) else {
-            return;
-        };
-        let (pushed, dropped) = push_stereo_interleaved(&mut self.pcm, frames, left, right);
-        if dropped > 0 {
-            self.report_drop(dropped);
-        }
-        let pushed_frames = pushed / STEREO_CHANNELS;
-        self.written_frames = self
-            .written_frames
-            .saturating_add(u64::try_from(pushed_frames).unwrap_or(u64::MAX));
-        drop(guard);
-        self.wake.defer();
-    }
-}
-
-impl Drop for BroadcastOutput {
-    fn drop(&mut self) {
-        self.control.intake.finish();
-        self.wake.defer();
-    }
 }
 
 pub struct Broadcast;
@@ -150,21 +62,14 @@ impl Broadcast {
         S: HasPool<f32> + Send + Sync + 'static,
     {
         config.validate()?;
-        if config.channels != consts::CHANNELS {
+        if !is_stereo_channels(config.channels) {
             return Err(BroadcastError::LiveChannelCount {
                 channels: config.channels,
             });
         }
-        let (buffer_samples, tick_samples) =
-            stereo_sample_capacities(config.buffer_frames.get(), config.tick_frames.get())
-                .ok_or(BroadcastError::CapacityOverflow)?;
-        let scratch = config.pools.get_with_len::<f32>(tick_samples)?;
-        let (pcm_tx, pcm_rx) = config.pools.ring::<f32>(buffer_samples)?;
-        let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
-        let control = Arc::new(Control {
-            intake: LiveIntakeControl::new(),
-            ..Control::default()
-        });
+        let sizes = stereo_sample_capacities(config.buffer_frames.get(), config.tick_frames.get())
+            .ok_or(BroadcastError::CapacityOverflow)?;
+        let control = Arc::new(Control::default());
         let (completed_tx, completed_rx) = mpsc::channel();
         let scope = CancelScope::new(config.cancel.clone());
         let bind = config.bind;
@@ -172,8 +77,12 @@ impl Broadcast {
             Arc::from(server::master_playlist(config.bit_rate)),
             PlaylistSnapshot::empty(),
         ));
-        let channels = config.channels;
-        let sample_rate = config.sample_rate;
+        let spec = AudioSpec::new(
+            ChannelLayout::unspecified(config.channels),
+            NonZeroU32::new(config.sample_rate).ok_or(BroadcastError::InvalidConfig {
+                field: "sample_rate",
+            })?,
+        );
         let stop_timeout = config.stop_timeout;
         let dispatcher = config.worker.dispatcher(
             DispatcherConfig::builder()
@@ -191,16 +100,25 @@ impl Broadcast {
         let task_config = TaskConfig::new()
             .with_max_compute_tasks(config.max_compute_tasks)
             .with_priority(config.priority);
+        let (output, receiver) = BroadcastOutput::channel(
+            BroadcastFeed {
+                control: Arc::clone(&control),
+                wake: wake.clone(),
+            },
+            spec,
+            sizes,
+            config.generation_capacity,
+            |n| config.pools.ring::<f32>(n),
+            |n| config.pools.get_with_len::<f32>(n),
+            MarkerWriter::channel,
+        )?;
         let task = BroadcastTask::new(
             config,
-            pcm_rx,
-            format_rx,
+            receiver,
             Arc::clone(&control),
-            scratch,
             completed_tx,
             Arc::clone(&origin),
         )?;
-        let counters = task.counters();
         let (bind_addr, server_thread) =
             match server::start(bind, Arc::clone(&origin), scope.token()) {
                 Ok(started) => started,
@@ -211,11 +129,11 @@ impl Broadcast {
             };
         let Some(url_addr) = server::reachable_url_addr(bind_addr, server::resolve_lan_ip()) else {
             scope.cancel();
-            let _ = server_thread.join();
+            join_server_thread(server_thread);
             return Err(BroadcastError::Bind {
                 addr: bind_addr,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
+                source: io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
                     "no reachable LAN interface found",
                 ),
             });
@@ -225,44 +143,30 @@ impl Broadcast {
             Ok(task) => task,
             Err(error) => {
                 scope.cancel();
-                let _ = server_thread.join();
+                join_server_thread(server_thread);
                 return Err(error.into());
             }
         };
-        let output = BroadcastOutput {
-            control: Arc::clone(&control),
-            spec: AudioSpec::new(
-                ChannelLayout::unspecified(channels),
-                NonZeroU32::new(sample_rate).ok_or(BroadcastError::InvalidConfig {
-                    field: "sample_rate",
-                })?,
-            ),
-            formats: format_tx,
-            pcm: pcm_tx,
-            wake: wake.clone(),
-            written_frames: 0,
-        };
         let handle = BroadcastHandle {
             control,
-            counters,
-            dispatcher,
             origin,
-            scope,
-            stop_timeout,
-            task,
-            wake,
-            completed: Mutex::new(Some(completed_rx)),
-            server_thread: Mutex::new(Some(server_thread)),
             url,
             bind_addr,
+            scope,
+            dispatcher,
+            stop_timeout,
+            completed: Mutex::new(Some(completed_rx)),
+            server_thread: Mutex::new(Some(server_thread)),
+            task,
+            wake,
         };
         Ok((output, handle))
     }
 }
 
+#[non_exhaustive]
 pub struct BroadcastHandle {
     control: Arc<Control>,
-    counters: Arc<Counters>,
     origin: Arc<Origin>,
     url: Arc<str>,
     bind_addr: SocketAddr,
@@ -270,7 +174,7 @@ pub struct BroadcastHandle {
     dispatcher: Dispatcher,
     stop_timeout: Duration,
     completed: Mutex<Option<mpsc::Receiver<()>>>,
-    server_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    server_thread: Mutex<Option<JoinHandle<()>>>,
     task: TaskHandle,
     wake: Wake,
 }
@@ -282,8 +186,8 @@ impl BroadcastHandle {
         BroadcastStatus {
             url: Arc::clone(&self.url),
             is_live: !snapshot.is_finished,
-            dropped_samples: self.counters.dropped.load(Ordering::Relaxed),
-            segments: self.counters.segments.load(Ordering::Relaxed),
+            dropped_samples: self.control.dropped(),
+            segments: self.control.segments.load(Ordering::Acquire),
             encoder_delay_frames: snapshot.encoder_delay_frames,
             bind_addr: self.bind_addr,
             active_listeners: self.origin.active_listeners(),
@@ -336,8 +240,9 @@ impl BroadcastHandle {
     }
 
     fn join_server(&self) {
-        if let Some(thread) = self.server_thread.lock().take() {
-            let _ = thread.join();
+        let thread = self.server_thread.lock().take();
+        if let Some(thread) = thread {
+            join_server_thread(thread);
         }
     }
 }
@@ -419,12 +324,28 @@ mod tests {
         ));
     }
 
-    fn write_second(output: &mut impl LiveOutput) {
+    fn write_second(output: &mut BroadcastOutput) {
         static LEFT: [f32; consts::BROADCAST_SAMPLE_RATE] =
             [consts::AMPLITUDE; consts::BROADCAST_SAMPLE_RATE];
         static RIGHT: [f32; consts::BROADCAST_SAMPLE_RATE] =
             [-consts::AMPLITUDE; consts::BROADCAST_SAMPLE_RATE];
         output.write_stereo(LEFT.len(), &LEFT, &RIGHT);
+    }
+
+    #[kithara::test(native)]
+    fn a_final_gap_is_counted_before_the_tail_finishes() {
+        const MISSING_FRAMES: usize = 3;
+        let (mut output, handle) = start();
+        write_second(&mut output);
+        output.write_stereo(MISSING_FRAMES, &[], &[]);
+        assert_eq!(handle.status().dropped_samples, 6);
+        handle.stop();
+
+        let status = handle.status();
+        assert_eq!(status.dropped_samples, 6);
+        assert!(!status.is_live);
+        assert!(status.last_error.is_none());
+        assert!(playlist(&handle).contains("#EXT-X-ENDLIST\n"));
     }
 
     #[kithara::test(native)]
@@ -444,9 +365,15 @@ mod tests {
         write_second(&mut output);
 
         drop(output);
-        handle.stop();
+        let completed = handle.completed.lock().take().expect("completion receiver");
+        completed
+            .recv_timeout(Instant::now() + handle.stop_timeout)
+            .expect("output drop must finish the broadcast");
 
-        assert!(!handle.status().is_live);
+        let status = handle.status();
+        assert!(!status.is_live);
+        assert!(status.last_error.is_none());
+        assert!(status.segments > 0);
         assert!(playlist(&handle).contains("#EXT-X-ENDLIST\n"));
     }
 

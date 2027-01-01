@@ -388,7 +388,7 @@ fn pages(last: u64) -> ScrollSnap {
         .build()
 }
 
-fn routing_page(slot: Option<&str>) -> Page {
+pub(super) fn routing_page(slot: Option<&str>) -> Page {
     let mut snap = pages(9);
     if let Some(path) = slot {
         snap.slots.insert(path.to_owned(), 7);
@@ -462,7 +462,7 @@ fn a_held_dial_stops_its_coast_and_blocks_a_second_pan(#[case] turn: bool) {
                 assert_eq!(&events[start..], &edits[..=usize::from(turn)], "{module}");
             }
             ui.frame(elapsed);
-            host.window_at(end, RedrawRequested(Instant::now() + elapsed));
+            host.window_at(end, RedrawRequested(now + elapsed * 2));
             for events in [&ui.app().published, &host.app().published] {
                 assert!(
                     matches!(events.last(), Some(UiEvent::Scroll {

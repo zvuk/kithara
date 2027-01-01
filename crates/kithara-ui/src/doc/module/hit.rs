@@ -32,6 +32,21 @@ pub enum HitRegion {
 }
 
 impl HitRegion {
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn admit(&self, hit: kithara_ui_input::Hit) -> kithara_ui_input::Hit {
+        let area = hit.area();
+        if hit.inside().is_some_and(|p| {
+            !self.contains(Pt {
+                x: p.x - area.x,
+                y: p.y - area.y,
+            })
+        }) {
+            hit.exclude()
+        } else {
+            hit
+        }
+    }
+
     #[must_use]
     pub fn contains(&self, at: Pt) -> bool {
         if !at.x.is_finite() || !at.y.is_finite() {

@@ -19,18 +19,23 @@ use iced::{
     time::Instant as IcedInstant,
     window,
 };
+use kithara_platform::{sync::Arc, time::Duration};
 
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
-    hosts::scroll::Window,
+    hosts::{event::press_events, scroll::Window},
     iced::{
         controls::{PaintState, Probe, paint_region, snapped},
-        tree::geometry::{Pick, Picked, PressKind},
+        tree::{
+            geometry::{Pick, Picked, PressKind},
+            press_engine,
+        },
     },
     interact::{
-        Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
-        iced as iced_interact,
+        Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase, PressEvent,
+        PressState, iced as iced_interact,
     },
+    module::BoundPress,
     render::{
         Published, Skin,
         custom::{CustomKinds, CustomWidget, Repaint, Size2, SizeLimits, TextMeasurer},
@@ -508,12 +513,9 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
 fn visit<'a>(
     tree: &'a mut Tree,
     windows: &mut Vec<&'a Window>,
-    apply: &mut impl FnMut(&mut CustomState, &[&Window]),
+    apply: &mut impl FnMut(&mut Tree, &[&Window]),
 ) {
-    if tree.tag == Tag::of::<CustomState>() {
-        apply(tree.state.downcast_mut(), windows);
-        return;
-    }
+    apply(tree, windows);
     let depth = windows.len();
     windows
         .extend(super::viewport::window(tree.tag, &tree.state).filter(|window| window.snapping()));
@@ -523,7 +525,13 @@ fn visit<'a>(
     windows.truncate(depth);
 }
 
-pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>) -> Retired {
+pub(crate) fn reconcile_captures(
+    tree: &mut Tree,
+    child: &Element<'_, Published>,
+    now: Duration,
+    replaced: bool,
+    due: &mut Vec<(String, PressEvent)>,
+) -> Retired {
     type Slots = Vec<(String, u64)>;
     let slots = |windows: &[&Window], path: &str| -> Slots {
         windows
@@ -532,7 +540,33 @@ pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>
             .collect()
     };
     let mut active: Vec<(Slots, CustomState)> = Vec::new();
-    visit(tree, &mut Vec::new(), &mut |state, windows| {
+    let mut presses: Vec<(Slots, String, BoundPress, PressState)> = Vec::new();
+    visit(tree, &mut Vec::new(), &mut |node, windows| {
+        if let Some(engine) = press_engine(node) {
+            engine.set_press_time(now);
+            for c in &mut engine.components {
+                if replaced {
+                    c.cancel_scalar();
+                }
+                if let Some((path, t)) = c.timed_mut()
+                    && (t.state.is_pressed() || t.state.next_deadline().is_some())
+                {
+                    t.state
+                        .drain_before(&t.policy, now, |e| due.push((path.to_owned(), e)));
+                    let state = std::mem::take(&mut t.state);
+                    presses.push((
+                        slots(windows, path),
+                        path.to_owned(),
+                        Arc::clone(&t.policy),
+                        state,
+                    ));
+                }
+            }
+        }
+        if node.tag != Tag::of::<CustomState>() {
+            return;
+        }
+        let state = node.state.downcast_mut::<CustomState>();
         if state.holds.is_some() {
             let keys = slots(windows, &state.slot_path);
             let vacant = CustomState::vacant(&state.route, &state.slot_path, &state.kind);
@@ -540,9 +574,27 @@ pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>
         }
     });
     tree.diff(child.as_widget());
-    let mut retired = Vec::new();
-    if !active.is_empty() {
-        visit(tree, &mut Vec::new(), &mut |state, windows| {
+    let mut retired = Retired::new();
+    if !active.is_empty() || !presses.is_empty() {
+        visit(tree, &mut Vec::new(), &mut |node, windows| {
+            if let Some(engine) = press_engine(node) {
+                engine.set_press_time(now);
+                for c in &mut engine.components {
+                    if let Some((key, t)) = c.timed_mut()
+                        && let Some(index) = presses.iter().position(|(keys, path, policy, ..)| {
+                            path == key
+                                && *keys == slots(windows, key)
+                                && Arc::ptr_eq(&t.policy, policy)
+                        })
+                    {
+                        t.state = presses.swap_remove(index).3;
+                    }
+                }
+            }
+            if node.tag != Tag::of::<CustomState>() {
+                return;
+            }
+            let state = node.state.downcast_mut::<CustomState>();
             if let Some(index) = active.iter().position(|(keys, old)| {
                 old.kind == state.kind
                     && old.route == state.route
@@ -553,6 +605,13 @@ pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>
                 *state = active.swap_remove(index).1;
             }
         });
+        for (_, path, _, mut state) in presses {
+            state.retire(now, |event| {
+                press_events(path.clone(), event, |action| {
+                    retired.push((event.contact, Some(action)));
+                });
+            });
+        }
         for (_, mut lost) in active {
             lost.cancel(&mut retired);
         }
@@ -592,7 +651,19 @@ pub(crate) fn blur_custom(tree: &mut Tree) {
 }
 
 pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Retired) {
-    visit(tree, &mut Vec::new(), &mut |state, _| state.cancel(retired));
+    visit(tree, &mut Vec::new(), &mut |node, _| {
+        if node.tag == Tag::of::<CustomState>() {
+            node.state.downcast_mut::<CustomState>().cancel(retired);
+        }
+        if let Some(engine) = press_engine(node) {
+            engine.retire_presses();
+            for (key, event) in engine.take_presses() {
+                press_events(key, event, |action| {
+                    retired.push((event.contact, Some(action)));
+                });
+            }
+        }
+    });
 }
 
 pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {

@@ -1688,6 +1688,10 @@ fn hosted_module_retains_its_engine_owned_knob_outside_the_control() {
         root.take_actions().is_empty(),
         "arming a relative knob must not flatten it into activation"
     );
+    let mut foreign = pointer_info();
+    foreign.pointer_id = PointerId::new(2);
+    root.handle_pointer_event(PointerEvent::Cancel(foreign))
+        .expect("foreign cancellation must preserve the captured knob");
     assert_eq!(
         root.handle_pointer_event(pointer_move(150.0, 43.0))
             .unwrap_or_else(|error| panic!("captured engine move must remain typed: {error}")),
@@ -5224,8 +5228,10 @@ struct LimiterReads {
 impl Reads for LimiterReads {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
+            "amount" | "limiter.on" if self.missing => None,
+            "amount" => self.get("limiter.ceiling"),
+            "mode" => Some(ReadValue::Scalar(if self.protected { 1.0 } else { 0.0 })),
             "limiter.ceiling" => Some(ReadValue::Scalar(if self.protected { 0.5 } else { 0.975 })),
-            "limiter.on" if self.missing => None,
             "limiter.on" | "limiter.inert" => Some(ReadValue::Bool(self.protected)),
             "limiter.title" if self.protected => Some(ReadValue::Text("protected")),
             "limiter.title" => Some(ReadValue::Text("not protected")),
@@ -5253,6 +5259,54 @@ fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
             Some(format!("{:?} {name}: {}", node.role(), state.join(" ")))
         })
         .collect()
+}
+
+#[kithara::test]
+fn routing_reads_out_the_selected_mode_and_live_amount() {
+    use EndpointCategory::{Command, Model, Parameter};
+
+    let mut registry = FixtureRegistry::default();
+    for (category, id, kind) in [
+        (Model, "amount", ValueKind::Scalar),
+        (Parameter, "amount", ValueKind::Scalar),
+        (Model, "mode", ValueKind::Scalar),
+        (Command, "select", ValueKind::Index),
+    ] {
+        registry.insert(category, id, EndpointDesc::new(kind));
+    }
+    let bindings = r#"read: Model(id: "amount"), write: Parameter(id: "amount"),
+        mode: Model(id: "mode"), write_mode: Command(id: "select"), items: ["OFF", "SND"], off_index: Some(0)"#;
+    let ui = fixture_ui(
+        "gallery-knobs",
+        &format!(
+            r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            DualRingKnob(id: "dial", {bindings}), RouteBar(id: "bar", {bindings})])"#
+        ),
+        &registry,
+    );
+    let mut reads = LimiterReads::default();
+    let mut root = fixture_root(&ui, &reads, (240, 120));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .expect("access tree");
+    for (protected, missing, expected) in [
+        (false, false, Some("OFF 98%")),
+        (false, true, None),
+        (true, false, Some("SND 50%")),
+    ] {
+        reads.missing = missing;
+        reads.protected = protected;
+        root.refresh(ctx(&ui, &reads));
+        let tree = root.redraw().expect("frame").1.expect("access tree");
+        let values = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            expected.into_iter().cycle().take(2).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[kithara::test]
