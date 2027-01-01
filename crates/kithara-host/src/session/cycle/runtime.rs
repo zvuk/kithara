@@ -59,6 +59,11 @@ impl BeatCycle {
         Self { binding }
     }
 
+    #[must_use]
+    pub const fn binding(self) -> Binding {
+        self.binding
+    }
+
     /// Sends the complete block for this binding to the destination.
     pub fn deliver<S>(&self, block: &CycleBlock<'_>, sink: &mut S)
     where
@@ -155,6 +160,7 @@ pub(super) struct Occurrence {
     pub(super) ordinal: u16,
     pub(super) event: MusicalEvent,
     pub(super) pairing: Pairing,
+    pub(super) is_gated: bool,
     pub(super) pending: u8,
 }
 

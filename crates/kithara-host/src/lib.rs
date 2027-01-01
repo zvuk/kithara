@@ -11,7 +11,7 @@ mod instrument;
 mod output_device;
 pub mod owner;
 mod rt;
-mod sampler;
+pub mod sampler;
 mod session;
 mod settings;
 
@@ -37,8 +37,9 @@ pub use rt::{
     production_master_fx,
 };
 pub use sampler::{
-    HostedSampler, SamplerBatch, SamplerError, SamplerOutputs, SamplerRegistration,
-    SamplerSnapshot, SamplerState, SamplerTarget,
+    HostedSampler, SamplerBatch, SamplerDeck, SamplerDeckControl, SamplerDeckSource, SamplerError,
+    SamplerFailures, SamplerOutputs, SamplerRegistration, SamplerSnapshot, SamplerState,
+    SamplerTarget, SequencedSource,
 };
 pub use session::{
     TransportEvent,

@@ -1,5 +1,6 @@
-use std::{mem, num::NonZeroU32, ops::Range};
+use std::{cell::RefCell, mem, num::NonZeroU32, ops::Range};
 
+use firewheel::node::{ProcInfo, ProcStore};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_command::{Due, LevelInbox, Target};
 use kithara_effects::eq::EqError;
@@ -28,6 +29,9 @@ pub struct SourceLayout {
 
 /// One deck's planar stereo producer on the audio thread.
 pub trait DeckSource: Send {
+    /// Stages this block's events before the mixer borrows its command scope.
+    fn stage_block(&mut self, _store: &ProcStore, _info: &ProcInfo) {}
+
     /// Ends every voice of this source at `at` without further dry output.
     fn release_notes(&mut self, at: SessionFrame);
 
@@ -55,7 +59,7 @@ pub struct PreparedSource {
 
 /// The source and slot state a swap exchanges with its deck.
 pub struct SourceSwap {
-    source: Option<PreparedSource>,
+    source: RefCell<Option<PreparedSource>>,
     tracks: TrackSlots,
     tails: Vec<SlotTail>,
     armed: Vec<Option<Armed>>,
@@ -66,6 +70,13 @@ pub struct SourceSwap {
 }
 
 impl SourceSwap {
+    /// Stages events for a candidate that can start inside this block.
+    pub fn stage_block(&self, store: &ProcStore, info: &ProcInfo) {
+        if let Some(candidate) = self.source.borrow_mut().as_mut() {
+            candidate.source.stage_block(store, info);
+        }
+    }
+
     /// The displaced tracks as the PCM receipts their owner settles, so each
     /// attached lane releases through its player.
     #[must_use]
@@ -97,7 +108,7 @@ impl SourceSwap {
     {
         let storage = slot_storage(config, shape, pools, tail_frames)?;
         Ok(Box::new(Self {
-            source,
+            source: RefCell::new(source),
             tracks: storage.tracks,
             tails: storage.tails,
             armed: storage.armed,
@@ -273,7 +284,7 @@ impl Deck {
         if let Some(active) = self.source.as_mut() {
             active.source.release_notes(at);
         }
-        mem::swap(&mut self.source, &mut prepared.source);
+        mem::swap(&mut self.source, prepared.source.get_mut());
         mem::swap(&mut self.tracks, &mut prepared.tracks);
         mem::swap(&mut self.tails, &mut prepared.tails);
         mem::swap(&mut self.stale_armed, &mut self.armed);

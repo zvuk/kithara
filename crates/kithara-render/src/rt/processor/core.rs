@@ -356,6 +356,12 @@ impl<E: SessionInbox> DeckMixer<E> {
         } = turn;
         self.deck.clear_dry(buffers.outputs);
         let mut sounded = false;
+        if !self.retired
+            && level.is_none()
+            && let Some(source) = &mut self.deck.source
+        {
+            source.source.release_notes(start);
+        }
         if !self.retired {
             if let Some(mut level) = level {
                 sounded = if let Ok(sounded) = self.render_block_in(&mut level, turn, buffers) {
@@ -562,6 +568,12 @@ impl Deck {
         });
         let [bus_left, bus_right] = &mut bus;
         let sounded = match self.source.as_mut() {
+            Some(prepared) if level.is_closing() => {
+                prepared
+                    .source
+                    .release_notes(start + FrameCount::new(range.start));
+                false
+            }
             Some(prepared) => prepared.source.render_stereo(
                 [&mut **bus_left, &mut **bus_right],
                 range.clone(),
@@ -638,6 +650,11 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
             });
         let context = output.and_then(|output| RenderContext::new(output, &tempos));
         let fx_slots = take_fx_slots(&mut extra.store);
+        if !self.retired
+            && let Some(source) = &mut self.deck.source
+        {
+            source.source.stage_block(&extra.store, info);
+        }
         let level = extra
             .store
             .try_get_mut::<E>()
