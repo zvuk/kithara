@@ -724,7 +724,7 @@ fn bench_allocation_mode_rejects_missing_collection_results() {
 }
 
 #[test]
-#[ignore = "invoked by the missing allocation results parent"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-perf) & test(=bench::command::tests::bench_allocation_mode_rejects_missing_collection_results)'"]
 fn missing_allocation_results_child() {
     let (temp, ctx, _) = fixture("group/missing", "group/missing");
     let mut request = request("");
@@ -1500,7 +1500,7 @@ fn bench_staged_sources_keep_own_config_and_target_owned_outputs() {
 }
 
 #[test]
-#[ignore = "invoked by the staged source regression parent"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-perf) & test(=bench::command::tests::bench_staged_sources_keep_own_config_and_target_owned_outputs)'"]
 fn staged_config_child() {
     let root = PathBuf::from(std::env::var_os("KITHARA_TEST_BENCH_ROOT").unwrap());
     let ctx = Ctx::load_from_manifest(&root.join("repository/Cargo.toml")).unwrap();
@@ -1748,7 +1748,7 @@ fn bench_qualify_requires_a_frozen_declaration() {
 }
 
 #[test]
-#[ignore = "invoked by the qualification declaration parent"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-perf) & test(=bench::command::tests::bench_qualify_requires_a_frozen_declaration)'"]
 fn qualify_requires_declaration_child() {
     let (_temp, ctx, _) = fixture("group/a", "group/a");
     let error = run(
@@ -1823,7 +1823,7 @@ fn run_qualification_child(child: &str) {
 }
 
 #[test]
-#[ignore = "invoked by the qualification evidence parent"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-perf) & test(=bench::command::tests::bench_qualify_retains_paired_evidence_and_publishes_a_decision)'"]
 fn qualify_retains_evidence_child() {
     let (_temp, ctx) = qualification_fixture("g/a");
     run(
@@ -1910,7 +1910,7 @@ fn qualify_retains_evidence_child() {
 }
 
 #[test]
-#[ignore = "invoked by the qualification failure parent"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-perf) & test(=bench::command::tests::bench_qualify_retains_failed_attempts_without_retries)'"]
 fn qualify_retains_failure_child() {
     let (_temp, ctx) = qualification_fixture("g/a");
     let source = ctx.root.join("benches/alt.rs");

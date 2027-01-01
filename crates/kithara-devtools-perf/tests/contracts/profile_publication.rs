@@ -208,7 +208,7 @@ mod descriptor_budget {
 }
 
 #[test]
-#[ignore = "requires native Samply and a clean source tree"]
+#[ignore = "run: just test run --lane=tooling --run-ignored=only '--narrow=package(=kithara-devtools-perf) & test(=profile::publication_tests::real_samply_capture_round_trips_through_qualification)'"]
 fn real_samply_capture_round_trips_through_qualification() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -291,7 +291,7 @@ fn real_samply_capture_round_trips_through_qualification() {
 }
 
 #[test]
-#[ignore = "CPU workload for the manual native Samply contract"]
+#[ignore = "run: just test run --lane=tooling --run-ignored=only '--narrow=package(=kithara-devtools-perf) & test(=profile::publication_tests::samply_cpu_workload)'"]
 fn samply_cpu_workload() {
     let profile = crate::contract_fixtures::gecko_samples(
         serde_json::json!(vec![0; 4096]),

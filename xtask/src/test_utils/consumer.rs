@@ -692,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "invoked by the prepare-lock regression parent"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=xtask) & test(=test_utils::consumer::tests::prepare_lock_resolves_the_real_git_pin_offline_from_the_checkout)'"]
     fn prepare_fixture_child() -> Result<()> {
         let _signals = signals();
         let cancel = child::Cancel::install()?;

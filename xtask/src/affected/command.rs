@@ -1240,7 +1240,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual: just test run --lane=affected-native-parity -- --ignored --exact"]
+    #[ignore = "run: just test run --lane=affected-native-parity -- --ignored --exact affected::command::tests::native_configurations_match_stable_artifacts"]
     fn native_configurations_match_stable_artifacts() -> Result<()> {
         let root = crate::testing::workspace::root();
         let ext = KitharaExt::load(&root)?;

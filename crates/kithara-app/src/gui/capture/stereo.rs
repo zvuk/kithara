@@ -86,7 +86,7 @@ fn real_buckets(dir: &Path) -> Vec<WaveBucket> {
 }
 
 #[kithara::test(native)]
-#[ignore = "writes real-track deck captures; requires the library fixture family"]
+#[ignore = "run: just test run --lane=ui --run-ignored=only '--narrow=package(=kithara-app) & test(=gui::capture::stereo::capture_real_stereo_deck_in_both_eq_modes)'"]
 fn capture_real_stereo_deck_in_both_eq_modes() {
     let dir =
         PathBuf::from(env::var_os("KITHARA_STEREO_CAPTURE").expect("capture output directory"));
