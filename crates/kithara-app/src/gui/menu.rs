@@ -38,11 +38,11 @@ fn eq_menu(state: &Kithara, scope: &BTreeMap<String, String>) -> Option<Menu> {
         EqMode::ThreeBand => "3",
         EqMode::FourBand => "4",
     };
-    let mut menu = Menu::new();
-    menu.push(Item::Header("EQUALIZER".to_owned()));
-    menu.push(eq_radio(scope, "3 BAND", "3", selected));
-    menu.push(eq_radio(scope, "4 BAND", "4", selected));
-    Some(menu)
+    Some(vec![
+        Item::Header("EQUALIZER".to_owned()),
+        eq_radio(scope, "3 BAND", "3", selected),
+        eq_radio(scope, "4 BAND", "4", selected),
+    ])
 }
 
 fn eq_radio(scope: &BTreeMap<String, String>, title: &str, bands: &str, selected: &str) -> Item {
