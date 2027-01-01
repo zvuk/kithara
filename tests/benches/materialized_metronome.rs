@@ -6,6 +6,8 @@ use std::{
 };
 
 use criterion::{Criterion, Throughput};
+#[cfg(not(target_arch = "wasm32"))]
+use kithara::platform::time::ThreadTime;
 use kithara::{
     effects::LimiterConfig,
     host::{
@@ -13,7 +15,7 @@ use kithara::{
         api::{SESSION_BEATS_PER_BAR, Tempo},
     },
     platform::{
-        time::{Duration, Instant},
+        time::{Duration, WallInstant},
         tokio::runtime::{Builder, Runtime},
     },
 };
@@ -256,12 +258,27 @@ async fn measure_per_frame(
     for _ in 0..sequence_blocks() {
         let start = host.position();
         let (elapsed, mut samples) = host.render_cpu_elapsed(block_frames()).await;
-        let laid = Instant::now();
-        click.lay(start, &mut samples, channels);
-        cpu += elapsed + laid.elapsed();
+        cpu += elapsed + timed(|| click.lay(start, &mut samples, channels));
         drop(std::hint::black_box(samples));
     }
     cpu
+}
+
+/// Run `kernel` and return its thread CPU time. Without a thread clock, return
+/// its wall time. The Host harness times its callback the same way.
+fn timed<F>(kernel: F) -> Duration
+where
+    F: FnOnce(),
+{
+    let wall = WallInstant::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let cpu = ThreadTime::try_now().ok();
+    kernel();
+    #[cfg(not(target_arch = "wasm32"))]
+    let cpu = cpu.and_then(|start| start.try_elapsed().ok());
+    #[cfg(target_arch = "wasm32")]
+    let cpu = None;
+    cpu.unwrap_or_else(|| wall.elapsed())
 }
 
 fn admit_geometry() {
@@ -337,6 +354,10 @@ fn check_capture(enabled: &Capture, disabled: &Capture) {
         "disabled capture holds every sample"
     );
     assert!(
+        enabled.pcm.iter().all(|sample| sample.is_finite()),
+        "enabled metronome renders finite samples"
+    );
+    assert!(
         enabled.pcm.iter().any(|sample| *sample != 0.0),
         "enabled metronome produces nonzero output"
     );
@@ -360,6 +381,14 @@ fn check_per_frame(enabled: &Capture, per_frame: &Capture) {
         per_frame.pcm.len(),
         enabled.pcm.len(),
         "both arms render every sample"
+    );
+    assert!(
+        enabled
+            .pcm
+            .iter()
+            .chain(&per_frame.pcm)
+            .all(|sample| sample.is_finite()),
+        "both arms render finite samples"
     );
     let apart = enabled
         .pcm
