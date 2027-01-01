@@ -66,9 +66,7 @@ pub struct Menu {
 impl Menu {
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            items: Vec::<Item>::new(),
-        }
+        Self { items: Vec::new() }
     }
 
     pub fn push(&mut self, item: Item) {
