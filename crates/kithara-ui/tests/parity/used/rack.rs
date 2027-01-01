@@ -889,7 +889,7 @@ impl App for DockApp {
     }
 }
 
-fn dock_rack() -> MemResolver {
+fn dock_rack(control: &str) -> MemResolver {
     let mut resolver = page(
         "page",
         r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
@@ -918,7 +918,7 @@ fn dock_rack() -> MemResolver {
             &format!(
                 r#"(schema: "kithara.module", version: 1, id: "{id}",
                     root: Row(size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
-                        Knob(id: "p0", size: (w: Fixed(34.0), h: Fixed(34.0)),
+                        {control}(id: "p0", size: (w: Fixed(34.0), h: Fixed(34.0)),
                             read: Model(id: "{param}"), write: Parameter(id: "{param}")),
                     ]))"#
             ),
@@ -1070,8 +1070,12 @@ fn assert_close_events(host: &str, actual: &[UiEvent], expected: &[UiEvent]) {
 
 #[kithara::test]
 fn model_driven_dock_replacement_and_rack_removal_revoke_only_the_replaced_knob_capture() {
-    let resolver = dock_rack();
-    for end_with_cancel in [false, true] {
+    for (control, end_with_cancel) in [
+        ("Knob", false),
+        ("BipolarKnob", false),
+        ("BipolarKnob", true),
+    ] {
+        let resolver = dock_rack(control);
         let (knob, cell, retained) = retained_dock_events(&resolver, end_with_cancel);
         let immediate = immediate_dock_events(&resolver, knob, cell, end_with_cancel);
         let mut expected = vec![
