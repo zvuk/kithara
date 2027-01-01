@@ -137,18 +137,14 @@ impl Shape {
 }
 
 /// The Host metronome between the limiter and `graph_out`. It clicks on
-/// every session beat when applied settings switch it on and the
-/// transport runs. A click uses the level from when it starts and the
-/// limiter ceiling when it leaves.
+/// every session beat when applied settings switch it on and the transport
+/// runs. A click uses the level from when it starts and the ceiling when
+/// it leaves.
 ///
-/// The limiter's mix trails the session by its lookahead. The metronome
-/// delays its duck and click by the same frames so both align with the
-/// music they were rendered for.
-///
-/// The click and its duck come from one pinned
-/// [`kithara_audio_cache::MaterializedAudio`] page.
-/// The processor renders that page off the audio thread for each stream
-/// rate. The callback reads the page and runs no trigonometry.
+/// The limiter's mix trails the session by its lookahead, so the metronome
+/// delays its duck and click by the same frames. The click and its duck
+/// come from one pinned [`kithara_audio_cache::MaterializedAudio`] page,
+/// rendered off the audio thread. The callback runs no trigonometry.
 #[derive_where::derive_where(Clone, Debug)]
 pub(crate) struct MetronomeNode<S> {
     shape: Shape,
