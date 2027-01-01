@@ -13,28 +13,24 @@ pub(crate) mod consts {
 
 #[inline(never)]
 pub(crate) fn set_str(obj: &Object, key: &str, val: &str) {
-    let _ = Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_str(val));
+    set_js(obj, key, &JsValue::from_str(val));
 }
 
 #[inline(never)]
 pub(crate) fn set_f64(obj: &Object, key: &str, val: f64) {
-    let _ = Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_f64(val));
+    set_js(obj, key, &JsValue::from_f64(val));
 }
 
 #[inline(never)]
 pub(crate) fn set_bool(obj: &Object, key: &str, val: bool) {
-    let _ = Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_bool(val));
+    set_js(obj, key, &JsValue::from_bool(val));
 }
 
 /// Set `key` to a lossless `u64`. A `Number` rounds above 2^53, so the wire
 /// carries a `BigInt`.
 #[inline(never)]
 pub(crate) fn set_u64(obj: &Object, key: &str, val: u64) {
-    let _ = Reflect::set(
-        obj,
-        &JsValue::from_str(key),
-        &JsValue::from(js_sys::BigInt::from(val)),
-    );
+    set_js(obj, key, &JsValue::from(js_sys::BigInt::from(val)));
 }
 
 /// Read a `u64` set by [`set_u64`], tolerating a whole `Number` below 2^53.
@@ -68,9 +64,37 @@ pub(crate) fn set_opt_str(obj: &Object, key: &str, val: Option<&str>) {
 }
 
 #[inline(never)]
+pub(crate) fn set_id(obj: &Object, key: &str, id: TrackId) {
+    set_u64_f64(obj, key, id.as_u64());
+}
+
+#[inline(never)]
+pub(crate) fn set_u64_f64(obj: &Object, key: &str, val: u64) {
+    set_f64(obj, key, num_traits::cast(val).unwrap_or(0.0));
+}
+
+#[inline(never)]
+pub(crate) fn set_opt_u64_f64(obj: &Object, key: &str, val: Option<u64>) {
+    set_opt_f64(obj, key, val.and_then(num_traits::cast));
+}
+
+#[inline(never)]
+pub(crate) fn set_js(obj: &Object, key: &str, val: &JsValue) {
+    let _ = Reflect::set(obj, &JsValue::from_str(key), val);
+}
+
+#[inline(never)]
+pub(super) fn set_retry_after(obj: &Object, key: &str, seconds: Option<u64>) {
+    match seconds {
+        Some(secs) => set_u64(obj, key, secs),
+        None => set_js(obj, key, &JsValue::NULL),
+    }
+}
+
+#[inline(never)]
 pub(crate) fn set_opt_id(obj: &Object, key: &str, id: Option<TrackId>) {
     if let Some(id) = id {
-        set_f64(obj, key, num_traits::cast(id.as_u64()).unwrap_or(0.0));
+        set_id(obj, key, id);
     }
 }
 
@@ -154,18 +178,9 @@ pub(crate) fn set_failure(obj: &Object, key: &str, failure: &FfiSourceFailure) {
     set_str(&wire, consts::KIND, source_failure_kind_str(failure.kind));
     set_str(&wire, consts::DETAIL, &failure.detail);
     if let FfiSourceFailureKind::RateLimited { retry_after_secs } = failure.kind {
-        match retry_after_secs {
-            Some(secs) => set_u64(&wire, consts::RETRY_AFTER_SECS, secs),
-            None => {
-                let _ = Reflect::set(
-                    &wire,
-                    &JsValue::from_str(consts::RETRY_AFTER_SECS),
-                    &JsValue::NULL,
-                );
-            }
-        }
+        set_retry_after(&wire, consts::RETRY_AFTER_SECS, retry_after_secs);
     }
-    let _ = Reflect::set(obj, &JsValue::from_str(key), &wire);
+    set_js(obj, key, &wire);
 }
 
 #[inline(never)]
