@@ -841,7 +841,7 @@ mod tests {
 
     #[kithara::test]
     fn snapshot_retains_pending_route_and_filter_across_later_publications() {
-        use kithara_command::answering_mailbox;
+        use kithara_command::mailbox;
         use kithara_play::FilterKnob;
         use kithara_render::bridge::FxSnapshot;
 
@@ -849,7 +849,7 @@ mod tests {
             .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
             .build();
         let queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
-        let (postbox, _mailbox) = answering_mailbox::<(), ()>();
+        let (postbox, _mailbox) = mailbox::<(), ()>();
         let first = postbox.post(()).expect("open").seq();
         let second = postbox.post(()).expect("open").seq();
         let low_pass = FilterKnob::checked(-0.45).expect("low pass");

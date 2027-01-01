@@ -467,15 +467,15 @@ pub(super) struct EqModeChange {
 
 #[cfg(test)]
 mod tests {
-    use kithara_command::answering_mailbox;
+    use kithara_command::mailbox;
     use kithara_test_utils::kithara;
 
     use super::{RouteKnob, ZeroPosition};
 
     #[kithara::test]
     fn confirmed_side_zero_survives_refused_opposite_zero_and_refused_reset() {
-        let (postbox, _mailbox) = answering_mailbox::<(), ()>();
-        let mut next_seq = || postbox.post(()).expect("open").seq();
+        let (postbox, _mailbox) = mailbox::<(), ()>();
+        let next_seq = || postbox.post(()).expect("open").seq();
         let zero = RouteKnob::default();
         let nonzero = RouteKnob::checked(0.5).expect("route");
 
