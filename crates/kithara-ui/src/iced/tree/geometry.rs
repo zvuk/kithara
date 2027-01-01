@@ -1,3 +1,4 @@
+#[path = "../drag/pick.rs"]
 mod pick;
 
 use std::ops::Range;

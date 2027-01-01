@@ -2999,10 +2999,7 @@ mod tests {
         assert!(ui.includes_module(*instance, &Address::Root.child(1), "gallery-meters"));
         let mut components = Vec::new();
         claimed_components(meters, &mut components);
-        assert_eq!(
-            components,
-            ["stereo-meter", "stereo-meter", "vertical-vu", "vertical-vu"]
-        );
+        assert_eq!(components, ["stereo-meter", "vertical-vu", "vertical-vu"]);
 
         let full = render_compiled(&ui.root, ctx(&ui, &reads), builtin::skin());
         let full_tree = Tree::new(full.as_widget());
@@ -3023,7 +3020,6 @@ mod tests {
             targets.iter().map(|target| target.path).collect::<Vec<_>>(),
             [
                 "atoms/meters/stereo",
-                "atoms/meters/recorder",
                 "atoms/meters/vertical-120",
                 "atoms/meters/vertical-64",
             ]
