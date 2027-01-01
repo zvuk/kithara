@@ -221,6 +221,7 @@ pub(crate) struct BlockRegistration {
 
 /// The flag controls the full surface. A closed surface stays mounted.
 pub(crate) struct PopoverRegistration {
+    pub(crate) routes: Arc<crate::view::Routes>,
     pub(crate) flag: Binding,
     pub(crate) dismiss: Rc<dyn Fn() -> HostAction>,
     pub(crate) state: Rc<PopoverState>,
@@ -471,9 +472,11 @@ impl<Action> MasonryNode<Action> {
         state: Rc<PopoverState>,
         dismiss: Rc<dyn Fn() -> HostAction>,
         controls: Vec<WidgetId>,
+        routes: Arc<crate::view::Routes>,
     ) {
         self.registrations.popovers.push(
             PopoverRegistration {
+                routes,
                 layer,
                 state,
                 dismiss,

@@ -59,7 +59,10 @@ impl Package {
     ];
     const MANIFEST: &'static str = "package.kpackage.ron";
     const MASTER: &'static str = "modules/app-master.kmodule.ron";
-    const MASTER_FX: &'static str = "modules/app-master/fx.kmodule.ron";
+    const BLOCKS: [(&'static str, &'static str); 2] = [
+        ("fx", "modules/app-master/fx.kmodule.ron"),
+        ("rec", "modules/app-master/rec.kmodule.ron"),
+    ];
     pub(crate) const REQUIRED: &'static [&'static str] = &[
         "deck.transport.toggle_play@deck=a",
         "deck.transport.seek_normalized@deck=a",
@@ -106,11 +109,13 @@ impl Package {
                 core.fill(band, member, FillDocument::Path(document.to_owned()));
             }
         }
-        core.fill(
-            "app-master/blocks",
-            "fx",
-            FillDocument::Path(Self::MASTER_FX.to_owned()),
-        );
+        for (block, document) in Self::BLOCKS {
+            core.fill(
+                "app-master/blocks",
+                block,
+                FillDocument::Path(document.to_owned()),
+            );
+        }
         let resolver: Box<dyn SourceResolver> = Box::new(OverlayResolver::new(
             core,
             OverlayResolver::new(fills, documents),

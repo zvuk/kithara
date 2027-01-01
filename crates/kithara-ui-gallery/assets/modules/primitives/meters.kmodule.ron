@@ -20,7 +20,6 @@
                         id: "recorder",
                         style: Recorder,
                         read: Model(id: "demo.levels"),
-                        write: Parameter(id: "demo.levels.volume"),
                     ),
                     VuVertical(
                         id: "vertical-120",

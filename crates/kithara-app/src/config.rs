@@ -182,6 +182,9 @@ pub struct AppConfig {
     /// Native output callback size the audio session is asked for. `None`
     /// leaves the backend's own block size in place.
     pub output_block_frames: Option<NonZeroU32>,
+    /// Frames per recording part. Zero disables automatic cuts.
+    #[config(builder(default))]
+    pub recording_split_frames: u64,
     /// Where this application reads its UI package from. What is found there
     /// is laid over the documents this build carries, so the interface can be
     /// changed without a rebuild. A missing path means no package exists, so

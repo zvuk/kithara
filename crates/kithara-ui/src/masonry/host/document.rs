@@ -352,7 +352,14 @@ where
             .iter()
             .map(|engine| engine.item.owner())
             .collect();
-        output.add_popover(layer.id(), flag, state, dismiss, held);
+        output.add_popover(
+            layer.id(),
+            flag,
+            state,
+            dismiss,
+            held,
+            self.ctx.ui.views().routes.clone(),
+        );
         output.append_layers(layers);
         output.append_registrations(registrations);
         output.append_floating(boxes);

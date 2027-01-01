@@ -266,6 +266,24 @@ impl HostedEngine {
         engine.cursor(&targets)
     }
 
+    pub(crate) fn page_at(
+        &self,
+        point: Pt,
+        picked: Option<WidgetId>,
+        routes: &crate::view::Routes,
+    ) -> Option<HostAction> {
+        let engine = self.engine.borrow();
+        let targets = self.targets(&engine, Some(point), picked, None);
+        let hit = engine.active_hit(&targets)?;
+        let path = hit.parent.unwrap_or(hit.path);
+        routes.selects_page(path).then(|| {
+            self.action(crate::hosts::event::control_event(
+                path,
+                crate::render::ControlAction::Activate,
+            ))
+        })
+    }
+
     pub(crate) fn defers_press(
         &self,
         event: &PointerEvent,

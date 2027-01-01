@@ -219,7 +219,9 @@ fn engine_descriptor_kind(spec: &ControlSpec) -> Option<&'static str> {
         ControlSpec::Crossfader { .. } => Some("crossfader"),
         ControlSpec::Knob { .. } => Some("knob"),
         ControlSpec::BipolarKnob { .. } => Some("bipolar"),
-        ControlSpec::VuStereo { .. } => Some("stereo-meter"),
+        ControlSpec::VuStereo {
+            style: ::kithara::ui::module::VuStereoStyle::Main,
+        } => Some("stereo-meter"),
         ControlSpec::VuVertical { .. } => Some("vertical-vu"),
         ControlSpec::Wave {
             style: WaveStyle::Hero,
@@ -500,7 +502,7 @@ fn the_bar_reveals_its_telemetry_as_the_window_widens() {
                 ((0.0, None), "bar/volume"),
                 ((1120.0, None), "bar/cpu-block"),
                 ((860.0, None), "bar/before-master"),
-                ((740.0, None), "bar/broadcast-block"),
+                ((740.0, None), "bar/before-rec"),
                 ((0.0, None), "bar/notice-block"),
                 ((0.0, None), "bar/before-settings"),
                 ((0.0, None), "bar/window-block"),
@@ -626,13 +628,13 @@ fn the_cpu_cell_reads_engine_load_as_a_bar_and_a_number() {
 }
 
 #[kithara::test]
-fn the_bar_carries_the_broadcast_cell() {
+fn the_bar_carries_the_recording_cell() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
 
         assert!(
-            controls(&ui).contains(&("bar/broadcast", vec!["broadcast.toggle"])),
-            "{layout:?}: the broadcast cell must press the toggle command",
+            controls(&ui).contains(&("bar/rec", vec!["recording.toggle"])),
+            "{layout:?}: the bar REC cell must press the recording toggle",
         );
 
         let mut dots = Vec::new();
@@ -651,10 +653,67 @@ fn the_bar_carries_the_broadcast_cell() {
         });
         assert_eq!(
             dots,
-            [("bar/broadcast-dot", Some("broadcast.on_air"))],
+            [("bar/rec-dot", Some("recording.active"))],
             "{layout:?}",
         );
     }
+}
+
+#[kithara::test(native, timeout(Long))]
+fn bar_and_block_follow_one_recorder_across_visibility_changes() {
+    use crate::{engine::AppCmd, gui::rig::Rig};
+
+    let mut rig = Rig::offline();
+    rig.ui.ui.cache.modules.request_front("master");
+    rig.send("bar/menu/record-cut", ControlAction::Activate);
+    assert!(matches!(
+        rig.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    rig.send("bar/rec", ControlAction::Activate);
+    assert!(matches!(
+        rig.commands.try_recv().unwrap().command,
+        Command::App(AppCmd::StartRecording)
+    ));
+    let mut shown = EngineSnapshot::clone(&rig.snapshots.load());
+    shown.recording.is_recording = true;
+    shown.recording.elapsed = "00:01:15".to_owned();
+    rig.snapshots.store(Arc::new(shown));
+    rig.frame();
+    for visible in [true, false, true] {
+        if rig.ui.ui.cache.modules.is_on("master") != visible {
+            rig.ui.ui.cache.modules.toggle("master");
+        }
+        assert!(rig.flag("recording.active"));
+        assert!(!rig.flag("broadcast.on_air"));
+        for key in ["recording.timer", "recording.bar_timer", "recording.action"] {
+            assert_eq!(rig.text(key).as_deref(), Some("00:01:15"));
+        }
+        if !visible {
+            rig.send("bar/rec", ControlAction::Activate);
+            assert!(matches!(
+                rig.commands.try_recv().unwrap().command,
+                Command::App(AppCmd::StopRecording)
+            ));
+        }
+    }
+    rig.send("band/front/master/rec", ControlAction::Activate);
+    for path in ["bar/menu/record-cut", "band/front/master/body/rec/cut"] {
+        rig.send(path, ControlAction::Activate);
+        assert!(matches!(
+            rig.commands.try_recv().unwrap().command,
+            Command::App(AppCmd::CutRecording)
+        ));
+    }
+    rig.send("band/front/master/body/rec/record", ControlAction::Activate);
+    assert!(matches!(
+        rig.commands.try_recv().unwrap().command,
+        Command::App(AppCmd::StopRecording)
+    ));
+    assert!(matches!(
+        rig.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
 }
 
 #[kithara::test]
@@ -814,8 +873,9 @@ fn a_band_count_that_is_no_number_draws_the_three_band_bank() {
 
 #[kithara::test]
 fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
-    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 10] = [
+    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 11] = [
         ("band/front/master/body/fx/ceiling", "knob"),
+        ("band/front/master/body/rec/gain", "knob"),
         ("band/front/ov/a/wave", "wave"),
         ("deck-a/next", "activation"),
         ("deck-a/play", "activation"),
@@ -827,8 +887,9 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("overview/a/wave", "wave"),
     ];
 
-    const DUAL_HOSTED_CLAIMS: [(&str, &str); 38] = [
+    const DUAL_HOSTED_CLAIMS: [(&str, &str); 39] = [
         ("band/front/master/body/fx/ceiling", "knob"),
+        ("band/front/master/body/rec/gain", "knob"),
         ("band/front/ov/a/wave", "wave"),
         ("band/front/ov/b/wave", "wave"),
         ("deck-a/next", "activation"),
@@ -1752,12 +1813,14 @@ fn every_air_control_hides_with_the_packager() {
         let ui = compile_ui(layout).unwrap();
         let guarded = guarded_by(&ui, "broadcast.hidden");
 
-        for path in ["bar/broadcast", "bar/menu/cast"] {
-            assert!(
-                guarded.contains(&path),
-                "{layout:?}: `{path}` must hide with the packager, guarded: {guarded:?}",
-            );
-        }
+        assert!(
+            guarded.contains(&"bar/menu/cast"),
+            "{layout:?}: `bar/menu/cast` must hide with the packager, guarded: {guarded:?}",
+        );
+        assert!(
+            !guarded.contains(&"bar/rec"),
+            "{layout:?}: bar REC must stay when the packager is absent, guarded: {guarded:?}",
+        );
     }
 }
 
@@ -2360,7 +2423,9 @@ const fn publishes(spec: &ControlSpec) -> bool {
             | ControlSpec::Fader { .. }
             | ControlSpec::Knob { disabled: None, .. }
             | ControlSpec::Vis
-            | ControlSpec::VuStereo { .. }
+            | ControlSpec::VuStereo {
+                style: ::kithara::ui::module::VuStereoStyle::Main
+            }
             | ControlSpec::VuVertical { .. }
             | ControlSpec::Wave { .. }
             | ControlSpec::Range
@@ -2663,9 +2728,10 @@ mod answered {
             "broadcast.toggle_lan" => matches!(answer, Some(Message::BroadcastToggleLan)),
             "broadcast.copy_url" => matches!(answer, Some(Message::BroadcastCopyUrl)),
             "recording.toggle" => matches!(answer, Some(Message::RecordingToggle)),
-            "recording.cut" => matches!(answer, Some(Message::RecordingCut)),
             "recording.clear_clip" => matches!(answer, Some(Message::RecordingClearClip)),
-            "recording.gain.set" => matches!(answer, Some(Message::RecordingSetGain(_))),
+            "recording.gain.set" | "recording.gain_reset" | "recording.gain_travel" => {
+                matches!(answer, Some(Message::RecordingSetGain(_)))
+            }
             "audio.refresh" => matches!(
                 answer,
                 Some(Message::AudioOutput(AppCmd::RefreshOutputDevices))
@@ -2724,7 +2790,8 @@ mod answered {
                         })
             }
             "deck.eq.mode" => matches!(answer, Some(Message::SetEqMode(_))),
-            "ui.notice.dismiss"
+            "recording.cut"
+            | "ui.notice.dismiss"
             | "ui.open_url.show"
             | "ui.open_url.close"
             | "ui.open_url.set_input"
@@ -5301,6 +5368,49 @@ mod size_stability {
                 },
             }
         }
+
+        fn recording(&self, id: &str) -> Option<ReadValue<'_>> {
+            match id {
+                "ui.set.record_time" | "recording.bar_timer" => {
+                    Some(ReadValue::Text(if self.playing { "11:11:11" } else { "" }))
+                }
+                "recording.active" | "recording.clipped" => Some(ReadValue::Bool(self.playing)),
+                "recording.gain_travel" | "recording.gain" => Some(ReadValue::Scalar(self.gain)),
+                "recording.idle" => Some(ReadValue::Bool(!self.playing)),
+                "recording.timer" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "—"
+                })),
+                "recording.action" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "REC"
+                })),
+                "recording.size" => Some(ReadValue::Text(if self.playing {
+                    "234.5 MB"
+                } else {
+                    "— MB"
+                })),
+                "recording.gain_caption" => Some(ReadValue::Text(if self.playing {
+                    "+12 dB"
+                } else {
+                    "0 dB"
+                })),
+                "recording.levels" => Some(ReadValue::Stereo(StereoLevels::default())),
+                "recording.elapsed" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "00:00:00"
+                })),
+                "recording.bytes" => Some(ReadValue::Text(if self.playing {
+                    "4294967296"
+                } else {
+                    "0"
+                })),
+                _ => None,
+            }
+        }
     }
 
     impl Reads for LiveReads {
@@ -5328,12 +5438,24 @@ mod size_stability {
                 "settings.value.app.output_block_frames" => {
                     Some(ReadValue::Scalar(if self.playing { 5.0 } else { 0.0 }))
                 }
-                "settings.value.app.waveform_fold"
+                "settings.value.limiter.release_ms"
+                | "settings.value.limiter.lookahead_ms"
+                | "settings.value.app.recording_split_frames"
+                | "settings.value.broadcast.bit_rate"
+                | "settings.value.broadcast.window"
+                | "settings.value.app.waveform_fold"
                 | "settings.value.queue.max_concurrent_loads"
                 | "mix.crossfade_duration_value" => {
                     Some(ReadValue::Scalar(if self.playing { 2.0 } else { 1.0 }))
                 }
-                "settings.text.app.waveform_fold"
+                "settings.value.broadcast.bind"
+                | "settings.value.broadcast.segment_target"
+                | "settings.text.limiter.release_ms"
+                | "settings.text.limiter.lookahead_ms"
+                | "settings.text.app.recording_split_frames"
+                | "settings.text.broadcast.bit_rate"
+                | "settings.text.broadcast.window"
+                | "settings.text.app.waveform_fold"
                 | "settings.text.queue.max_concurrent_loads"
                 | "mix.crossfade_duration_text" => {
                     Some(ReadValue::Text(if self.playing { "2" } else { "1" }))
@@ -5369,8 +5491,6 @@ mod size_stability {
                 | "ui.open_url.deck_b"
                 | "ui.window.can_open"
                 | "ui.set.recording"
-                | "recording.active"
-                | "recording.clipped"
                 | "broadcast.lan_enabled"
                 | "ui.module.on"
                 | "ui.window.active"
@@ -5391,19 +5511,6 @@ mod size_stability {
                 | "ui.open_url.error"
                 | "recording.last_error"
                 | "broadcast.last_error" => Some(ReadValue::Text(&self.layouts_active)),
-                "ui.set.record_time" => {
-                    Some(ReadValue::Text(if self.playing { "11:11:11" } else { "" }))
-                }
-                "recording.elapsed" => Some(ReadValue::Text(if self.playing {
-                    "11:11:11"
-                } else {
-                    "00:00:00"
-                })),
-                "recording.bytes" => Some(ReadValue::Text(if self.playing {
-                    "4294967296"
-                } else {
-                    "0"
-                })),
                 "broadcast.active_listeners"
                 | "broadcast.segments"
                 | "broadcast.dropped_samples" => {
@@ -5429,7 +5536,6 @@ mod size_stability {
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
                 "settings.value.queue.playback_order"
                 | "settings.value.app.eq_bands"
-                | "recording.gain"
                 | "mix.crossfade_duration_unit_index"
                 | "mixer.gain"
                 | "deck.tempo.rate"
@@ -5443,7 +5549,7 @@ mod size_stability {
                 })),
                 "deck.eq.high" | "deck.eq.mid" | "deck.eq.low" | "deck.eq.high_mid"
                 | "deck.eq.low_mid" => Some(ReadValue::Scalar(0.5)),
-                _ => self.effects(id, named),
+                _ => self.effects(id, named).or_else(|| self.recording(id)),
             }
         }
     }
@@ -5559,7 +5665,9 @@ mod size_stability {
                         | ControlSpec::Fader { .. }
                         | ControlSpec::Crossfader { .. }
                         | ControlSpec::Range
-                        | ControlSpec::VuStereo { .. }
+                        | ControlSpec::VuStereo {
+                            style: ::kithara::ui::module::VuStereoStyle::Main,
+                        }
                         | ControlSpec::VuVertical { .. } => {
                             let binding = read.as_ref().unwrap_or_else(|| {
                                 panic!("missing binding for {}", ui.resolve(*path))
@@ -6287,6 +6395,34 @@ mod size_stability {
                 assert_same_rect(idle[name], rect, name);
             }
             assert_same_boxes(&idle, &limiting, "master");
+            let mut recorder = ViewState::new();
+            recorder.stand("band/block", "rec");
+            for width in [520.0, bounds.width] {
+                let measure = |view: &ViewState, reads: LiveReads| {
+                    let reads = LiveReads {
+                        front: "master",
+                        ..reads
+                    };
+                    lay_out_module(&ui, &renderer, "band", Size::new(width, 82.0), &reads, view)
+                };
+                let fx = measure(&view, LiveReads::compact());
+                let rec = measure(&recorder, LiveReads::compact());
+                let running = measure(&recorder, LiveReads::wide());
+                assert_same_boxes(&rec, &running, "recorder");
+                for name in [
+                    "head",
+                    "fx-track",
+                    "rec-track",
+                    "live-track",
+                    "clock-track",
+                    "body",
+                ] {
+                    assert_same_rect(fx[name], rec[name], name);
+                }
+                assert_eq!(rec["body"].h, 82.0);
+                assert_eq!(rec["band/front/master/body/rec/gain"].w, 26.0);
+                assert_eq!(rec["band/front/master/body/rec/levels"].w, 79.0);
+            }
         }
     }
 
@@ -6575,6 +6711,7 @@ mod master_unit {
 
     const WINDOW: (u32, u32) = (1440, 900);
     const FX: &str = "band/front/master/fx-name";
+    const REC: &str = "band/front/master/rec-name";
     const WAVES: &str = "band/rail/waves";
     const NAME: &str = "band/front/master/body/fx/limiter-name";
     const CEILING: &str = "band/front/master/body/fx/ceiling";
@@ -6841,28 +6978,59 @@ mod master_unit {
     }
 
     #[kithara::test(native, timeout(Long))]
-    #[case::the_words_of_fx(FX, 0.0, 0.0, true)]
-    #[case::the_rec_track(FX, 0.0, 20.5, false)]
-    #[case::the_live_track(FX, 0.0, 41.0, false)]
-    #[case::the_clock_track(FX, 0.0, 61.5, false)]
-    #[case::the_first_slot(NAME, -1052.0, 30.0, false)]
-    #[case::the_fourth_slot(NAME, -263.0, 30.0, false)]
-    fn only_the_fx_track_of_the_header_and_the_slots_answers(
+    #[case::the_words_of_fx(FX, 0.0, 0.0, Some("fx"))]
+    #[case::the_rec_track(REC, 0.0, 0.0, Some("rec"))]
+    #[case::the_live_track(FX, 0.0, 41.0, None)]
+    #[case::the_clock_track(FX, 0.0, 61.5, None)]
+    #[case::the_first_slot(NAME, -1052.0, 30.0, None)]
+    #[case::the_fourth_slot(NAME, -263.0, 30.0, None)]
+    fn only_fx_and_rec_select_a_block(
         #[case] path: &'static str,
         #[case] right: f32,
         #[case] down: f32,
-        #[case] answers: bool,
+        #[case] expected: Option<&str>,
     ) {
         let acts = [Act::Down(path, right, down), Act::Up, ENTER];
         let mut trace = Vec::new();
         studio(Vec::new(), WINDOW, |ui| {
             trace = play(ui, &session(), &acts);
-            let page = ui.view().page("band/block");
-            assert_eq!(page, answers.then_some("fx"), "retained");
+            assert_eq!(ui.view().page("band/block"), expected, "retained");
         });
         let gestures = replay(&mut Rig::offline(), &acts, &trace);
-        let expected = vec!["band/front/master/fx"; if answers { 2 } else { 0 }];
-        assert_eq!(gestures, expected, "immediate");
+        let paths = expected.map_or_else(Vec::new, |name| {
+            vec![format!("band/front/master/{name}"); 2]
+        });
+        assert_eq!(gestures, paths, "immediate");
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::switch(&[REC], "rec")]
+    #[case::repress(&[REC, REC], "rec")]
+    #[case::return_to_fx(&[REC, REC, FX], "fx")]
+    fn leaving_the_slot_list_keeps_the_rack(#[case] pages: &[&'static str], #[case] last: &str) {
+        let mut acts = vec![Act::Click("slot-2/number")];
+        for &path in pages {
+            acts.extend([Act::Down(path, 0.0, 0.0), Act::Up]);
+        }
+        let check = |view: &ViewState| {
+            assert_eq!(view.page("band/block"), Some(last));
+            assert!(!view.flag("master-slot-2"));
+        };
+        let mut trace = Vec::new();
+        let commands = mastering(|ui, snapshots| {
+            trace = play(ui, snapshots, &acts);
+            check(ui.view());
+        });
+        assert_eq!(commands, 0);
+        let mut rig = Rig::mastering();
+        rig.frame();
+        replay(&mut rig, &acts, &trace);
+        check(rig.ui.ui.view());
+        assert_eq!(slots(&rig), START);
+        assert!(matches!(
+            rig.commands.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     const START: [&str; 4] = [

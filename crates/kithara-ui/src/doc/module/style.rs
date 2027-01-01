@@ -315,7 +315,7 @@ pub enum TabSide {
     Left,
 }
 
-/// Which skin size a stereo level meter uses.
+/// Stereo meter face. Recorder is a read-only level display.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum VuStereoStyle {

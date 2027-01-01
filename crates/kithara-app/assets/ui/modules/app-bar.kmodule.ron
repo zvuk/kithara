@@ -81,35 +81,28 @@
                 pad: 0.0,
                 size: (w: Shrink, h: Fill),
                 children: [
-                    Optional(
-                        id: "broadcast-block",
-                        hidden: Telemetry(id: "broadcast.hidden"),
-                        child: Row(
-                            id: "broadcast-group",
+                    Divider(id: "before-rec"),
+                    Pressable(
+                        id: "rec",
+                        press: Command(id: "recording.toggle"),
+                        hint: Telemetry(id: "recording.title"),
+                        button: Some((name: "@bar.rec", active: Telemetry(id: "recording.active"))),
+                        child: Column(
+                            id: "rec-cell",
                             gap: 0.0,
-                            size: (w: Shrink, h: Fill),
+                            size: (w: Fixed(60.0), h: Fill),
                             children: [
-                                Divider(id: "before-broadcast"),
-                                Pressable(
-                                    id: "broadcast",
-                                    press: Command(id: "broadcast.toggle"),
-                                    child: Row(
-                                        id: "broadcast-cell",
-                                        gap: 6.0,
-                                        pad: 11.0,
-                                        size: (w: Shrink, h: Fill),
-                                        children: [
-                                            StatusDot(
-                                                id: "broadcast-dot",
-                                                label: "@bar.rec",
-                                                tone: Neutral,
-                                                size: (w: Shrink, h: Fill),
-                                                active: Telemetry(id: "broadcast.on_air"),
-                                                active_tone: Danger,
-                                            ),
-                                        ],
-                                    ),
+                                StatusDot(
+                                    id: "rec-dot",
+                                    label: "@bar.rec",
+                                    tone: Neutral,
+                                    size: (w: Fill, h: Fill),
+                                    active: Telemetry(id: "recording.active"),
+                                    active_tone: Danger,
                                 ),
+                                Text(id: "rec-time", style: PivotSmall, align: Center,
+                                    size: (w: Fill, h: Fixed(13.0)),
+                                    read: Telemetry(id: "recording.bar_timer")),
                             ],
                         ),
                     ),

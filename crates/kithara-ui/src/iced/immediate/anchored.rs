@@ -183,6 +183,7 @@ pub(crate) use with_overlay_child;
 
 #[derive(Default)]
 pub(super) struct State {
+    dismissed: bool,
     pointer: Option<Point>,
     pub(super) press: Option<Point>,
     opened: bool,
@@ -217,6 +218,9 @@ fn press(state: &mut State, event: &Event, cursor: Cursor) {
 fn latch(state: &mut State, open: bool) -> bool {
     let changed = state.open != open;
     state.open = open;
+    if changed {
+        state.dismissed = false;
+    }
     if changed && open {
         state.pointer = state.press.take();
     }
@@ -243,7 +247,12 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let state = tree.state.downcast_mut::<State>();
         if self.open && Pick::request(operation, layout.bounds()).is_some() {
+            if state.dismissed {
+                Pick::dismissed(operation, layout.bounds());
+                return;
+            }
             Pick::report(
                 operation,
                 layout.bounds(),
@@ -251,7 +260,6 @@ where
             );
             return;
         }
-        let state = tree.state.downcast_mut::<State>();
         operation.custom(None, layout.bounds(), state);
         operation.container(None, layout.bounds());
         operation.traverse(&mut |operation| {
@@ -290,6 +298,9 @@ where
             }
             Some(overlay::Element::new(Box::new(Popover {
                 pointer,
+                dismissed: self
+                    .selected
+                    .map(|_| &mut tree.state.downcast_mut::<State>().dismissed),
                 content: &mut self.content,
                 tree: content_tree,
                 anchor: layout.bounds() + translation,
@@ -357,6 +368,7 @@ where
 }
 
 struct Popover<'a, 'b, Message> {
+    dismissed: Option<&'b mut bool>,
     content: &'b mut Element<'a, Message>,
     tree: &'b mut Tree,
     on_dismiss: Message,
@@ -479,7 +491,13 @@ where
             return;
         }
         shell.publish(self.on_dismiss.clone());
-        shell.capture_event();
+        if let Some(dismissed) = self.dismissed.as_deref_mut()
+            && down(event)
+        {
+            *dismissed = true;
+        } else {
+            shell.capture_event();
+        }
         shell.invalidate_layout();
     }
 }

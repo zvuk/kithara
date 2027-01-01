@@ -20,7 +20,7 @@ use kithara_ui::{
     draw::Rect,
     expand::{Binding, ControlSpec, ExpandedNode, MeasureSpec},
     ids::InternId,
-    module::{ChromeStyle, ViewSet},
+    module::{ChromeStyle, ViewSet, VuStereoStyle},
     render::{Clock, Ctx, Published, ReadValue, Reads, tree},
     view::ViewState,
 };
@@ -165,7 +165,9 @@ impl Snapshot {
             ControlSpec::Knob { .. }
             | ControlSpec::Fader { .. }
             | ControlSpec::Crossfader { .. }
-            | ControlSpec::VuStereo { .. }
+            | ControlSpec::VuStereo {
+                style: VuStereoStyle::Main,
+            }
             | ControlSpec::VuVertical { .. } => {
                 self.drags.insert(path.to_owned());
             }

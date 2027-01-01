@@ -86,7 +86,11 @@ impl Engine {
             probe_output_devices,
             broadcast,
             master_outputs: MasterOutputsHandle::default(),
-            recording: RecordingController::new(config.worker.pools().clone(), worker),
+            recording: RecordingController::new(
+                config.worker.pools().clone(),
+                worker,
+                config.recording_split_frames,
+            ),
             analysis,
             offline: OfflineDownloadManager::new(
                 config.store.clone(),
@@ -606,7 +610,7 @@ mod tests {
                 .append(tone_mp3.as_str())
                 .expect("deck A takes the track");
             rig.send("deck-a/play", ControlAction::Activate);
-            rig.send("bar/broadcast", ControlAction::Activate);
+            rig.send("bar/menu/cast", ControlAction::Activate);
             let applied = rig.pump();
             assert_eq!(applied.len(), 2, "play and the air toggle");
             assert_eq!(rig.applied_seq(), applied[1]);
@@ -847,6 +851,7 @@ mod tests {
         assert!(snapshot.broadcast.qr_ascii.is_empty());
         assert!((snapshot.recording.pre_gain - 0.5).abs() < f32::EPSILON);
         assert!(!snapshot.recording.clipped && !snapshot.recording.is_recording);
+        assert_eq!(snapshot.recording.peaks, [0.0; 2]);
     }
 
     #[kithara::test(native, tokio)]
