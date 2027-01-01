@@ -97,16 +97,17 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
     assert_eq!(hex(&hash.finalize()), case.pcm_sha256);
     let pools = pools();
     let rate = NonZeroU32::new(source.sample_rate).expect("rate");
-    let period = u32::try_from(corpus.source_frames).expect("source frames") / rate.get();
+    let loop_seconds = u32::try_from(corpus.source_frames).expect("source frames") / rate.get();
     let backend = RubatoBackend::with_config(
         RubatoConfig::builder()
             .algorithm(RubatoAlgorithm::Fft)
             .build(),
     );
-    let mut beat = BeatAnalysisConfig::builder()
+    let beat = BeatAnalysisConfig::builder()
         .resampler_backend(backend)
+        .detector_window_seconds(2 * loop_seconds)
+        .detector_overlap_seconds(loop_seconds)
         .build();
-    beat.detector_window_seconds = 2 * period + beat.detector_overlap_seconds;
     let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
         .with_beat_config(beat)
         .with_beat()
@@ -191,7 +192,8 @@ fn mobile_bundle_meets_the_fixed_pcm_budgets(#[case] index: usize) {
     let track = analyze(&corpus, case);
     assert!(track.grid().is_some());
     assert!(track.key().is_some());
-    let grid_bytes = track.to_json(JsonFields::GRID).expect("grid").len();
+    let grid = track.to_json(JsonFields::GRID).expect("grid");
+    let grid_bytes = grid.len();
     let key_bytes = track.to_json(JsonFields::KEY).expect("key").len();
     let document = parity(&track);
     let raw = document.len();
@@ -200,6 +202,7 @@ fn mobile_bundle_meets_the_fixed_pcm_budgets(#[case] index: usize) {
         asset = %case.asset, sha256 = %case.sha256, pcm_sha256 = %case.pcm_sha256,
         token = track.token().as_str(), revision = track.revision(), origin = ?track.media_origin(),
         settled = track.is_settled(), tags = ?track.fingerprint(),
+        markers = track.beat().expect("beat").artifact().beats().len(), grid = %grid,
         grid_bytes, key_bytes, raw, gzip, "JSON v1 payload sizes"
     );
     assert!(grid_bytes <= 512, "{}: {grid_bytes}", case.asset);
