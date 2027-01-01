@@ -1,4 +1,4 @@
-#[path = "follow.rs"]
+#[path = "../drag/follow.rs"]
 mod follow;
 
 use std::{any::Any, cell::RefCell, rc::Rc};
@@ -50,7 +50,7 @@ struct DragRoot<'a> {
     child: Element<'a, Published>,
     skin: &'a Skin,
     presentation: Option<Presentation>,
-    ticket: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+    ticket: Option<Rc<std::cell::Cell<bool>>>,
     automatic: bool,
     skipped: usize,
     snapshot: Option<Snapshot>,

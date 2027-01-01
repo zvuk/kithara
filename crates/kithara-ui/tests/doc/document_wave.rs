@@ -272,10 +272,9 @@ fn mounted_wave(module: &str, source: &str, layout: &str, studio: bool) -> Vec<M
     } else {
         kithara_ui::mock::player_registry()
     };
-    let config = UiConfig {
-        context_menus: ["reset".to_owned()].into(),
-        ..UiConfig::default()
-    };
+    let config = UiConfig::builder()
+        .context_menus(["reset".to_owned()].into())
+        .build();
     let ui = compile(
         "wave-document.klayout.ron",
         &resolver,
