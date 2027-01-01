@@ -4,7 +4,7 @@ use std::{
 };
 
 use kithara::{
-    command::Seq,
+    command::{Seq, Target},
     events::TrackId,
     platform::{
         sync::{Arc, Mutex},
@@ -62,7 +62,13 @@ impl Probe {
             let busy = track.source_request().is_some()
                 || snapshot.pending_lane
                 || track.entry(Bound::AtOrAfter(pass.now)).is_none();
-            seen.busy |= busy;
+            let adopting = snapshot.attached
+                && snapshot.pending_lane
+                && snapshot.slot.is_some_and(|slot| {
+                    let binding = pass.deck.slots.get(slot.index()).and_then(|s| s.binding);
+                    binding.is_none_or(|bound| bound.segment() != snapshot.segment)
+                });
+            seen.busy |= busy && !adopting;
             if !busy && waiting && !seen.ready.contains(&snapshot.position) {
                 seen.ready.push(snapshot.position);
             }
@@ -114,15 +120,14 @@ fn uri(source: &Source) -> String {
     source.uri().expect("fixture URI").to_owned()
 }
 
-fn span(spec: AudioSpec, millis: u64) -> usize {
-    let length = Duration::from_millis(millis);
-    spec.frames_for(length).expect("fixture span").get()
-}
-
 fn deck(spec: AudioSpec, marker: Frame, head: Frame, seek_ms: u64) -> PcmDeck {
-    let start = span(spec, seek_ms);
-    let mut frames = vec![head; span(spec, 1_400)];
-    frames[start..start + span(spec, 200)].fill(marker);
+    let span = |ms| {
+        let length = Duration::from_millis(ms);
+        spec.frames_for(length).expect("fixture span").get()
+    };
+    let start = span(seek_ms);
+    let mut frames = vec![head; span(1_400)];
+    frames[start..start + span(200)].fill(marker);
     PcmDeck::from_interleaved(spec, frames.as_flattened())
 }
 
@@ -155,9 +160,8 @@ impl Rig {
             .output_block_frames(NonZeroU32::new(64).expect("callback size"))
             .build();
         let harness = OfflinePlayer::with_sample_rate(options, rate).await;
-        let mixer = DeckMixerConfig::builder()
-            .slots(NonZeroUsize::new(slots).expect("nonzero slots"))
-            .build();
+        let capacity = NonZeroUsize::new(slots).expect("nonzero slots");
+        let mixer = DeckMixerConfig::builder().slots(capacity).build();
         let config = QueueConfig::builder()
             .action_at_item_end(kithara::queue::ActionAtItemEnd::None)
             .prep(harness.resource_prep().clone())
@@ -206,14 +210,13 @@ impl Rig {
     }
 
     async fn settle(&self) {
+        let tick = |queue: &Control| {
+            queue.tick().expect("tick the probed queue");
+            queue.tick().expect("publish the probed state");
+        };
         let started = Instant::now();
         loop {
-            self.harness
-                .run(&self.queue, |queue| {
-                    queue.tick().expect("tick the probed queue");
-                    queue.tick().expect("publish the probed state");
-                })
-                .await;
+            self.harness.run(&self.queue, tick).await;
             if !self.seen.lock().busy {
                 return;
             }
@@ -272,21 +275,17 @@ impl Rig {
     }
 
     async fn admit(&self, commands: Vec<Command>) {
-        self.harness
-            .run(&self.queue, move |queue| {
-                let tickets: Vec<_> = commands
-                    .into_iter()
-                    .map(|command| queue.post(command).expect("post command"))
-                    .collect();
-                for ticket in tickets {
-                    ticket
-                        .wait_until(Instant::now() + Duration::from_secs(3))
-                        .ok()
-                        .expect("admission answers before any render")
-                        .expect("command admitted");
-                }
-            })
-            .await;
+        let admit = move |queue: &Control| {
+            let post = |command| queue.post(command).expect("post command");
+            let tickets: Vec<_> = commands.into_iter().map(post).collect();
+            for ticket in tickets {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let answer = ticket.wait_until(deadline).ok();
+                let result = answer.expect("admission answers before any render");
+                result.expect("command admitted");
+            }
+        };
+        self.harness.run(&self.queue, admit).await;
         self.settle().await;
     }
 
@@ -404,11 +403,8 @@ async fn unloading_fades_out(
     if !neighbor {
         rig.law.ramp = rig.queue.snapshot().track.as_ref().unwrap().declick.get();
     }
-    let unload = if clear {
-        QueueCommand::RemoveAll
-    } else {
-        QueueCommand::Remove(rig.id)
-    };
+    let remove = Command::Remove(rig.id);
+    let unload = if clear { Command::RemoveAll } else { remove };
     rig.admit(vec![unload]).await;
     rig.advance(1).await;
     rig.law

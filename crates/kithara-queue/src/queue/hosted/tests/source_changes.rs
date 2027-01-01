@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 
 use kithara_command::{ChannelConfig, Inbox, Receipt, channel};
+use kithara_platform::{time::Instant, tokio::task::spawn_sync};
 use kithara_play::{Position, TrackCommand};
 use kithara_render::{
     LaneApplied, LaneCommand, LaneProtocol, LoadRefusal,
@@ -250,30 +251,20 @@ impl Material {
         self.queue.clock = Some((SessionFrame::new(0), FrameCount::new(frames)));
     }
 
-    fn post(&mut self, command: Command) {
-        let ticket = self.queue.control().post(command).unwrap();
-        with_pass(&mut self.queue, &mut self.deck, HostedDeck::drain);
-        let answer = ticket.wait_until(kithara_platform::time::Instant::now());
-        assert!(matches!(answer, Ok(Ok(()))));
-    }
-
     fn uri(&self, name: &str) -> String {
         fixture_uri(self.dir.path(), name)
     }
 
     fn replacement(&self, name: &str) -> Command {
-        Command::ReplaceSource {
-            id: self.first,
-            source: self.uri(name).into(),
-        }
+        let id = self.first;
+        let source = self.uri(name).into();
+        Command::ReplaceSource { id, source }
     }
 
     fn entry_at(&self, id: TrackId, name: &str) -> Command {
-        Command::ReplaceAt {
-            index: 0,
-            id,
-            source: self.uri(name).into(),
-        }
+        let index = 0;
+        let source = self.uri(name).into();
+        Command::ReplaceAt { index, id, source }
     }
 
     fn first_entry(&self) -> Command {
@@ -638,7 +629,10 @@ async fn burst(#[by_ref] worker_owner: &WorkerOwner, #[case] hosted: bool, #[cas
         let to = Position::from_millis(millis);
         for command in [rig.replacement(name), Command::Seek { to }] {
             if hosted {
-                rig.post(command);
+                let ticket = rig.queue.control().post(command).unwrap();
+                with_pass(&mut rig.queue, &mut rig.deck, HostedDeck::drain);
+                let answer = spawn_sync(move || ticket.wait_until(Instant::now()));
+                assert!(matches!(answer.await.unwrap(), Ok(Ok(()))));
             } else {
                 rig.submit(command);
             }
@@ -719,10 +713,8 @@ async fn a_queued_entry_replacement_follows_a_failed_one(#[by_ref] worker_owner:
     rig.seek(10);
     let preview = rig.queue.control().snapshot();
     assert_eq!(preview.requested_position, Some(Position::from_millis(10)));
-    assert_eq!(
-        preview.track.as_ref().unwrap().position,
-        shown.track.as_ref().unwrap().position
-    );
+    let position = shown.track.as_ref().unwrap().position;
+    assert_eq!(preview.track.as_ref().unwrap().position, position);
     refuse_load(&mut rig.queue, &mut rig.deck);
     rig.enter_all(&[(third, "c.wav", 10)]);
     rig.close().await;

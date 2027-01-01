@@ -112,10 +112,8 @@ impl Law {
 
     fn check(self, pcm: &[f32], posted: usize, entries: &[Frame]) -> Result<Vec<Cut>, Fault> {
         let frames = pcm.as_chunks::<2>().0;
-        require(
-            posted >= self.context && frames.len() > posted,
-            Fault::Short,
-        )?;
+        let enough = posted >= self.context && frames.len() > posted;
+        require(enough, Fault::Short)?;
         let steady = frames[..posted].iter().all(|&f| fits(f, OLD, 1.0, EXACT));
         require(steady, Fault::Early)?;
         let (mut marker, mut entry, mut origin) = (OLD, 0, posted);
@@ -124,10 +122,8 @@ impl Law {
             let fade = self.fade_start(frames, marker, entry, origin.max(entry + 1));
             let end = fade + self.ramp;
             require(end < frames.len(), Fault::Short)?;
-            require(
-                frames[fade..end].iter().all(|&f| pure(f, marker)),
-                Fault::Residue,
-            )?;
+            let isolated = frames[fade..end].iter().all(|&f| pure(f, marker));
+            require(isolated, Fault::Residue)?;
             let top = level(frames[fade - 1], marker);
             let linear = frames[fade..end].iter().enumerate().all(|(k, &f)| {
                 let gain = top * (1.0 - number(k + 1) / number(self.ramp));
@@ -191,9 +187,8 @@ impl Law {
         let mut leak = frames.to_vec();
         for (index, cut) in cuts.iter().enumerate() {
             let limit = cut.entry + self.ramp;
-            let stop = cuts
-                .get(index + 1)
-                .map_or(limit, |next| next.fade.min(limit));
+            let next = cuts.get(index + 1);
+            let stop = next.map_or(limit, |next| next.fade.min(limit));
             let span = stop - cut.entry;
             assert!(span > EDGE, "incoming ramp {index} ends at its onset");
             let at = cut.entry + (span / 2).max(EDGE);
