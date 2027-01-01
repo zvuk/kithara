@@ -665,7 +665,10 @@ fn bar_and_block_follow_one_recorder_across_visibility_changes() {
     let mut rig = Rig::offline();
     rig.ui.ui.cache.modules.request_front("master");
     rig.send("bar/menu/record-cut", ControlAction::Activate);
-    assert!(rig.commands.is_empty());
+    assert!(matches!(
+        rig.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
     rig.send("bar/rec", ControlAction::Activate);
     assert!(matches!(
         rig.commands.try_recv().unwrap().command,
@@ -706,7 +709,10 @@ fn bar_and_block_follow_one_recorder_across_visibility_changes() {
         rig.commands.try_recv().unwrap().command,
         Command::App(AppCmd::StopRecording)
     ));
-    assert!(rig.commands.is_empty());
+    assert!(matches!(
+        rig.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
 }
 
 #[kithara::test]
@@ -6929,7 +6935,10 @@ mod master_unit {
         replay(&mut rig, &acts, &trace);
         check(rig.ui.ui.view());
         assert_eq!(slots(&rig), START);
-        assert!(rig.commands.is_empty());
+        assert!(matches!(
+            rig.commands.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     const START: [&str; 4] = [

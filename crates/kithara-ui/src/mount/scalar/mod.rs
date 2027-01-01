@@ -15,5 +15,6 @@ pub(crate) mod knob;
 mod meter;
 mod range;
 pub(crate) mod route;
+#[path = "../vu_stereo/mod.rs"]
 pub(crate) mod vu_stereo;
 pub(crate) mod vu_vertical;
