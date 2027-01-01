@@ -1346,7 +1346,7 @@ fn drain_live_output(
     HostedDeck::drain(queue, pass, &mut out);
 }
 
-fn tick_live_output(
+pub(super) fn tick_live_output(
     queue: &mut Queue<TestPools>,
     rig: &mut mock::DeckRig<TestPools>,
     output: &OutputSnapshot,

@@ -275,6 +275,13 @@ impl<E: SessionInbox> DeckMixer<E> {
                 i64::from(start).saturating_add(i64::try_from(cursor).unwrap_or(i64::MAX)),
             );
             self.deck.apply_fx_changes_at(level, fx_slots, cursor, at);
+            self.deck.apply_boundary(
+                level,
+                start,
+                at,
+                RenderClock::Live(context),
+                PlayerResource::read,
+            );
             loop {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
                     break;
@@ -309,6 +316,10 @@ impl<E: SessionInbox> DeckMixer<E> {
             let fx_slot_frames = fx_slots.map_or(frames - cursor, |store| {
                 store.frames_until_rack_change(cursor, frames)
             });
+            let material_frames = self
+                .deck
+                .material_cut_boundary(at)
+                .unwrap_or(frames - cursor);
             let span = self
                 .deck
                 .tracks
@@ -318,7 +329,8 @@ impl<E: SessionInbox> DeckMixer<E> {
                     (frames - cursor)
                         .min(command_frames)
                         .min(tempo_frames)
-                        .min(fx_slot_frames),
+                        .min(fx_slot_frames)
+                        .min(material_frames),
                     usize::min,
                 )
                 .max(1);

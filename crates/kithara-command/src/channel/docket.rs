@@ -6,6 +6,7 @@ pub(super) struct Docket<P: Protocol> {
     pub(super) ledger: Ledger,
     /// Scratch projection, copied from the applied ledger before each admission check.
     preparation: Ledger,
+    projection: Vec<usize>,
     pub(super) parked: Vec<Sent<P>>,
     pub(super) committed: Vec<(P::Clock, Sent<P>)>,
     pub(super) arrived: Vec<Sent<P>>,
@@ -18,6 +19,7 @@ impl<P: Protocol> Docket<P> {
             schedule: Schedule::new(capacity),
             ledger: Ledger::new(config.targets),
             preparation: Ledger::new(config.targets),
+            projection: Vec::with_capacity(capacity),
             parked: Vec::with_capacity(capacity),
             committed: Vec::with_capacity(capacity),
             arrived: Vec::with_capacity(capacity),
@@ -83,14 +85,34 @@ impl<P: Protocol> Docket<P> {
         start: P::Clock,
     ) -> bool {
         self.preparation.copy_from(&self.ledger);
-        for earlier in self.schedule.before(key).filter(|sent| {
-            sent.publication
-                .as_ref()
-                .is_none_or(|participant| participant.state() == PublicationState::Published)
-                && !matches!(sent.when, When::At(at) if P::frames_since(at, start).is_none())
-        }) {
-            if self.preparation.is_current(&earlier.batch.basis) {
-                self.preparation.record(&earlier.batch.basis, earlier.seq);
+        let scheduled = self.schedule.as_slice();
+        let parked = &self.parked;
+        let retained = |index: usize| {
+            if index < scheduled.len() {
+                &scheduled[index]
+            } else {
+                &parked[index - scheduled.len()]
+            }
+        };
+        self.projection.clear();
+        self.projection
+            .extend((0..scheduled.len() + parked.len()).filter(|&index| {
+                let sent = retained(index);
+                (sent.projection, sent.seq) < key
+                    && sent
+                        .publication
+                        .as_ref()
+                        .is_none_or(|p| p.state() == PublicationState::Published)
+                    && !matches!(sent.when, When::At(at) if P::frames_since(at, start).is_none())
+            }));
+        self.projection.sort_unstable_by_key(|&index| {
+            let sent = retained(index);
+            (sent.projection, sent.seq)
+        });
+        for &index in &self.projection {
+            let sent = retained(index);
+            if self.preparation.is_current(&sent.batch.basis) {
+                self.preparation.record(&sent.batch.basis, sent.seq);
             }
         }
         self.preparation.is_current(basis)

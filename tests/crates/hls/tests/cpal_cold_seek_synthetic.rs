@@ -165,3 +165,188 @@ async fn cold_hls() -> (TestServerHelper, Url) {
     let master = created.master_url();
     (helper, master)
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod continuity {
+    use kithara::{
+        events::{EventReceiver, TryRecvError},
+        signal::SegmentId,
+    };
+    use kithara_integration_tests::{
+        SegmentGateHandle,
+        offline::{LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions},
+        output_continuity::CONTINUITY_SAMPLE_RATE as SAMPLE_RATE,
+        phase_continuity::{CHANNELS, FREQ_HZ},
+    };
+
+    use super::{
+        AssetStore, AudioEvent, DecoderBackend, DelayRule, Duration, HlsFixtureBuilder,
+        NonZeroUsize, ResourceConfig, ResourceSrc, StorageBackend, TestServerHelper, Url, kithara,
+        pools, time,
+    };
+    use crate::pcm_capture::PcmCapture;
+
+    const SINE_SEGMENT_COUNT: usize = 30;
+    const COLD_SEEK_SEGMENT: usize = 22;
+
+    struct GateRelease(SegmentGateHandle);
+
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    #[kithara::fixture]
+    async fn cold_sine_hls() -> (TestServerHelper, Url, SegmentGateHandle) {
+        let helper = TestServerHelper::new().await;
+        let builder = HlsFixtureBuilder::new()
+            .variant_count(1)
+            .segments_per_variant(SINE_SEGMENT_COUNT)
+            .segment_duration_secs(2.0)
+            .variant_bandwidths(vec![1_280_000])
+            .packaged_audio_sine_aac_lc(SAMPLE_RATE, CHANNELS, FREQ_HZ)
+            .packaged_audio_bit_rate(Some(320_000))
+            .push_delay_rule(DelayRule {
+                segment_gte: Some(20),
+                delay_ms: 200,
+                ..DelayRule::default()
+            });
+        let created = helper
+            .create_hls(builder)
+            .await
+            .expect("create cold sine HLS fixture");
+        let gate = helper.register_segment_gate(created.token(), 0, COLD_SEEK_SEGMENT);
+        (helper, created.master_url(), gate)
+    }
+
+    fn consumed_mark(player: &OfflinePlayer) -> Option<(SegmentId, u64, Duration)> {
+        player.deck_snapshot().slots.iter().find_map(|slot| {
+            let mark = slot.mark.filter(|mark| mark.lane.frame > 0)?;
+            Some((mark.lane.segment, mark.lane.frame, mark.position))
+        })
+    }
+
+    fn drain_seek_completion(events: &mut EventReceiver<AudioEvent>, done: &mut Option<Duration>) {
+        loop {
+            match events.try_recv().map(|envelope| envelope.event) {
+                Ok(AudioEvent::SeekComplete { position }) => *done = Some(position),
+                Ok(AudioEvent::SeekRejected { target }) => panic!("seek to {target:?} rejected"),
+                Ok(AudioEvent::TrackFailed { failure }) => panic!("track failed: {failure:?}"),
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => return,
+                Err(error) => panic!("seek event stream lost events: {error}"),
+            }
+        }
+    }
+
+    async fn open_capture_player(
+        helper: &TestServerHelper,
+        master: Url,
+        backend: DecoderBackend,
+    ) -> PcmCapture {
+        let store = AssetStore::builder(pools())
+            .backend(StorageBackend::Memory)
+            .cache_capacity(
+                NonZeroUsize::new(SINE_SEGMENT_COUNT + 2).expect("all fixture segments and init"),
+            )
+            .build();
+        let config = ResourceConfig::for_src(ResourceSrc::Url(master))
+            .downloader(helper.modeled_downloader())
+            .store(store)
+            .decoder(
+                kithara::audio::AudioDecoderConfig::builder()
+                    .backend(backend)
+                    .build(),
+            )
+            .build();
+        let options = OfflinePlayerOptions::builder()
+            .block_on_underrun(true)
+            .crossfade_duration(0.0)
+            .build();
+        PcmCapture::open(config, options, 0.5).await
+    }
+
+    #[kithara::test(tokio, multi_thread, native, timeout(Heavy))]
+    #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
+    #[case::apple(platform = apple, DecoderBackend::Apple)]
+    #[case::android(platform = android, DecoderBackend::Android)]
+    async fn cold_seek_far_segment_keeps_pcm_continuity(
+        #[case] backend: DecoderBackend,
+        #[future(awt)] cold_sine_hls: (TestServerHelper, Url, SegmentGateHandle),
+    ) {
+        const SEEK_TARGET_SECS: f64 = 45.0;
+        const LANDING_TOLERANCE_SECS: f64 = 0.25;
+        const CONTEXT_BLOCKS: usize = 24;
+        const LANDING_BUDGET_BLOCKS: usize = 860;
+
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
+
+        let (helper, master, gate) = cold_sine_hls;
+        let _release = GateRelease(gate.clone());
+        let mut capture = open_capture_player(&helper, master, backend).await;
+        for _ in 0..CONTEXT_BLOCKS {
+            capture.block().await;
+        }
+        capture.assert_active_tail("before seek");
+        let (before, _, position) =
+            consumed_mark(&capture.player).expect("consumed PCM before seek");
+        assert!(position.as_secs_f64() < SEEK_TARGET_SECS / 2.0);
+        let mut events = capture.player.player().subscribe::<AudioEvent>();
+        let mut completed = None;
+        let requested_before_seek = gate.requested();
+        capture.player.seek(SEEK_TARGET_SECS).await;
+        let held = gate.clone();
+        let waiter = kithara::platform::tokio::task::spawn(async move {
+            let release = GateRelease(held);
+            let parked = time::timeout(LOCAL_LOAD_DEADLINE, async {
+                while release.0.requested() == 0 {
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                release.0.requested()
+            })
+            .await;
+            drop(release);
+            parked.expect("seek target requested within the load deadline")
+        });
+        let mut landed = None;
+        for _ in 0..LANDING_BUDGET_BLOCKS {
+            capture.block().await;
+            drain_seek_completion(&mut events, &mut completed);
+            landed = consumed_mark(&capture.player).filter(|mark| mark.0 > before);
+            if landed.is_some() && completed.is_some() {
+                break;
+            }
+        }
+        let parked = waiter.await.expect("withheld seek-target waiter");
+        assert!(parked > 0 && parked >= requested_before_seek);
+        let completed = completed.expect("SeekComplete inside the capture");
+        let (segment, played, position) =
+            landed.expect("consumed post-seek PCM inside the capture");
+        let played_time = capture
+            .spec
+            .duration_for(played)
+            .expect("played frames fit time");
+        let entry = position.saturating_sub(played_time).as_secs_f64();
+        for (witness, seconds) in [("event", completed.as_secs_f64()), ("mark", entry)] {
+            assert!(
+                (seconds - SEEK_TARGET_SECS).abs() <= LANDING_TOLERANCE_SECS,
+                "{witness} landing {seconds:.3}s misses {SEEK_TARGET_SECS:.3}s"
+            );
+        }
+
+        for _ in 0..CONTEXT_BLOCKS {
+            capture.block().await;
+        }
+        drain_seek_completion(&mut events, &mut None);
+        let (after, advanced, _) = consumed_mark(&capture.player).expect("consumed PCM after seek");
+        assert_eq!(after, segment);
+        assert!(advanced > played);
+        assert!(capture.player.position() > SEEK_TARGET_SECS);
+        capture.assert_active_tail("after seek");
+
+        drop(events);
+        capture.finish("cold_seek").await;
+    }
+}

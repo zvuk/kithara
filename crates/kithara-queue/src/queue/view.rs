@@ -135,7 +135,10 @@ where
                 segment: track.segment,
                 to,
             },
-            None => QueueCommand::Seek { to },
+            None => QueueCommand::SeekEmpty {
+                to,
+                revision: self.revision,
+            },
         })
     }
 }
@@ -231,7 +234,9 @@ where
                 track.duration = self.tracks.known_duration(track.item, track.duration);
             }
         }
-        let requested_position = self.held_position.map(SeekPosition::target);
+        let requested_position = self
+            .material_position()
+            .or_else(|| self.held_position.map(SeekPosition::target));
         let slot = track
             .as_ref()
             .and_then(|track| track.slot)

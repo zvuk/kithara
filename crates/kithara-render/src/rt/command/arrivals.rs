@@ -73,22 +73,7 @@ impl Deck {
         context_valid: bool,
         read_pcm: ReadPcm,
     ) {
-        loop {
-            let next =
-                self.armed
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, armed)| {
-                        let armed = (*armed)?;
-                        let from = Slot::new(u16::try_from(index).ok()?);
-                        (!matches!(armed.action, EndAction::ContinueSource { .. })
-                            && self.tracks.at(from).is_some_and(|track| {
-                                track.state() == crate::bridge::SlotState::Ended
-                            }))
-                        .then_some((index, armed))
-                    })
-                    .min_by_key(|(_, armed)| armed.seq);
-            let Some((index, armed)) = next else { break };
+        while let Some((index, armed)) = self.next_ended() {
             self.armed[index] = None;
             let Some(mut due) = level.resume(armed.seq, start, at) else {
                 continue;
@@ -118,14 +103,6 @@ impl Deck {
             }
             due.apply(());
             self.resolve_armed(level, start, at);
-        }
-    }
-
-    pub(in crate::rt) fn release_armed(&mut self, level: &LevelInbox<'_, DeckProtocol>) {
-        for entry in &mut self.armed {
-            if entry.is_some_and(|armed| !level.is_parked(armed.seq)) {
-                *entry = None;
-            }
         }
     }
 
@@ -186,7 +163,7 @@ impl Deck {
     }
 
     /// Applies a standalone swap batch; the displaced state leaves in the receipt.
-    fn swap_due(&mut self, mut due: Due<'_, DeckProtocol>) {
+    fn swap_due(&mut self, mut due: Due<'_, DeckProtocol>) -> bool {
         let part = due.commands_mut().remove(0);
         match part {
             DeckPart::SwapSource {
@@ -201,15 +178,17 @@ impl Deck {
                         prepared,
                     });
                     due.refuse(reason);
-                    return;
+                    return false;
                 }
                 due.commands_mut()
                     .push(DeckPart::Returned(Returned::Source(prepared)));
                 due.apply(());
+                true
             }
             other => {
                 due.commands_mut().push(other);
                 due.refuse(DeckRefusal::InvalidSource);
+                false
             }
         }
     }
@@ -219,28 +198,35 @@ impl Deck {
         due: Due<'_, DeckProtocol>,
         clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
-    ) {
-        self.take_due_with_prefix(due, clock, read_pcm, None);
+    ) -> bool {
+        self.take_due_with_prefix(due, clock, read_pcm, None)
     }
 
     pub(super) fn take_due_with_prefix(
         &mut self,
-        mut due: Due<'_, DeckProtocol>,
+        due: Due<'_, DeckProtocol>,
         clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
-    ) {
-        let musical_anchor = match self.validate_due(due.commands(), due.seq(), due.at(), clock) {
+    ) -> bool {
+        let seq = due.seq();
+        let at = match due.commands().first() {
+            Some(DeckPart::MaterialCut { entry, .. }) => *entry,
+            _ => due.at(),
+        };
+        let musical_anchor = match self.validate_due(due.commands(), seq, at, clock) {
             Ok(anchor) => anchor,
             Err(reason) => {
                 due.refuse(reason);
-                return;
+                return false;
             }
         };
         if matches!(due.commands(), [DeckPart::SwapSource { .. }]) {
-            self.swap_due(due);
-            return;
+            return self.swap_due(due);
         }
+        let Some(mut due) = self.start_material_cut(due) else {
+            return false;
+        };
         let context_valid = clock.is_valid();
         let cut = match self.prepare_continuation(&mut due, context_valid, prefix) {
             Ok(super::continuation::Preparation::Ready(cut)) => cut,
@@ -255,16 +241,15 @@ impl Deck {
                         epoch: self.epoch,
                     },
                 });
-                return;
+                return false;
             }
             Err(reason) => {
                 due.refuse(reason);
-                return;
+                return false;
             }
         };
         let at = due.at();
         RenderClock::rebase_parts(musical_anchor, due.commands_mut(), at);
-        let seq = due.seq();
         let length = due.commands().len();
         for remaining in (0..length).rev() {
             let part = due.commands_mut().remove(0);
@@ -284,6 +269,7 @@ impl Deck {
         } else {
             due.apply(());
         }
+        true
     }
 
     pub(in crate::rt) fn validate(&mut self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {
@@ -333,6 +319,11 @@ impl Deck {
                     };
                     *entry = Some(*segment);
                 }
+                DeckPart::MaterialCut { from, .. } => {
+                    if self.held.get(from.index()).is_none() {
+                        return Err(DeckRefusal::Empty { slot: *from });
+                    }
+                }
                 DeckPart::Start { slot, .. }
                 | DeckPart::Stop { slot, .. }
                 | DeckPart::Fade { slot, .. } => {
@@ -380,13 +371,16 @@ impl Deck {
             return Err(DeckRefusal::Deferral);
         }
         self.validate(commands)?;
+        super::material::validate_cuts(commands)?;
         self.programs.validate_manual(commands, seq)?;
         validate_program_starts(commands, at)?;
         if !clock.is_valid()
             && commands.iter().any(|part| {
                 matches!(
                     part,
-                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
+                    DeckPart::GainProgram { .. }
+                        | DeckPart::Program { .. }
+                        | DeckPart::MaterialCut { .. }
                 )
             })
         {

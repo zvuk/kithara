@@ -1,6 +1,9 @@
 use std::task::Context;
 
-use super::*;
+use super::{
+    Batch, ChannelConfig, Frame, NonZeroUsize, Outcome, Poll, Protocol, Rejection, SendError, Seq,
+    Slot, When, applied, batch, channel, kithara, outcomes, pair, run_block, send, waker,
+};
 use crate::{Publication, PublicationState};
 
 #[kithara::test]
@@ -682,6 +685,8 @@ fn preparation_projects_only_published_predecessors_and_execution_rechecks_the_b
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use kithara_platform::thread;
+
     use super::*;
 
     #[kithara::test]

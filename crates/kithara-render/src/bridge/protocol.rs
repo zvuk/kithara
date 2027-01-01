@@ -13,6 +13,17 @@ use super::{
 };
 use crate::{CrossfadeEnvelope, PcmPacket, PcmReceiver, rt::SourceSwap};
 
+/// Seconds of the linear material-cut fade.
+pub const MATERIAL_CUT_SECONDS: f32 = 0.004;
+
+/// Linear envelope used for material cuts.
+pub const MATERIAL_CUT: crate::CrossfadeSettings = crate::CrossfadeSettings {
+    curve: crate::CrossfadeCurve::Linear,
+    depth: 0.0,
+    duration: crate::CrossfadeLength::Seconds(MATERIAL_CUT_SECONDS),
+    position: 0.5,
+};
+
 /// One scoped deck's commands, clock and verdicts.
 #[derive(Debug)]
 pub enum DeckProtocol {}
@@ -72,6 +83,13 @@ impl Protocol for DeckProtocol {
     type Command = DeckPart;
     type Refusal = DeckRefusal;
     type Target = Slot;
+
+    fn projection_when(dispatch: When<SessionFrame>, commands: &[DeckPart]) -> When<SessionFrame> {
+        match commands.first() {
+            Some(DeckPart::MaterialCut { entry, .. }) => When::At(*entry).max(dispatch),
+            _ => dispatch,
+        }
+    }
 
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
         at.frames_since(start)
@@ -224,6 +242,11 @@ pub enum TrackClock {
 
 /// Parts are applied in order after validation against the whole batch.
 pub enum DeckPart {
+    /// Fades the outgoing slot to silence in 4 ms, then applies the rest of the batch.
+    MaterialCut {
+        from: Slot,
+        entry: SessionFrame,
+    },
     Attach {
         slot: Slot,
         item_id: TrackId,
@@ -412,6 +435,7 @@ impl DeckPart {
                 | Self::Fade { .. }
                 | Self::Replace { .. }
                 | Self::Chain { .. }
+                | Self::MaterialCut { .. }
                 | Self::ContinueSource { .. }
                 | Self::Clock { .. }
                 | Self::GainProgram { .. }
@@ -471,6 +495,11 @@ impl fmt::Debug for DeckPart {
                 .field("slot", slot)
                 .field("envelope", envelope)
                 .field("dir", dir)
+                .finish(),
+            Self::MaterialCut { from, entry } => formatter
+                .debug_struct("MaterialCut")
+                .field("from", from)
+                .field("entry", entry)
                 .finish(),
             Self::Chain { from, to } => formatter
                 .debug_struct("Chain")

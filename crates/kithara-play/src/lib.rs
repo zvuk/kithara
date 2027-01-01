@@ -57,6 +57,7 @@ pub use kithara_render::{
         ParameterCurveError, ParameterKnot, ParameterSnapshot, PlaybackFault, ProgramVerdict,
         Returned, RouteKnob, RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot,
         SlotSnapshot, SourceGeneration, TrackClock, Trim,
+        protocol::{MATERIAL_CUT, MATERIAL_CUT_SECONDS},
     },
     dispatch,
     rt::{

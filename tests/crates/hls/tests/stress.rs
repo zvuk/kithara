@@ -4,6 +4,8 @@
 use kithara_test_dylib as _;
 
 mod common;
+#[cfg(not(target_arch = "wasm32"))]
+mod pcm_capture;
 
 mod abr_auto_switch;
 mod abr_mode_switch;

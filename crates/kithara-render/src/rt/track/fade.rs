@@ -16,6 +16,7 @@ enum Direction {
     In,
     Out,
     DeclickOut,
+    MaterialOut,
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -65,6 +66,18 @@ impl TrackFade {
             CrossfadeEnvelope::physical(settings),
             sample_rate,
         );
+    }
+
+    pub(super) fn material_out(&mut self, settings: CrossfadeSettings, sample_rate: NonZeroU32) {
+        self.start(
+            Direction::MaterialOut,
+            CrossfadeEnvelope::physical(settings),
+            sample_rate,
+        );
+    }
+
+    pub(super) const fn is_material_cut(&self) -> bool {
+        matches!(self.direction, Direction::MaterialOut)
     }
 
     fn frames(duration: CrossfadeLength, sample_rate: NonZeroU32) -> u64 {
@@ -171,7 +184,7 @@ impl TrackFade {
                 self.crossfade(first, gain);
                 kithara_dsp::affine(gain, self.from, 0.0);
             }
-            Direction::DeclickOut => {
+            Direction::DeclickOut | Direction::MaterialOut => {
                 let frames = cast::<u64, f32>(self.frames).unwrap_or(f32::MAX);
                 Self::frame_indices(first.saturating_add(1), gain);
                 kithara_dsp::div(gain, frames);
@@ -264,7 +277,10 @@ impl TrackFade {
             })
         } else if self.frames <= 1 {
             1.0
-        } else if matches!(self.direction, Direction::DeclickOut) {
+        } else if matches!(
+            self.direction,
+            Direction::DeclickOut | Direction::MaterialOut
+        ) {
             let frame = cast::<u64, f32>(frame.saturating_add(1)).unwrap_or(f32::MAX);
             let frames = cast::<u64, f32>(self.frames).unwrap_or(f32::MAX);
             (frame / frames).min(1.0)
@@ -281,7 +297,7 @@ impl TrackFade {
         match self.direction {
             Direction::In => (1.0 - self.from).mul_add(into, self.from),
             Direction::Out => self.from * out,
-            Direction::DeclickOut => self.from * (1.0 - progress),
+            Direction::DeclickOut | Direction::MaterialOut => self.from * (1.0 - progress),
         }
     }
 
@@ -323,7 +339,10 @@ impl TrackFade {
 
     /// Whether the envelope is on its way down to silence.
     pub(super) const fn is_fading_out(&self) -> bool {
-        matches!(self.direction, Direction::Out | Direction::DeclickOut) && !self.settled
+        matches!(
+            self.direction,
+            Direction::Out | Direction::DeclickOut | Direction::MaterialOut
+        ) && !self.settled
     }
 
     /// Frames until the envelope settles.
@@ -360,7 +379,7 @@ impl TrackFade {
             return;
         }
         let endpoint = match self.direction {
-            Direction::DeclickOut => 0,
+            Direction::DeclickOut | Direction::MaterialOut => 0,
             Direction::In | Direction::Out => 1,
         };
         let steps = self.frames.saturating_sub(endpoint);

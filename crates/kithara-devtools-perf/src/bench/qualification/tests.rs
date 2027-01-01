@@ -194,7 +194,7 @@ fn check_omitted_features_child(child: &str) {
 }
 
 #[test]
-#[ignore = "invoked by the omitted-feature parent"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-perf) & test(=bench::qualification::tests::omitted_manifest_features_are_rejected_before_building)'"]
 fn omitted_manifest_features_child() {
     let (_temp, ctx) = qualification_fixture(IDENTITY);
     let targets = select(ctx.metadata().unwrap(), "fixture-bench:kernel").unwrap();
@@ -203,7 +203,7 @@ fn omitted_manifest_features_child() {
 }
 
 #[test]
-#[ignore = "invoked by the candidate omitted-feature parent"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-perf) & test(=bench::qualification::tests::candidate_omitted_features_are_rejected_before_either_build)'"]
 fn candidate_omitted_features_child() {
     let (_temp, ctx) = qualification_fixture(IDENTITY);
     let manifest = ctx.root.join("Cargo.toml");

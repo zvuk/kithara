@@ -55,7 +55,7 @@ fn null_route_advances_the_registered_sampler_without_a_device() {
 }
 
 #[kithara::test(native, cfg(any(target_os = "macos", target_os = "linux")))]
-#[ignore = "explicit desktop output probe; see the README"]
+#[ignore = "run: just test run -p kithara-host-tests --test host --run-ignored=only -E 'test(=sampler_host_routes::default_device_route_starts_the_sampler_or_reports_no_device)'"]
 fn default_device_route_starts_the_sampler_or_reports_no_device() {
     let mut rate = hz(48_000);
     let before = output_devices();

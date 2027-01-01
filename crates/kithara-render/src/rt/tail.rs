@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 use kithara_signal::FrameCount;
+use num_traits::ToPrimitive;
 
 use super::track::{PlayerTrack, ReadPcm};
 
@@ -66,6 +67,26 @@ impl SlotTail {
         kithara_dsp::add(&self.incoming_left[..written], &mut self.left[..written]);
         kithara_dsp::add(&self.incoming_right[..written], &mut self.right[..written]);
         self.pos = 0;
+    }
+
+    pub(in crate::rt) fn clear(&mut self) {
+        self.len = 0;
+        self.pos = 0;
+    }
+
+    pub(in crate::rt) fn limit(&mut self, frames: usize) {
+        let count = frames.min(self.len - self.pos);
+        let divisor = count.saturating_sub(1).max(1).to_f32().unwrap_or(f32::MAX);
+        for (index, (left, right)) in self.left[self.pos..self.pos + count]
+            .iter_mut()
+            .zip(&mut self.right[self.pos..self.pos + count])
+            .enumerate()
+        {
+            let gain = 1.0 - index.to_f32().unwrap_or(f32::MAX) / divisor;
+            *left *= gain;
+            *right *= gain;
+        }
+        self.len = self.pos + count;
     }
 
     /// Whether frames are left to mix.
@@ -221,5 +242,24 @@ mod tests {
                 assert_eq!(tail.is_sounding(), tail.pos < len);
             }
         }
+    }
+
+    #[kithara::test]
+    fn material_cut_bounds_an_already_sounding_tail() {
+        let mut tail = SlotTail::new(&crate::test_pools::pools(), FrameCount::new(8)).unwrap();
+        tail.left.fill(0.5);
+        tail.right.fill(-0.5);
+        tail.len = 8;
+        tail.pos = 2;
+        tail.limit(3);
+        let mut left = [0.0; 5];
+        let mut right = [0.0; 5];
+        tail.mix(&mut left, &mut right, 0..5);
+        assert_eq!(left, [0.5, 0.25, 0.0, 0.0, 0.0]);
+        assert_eq!(right, [-0.5, -0.25, 0.0, 0.0, 0.0]);
+        assert!(!tail.is_sounding());
+        tail.clear();
+        assert_eq!(tail.len, 0);
+        assert_eq!(tail.pos, 0);
     }
 }

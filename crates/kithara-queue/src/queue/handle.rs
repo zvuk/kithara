@@ -219,9 +219,11 @@ where
         self.call(QueueCommand::Remove(id))
     }
 
-    /// Replaces the indexed occurrence in one owner pass.
+    /// Admits a replacement for the indexed occurrence.
+    /// The entry changes when its turn starts after earlier replacements.
+    /// The current receiver reserves its ID until the handover completes.
     /// # Errors
-    /// Returns an invalid index, duplicate identity, release refusal or closed mailbox.
+    /// Returns an invalid index, duplicate identity, admission or release refusal, or closed mailbox.
     pub fn replace_at_with_id<T: Into<TrackSource<S>>>(
         &self,
         index: usize,
@@ -236,6 +238,7 @@ where
     /// The logical track retains its identity, media position and known duration
     /// while the incoming source has yet to report its extent.
     /// The accepted source changes when the replacement enters the deck.
+    /// Replacements wait in order. Pause and navigation drop waiting replacements.
     /// # Errors
     /// Returns an unknown or non-current identity, an admission refusal or a closed mailbox.
     pub fn replace_source<T: Into<TrackSource<S>>>(
@@ -257,6 +260,7 @@ where
     }
 
     /// Seeks the shown track in media seconds. An empty queue holds the target.
+    /// A pending replacement blocks this seek. Use one `QueueCommand::Seek` for its entry.
     /// # Errors
     /// Returns an invalid finite position, the track's refusal or a closed mailbox.
     pub fn seek(&self, seconds: f64) -> Result<(), QueueError> {

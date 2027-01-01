@@ -343,6 +343,7 @@ fn a_foreign_generation_is_answered_whole_and_never_routed() {
                     publication: None,
                     seq: Seq::FIRST,
                     when: When::Next,
+                    projection: When::Next,
                     batch: Batch {
                         basis: Vec::new(),
                         commands: vec![41, 42]

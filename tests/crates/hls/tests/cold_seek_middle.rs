@@ -319,7 +319,7 @@ async fn queue_seek_at_index(#[case] ladders: &[Ladder], #[case] index: usize) {
     multi_thread,
     timeout(Long)
 )]
-#[ignore = "pins real regression — pending downloader request coalescer; unignore when single-flight layer lands"]
+#[ignore = "run: just test run --lane=hls --run-ignored=only '--narrow=package(=kithara-hls-tests) & test(=cold_seek_middle::queue_seek_same_url_twice_index0)'"]
 async fn queue_seek_same_url_twice_index0(temp_dir: TestTempDir) {
     run_seek_scenario(
         &[Ladder::Plain, Ladder::Plain],

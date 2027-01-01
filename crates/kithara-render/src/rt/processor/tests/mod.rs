@@ -7,6 +7,7 @@ mod filter_programs;
 mod fx_sends;
 mod fx_units;
 mod legacy_fixture;
+mod material_cut;
 mod musical_fade;
 mod no_sync_deadline;
 mod output_meter;
