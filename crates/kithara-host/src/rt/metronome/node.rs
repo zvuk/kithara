@@ -27,9 +27,12 @@ use num_traits::ToPrimitive;
 use super::{
     consts,
     page::{Bank, Planes, parts_at},
-    spans::{Span, applied_spans},
 };
-use crate::{PlayError, api::SESSION_BEATS_PER_BAR};
+use crate::{
+    PlayError,
+    api::SESSION_BEATS_PER_BAR,
+    rt::{Span, applied_spans},
+};
 
 /// How the Host metronome sounds. A click is a sine tone with a 2 ms
 /// raised-cosine rise and fall. Under it, the mix ducks with the same
@@ -171,9 +174,9 @@ impl<S> MetronomeNode<S> {
 
 pub(super) struct Envelope {
     pub(super) attack: f64,
-    pub(super) decay: f64,
-    pub(super) hold: f64,
-    pub(super) release: f64,
+    decay: f64,
+    hold: f64,
+    release: f64,
 }
 
 impl Envelope {
