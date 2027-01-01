@@ -7,7 +7,7 @@ use kithara_render::{
     bridge::{DeckPart, DeckProtocol},
     rt::{FxSlotStore, put_fx_slots, take_fx_slots},
 };
-use kithara_signal::{SessionEpoch, SessionFrame};
+use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
 use ringbuf::HeapCons;
 use triple_buffer::Input;
@@ -274,8 +274,7 @@ impl TransportState {
             &mut root,
             closed,
             *current,
-            start,
-            info.frames,
+            start..start + FrameCount::new(info.frames),
             session_grid.epoch(),
         );
         Ok(())

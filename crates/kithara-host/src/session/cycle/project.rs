@@ -113,8 +113,7 @@ impl CycleRuntime {
         root: &mut LevelInbox<'_, HostProtocol>,
         closed: &[Span],
         current: Span,
-        start: SessionFrame,
-        frames: usize,
+        frames: Range<SessionFrame>,
         epoch: SessionEpoch,
     ) {
         let Some(target) = self
@@ -125,7 +124,7 @@ impl CycleRuntime {
         else {
             return;
         };
-        let end = start + FrameCount::new(frames);
+        let Range { start, end } = frames;
         let bound = end.max(target + FrameCount::new(1));
         self.collect_applied(closed, current, start);
         let mut ready = self.collect_pending(root, current, bound, epoch);

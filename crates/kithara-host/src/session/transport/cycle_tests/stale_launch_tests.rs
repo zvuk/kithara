@@ -50,7 +50,7 @@ fn launch_receipt_checks_committed_projection(
         assert!(!state.cycles.retained());
         assert!(!running(&mut state));
         let replacement = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[route], 8.0));
-        let later_hits = run(&mut state, 203, 300, &[route]);
+        let later_hits = run(&mut state, 203, 320, &[route]);
         assert!(!hit(&later_hits, route, replacement).is_empty());
         let later_events = take(&mut events);
         assert_eq!(settled_all(&later_events, replacement).len(), 1);

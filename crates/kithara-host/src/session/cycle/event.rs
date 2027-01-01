@@ -352,8 +352,6 @@ pub enum CycleFault {
     Capacity,
     #[error("{}", Self::SealedTempo.message())]
     SealedTempo,
-    #[error("{}", Self::StaleProjection.message())]
-    StaleProjection,
     #[error("{}", Self::Timing.message())]
     Timing,
     #[error("{}", Self::AxisRestarted.message())]
@@ -368,7 +366,6 @@ impl CycleFault {
         match self {
             Self::Capacity => "a cycle exceeded its proven per-block output bound",
             Self::SealedTempo => "a tempo step landed inside a sealed lookahead horizon",
-            Self::StaleProjection => "the launch frame left the beat it resolved to",
             Self::Timing => "a cycle lost a representable beat or frame",
             Self::AxisRestarted => "the session axis restarted under a cycle",
             Self::Interrupted => "the owner interrupted the output under a cycle",
