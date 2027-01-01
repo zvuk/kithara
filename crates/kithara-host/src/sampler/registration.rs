@@ -404,7 +404,7 @@ impl PreparedRegistration {
     pub(crate) fn attach(
         self,
         shape: StreamShape,
-        allocate: &mut dyn FnMut(usize) -> Result<SampleBuffer, SessionError>,
+        allocate: &mut (dyn FnMut(usize) -> Result<SampleBuffer, SessionError> + '_),
     ) -> Result<AttachedSampler, SessionError> {
         if !self.render.supports_stereo(shape.sample_rate) {
             self.port.route.rcu(|current| {
