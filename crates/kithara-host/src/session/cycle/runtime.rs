@@ -20,7 +20,7 @@ use crate::{
         CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES,
         CYCLE_MAX_DESTINATIONS, CYCLE_MAX_EVENTS, CYCLE_OUTSTANDING_EVENTS,
     },
-    rt::{AppliedSpans, Span},
+    rt::AppliedSpans,
     session::{
         queue::{HostPart, HostProtocol},
         transport::{TransportProcessError, TransportState},
