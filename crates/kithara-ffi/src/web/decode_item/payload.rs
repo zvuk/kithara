@@ -22,8 +22,8 @@ pub(super) fn decode_variants(data: &JsValue, key: &str) -> Option<Vec<FfiVarian
 pub(super) fn decode_variant(value: &JsValue) -> Option<FfiVariant> {
     Some(FfiVariant {
         name: get_str(value, "name"),
-        index: ItemDecode::narrow_u32(get_f64(value, "index")?),
-        bandwidth_bps: ItemDecode::narrow_u64(get_f64(value, "bandwidth_bps")?),
+        index: ItemDecode::number_u32(value, "index")?,
+        bandwidth_bps: ItemDecode::number_u64(value, "bandwidth_bps")?,
     })
 }
 
@@ -71,7 +71,7 @@ pub(super) fn track_metadata_changed(event: &JsValue) -> Option<FfiItemEvent> {
             replaygain_album_gain_db: get_f64(data, "replaygain_album_gain_db").map(narrow_f32),
             replaygain_track_gain_db: get_f64(data, "replaygain_track_gain_db").map(narrow_f32),
             title: get_str(data, "title"),
-            track_number: get_f64(data, "track_number").map(ItemDecode::narrow_u32),
+            track_number: ItemDecode::number_u32(data, "track_number"),
         }),
     })
 }

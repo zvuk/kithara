@@ -1,10 +1,7 @@
 use wasm_bindgen::JsValue;
 
 use super::{
-    super::{
-        decode_item_values::ItemDecode,
-        marshal::{get_f64, get_str},
-    },
+    super::{decode_item_values::ItemDecode, marshal::get_str},
     download, payload, playback,
 };
 use crate::types::FfiItemEvent;
@@ -19,7 +16,7 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
         "SeekComplete" => playback::seek_complete(data),
         "SeekRejected" => playback::seek_rejected(data),
         "HlsCacheComplete" => Some(FfiItemEvent::HlsCacheComplete {
-            total_bytes: get_f64(data, "total_bytes").map(ItemDecode::narrow_u64),
+            total_bytes: ItemDecode::number_u64(data, "total_bytes"),
         }),
         "DidReachEnd" => Some(FfiItemEvent::DidReachEnd),
         "DidFail" => Some(FfiItemEvent::DidFail),

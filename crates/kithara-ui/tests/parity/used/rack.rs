@@ -889,22 +889,24 @@ impl App for DockApp {
     }
 }
 
-fn dock_rack() -> MemResolver {
+fn dock_rack(control: &str) -> MemResolver {
     let mut resolver = page(
         "page",
-        r#"Optional(id: "rack", hidden: Model(id: "fixture.disabled"),
-            child: Scroll(id: "list", size: (w: Fill, h: Fixed(180.0)),
-                child: Adaptive(id: "dock", measure: Read(Model(id: "fixture.mode")),
-                    base: Include(id: "dock0", source: "dock0.kmodule.ron"),
-                    steps: [(from: 1.0, node: Include(id: "dock1", source: "dock1.kmodule.ron"))]),
-                section: Some((
-                    header: Spacer(id: "head", size: (w: Fill, h: Fixed(20.0))),
-                    rows: Column(gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
-                        BipolarKnob(id: "cell", read: Model(id: "fixture.dial"),
-                            write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.show1")),
-                        Spacer(id: "tail", size: (w: Fill, h: Fixed(120.0))),
-                    ]),
-                ))))"#,
+        r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Optional(id: "rack", hidden: Model(id: "fixture.disabled"),
+                child: Scroll(id: "list", size: (w: Fill, h: Fixed(180.0)),
+                    child: Adaptive(id: "dock", measure: Read(Model(id: "fixture.mode")),
+                        base: Include(id: "dock0", source: "dock0.kmodule.ron"),
+                        steps: [(from: 1.0, node: Include(id: "dock1", source: "dock1.kmodule.ron"))]),
+                    section: Some((
+                        header: Spacer(id: "head", size: (w: Fill, h: Fixed(20.0))),
+                        rows: Column(gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
+                            BipolarKnob(id: "cell", read: Model(id: "fixture.dial"),
+                                write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.show1")),
+                            Spacer(id: "tail", size: (w: Fill, h: Fixed(120.0))),
+                        ]),
+                    )))),
+        ])"#,
         false,
     );
     for (file, id, param) in [
@@ -916,7 +918,7 @@ fn dock_rack() -> MemResolver {
             &format!(
                 r#"(schema: "kithara.module", version: 1, id: "{id}",
                     root: Row(size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad_x: 16.0, pad_y: 0.0, children: [
-                        Knob(id: "p0", size: (w: Fixed(34.0), h: Fixed(34.0)),
+                        {control}(id: "p0", size: (w: Fixed(34.0), h: Fixed(34.0)),
                             read: Model(id: "{param}"), write: Parameter(id: "{param}")),
                     ]))"#
             ),
@@ -1068,8 +1070,12 @@ fn assert_close_events(host: &str, actual: &[UiEvent], expected: &[UiEvent]) {
 
 #[kithara::test]
 fn model_driven_dock_replacement_and_rack_removal_revoke_only_the_replaced_knob_capture() {
-    let resolver = dock_rack();
-    for end_with_cancel in [false, true] {
+    for (control, end_with_cancel) in [
+        ("Knob", false),
+        ("BipolarKnob", false),
+        ("BipolarKnob", true),
+    ] {
+        let resolver = dock_rack(control);
         let (knob, cell, retained) = retained_dock_events(&resolver, end_with_cancel);
         let immediate = immediate_dock_events(&resolver, knob, cell, end_with_cancel);
         let mut expected = vec![
