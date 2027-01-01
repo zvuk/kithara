@@ -102,11 +102,6 @@ pub(crate) fn prepare(
     let mut scrolls = BTreeMap::new();
     offsets(tree, &mut scrolls);
     snapshot.apply_scrolls(layout.bounds().into(), &scrolls);
-    let mut focus = operation(&snapshot);
-    child
-        .as_widget_mut()
-        .operate(tree, layout, renderer, &mut focus);
-    *held.focus.borrow_mut() = focus.focused;
     let mut surface = held.surface.borrow_mut();
     if !surface.sync(snapshot.clone()) {
         held.closed.set(surface.close() || held.closed.get());
@@ -127,6 +122,11 @@ pub(crate) fn prepare(
     if held.fresh.replace(false) {
         restore(child, tree, layout, renderer, held);
     }
+    let mut focus = operation(&held.surface.borrow().snapshot);
+    child
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut focus);
+    *held.focus.borrow_mut() = focus.focused;
 }
 
 fn restore(
