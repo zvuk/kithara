@@ -97,7 +97,7 @@ impl<Application: App> Ui<'_, Application> {
             Drive::Pass => return false,
             Drive::Capture => {}
         }
-        self.root.paint_context(self.state.context.layer_id());
+        self.root.paint_context(self.state.context.layer.get());
         true
     }
 
@@ -122,7 +122,7 @@ impl<Application: App> Ui<'_, Application> {
             surface.show(request, menu);
             surface.layout(&self.built_from.1);
             drop(surface);
-            self.root.paint_context(self.state.context.layer_id());
+            self.root.paint_context(self.state.context.layer.get());
         } else {
             self.close_context();
         }
@@ -134,7 +134,7 @@ impl<Application: App> Ui<'_, Application> {
         }
         self.refresh();
         self.sync_context();
-        self.root.paint_context(self.state.context.layer_id());
+        self.root.paint_context(self.state.context.layer.get());
         self.restore_context_focus();
     }
 

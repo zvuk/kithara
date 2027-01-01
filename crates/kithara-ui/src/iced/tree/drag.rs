@@ -932,6 +932,20 @@ fn settle_started(
         );
     }
     blur_skipped(&mut walk.children[0], admission.shell);
+    if let Some(target) = &admission.target
+        && target.kind == crate::interact::PressKind::Activation
+        && let Some(path) = target.route.as_deref()
+    {
+        let mut focus =
+            super::widget_state_sync(path, (), |engine: &mut crate::engine::Engine, path, ()| {
+                if engine.focus_paths().any(|key| key == path) {
+                    engine.focus_path(Some(path));
+                }
+            });
+        let tree = &mut walk.children[0];
+        walk.child
+            .operate(tree, walk.layout, walk.renderer, &mut focus);
+    }
     if let Some(mut pressed) = Pressed::of(Some(Input::Pointer(pointer)), at) {
         walk.child.operate(
             &mut walk.children[0],

@@ -88,7 +88,7 @@ impl Surface {
                         None
                     }
                     PointerPhase::Down => {
-                        self.session.consume_release(pointer.id);
+                        self.session.release = Some(pointer.id);
                         Some(if let Some(hit) = hit {
                             self.state.press(hit)
                         } else if pointer

@@ -44,7 +44,6 @@ impl<'document> MenuPresenter<'document> {
         viewport: Rect,
     ) -> Vec<HostLayer<MenuHit>> {
         self.state.view_h = viewport.h;
-        self.state.item_h = self.skin.dual_ring_knob.menu_item_height;
         let surfaces = self.plan(text, at, viewport);
         if let Some(last) = surfaces.last() {
             self.state.in_place = last.in_place;

@@ -39,7 +39,7 @@ pub(crate) struct Session {
     serial: u64,
     pending: Option<ContextRequest>,
     hold: Option<Hold>,
-    release: Option<PointerId>,
+    pub(super) release: Option<PointerId>,
     pub(crate) restore: Option<Anchor>,
     pub(crate) focused: bool,
     modifiers: Modifiers,
@@ -72,10 +72,6 @@ impl Session {
         self.serial = self.serial.saturating_add(1);
         self.pending = None;
         self.hold = None;
-    }
-
-    pub(crate) fn consume_release(&mut self, id: PointerId) {
-        self.release = Some(id);
     }
 
     pub(crate) fn deadline(&self) -> Option<Duration> {

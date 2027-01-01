@@ -290,7 +290,7 @@ where
             );
         }
         let menu = NewWidget::new(ContextMenuLayer::new(self.state.context.clone(), self.skin));
-        self.state.context.set_layer(menu.id());
+        self.state.context.layer.set(Some(menu.id()));
         content.add_layer(menu.erased());
         let drops = content.drops();
         if !resize_edges && !drops {
