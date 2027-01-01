@@ -74,7 +74,6 @@ impl Candidate {
             period,
         };
         let (inliers, error) = line.score(markers);
-        // Opposing phases cancel even when one phase alone has many inliers.
         let support = inliers.to_f64().expect("invariant: marker count fits f64") * sin.hypot(cos);
         Self {
             line,
