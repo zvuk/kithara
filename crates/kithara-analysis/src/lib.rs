@@ -15,6 +15,7 @@ mod blob;
 mod config;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod error;
+mod json;
 mod model;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) mod producer;
@@ -38,6 +39,7 @@ pub use artifact::{
     PercussionObservations, PeriodWitness, TrackAnalysis, WeightedLoudness, WeightedPower,
     WeightedPreparation,
 };
+pub use json::{AnalysisJsonError, JsonFields};
 pub use kithara_blob::BlobError;
 /// The key result, re-exported from its owner so a consumer can name what
 /// [`TrackAnalysis::key`] hands it.
