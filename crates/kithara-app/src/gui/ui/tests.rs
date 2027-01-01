@@ -5266,6 +5266,49 @@ mod size_stability {
                 },
             }
         }
+
+        fn recording(&self, id: &str) -> Option<ReadValue<'_>> {
+            match id {
+                "ui.set.record_time" | "recording.bar_timer" => {
+                    Some(ReadValue::Text(if self.playing { "11:11:11" } else { "" }))
+                }
+                "recording.active" | "recording.clipped" => Some(ReadValue::Bool(self.playing)),
+                "recording.gain_travel" | "recording.gain" => Some(ReadValue::Scalar(self.gain)),
+                "recording.idle" => Some(ReadValue::Bool(!self.playing)),
+                "recording.timer" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "—"
+                })),
+                "recording.action" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "REC"
+                })),
+                "recording.size" => Some(ReadValue::Text(if self.playing {
+                    "234.5 MB"
+                } else {
+                    "— MB"
+                })),
+                "recording.gain_caption" => Some(ReadValue::Text(if self.playing {
+                    "+12 dB"
+                } else {
+                    "0 dB"
+                })),
+                "recording.levels" => Some(ReadValue::Stereo(StereoLevels::default())),
+                "recording.elapsed" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "00:00:00"
+                })),
+                "recording.bytes" => Some(ReadValue::Text(if self.playing {
+                    "4294967296"
+                } else {
+                    "0"
+                })),
+                _ => None,
+            }
+        }
     }
 
     impl Reads for LiveReads {
@@ -5346,8 +5389,6 @@ mod size_stability {
                 | "ui.open_url.deck_b"
                 | "ui.window.can_open"
                 | "ui.set.recording"
-                | "recording.active"
-                | "recording.clipped"
                 | "broadcast.lan_enabled"
                 | "ui.module.on"
                 | "ui.window.active"
@@ -5368,38 +5409,6 @@ mod size_stability {
                 | "ui.open_url.error"
                 | "recording.last_error"
                 | "broadcast.last_error" => Some(ReadValue::Text(&self.layouts_active)),
-                "ui.set.record_time" => {
-                    Some(ReadValue::Text(if self.playing { "11:11:11" } else { "" }))
-                }
-                "recording.idle" => Some(ReadValue::Bool(!self.playing)),
-                "recording.timer" | "recording.action" | "recording.bar_timer" => {
-                    Some(ReadValue::Text(if self.playing {
-                        "11:11:11"
-                    } else {
-                        "—"
-                    }))
-                }
-                "recording.size" => Some(ReadValue::Text(if self.playing {
-                    "234.5 MB"
-                } else {
-                    "— MB"
-                })),
-                "recording.gain_caption" => Some(ReadValue::Text(if self.playing {
-                    "+12 dB"
-                } else {
-                    "0 dB"
-                })),
-                "recording.levels" => Some(ReadValue::Stereo(StereoLevels::default())),
-                "recording.elapsed" => Some(ReadValue::Text(if self.playing {
-                    "11:11:11"
-                } else {
-                    "00:00:00"
-                })),
-                "recording.bytes" => Some(ReadValue::Text(if self.playing {
-                    "4294967296"
-                } else {
-                    "0"
-                })),
                 "broadcast.active_listeners"
                 | "broadcast.segments"
                 | "broadcast.dropped_samples" => {
@@ -5432,8 +5441,6 @@ mod size_stability {
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
                 "settings.value.queue.playback_order"
                 | "settings.value.app.eq_bands"
-                | "recording.gain_travel"
-                | "recording.gain"
                 | "mix.crossfade_duration_unit_index"
                 | "mixer.gain"
                 | "deck.tempo.rate"
@@ -5447,7 +5454,7 @@ mod size_stability {
                 })),
                 "deck.eq.high" | "deck.eq.mid" | "deck.eq.low" | "deck.eq.high_mid"
                 | "deck.eq.low_mid" => Some(ReadValue::Scalar(0.5)),
-                _ => None,
+                _ => self.recording(id),
             }
         }
     }

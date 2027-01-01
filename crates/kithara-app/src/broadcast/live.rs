@@ -273,6 +273,8 @@ mod tests {
 
     #[kithara::test(native)]
     fn broadcast_tuning_reaches_the_stream_without_enabling_lan() {
+        const RATE: u32 = 44_100;
+
         let document: Document = serde_yaml_ng::from_str(
             "broadcast:\n  bit_rate: 256000\n  window: 9\n  segment_target: 2s\n  bind: '192.0.2.1:8050'\n",
         )
@@ -288,7 +290,6 @@ mod tests {
 
         config.apply(document.broadcast);
 
-        const RATE: u32 = 44_100;
         let local = stream_config(&config, RATE, BroadcastBindMode::Loopback);
         assert!(local.bind.ip().is_loopback());
         assert_eq!(local.bind.port(), 8050);

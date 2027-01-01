@@ -221,7 +221,8 @@ impl LiveRecordingHandle {
     /// Snapshot of recorder counters, peaks, and latches.
     #[must_use]
     pub fn status(&self) -> LiveRecordingStatus {
-        let peaks = self.control.peaks.load(Ordering::Acquire);
+        let [l0, l1, l2, l3, r0, r1, r2, r3] =
+            self.control.peaks.load(Ordering::Acquire).to_be_bytes();
         LiveRecordingStatus {
             is_recording: self.control.intake.is_accepting(),
             frames: self.control.intake.frames(),
@@ -231,8 +232,8 @@ impl LiveRecordingHandle {
             clipped: self.control.clipped.load(Ordering::Acquire),
             overflowed: self.control.overflowed.load(Ordering::Acquire),
             peaks: [
-                f32::from_bits((peaks >> u32::BITS) as u32),
-                f32::from_bits(peaks as u32),
+                f32::from_be_bytes([l0, l1, l2, l3]),
+                f32::from_be_bytes([r0, r1, r2, r3]),
             ],
         }
     }

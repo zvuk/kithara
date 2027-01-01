@@ -133,7 +133,10 @@ mod tests {
             );
             assert!(!settings.refusal(key).is_empty());
             assert_eq!(
-                settings.shown(key, &snapshot).and_then(|v| v.as_f64()),
+                settings
+                    .shown(key, &snapshot)
+                    .as_ref()
+                    .and_then(Value::as_f64),
                 Some(value)
             );
         }

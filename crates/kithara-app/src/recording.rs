@@ -10,6 +10,7 @@ pub struct RecordingPhase {
     pub parts: u64,
     pub pre_gain: f32,
     pub clipped: bool,
+    /// Last post-gain stereo peaks, bounded to full scale.
     pub peaks: [f32; 2],
     pub last_error: Option<String>,
     pub committed_files: Vec<PathBuf>,
@@ -24,7 +25,7 @@ impl Default for RecordingPhase {
             parts: 0,
             pre_gain: 1.0,
             clipped: false,
-            peaks: Default::default(),
+            peaks: [0.0, 0.0],
             last_error: None,
             committed_files: Vec::new(),
         }
@@ -498,14 +499,15 @@ mod tests {
 
         use super::{controller::FilePartSinkFactory, format_elapsed};
 
+        const CUTS: u8 = 2;
+        const CLIPPING_GAIN: f32 = 2.5;
+
         assert_eq!(format_elapsed(0, 0), "00:00:00");
         assert_eq!(format_elapsed(48_000 * 3_661, 48_000), "01:01:01");
         assert_eq!(format_elapsed(48_000 * 75, 48_000), "00:01:15");
         let (dir, (tx, rx)) = (tempfile::tempdir().expect("temp"), mpsc::channel());
         let pools = pools::build(&pools::PoolsSection::default()).expect("pools");
         let deadline = WallInstant::now() + Duration::from_secs(5);
-        const CUTS: u8 = 2;
-        const CLIPPING_GAIN: f32 = 2.5;
         for (seq, cuts) in [CUTS, 0].into_iter().enumerate() {
             let f = FilePartSinkFactory(dir.path().into(), format!("session_{seq}"), tx.clone());
             let cfg =

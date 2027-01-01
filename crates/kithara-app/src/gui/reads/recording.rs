@@ -80,11 +80,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a RecordingNode<'b> {
             "gain_travel" => ReadValue::Scalar(self.travel),
             "gain_caption" => ReadValue::Text(&self.gain_caption),
             "levels" => {
-                let [l, r] = if active {
-                    self.phase.peaks
-                } else {
-                    Default::default()
-                };
+                let [l, r] = if active { self.phase.peaks } else { [0.0, 0.0] };
                 ReadValue::Stereo(StereoLevels { l, r, volume: 1.0 })
             }
             "last_error" => ReadValue::Text(self.phase.last_error.as_deref().unwrap_or("")),
