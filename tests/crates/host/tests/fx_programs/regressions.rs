@@ -284,8 +284,9 @@ async fn eq_and_fx_takeovers_change_only_the_addressed_field_and_deck(#[case] ta
     for (deck, (_, snapshot, _, _)) in decks.iter().enumerate() {
         let snapshot = snapshot.lock();
         let route = snapshot.parameter(addresses[deck][0]).expect("route");
-        assert_eq!((route.program(), route.authority()), owners[deck][0]);
         let param = snapshot.parameter(addresses[deck][1]).expect("parameter");
+        drop(snapshot);
+        assert_eq!((route.program(), route.authority()), owners[deck][0]);
         if deck == 0 {
             assert_eq!((param.program(), param.value()), (None, Some(1.5)));
             assert!(param.authority().is_some());

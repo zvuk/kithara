@@ -1,3 +1,4 @@
+#[path = "thresholds.rs"]
 mod thresholds;
 
 use kithara_render::bridge::{SlotSnapshot, SlotState};

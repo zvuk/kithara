@@ -101,7 +101,7 @@ fn sweep(
 
 fn check_pcm(take: &[f32], start: u64, exact: bool, mut sample: impl FnMut(u64) -> f32) {
     assert_eq!(take.len() % CH, 0);
-    for (i, pair) in take.chunks_exact(CH).enumerate() {
+    for (i, pair) in take.as_chunks::<CH>().0.iter().enumerate() {
         let expected = sample(start + u64::try_from(i).expect("frame"));
         for &actual in pair {
             if exact {

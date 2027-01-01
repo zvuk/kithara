@@ -1,3 +1,4 @@
+#[path = "fx_takeover.rs"]
 mod takeover;
 
 use kithara_effects::{

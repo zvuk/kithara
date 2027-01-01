@@ -1,5 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "slot_params_and_production_rack.rs"]
 mod slot_params_and_production_rack;
 
 use std::{
