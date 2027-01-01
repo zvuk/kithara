@@ -175,6 +175,9 @@ where
             | QueueCommand::SetEqKill { .. }
             | QueueCommand::SetEqLayout(_)
             | QueueCommand::ResetEq) => self.apply_queue_settings(command, out),
+            command @ (QueueCommand::Seek { .. }
+            | QueueCommand::SeekEmpty { .. }
+            | QueueCommand::SeekTrack { .. }) => self.apply_seek(command, out),
             QueueCommand::Select { id, transition } => self.request_transition(
                 TransitionRequest {
                     id,
@@ -187,16 +190,9 @@ where
                 output,
                 out,
             ),
-            QueueCommand::ReplaceSource { id, source } if self.material_owner() == Some(id) => {
-                if let Some(loader) = &self.loader {
-                    loader.source_config(id, source.clone())?;
-                }
-                self.queue_material(id, source, None)
+            QueueCommand::ReplaceSource { id, source } => {
+                self.replace_source(id, source, output, out)
             }
-            QueueCommand::ReplaceSource { id, source } => self
-                .start_material((id, MaterialEntry::Unbound), |queue| {
-                    queue.replace_current_source(id, source, output, out)
-                }),
             QueueCommand::Next { transition, at } => {
                 self.next_target(transition, AdvanceReason::UserNext, at, true, output, out)
             }
@@ -219,71 +215,11 @@ where
             }
             QueueCommand::Play { at } => self.play_at(at, output, out),
             QueueCommand::Pause { at } => self.pause_at(at, out),
-            QueueCommand::Seek { to } if self.bind_material_seek(to, out)? => Ok(None),
-            QueueCommand::Seek { to } => self.seek_to(to, out),
-            QueueCommand::SeekEmpty { revision, to } => {
-                if revision != self.tracks.revision()
-                    || self.shown_index().is_some()
-                    || self.material_owner().is_some()
-                {
-                    return Err(PlayError::NotReady.into());
-                }
-                self.seek_to(to, out)
-            }
-            QueueCommand::SeekTrack {
-                item,
-                signal_origin,
-                segment,
-                to,
-            } => {
-                let shown = self.shown_index().and_then(|index| self.active.get(index));
-                if self.material_owner().is_some()
-                    || shown.is_none_or(|active| {
-                        active.item != item
-                            || active.signal_origin != signal_origin
-                            || active.track.snapshot().as_ref().segment != segment
-                    })
-                {
-                    return Err(QueueError::NotReady(item));
-                }
-                self.seek_to(to, out)
-            }
             QueueCommand::ConfigureTrack(change, at) => self.configure_tracks(change, at, out),
             QueueCommand::StepPitch(step) => self.step_pitch(step, out),
-            QueueCommand::Fx { at, changes } => {
-                let sent = out.fx(at, &changes)?;
-                if let Some(seq) = sent {
-                    self.deck
-                        .pending
-                        .extend(changes.into_iter().filter_map(|change| {
-                            let DeckFxChange::Route { unit, .. } = change else {
-                                return None;
-                            };
-                            Some((
-                                seq,
-                                DeckParameter::Fx {
-                                    unit,
-                                    target: FxTarget::Route,
-                                },
-                            ))
-                        }));
-                }
-                Ok(sent)
-            }
+            QueueCommand::Fx { at, changes } => self.apply_fx(at, changes, out),
             QueueCommand::GainProgram { item, program } => {
-                let index = self
-                    .active
-                    .position(|active| {
-                        active.role != Role::Leaving
-                            && active.track.snapshot().as_ref().item == item
-                    })
-                    .ok_or(PlayError::NotReady)?;
-                self.active
-                    .get_mut(index)
-                    .ok_or(PlayError::NotReady)?
-                    .track
-                    .apply(TrackCommand::GainProgram(program), out)
-                    .map_err(Into::into)
+                self.apply_gain_program(item, program, out)
             }
             QueueCommand::DeckPrograms(programs) => out.deck_programs(programs).map_err(Into::into),
             QueueCommand::NotifyInterruption(kind) => {
@@ -342,6 +278,52 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    fn apply_fx(
+        &mut self,
+        at: When<SessionFrame>,
+        changes: Vec<DeckFxChange>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let sent = out.fx(at, &changes)?;
+        if let Some(seq) = sent {
+            self.deck
+                .pending
+                .extend(changes.into_iter().filter_map(|change| {
+                    let DeckFxChange::Route { unit, .. } = change else {
+                        return None;
+                    };
+                    Some((
+                        seq,
+                        DeckParameter::Fx {
+                            unit,
+                            target: FxTarget::Route,
+                        },
+                    ))
+                }));
+        }
+        Ok(sent)
+    }
+
+    fn apply_gain_program(
+        &mut self,
+        item: TrackId,
+        program: kithara_play::SlotGainProgram,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let index = self
+            .active
+            .position(|active| {
+                active.role != Role::Leaving && active.track.snapshot().as_ref().item == item
+            })
+            .ok_or(PlayError::NotReady)?;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NotReady)?
+            .track
+            .apply(TrackCommand::GainProgram(program), out)
+            .map_err(Into::into)
+    }
+
     fn apply_items(
         &mut self,
         command: QueueCommand<S>,
@@ -466,6 +448,24 @@ where
         }
         self.arm_initial_load(output, out);
         Ok(None)
+    }
+
+    fn replace_source(
+        &mut self,
+        id: TrackId,
+        source: TrackSource<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        if self.material_owner() == Some(id) {
+            if let Some(loader) = &self.loader {
+                loader.source_config(id, source.clone())?;
+            }
+            return self.queue_material(id, source, None);
+        }
+        self.start_material((id, MaterialEntry::Unbound), |queue| {
+            queue.replace_current_source(id, source, output, out)
+        })
     }
 
     fn set_repeat_mode(
@@ -850,6 +850,50 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    fn apply_seek(
+        &mut self,
+        command: QueueCommand<S>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        match command {
+            QueueCommand::Seek { to } => {
+                if self.bind_material_seek(to, out)? {
+                    Ok(None)
+                } else {
+                    self.seek_to(to, out)
+                }
+            }
+            QueueCommand::SeekEmpty { revision, to } => {
+                if revision != self.tracks.revision()
+                    || self.shown_index().is_some()
+                    || self.material_owner().is_some()
+                {
+                    return Err(PlayError::NotReady.into());
+                }
+                self.seek_to(to, out)
+            }
+            QueueCommand::SeekTrack {
+                item,
+                signal_origin,
+                segment,
+                to,
+            } => {
+                let shown = self.shown_index().and_then(|index| self.active.get(index));
+                if self.material_owner().is_some()
+                    || shown.is_none_or(|active| {
+                        active.item != item
+                            || active.signal_origin != signal_origin
+                            || active.track.snapshot().as_ref().segment != segment
+                    })
+                {
+                    return Err(QueueError::NotReady(item));
+                }
+                self.seek_to(to, out)
+            }
+            _ => unreachable!("seek dispatch accepts only seek commands"),
+        }
+    }
+
     pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {
         let snapshot = track.snapshot();
         let snapshot = snapshot.as_ref();
