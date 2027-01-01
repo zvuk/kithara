@@ -19,7 +19,7 @@ use kithara::{
     hls::{AbrMode, Hls, HlsConfig},
     platform::{
         sync::Arc,
-        time::{Duration, sleep},
+        time::{Duration, WallInstant, sleep},
     },
     render::{self, Loaded, PcmPacket, PlayWorker, PlayWorkerConfig, TrackConfig},
     signal::{self, OutputContext, SessionFrame},
@@ -565,15 +565,28 @@ fn resident_sampler_negative_controls_abort() {
         }
         _ => {}
     }
+    let mut cmd = process::Command::new(&exe);
+    cmd.args(["--exact", TEST, "--nocapture", "--test-threads=1"]);
+    if cfg!(rtsan) {
+        let mut options = std::env::var_os("RTSAN_OPTIONS").unwrap_or_default();
+        if !options.is_empty() {
+            options.push(":");
+        }
+        options.push("symbolize=0");
+        cmd.env("RTSAN_OPTIONS", options);
+    }
+    let started = WallInstant::now();
     for (case, reason) in [
         ("allocate", "memory allocation of 257 bytes failed"),
         ("destroy", "memory allocation of 259 bytes failed"),
         #[cfg(rtsan)]
         ("block", "unsafe function `read` in real-time context"),
     ] {
-        let mut cmd = process::Command::new(&exe);
-        cmd.args(["--exact", TEST, "--nocapture", "--test-threads=1"]);
-        let out = cmd.env(KEY, case).output().expect("control");
+        let now = WallInstant::now();
+        eprintln!("{TEST} mode={case} start={:?}", now.duration_since(started));
+        let output = cmd.env(KEY, case).output();
+        eprintln!("{TEST} mode={case} elapsed={:?}", now.elapsed());
+        let out = output.expect("run negative control");
         let err = String::from_utf8_lossy(&out.stderr);
         let failed = !out.status.success() && err.contains(reason);
         assert!(failed, "{case}: {err}");
