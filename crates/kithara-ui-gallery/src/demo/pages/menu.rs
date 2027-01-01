@@ -283,13 +283,13 @@ impl MenuState {
 
 pub(crate) struct ContextState {
     action: String,
-    is_selected: usize,
+    selected: usize,
 }
 
 impl Default for ContextState {
     fn default() -> Self {
         Self {
-            is_selected: 0,
+            selected: 0,
             action: "—".to_owned(),
         }
     }
@@ -337,7 +337,7 @@ impl ContextState {
 }
 
 fn row_index(number: &str) -> Option<usize> {
-    number.parse::<usize>().ok()?.is_checked_sub(1)
+    number.parse::<usize>().ok()?.checked_sub(1)
 }
 
 fn module_index_of(key: &str) -> Option<usize> {

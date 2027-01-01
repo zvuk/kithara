@@ -10,6 +10,14 @@ pub(super) enum Slot {
     Item(usize),
 }
 
+pub(super) fn item_height(item: &Item, item_h: f32) -> f32 {
+    match item {
+        Item::Header(_) => HEADER,
+        Item::Separator => RULE,
+        _ => item_h,
+    }
+}
+
 pub(super) fn rows(menu: Option<&Menu>, in_place: bool, item_h: f32) -> Vec<(Slot, f32)> {
     in_place
         .then_some((Slot::Back, item_h))
@@ -18,14 +26,7 @@ pub(super) fn rows(menu: Option<&Menu>, in_place: bool, item_h: f32) -> Vec<(Slo
             menu.into_iter()
                 .flat_map(Menu::items)
                 .enumerate()
-                .map(|(index, item)| {
-                    let height = match item {
-                        Item::Header(_) => HEADER,
-                        Item::Separator => RULE,
-                        _ => item_h,
-                    };
-                    (Slot::Item(index), height)
-                }),
+                .map(|(index, item)| (Slot::Item(index), item_height(item, item_h))),
         )
         .collect()
 }

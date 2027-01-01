@@ -4,7 +4,7 @@ use super::{
     consts::{ARROW, CHEVRON, MARK, PAD},
     ink::arrow,
     state::{HitKind, MenuHit, MenuState, reachable},
-    window::{Slot, rows, window_of},
+    window::{Slot, item_height, rows, window_of},
 };
 use crate::{
     draw::{DrawListBuilder, Pt, Rect},
@@ -38,10 +38,7 @@ impl<'document> MenuPresenter<'document> {
         Self { menu, skin, state }
     }
 
-    /// Draws every surface this menu shows and gives each one its hits.
-    ///
-    /// `at` is the gesture point the root menu opens at. `viewport` is the
-    /// window the menu must stay inside.
+    /// Draws surfaces and hits inside `viewport`, starting at the gesture point.
     pub(crate) fn layer(
         &mut self,
         text: &mut TextContext,
