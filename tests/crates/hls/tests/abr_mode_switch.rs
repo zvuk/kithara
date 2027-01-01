@@ -7,19 +7,20 @@ use std::{
 };
 
 use kithara::{
-    abr::{AbrEvent, AbrReason},
+    abr::{AbrEvent, AbrHandle, AbrReason},
     assets::{AssetStore, StorageBackend},
     audio::{
-        AudioConfig, AudioControl, AudioEvent, AudioRead, AudioSession, DecoderEvent, ReadOutcome,
+        AudioConfig, AudioControl, AudioEvent, AudioRead, AudioSession, DecoderChangeCause,
+        DecoderEvent, ReadOutcome,
     },
     decode::DecoderBackend,
     download::{DownloaderEvent, RequestId, RequestMethod},
-    events::{EventBus, EventReceiver},
+    events::{Event, EventBus, EventReceiver, EventRecord, EventTap},
     hls::{AbrMode, Hls, HlsConfig, HlsEvent},
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
-        time::{Duration, Instant},
+        time::{Duration, Instant, WallInstant},
         tokio::task::{spawn, spawn_blocking},
     },
     play::{PlayWorker, PlayWorkerConfig, TrackConfig},
@@ -30,14 +31,18 @@ use kithara_integration_tests::{
     CreatedHls, HlsFixtureBuilder, SegmentGateHandle, TestServerHelper, auto,
     bufpool_ext::{TestPools, pools},
     event::TestEvent,
+    fixture_protocol::{
+        DelayRule, GaplessEncoding, PackagedAudioRequest, PackagedAudioSource,
+        PackagedAudioVariantOverride, PackagedSignal,
+    },
     hls_fixture::create_test_downloader,
-    mixed_codec_ladder, mixed_plain,
+    mixed_codec_ladder,
     mock::{LaneAudio, with_blocking_reads},
     reads::blocking_audio,
     waits::wait_for_event,
 };
 use kithara_test_fixtures::hls_fixtures::{hls_saw_6, hls_saw_8, hls_saw_15, hls_saw_30};
-use kithara_test_utils::{TestTempDir, pace, wait_until};
+use kithara_test_utils::{pace, wait_until};
 use num_traits::AsPrimitive;
 use tracing::info;
 use url::Url;
@@ -46,6 +51,15 @@ use crate::common::test_defaults::SawWav;
 
 const D: SawWav = SawWav::DEFAULT;
 const MANUAL_GATE_SEGMENT: usize = 5;
+const RAPID_SEGMENTS: usize = 16;
+const RAPID_SEGMENT_FRAMES: u64 = 27_648;
+const RAPID_SIBLING: usize = 1;
+const RAPID_FLAC: usize = 2;
+const RAPID_JOINS: u64 = 2;
+const RAPID_WARMUP_SAMPLES: u64 = 8_192;
+const RAPID_WALL_BUDGET: Duration = Duration::from_secs(1);
+const AAC_ENCODER_DELAY_FRAMES: u64 = 2_112;
+const AAC_PACKET_FRAMES: u64 = 1_024;
 
 fn fixture_cache_capacity(fixtures: &[&CreatedHls]) -> NonZeroUsize {
     let resources = fixtures
@@ -157,6 +171,45 @@ async fn manual_eight(hls_saw_8: (Vec<u8>, Vec<u8>)) -> CreatedHls {
 async fn first_boundary(hls_saw_6: (Vec<u8>, Vec<u8>)) -> CreatedHls {
     // This case needs six-second playlist durations to cross the default ABR buffer gate.
     serve(wav_ladder(hls_saw_6, vec![256_000, 512_000, 1_024_000]).segment_duration_secs(6.0)).await
+}
+
+fn rapid_switch_ladder() -> HlsFixtureBuilder {
+    HlsFixtureBuilder::new()
+        .variant_count(3)
+        .variant_bandwidths(vec![64_000, 256_000, 768_000])
+        .segments_per_variant(RAPID_SEGMENTS)
+        .segment_duration_secs(0.5)
+        .packaged_audio(PackagedAudioRequest {
+            codec: AudioCodec::AacLc,
+            gapless_encoding: GaplessEncoding::None,
+            bit_rate: Some(64_000),
+            encoder_delay: None,
+            start_frame: None,
+            timescale: Some(44_100),
+            trailing_delay: None,
+            source: PackagedAudioSource::Signal(PackagedSignal::Sine { freq_hz: 441.0 }),
+            variant_overrides: vec![
+                PackagedAudioVariantOverride {
+                    bit_rate: Some(256_000),
+                    variant: RAPID_SIBLING,
+                    ..Default::default()
+                },
+                PackagedAudioVariantOverride {
+                    bit_rate: Some(768_000),
+                    codec: Some(AudioCodec::Flac),
+                    variant: RAPID_FLAC,
+                    ..Default::default()
+                },
+            ],
+            channels: 2,
+            sample_rate: 44_100,
+        })
+        .push_delay_rule(DelayRule {
+            variant: Some(RAPID_FLAC),
+            segment_eq: Some(0),
+            segment_gte: None,
+            delay_ms: 40,
+        })
 }
 
 /// Record of a segment-level event.
@@ -2326,37 +2379,114 @@ async fn auto_does_not_up_switch_on_first_boundary_with_defaults(
     );
 }
 
-/// Phase S regression: rapid cross-codec -> same-codec switch race.
-///
-/// User scenario (app.log 2026-05-16): a cross-codec switch then same-codec
-/// switch in the recreate window leaves `session.media_info` stale.
-/// `header_byte_range(v_new)` returns `Err(NotApplicable)` for `byte_shift`,
-/// causing terminal EOF, auto-seek, and hang.
-///
-/// **CURRENT STATE (work in progress)**: `request_target` overwrites
-/// Manual(3) with Manual(1) before commit, so the race window rarely hits
-/// in-process. It also exposes another bug: AAC v=0 to v=1 with
-/// `byte_shift` hits `unexpected EOF before segment buffer filled`. Marked
-/// `#[ignore]` until the `byte_shift` mismatch is fixed or the test forces
-/// the race deterministically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchTrace {
+    Request(usize),
+    Applied(usize),
+    Decoder(AudioCodec),
+    SegmentGet(RequestId, usize, usize),
+    SegmentDone(RequestId, usize),
+}
+
+fn switch_trace(rx: &mut EventReceiver<TestEvent>) -> Vec<(u64, SwitchTrace)> {
+    use kithara::platform::tokio::sync::broadcast::error::TryRecvError;
+    let mut trace = Vec::new();
+    let mut requests: HashMap<RequestId, usize> = HashMap::new();
+    loop {
+        let envelope = match rx.try_recv() {
+            Ok(envelope) => envelope,
+            Err(TryRecvError::Lagged(lost)) => panic!("event ring lagged by {lost}"),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        };
+        let sequence = envelope.meta.seq;
+        let step = match envelope.event {
+            TestEvent::Abr(AbrEvent::ModeChanged {
+                mode: AbrMode::Manual(target),
+            }) => SwitchTrace::Request(target.get()),
+            TestEvent::Abr(AbrEvent::VariantApplied { to, .. }) => SwitchTrace::Applied(to.get()),
+            TestEvent::Decoder(DecoderEvent::DecoderChanged {
+                cause: DecoderChangeCause::VariantSwitch,
+                codec: Some(codec),
+                ..
+            }) => SwitchTrace::Decoder(codec),
+            TestEvent::Downloader(DownloaderEvent::RequestEnqueued {
+                request_id,
+                url,
+                method: RequestMethod::Get,
+                ..
+            }) => {
+                let Some((variant, segment)) = parse_segment_url(url.as_str()) else {
+                    continue;
+                };
+                requests.insert(request_id, variant);
+                SwitchTrace::SegmentGet(request_id, variant, segment)
+            }
+            TestEvent::Downloader(DownloaderEvent::RequestCompleted { request_id, .. }) => {
+                let Some(variant) = requests.remove(&request_id) else {
+                    continue;
+                };
+                SwitchTrace::SegmentDone(request_id, variant)
+            }
+            _ => continue,
+        };
+        trace.push((sequence, step));
+    }
+    trace
+}
+
+fn trace_sequence(trace: &[(u64, SwitchTrace)], step: SwitchTrace) -> u64 {
+    trace
+        .iter()
+        .find(|(_, candidate)| *candidate == step)
+        .map(|(sequence, _)| *sequence)
+        .unwrap_or_else(|| panic!("missing {step:?} in {trace:?}"))
+}
+
+fn flac_landing(trace: &[(u64, SwitchTrace)]) -> Option<(u64, RequestId, usize)> {
+    trace
+        .iter()
+        .filter_map(|(sequence, step)| match step {
+            SwitchTrace::SegmentGet(request, RAPID_FLAC, segment) => {
+                Some((*sequence, *request, *segment))
+            }
+            _ => None,
+        })
+        .min_by_key(|(sequence, _, _)| *sequence)
+}
+
+struct SiblingRequestTap {
+    armed: Mutex<Option<AbrHandle>>,
+    committed: Mutex<Vec<Option<usize>>>,
+}
+
+impl EventTap for SiblingRequestTap {
+    fn record(&self, record: EventRecord) {
+        if record.topic != AbrEvent::TOPIC || record.kind != "VariantApplied" {
+            return;
+        }
+        let armed = self.armed.lock().take();
+        let Some(handle) = armed else {
+            return;
+        };
+        self.committed.lock().push(handle.current_variant_index());
+        handle
+            .set_mode(AbrMode::manual(RAPID_SIBLING))
+            .expect("the AAC sibling is a ladder variant");
+    }
+}
+
 #[kithara::test(
     native,
     tokio,
     serial,
-    timeout(Heavy),
-    hang_timeout_secs(5),
+    timeout(Quick),
+    hang_timeout_secs(1),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
-#[ignore = "current implementation hits a separate same-codec byte_shift mismatch; needs deterministic timing setup to repro the cross→same race"]
-async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
-    #[future(awt)] mixed_plain: (TestServerHelper, Url),
-) {
-    let (_server, url) = mixed_plain;
-    // The mixed-codec ladder: variants 0..2 AAC (mp4a.40.2), variant 3
-    // FLAC. We need Manual(3) (cross-codec) then Manual(1) (same-codec
-    // AAC sibling of v=0) before v=3's decoder recreate fires.
-
-    let temp_dir = TestTempDir::new();
+async fn rapid_cross_codec_then_same_codec_switch_no_false_eof() {
+    let started = WallInstant::now();
+    let server = serve(rapid_switch_ladder()).await;
+    let url = server.master_url();
     let cancel = CancelToken::never();
     let pools = pools();
     let worker = PlayWorker::new(
@@ -2364,25 +2494,26 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
             .cancel(cancel.clone())
             .build(),
     );
-    let bus = EventBus::new(8192);
-
-    let collector = EventCollector::new(&bus);
+    let tap = Arc::new(SiblingRequestTap {
+        armed: Mutex::new(None),
+        committed: Mutex::new(Vec::new()),
+    });
+    let bus = EventBus::with_tap(8192, tap.clone());
+    let collector = Arc::new(EventCollector::new(&bus));
 
     let hls_config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
         .store(
             AssetStore::builder(pools.clone())
-                .backend(StorageBackend::Disk {
-                    root: temp_dir.path().to_path_buf(),
-                })
+                .backend(StorageBackend::Memory)
+                .cache_capacity(fixture_cache_capacity(&[&server]))
                 .build(),
         )
         .pools(pools.clone())
         .cancel(cancel)
         .events(bus.clone())
-        .initial_abr_mode(auto(0))
+        .initial_abr_mode(AbrMode::manual(0))
         .build();
-
     let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config)
         .events(bus)
         .build();
@@ -2391,67 +2522,121 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
             .await
             .expect("create audio");
 
-    // Warmup on v=0 (AAC).
-    let (mut audio, warmup_total) =
-        read_until_samples_blocking(audio, 16_384, "rapid switch warmup").await;
-    assert!(warmup_total > 0, "warmup must produce AAC samples");
-
+    let (mut audio, warmup) =
+        read_until_samples_blocking(audio, RAPID_WARMUP_SAMPLES, "rapid switch warmup").await;
+    let duration = audio.duration().expect("finite ladder duration");
+    let spec = audio.spec();
+    let frames_per_second = u64::from(spec.sample_rate.get());
+    let channels = u64::from(spec.channels());
+    let segments = u64::try_from(RAPID_SEGMENTS).expect("segments fit");
+    let content_frames = RAPID_SEGMENT_FRAMES * segments;
+    let padding_frames = AAC_ENCODER_DELAY_FRAMES
+        + RAPID_JOINS * AAC_PACKET_FRAMES
+        + segments * frames_per_second / 1_000;
+    let phase_samples = RAPID_SEGMENT_FRAMES * channels / 2;
     let handle = audio
         .abr_handle()
         .expect("HLS stream must expose AbrHandle");
+    assert_eq!(handle.current_variant_index(), Some(0));
+    assert!(collector.applied_transitions().is_empty());
 
-    // First switch: cross-codec to FLAC, which forces a decoder recreate.
+    let mut order = audio.event_bus().subscribe();
+    *tap.armed.lock() = Some(handle.clone());
     handle
-        .set_mode(AbrMode::manual(3))
-        .expect("Manual(3) (FLAC) target valid");
+        .set_mode(AbrMode::manual(RAPID_FLAC))
+        .expect("the FLAC variant is a ladder variant");
+    let settled = Arc::clone(&collector);
+    let (mut audio, cross) = spawn_blocking(move || {
+        let stats = read_phase_until(&mut audio, phase_samples, "cross-codec transition", || {
+            settled
+                .applied_transitions()
+                .contains(&(RAPID_FLAC, AbrReason::ManualOverride))
+        });
+        (audio, stats)
+    })
+    .await
+    .expect("read");
+    let settled = Arc::clone(&collector);
+    let (mut audio, sibling) = spawn_blocking(move || {
+        let stats = read_phase_until(&mut audio, phase_samples, "same-codec transition", || {
+            settled
+                .applied_transitions()
+                .contains(&(RAPID_SIBLING, AbrReason::ManualOverride))
+        });
+        (audio, stats)
+    })
+    .await
+    .expect("read");
+    let (_audio, tail, end) = spawn_blocking(move || {
+        let tail = read_to_eof(&mut audio);
+        let end = audio.position();
+        (audio, tail, end)
+    })
+    .await
+    .expect("read");
 
-    // Race window: the same-codec switch must land BEFORE the cross-codec
-    // recreate installs its decoder. In the local test environment
-    // (in-process server, no CDN latency) the recreate completes in
-    // ~50-100ms vs ~3-4s in prod, so a short sleep maximizes the chance of
-    // hitting the race here.
-    kithara::platform::time::sleep(Duration::from_millis(10)).await;
+    let decoded_frames = (warmup + cross.samples + sibling.samples + tail) / channels;
+    let trace = switch_trace(&mut order);
+    let published = trace_sequence(&trace, SwitchTrace::Applied(RAPID_FLAC));
+    let sibling_request = trace_sequence(&trace, SwitchTrace::Request(RAPID_SIBLING));
+    let installed = trace_sequence(&trace, SwitchTrace::Decoder(AudioCodec::Flac));
+    let (landing, held, segment) = flac_landing(&trace).expect("the FLAC switch fetches a segment");
+    let fetched = trace_sequence(&trace, SwitchTrace::SegmentDone(held, RAPID_FLAC));
+    let content_end = Duration::from_nanos(content_frames * 1_000_000_000 / frames_per_second);
+    let padding = Duration::from_nanos(padding_frames * 1_000_000_000 / frames_per_second);
+    info!(
+        warmup,
+        ?cross,
+        ?sibling,
+        tail,
+        ?end,
+        ?duration,
+        decoded_frames,
+        content_frames,
+        padding_frames,
+        ?trace,
+        landing,
+        ?held,
+        segment,
+        fetched,
+        "rapid switch result"
+    );
 
-    // Second switch: same-codec sibling of v=0 (AAC v=1) - byte continuity,
-    // so it shrinks `served_until` on whatever variant is active and
-    // activates v=1 with `served_from = switch_at`.
-    handle
-        .set_mode(AbrMode::manual(1))
-        .expect("Manual(1) (AAC sibling) target valid");
-
-    // Read for 15s. Without the fix, decoder hits false EOF inside this
-    // window -> `EndOfStream` -> kithara-queue can trigger an auto-seek ->
-    // `HangDetector audio_worker_loop no progress for 10s` panic.
-    let post_total = spawn_blocking(move || read_to_eof(&mut audio))
-        .await
-        .expect("read");
-
-    let targets = collector.applied_targets();
-    info!(?targets, warmup_total, post_total, "S.3 result");
-
-    // We must see both switches applied through the ABR contract.
-    assert!(
-        targets.contains(&3),
-        "Manual(3) cross-codec must be applied, saw: {targets:?}"
+    let committed = tap.committed.lock().clone();
+    assert_eq!(committed, [Some(RAPID_FLAC)]);
+    assert_eq!(
+        collector.applied_transitions(),
+        [
+            (RAPID_FLAC, AbrReason::ManualOverride),
+            (RAPID_SIBLING, AbrReason::ManualOverride)
+        ]
+    );
+    assert_eq!(handle.current_variant_index(), Some(RAPID_SIBLING));
+    assert!(!cross.saw_eof, "EOF before the FLAC switch applied");
+    assert!(!sibling.saw_eof, "EOF before the sibling switch applied");
+    assert_eq!(collector.dropped_events(), 0);
+    assert_eq!(
+        segment, 0,
+        "the FLAC switch must land on its delayed first segment: {trace:?}"
     );
     assert!(
-        targets.contains(&1),
-        "Manual(1) same-codec must be applied, saw: {targets:?}"
+        landing < published && published < sibling_request && sibling_request < installed,
+        "the held segment request must precede the FLAC publication, the \
+         publication the sibling request and the request the FLAC decoder \
+         installation: {trace:?}"
     );
-
-    // Crucially: read_to_eof must NOT return prematurely on a false
-    // EOF mid-window. 15s @ 44100 stereo -> >= ~600 000 frames if
-    // playback continues; we accept any non-trivial post-switch
-    // production as proof.
     assert!(
-        post_total > 100_000,
-        "playback must continue after the rapid cross→same codec double \
-         switch — pre-FIX-E bug: decoder hits false EOF on v_old's \
-         shrunk served range while cross-codec fence is still closed, \
-         `handle_decode_eof::detect_format_change` returns None \
-         (header_byte_range of v_new == None with byte_shift), EOS \
-         emitted, kithara-queue auto-seeks, hang panic at 10s. \
-         post_total={post_total}"
+        decoded_frames.abs_diff(content_frames) <= padding_frames,
+        "the stream must decode to the ladder end: {decoded_frames} decoded, \
+         {content_frames} content and {padding_frames} permitted frames"
+    );
+    assert!(
+        end.abs_diff(content_end) <= padding,
+        "the stream must end at the ladder end: {end:?} against {content_end:?}"
+    );
+    assert!(
+        started.elapsed() <= RAPID_WALL_BUDGET,
+        "the rapid switch must finish within one second"
     );
 }
 
