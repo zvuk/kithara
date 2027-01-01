@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{num::NonZeroU32, ops::Range};
 
 use kithara_beat::BeatGridState;
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
@@ -55,7 +55,7 @@ impl EnergyMap {
     }
 }
 
-impl TrackAnalysis {
+impl<Rate: Copy + Into<Option<NonZeroU32>>> TrackAnalysis<Rate> {
     /// Low-band `dBFS` windows of this snapshot, clipped to snapshot coverage.
     pub fn bass_windows(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, f32)> + '_ {
         self.source_energy()
@@ -112,7 +112,7 @@ impl TrackAnalysis {
     ) -> Option<(Option<f64>, &WeightedPower)> {
         let weighted = self.weighted_loudness()?;
         let energy = self.source_energy()?;
-        if weighted.sample_rate() != self.source_sample_rate()
+        if Some(weighted.sample_rate()) != self.source_sample_rate().into()
             || weighted.revision() != revision
             || energy.channel_layout() != Some(weighted.layout())
             || self
@@ -134,7 +134,7 @@ impl TrackAnalysis {
 
     fn source_energy(&self) -> Option<&EnergyMap> {
         self.energy()
-            .filter(|energy| energy.sample_rate() == self.source_sample_rate())
+            .filter(|energy| Some(energy.sample_rate()) == self.source_sample_rate().into())
     }
 
     /// Source-frame bars from confirmed meter, listed downbeats, and media origin.
@@ -144,10 +144,11 @@ impl TrackAnalysis {
             return None;
         }
         let meter = grid.as_raw().meter?;
-        let origin = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate())
+        let sample_rate = self.source_sample_rate().into()?;
+        let origin = AudioSpec::new(ChannelLayout::unspecified(1), sample_rate)
             .frame_at(self.media_origin()?)
             .ok()?;
-        let rate = f64::from(self.source_sample_rate().get());
+        let rate = f64::from(sample_rate.get());
         let geometry = grid.geometry();
         let evidence = self.beat().and_then(BeatSnapshot::evidence);
         let bars = geometry
