@@ -145,7 +145,8 @@ impl Shape {
 /// delays its duck and click by the same frames so both align with the
 /// music they were rendered for.
 ///
-/// The click and its duck come from one pinned [`MaterializedAudio`] page.
+/// The click and its duck come from one pinned
+/// [`kithara_audio_cache::MaterializedAudio`] page.
 /// The processor renders that page off the audio thread for each stream
 /// rate. The callback reads the page and runs no trigonometry.
 #[derive_where::derive_where(Clone, Debug)]
