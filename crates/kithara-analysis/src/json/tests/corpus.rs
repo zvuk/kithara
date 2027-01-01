@@ -176,7 +176,7 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
     snapshot
 }
 
-#[kithara::test(native, timeout(Long), tracing("kithara_analysis=info"))]
+#[kithara::test(native, flash(false), timeout(Long), tracing("kithara_analysis=info"))]
 #[case::ambient_dub(0)]
 #[case::trip_hop(1)]
 #[case::downtempo(2)]
