@@ -6,6 +6,8 @@ use num_traits::ToPrimitive;
 use super::oversample::{CENTER, LOOKAHEAD, Oversampler, TAPS};
 use crate::{BlobError, LocalPeakRms, LocalPeakRmsBlock, progress::LocalResume};
 
+type CheckedWindow<'a> = (u64, usize, &'a [f32]);
+
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(super) struct LocalStream {
@@ -76,7 +78,7 @@ impl LocalStream {
         pcm: &'a [f32],
         at: u64,
         layout: ChannelLayout,
-    ) -> Result<Option<(u64, usize, &'a [f32])>, BlobError> {
+    ) -> Result<Option<CheckedWindow<'a>>, BlobError> {
         let origin = self.state.origin.ok_or(BlobError::Corrupt)?;
         let channels = usize::from(layout.channels());
         if channels == 0

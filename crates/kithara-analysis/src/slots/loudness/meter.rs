@@ -707,13 +707,14 @@ impl LoudnessAnalyzer {
     where
         S: HasPool<f32>,
     {
-        if !self.summary {
-            return Ok(None);
-        }
         /// Gating blocks span four 100 ms segments.
         const MOMENTARY_SEGMENTS: usize = 4;
         const INTEGRATED_RELATIVE_LU: f64 = -10.0;
         const RANGE_RELATIVE_LU: f64 = -20.0;
+
+        if !self.summary {
+            return Ok(None);
+        }
 
         let momentary = || self.blocks(MOMENTARY_SEGMENTS);
         let Some(threshold) = gate(momentary(), INTEGRATED_RELATIVE_LU) else {
