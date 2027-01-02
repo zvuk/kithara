@@ -1393,19 +1393,24 @@ fn queue_wav_matches_manifest(
     has_per_channel_variation(&samples, 0.01).then_some(samples)
 }
 
+struct RetainedQueueCapture {
+    reason: Option<String>,
+    wav_path: Option<PathBuf>,
+    engine: String,
+    numeric_verdict: String,
+    provenance: Value,
+}
+
 fn find_retained_queue_capture(
     capture_root: &Path,
     expected_notes: &BTreeMap<String, Value>,
-) -> Option<(Option<PathBuf>, String, String, Value)> {
+) -> Option<RetainedQueueCapture> {
     let index = fs::read_to_string(capture_root.join("index.jsonl")).ok()?;
     for line in index.lines().rev() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let Some(manifest_str) = entry["manifest"].as_str() else {
-            continue;
-        };
-        let Some(output_str) = entry["output"].as_str() else {
             continue;
         };
         let manifest_path = PathBuf::from(manifest_str);
@@ -1420,9 +1425,6 @@ fn find_retained_queue_capture(
         };
         let checks = &manifest["evidence"]["queue321_final_checks"];
         let phase = &checks["percussion_phase"];
-        if phase["licensed_corpus"].as_str().is_none() {
-            continue;
-        }
         if !queue_capture_matches_notes(phase, expected_notes) {
             continue;
         }
@@ -1436,12 +1438,31 @@ fn find_retained_queue_capture(
             .filter(|engine| !engine.trim().is_empty())
             .map(str::to_owned)
         else {
-            return Some((
-                None,
-                "indeterminate".to_owned(),
-                "missing-engine".to_owned(),
+            return Some(RetainedQueueCapture {
+                reason: Some("missing recorded queue engine identity".to_owned()),
+                wav_path: None,
+                engine: "missing-engine".to_owned(),
+                numeric_verdict: "indeterminate".to_owned(),
                 provenance,
-            ));
+            });
+        };
+        if phase["licensed_corpus"].as_str().is_none() {
+            return Some(RetainedQueueCapture {
+                reason: Some("latest matching queue manifest missing licensed_corpus".to_owned()),
+                wav_path: None,
+                engine,
+                numeric_verdict: "indeterminate".to_owned(),
+                provenance,
+            });
+        }
+        let Some(output_str) = entry["output"].as_str() else {
+            return Some(RetainedQueueCapture {
+                reason: Some("latest matching queue capture has null output WAV".to_owned()),
+                wav_path: None,
+                engine,
+                numeric_verdict: "indeterminate".to_owned(),
+                provenance,
+            });
         };
         let output_path = PathBuf::from(output_str);
         let rate = u32::try_from(phase["rate"].as_u64().unwrap_or(0)).unwrap_or(0);
@@ -1450,7 +1471,13 @@ fn find_retained_queue_capture(
             .then(|| queue_wav_matches_manifest(&manifest, phase, output_str, &output_path, rate))
             .flatten()
         else {
-            return Some((None, "indeterminate".to_owned(), engine, provenance));
+            return Some(RetainedQueueCapture {
+                reason: Some("latest matching queue WAV is missing or digest-invalid".to_owned()),
+                wav_path: None,
+                engine,
+                numeric_verdict: "indeterminate".to_owned(),
+                provenance,
+            });
         };
         let checks_passed =
             checks["passed"] == true && checks["failures"].as_array().is_some_and(Vec::is_empty);
@@ -1460,7 +1487,13 @@ fn find_retained_queue_capture(
         } else {
             raw_verdict
         };
-        return Some((Some(output_path), verdict.to_owned(), engine, provenance));
+        return Some(RetainedQueueCapture {
+            reason: None,
+            wav_path: Some(output_path),
+            engine,
+            numeric_verdict: verdict.to_owned(),
+            provenance,
+        });
     }
     None
 }
@@ -1519,19 +1552,28 @@ fn evaluate_licensed_queue_row(
             inputs: matched,
         };
     }
-    if let Some((wav_path, numeric_verdict, engine, provenance)) =
+    if let Some(retained) =
         capture_root.and_then(|root| find_retained_queue_capture(root, &matched_notes))
     {
+        let has_wav = retained.wav_path.is_some();
         return CorpusReceiptRow {
-            wav_path,
-            reason: None,
-            provenance: Some(provenance),
+            wav_path: retained.wav_path,
+            reason: retained.reason,
+            provenance: Some(retained.provenance),
             cohort: "queue321-five-track-licensed".to_owned(),
             corpus: "external_licensed".to_owned(),
-            engine,
-            listening_status: LISTENING_AWAITING_REVIEW.to_owned(),
-            numeric_verdict,
-            status: "captured".to_owned(),
+            engine: retained.engine,
+            listening_status: if has_wav {
+                LISTENING_AWAITING_REVIEW.to_owned()
+            } else {
+                STATUS_NOT_RUN.to_owned()
+            },
+            numeric_verdict: retained.numeric_verdict,
+            status: if has_wav {
+                "captured".to_owned()
+            } else {
+                "indeterminate".to_owned()
+            },
             inputs: matched,
         };
     }
@@ -2817,8 +2859,14 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     );
     let recovery =
         AudioArtifactSet::new(&capture_root, "queue321-recovery", 48_000, 2).expect("recovery set");
+    let unrelated_manifest = audio_artifact_path(
+        &recovery
+            .write_manifest(&json!({"case": "unrelated-recovery"}))
+            .expect("recovery manifest"),
+    )
+    .expect("recovery manifest path");
     recovery
-        .append_index(&manifest_path, None, None)
+        .append_index(&unrelated_manifest, None, None)
         .expect("recovery entry with null output");
 
     let captured = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
@@ -2831,29 +2879,78 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     assert_eq!(queue_prov["manifest_path"], json!(manifest_path));
     assert!(queue_prov["master_pcm_sha256"].as_str().is_some());
 
-    let (newer_wav, _) = append_queue_capture(
+    assert_newer_defective_queue_captures_hide_stale_pass(
         &capture_root,
-        "queue321-newer-corrupt",
+        &complete_notes,
         &full_queue_pcm,
+    );
+}
+
+fn assert_newer_defective_queue_captures_hide_stale_pass(
+    capture_root: &Path,
+    complete_notes: &Path,
+    full_queue_pcm: &[f32],
+) {
+    let null_out_set =
+        AudioArtifactSet::new(capture_root, "queue321-null-output", 48_000, 2).expect("null set");
+    let null_manifest = audio_artifact_path(
+        &null_out_set
+            .write_manifest(&queue_capture_manifest("manual-v2", 0, "passed", true))
+            .expect("null output manifest"),
+    )
+    .expect("null manifest path");
+    null_out_set
+        .append_index(&null_manifest, None, None)
+        .expect("null output index");
+    let null_row = evaluate_licensed_queue_row(Some(complete_notes), Some(capture_root));
+    assert_eq!(null_row.status, "indeterminate");
+    assert_eq!(null_row.numeric_verdict, "indeterminate");
+    assert_eq!(null_row.listening_status, STATUS_NOT_RUN);
+    assert!(null_row.wav_path.is_none());
+    assert!(null_row.reason.is_some());
+
+    let mut missing_field = queue_capture_manifest("manual-v2", 0, "passed", true);
+    missing_field["evidence"]["queue321_final_checks"]["percussion_phase"]["licensed_corpus"] =
+        Value::Null;
+    let _ = append_queue_capture(
+        capture_root,
+        "queue321-missing-licensed",
+        full_queue_pcm,
+        &missing_field,
+    );
+    let missing_row = evaluate_licensed_queue_row(Some(complete_notes), Some(capture_root));
+    assert_eq!(missing_row.status, "indeterminate");
+    assert_eq!(missing_row.numeric_verdict, "indeterminate");
+    assert_eq!(missing_row.listening_status, STATUS_NOT_RUN);
+    assert!(missing_row.wav_path.is_none());
+    assert!(missing_row.reason.is_some());
+
+    let (newer_wav, _) = append_queue_capture(
+        capture_root,
+        "queue321-newer-corrupt",
+        full_queue_pcm,
         &queue_capture_manifest("manual-v2", 0, "passed", true),
     );
     let mut substituted = fs::read(&newer_wav).expect("read newer queue wav");
     substituted[44] ^= 0x01;
     fs::write(&newer_wav, &substituted).expect("corrupt newer queue wav");
-    let corrupt_newer = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
+    let corrupt_newer = evaluate_licensed_queue_row(Some(complete_notes), Some(capture_root));
+    assert_eq!(corrupt_newer.status, "indeterminate");
     assert_eq!(corrupt_newer.numeric_verdict, "indeterminate");
+    assert_eq!(corrupt_newer.listening_status, STATUS_NOT_RUN);
     assert!(corrupt_newer.wav_path.is_none());
+    assert!(corrupt_newer.reason.is_some());
 
     let mut delayed_pcm = vec![0.0_f32; full_queue_pcm.len()];
     delayed_pcm[960 * 2..].copy_from_slice(&full_queue_pcm[..full_queue_pcm.len() - 960 * 2]);
     let _ = append_queue_capture(
-        &capture_root,
+        capture_root,
         "queue321-delayed-960",
         &delayed_pcm,
         &queue_capture_manifest("manual-v2", 0, "passed", true),
     );
     assert_eq!(
-        evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root)).numeric_verdict,
+        evaluate_licensed_queue_row(Some(complete_notes), Some(capture_root)).numeric_verdict,
         "indeterminate"
     );
 
@@ -2861,13 +2958,13 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     failed_checks["evidence"]["queue321_final_checks"]["passed"] = json!(false);
     failed_checks["evidence"]["queue321_final_checks"]["failures"] = json!(["native check failed"]);
     let _ = append_queue_capture(
-        &capture_root,
+        capture_root,
         "queue321-failed",
-        &full_queue_pcm,
+        full_queue_pcm,
         &failed_checks,
     );
     assert_eq!(
-        evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root)).numeric_verdict,
+        evaluate_licensed_queue_row(Some(complete_notes), Some(capture_root)).numeric_verdict,
         "failed"
     );
 }
