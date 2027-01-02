@@ -530,8 +530,10 @@ impl ProbeFixture {
             Route::Retained => {
                 let trace = self.trace.borrow();
                 let slice = &trace[trace_start..];
-                assert_eq!(slice.len(), CASES.len() * 2);
-                for (pair, (owner, x, y)) in slice.chunks_exact(2).zip(CASES) {
+                let (pairs, rest) = slice.as_chunks::<2>();
+                assert!(rest.is_empty());
+                assert_eq!(pairs.len(), CASES.len());
+                for (pair, (owner, x, y)) in pairs.iter().zip(CASES) {
                     assert_eq!((pair[0].0, pair[0].1), (owner, PointerPhase::Down));
                     assert_eq!((pair[1].0, pair[1].1), (owner, PointerPhase::Up));
                     let pt = pair[0].2.expect("missing down point");
