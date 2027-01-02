@@ -3,9 +3,11 @@
 use std::f64::consts::{PI, TAU};
 
 use kithara::{
-    audio::{AudioControl, AudioRead, ChunkOutcome},
+    abr::AbrHandle,
+    audio::{AudioControl, AudioRead, AudioSession, ChunkOutcome},
     events::EventBus,
     platform::{
+        flash::ambient_snapshot,
         thread::paced_backoff,
         time::{Duration, sleep},
         tokio::task::yield_runnable,
@@ -441,7 +443,7 @@ pub async fn scripted_phase_scan<T, S, F>(
 ) -> ScriptedScanOutcome
 where
     T: StreamType<Events = EventBus>,
-    F: FnMut(&S),
+    F: FnMut(&S) -> Option<usize>,
 {
     assert!(
         !scenario.is_empty(),
@@ -456,6 +458,7 @@ where
             .min(max_seek_frame)
     };
 
+    let abr = audio.abr_handle();
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
@@ -471,7 +474,7 @@ where
             .seek(requested)
             .unwrap_or_else(|e| panic!("step #{i} seek to {seek_secs:.3}s failed: {e}"));
         wait_for_preload(audio, &format!("step #{i}")).await;
-        switch(payload);
+        let pending_target = switch(payload).filter(|_| !ambient_snapshot());
 
         let stop_frame = scenario
             .get(i + 1)
@@ -499,8 +502,18 @@ where
                 observed_variants.push(variant);
             }
             let frames_this_read = chunk_frames(&chunk, chan, &label);
+            let switch_pending = pending_target.is_some_and(|target| {
+                abr.as_ref().and_then(AbrHandle::current_variant_index) != Some(target)
+            });
             if let Some(p) = pace {
                 consumer_pace(p).await;
+            } else if switch_pending {
+                let duration = chunk
+                    .meta
+                    .spec
+                    .duration_for(frames_this_read)
+                    .expect("PCM chunk duration fits Duration");
+                consumer_pace(duration).await;
             } else {
                 yield_runnable().await;
             }
