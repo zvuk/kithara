@@ -933,6 +933,41 @@ fn pop_capture_sha256(pair: &Value) -> Option<String> {
     Some(sha256_hex(&bytes))
 }
 
+fn validated_pop_pcm_verdict(pcm: &Value) -> &'static str {
+    if pcm["status"] == "failed" {
+        return "failed";
+    }
+    if pcm["status"] != "passed" {
+        return "indeterminate";
+    }
+    let Some(windows) = pcm["windows"].as_array().filter(|w| !w.is_empty()) else {
+        return "indeterminate";
+    };
+    let all_windows_passed = windows
+        .iter()
+        .all(|w| w["status"] == "passed" && w["oracle"]["verdict"] == "Passed");
+    let agg = &pcm["aggregate"];
+    let count = u64::try_from(windows.len()).ok();
+    let complete_agg = agg["status"] == "passed"
+        && agg["window_count"].as_u64() == count
+        && agg["scored_window_count"].as_u64() == count
+        && agg["incomplete_reasons"] == json!([])
+        && agg["left_abs_p95_ms"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=7.5).contains(&v))
+        && agg["right_abs_p95_ms"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=7.5).contains(&v))
+        && agg["mutual_abs_p95_ms"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=15.0).contains(&v));
+    if all_windows_passed && complete_agg {
+        "passed"
+    } else {
+        "indeterminate"
+    }
+}
+
 fn render_pop_pair_row(
     output_root: &Path,
     pop_root: &Path,
@@ -967,10 +1002,7 @@ fn render_pop_pair_row(
         return failed_pop_row(cohort, engine, inputs, "pair capture_sha256 mismatch");
     }
 
-    let verdict = pair["pcm"]["status"]
-        .as_str()
-        .unwrap_or("indeterminate")
-        .to_owned();
+    let verdict = validated_pop_pcm_verdict(&pair["pcm"]).to_owned();
 
     if host["status"] != "captured" {
         return non_captured_pop_row(cohort, engine, inputs, host, verdict);
@@ -1618,7 +1650,22 @@ fn scored_pop_fixture(corpus_sha256: &str, hash: &str, track_hashes: [&str; 3]) 
             "frames": 4,
             "pcm_sha256": hash
         },
-        "pcm": { "status": "passed" }
+        "pcm": {
+            "status": "passed",
+            "windows": [{
+                "status": "passed",
+                "oracle": { "verdict": "Passed" }
+            }],
+            "aggregate": {
+                "status": "passed",
+                "window_count": 1,
+                "scored_window_count": 1,
+                "incomplete_reasons": [],
+                "left_abs_p95_ms": 0.0,
+                "right_abs_p95_ms": 0.0,
+                "mutual_abs_p95_ms": 0.0
+            }
+        }
     });
     first["capture_sha256"] = json!(pop_capture_sha256(&first).expect("first capture binding"));
     let mut second = json!({
@@ -1680,7 +1727,36 @@ fn assert_tampered_pop_inputs_fail(
     pop_dir: &Path,
     pcm_path: &Path,
     pcm_bytes: &[u8],
+    report_path: &Path,
 ) {
+    let original_report = fs::read(report_path).expect("read original scored report");
+
+    let mut unmeasured: Value =
+        serde_json::from_slice(&original_report).expect("parse original report");
+    unmeasured["pairs"][0]["pcm"] = json!({ "status": "passed" });
+    fs::write(
+        report_path,
+        serde_json::to_vec(&unmeasured).expect("serialize unmeasured report"),
+    )
+    .expect("write unmeasured report");
+    let unmeasured_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(unmeasured_rows[0].numeric_verdict, "indeterminate");
+
+    let mut unbound: Value =
+        serde_json::from_slice(&original_report).expect("parse original report");
+    unbound["pairs"][0]["grid_sha256"][0] = json!(sha256_hex(b"substituted-grid"));
+    fs::write(
+        report_path,
+        serde_json::to_vec(&unbound).expect("serialize unbound report"),
+    )
+    .expect("write unbound report");
+    let unbound_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(unbound_rows[0].status, "failed");
+    assert_eq!(unbound_rows[0].numeric_verdict, "failed");
+    assert!(unbound_rows[0].wav_path.is_none());
+
+    fs::write(report_path, &original_report).expect("restore original scored report");
+
     let mut tampered = pcm_bytes.to_vec();
     tampered[0] ^= 0x01;
     fs::write(pcm_path, &tampered).expect("write same-size tampered PCM");
@@ -1787,5 +1863,5 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
     assert_eq!(second.inputs, ["102", "103"]);
     assert!(second.wav_path.is_none());
 
-    assert_tampered_pop_inputs_fail(&output_root, &pop_dir, &pcm_path, &pcm_bytes);
+    assert_tampered_pop_inputs_fail(&output_root, &pop_dir, &pcm_path, &pcm_bytes, &report_path);
 }
