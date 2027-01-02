@@ -878,6 +878,8 @@ fn twin_window_discriminates_20ms(original: &Value, twin: &Value, rate: u32) -> 
     let radius = u64::from(rate) / 12;
     if original["frames"] != twin["frames"]
         || twin["verdict"] != "Failed"
+        || original["sides"][0]["profile"] != twin["sides"][0]["profile"]
+        || original["sides"][1]["profile"] != twin["sides"][1]["profile"]
         || original["sides"][0]["offsets"] != twin["sides"][0]["offsets"]
         || original["sides"][0]["annotations"] != twin["sides"][0]["annotations"]
         || original["sides"][1]["annotations"] != twin["sides"][1]["annotations"]
@@ -965,7 +967,19 @@ fn queue_transition_annotations_match_declared(transition: &Value, host_beats: &
     else {
         return false;
     };
+    let Some(shifted_windows) = transition["shifted_20ms"]["windows"]
+        .as_array()
+        .filter(|w| w.len() == windows.len())
+    else {
+        return false;
+    };
     for side in 0..2 {
+        let Some(declared_profile) = coords[side]["annotation_profile"]
+            .as_str()
+            .filter(|p| matches!(*p, "Kick" | "Backbeat"))
+        else {
+            return false;
+        };
         let Some(declared) = coords[side]["annotation_attacks"].as_array() else {
             return false;
         };
@@ -986,16 +1000,36 @@ fn queue_transition_annotations_match_declared(transition: &Value, host_beats: &
         if declared_pairs.len() < 4 {
             return false;
         }
-        for window in windows {
+        for (window, shifted) in windows.iter().zip(shifted_windows) {
+            if window["sides"][side]["profile"].as_str() != Some(declared_profile)
+                || shifted["sides"][side]["profile"].as_str() != Some(declared_profile)
+            {
+                return false;
+            }
+            let Some((w_start, w_end)) = window["frames"]["start"]
+                .as_i64()
+                .zip(window["frames"]["end"].as_i64())
+            else {
+                return false;
+            };
+            let mut expected: Vec<(u64, i64)> = declared_pairs
+                .iter()
+                .copied()
+                .filter(|&(_, host)| (w_start..w_end).contains(&host))
+                .collect();
             let Some(notes) = window["sides"][side]["annotations"].as_array() else {
                 return false;
             };
-            if !notes.iter().all(|note| {
-                note["source"]
-                    .as_u64()
-                    .zip(note["host"].as_i64())
-                    .is_some_and(|pair| declared_pairs.contains(&pair))
-            }) {
+            let Some(mut actual) = notes
+                .iter()
+                .map(|note| note["source"].as_u64().zip(note["host"].as_i64()))
+                .collect::<Option<Vec<(u64, i64)>>>()
+            else {
+                return false;
+            };
+            expected.sort_unstable();
+            actual.sort_unstable();
+            if actual != expected {
                 return false;
             }
         }
@@ -1431,6 +1465,13 @@ fn decode_pop_stereo_frames(bytes: &[u8]) -> Option<Vec<[f32; 2]>> {
     Some(out)
 }
 
+fn pop_overlap_beats(overlap: &Range<i64>) -> Vec<i64> {
+    const PERIOD: i64 = 24_000;
+    (overlap.start / PERIOD..=overlap.end / PERIOD + 1)
+        .map(|beat| beat * PERIOD)
+        .collect()
+}
+
 fn validate_pop_phase_evidence(
     pop_root: &Path,
     host: &Value,
@@ -1491,8 +1532,7 @@ fn validate_pop_phase_evidence(
         traces[0].attacks(&notes[0], &overlap)?,
         traces[1].attacks(&notes[1], &overlap)?,
     ];
-    let first_beat = overlap.start.div_euclid(24_000) * 24_000;
-    let beats: Vec<i64> = (first_beat..=overlap.end).step_by(24_000).collect();
+    let beats = pop_overlap_beats(&overlap);
     let decks = [
         Deck {
             profile: notes[0].profile,
@@ -1711,10 +1751,7 @@ fn validated_pop_pcm_verdict(pcm: &Value, host: &Value) -> &'static str {
     let Some(windows) = pcm["windows"].as_array().filter(|w| !w.is_empty()) else {
         return "indeterminate";
     };
-    let period = 24_000_i64;
-    let beats: Vec<i64> = (overlap_start / period..=overlap_end / period + 1)
-        .map(|beat| beat * period)
-        .collect();
+    let beats = pop_overlap_beats(&(overlap_start..overlap_end));
     let empty = Deck {
         profile: Percussion::Backbeat,
         pcm: &[],
@@ -2694,10 +2731,44 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
         "indeterminate"
     );
 
-    assert_queue_silence_rejected(phase, wav_samples);
+    assert_queue_profile_omission_and_silence_rejected(phase, wav_samples);
 }
 
-fn assert_queue_silence_rejected(phase: &Value, wav_samples: Vec<f32>) {
+fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples: Vec<f32>) {
+    let mut omitted_attack = phase.clone();
+    for key in ["observed", "shifted_20ms"] {
+        let win = &mut omitted_attack["transitions"][0][key]["windows"][0];
+        for side in 0..2 {
+            win["sides"][side]["annotations"]
+                .as_array_mut()
+                .expect("notes")
+                .pop();
+            win["sides"][side]["offsets"]
+                .as_array_mut()
+                .expect("offsets")
+                .pop();
+            win["sides"][side]["candidates"]
+                .as_array_mut()
+                .expect("cands")
+                .pop();
+        }
+        win["mutual"].as_array_mut().expect("mutual").pop();
+    }
+    assert_eq!(
+        validated_queue_verdict(&omitted_attack, &wav_samples),
+        "indeterminate"
+    );
+
+    let mut swapped_profile = phase.clone();
+    swapped_profile["transitions"][0]["observed"]["windows"][0]["sides"][0]["profile"] =
+        json!("Backbeat");
+    swapped_profile["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][0]["profile"] =
+        json!("Backbeat");
+    assert_eq!(
+        validated_queue_verdict(&swapped_profile, &wav_samples),
+        "indeterminate"
+    );
+
     let mut right_silent = wav_samples.clone();
     for pair in right_silent.chunks_exact_mut(2) {
         pair[1] = 0.0;
@@ -3300,4 +3371,177 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
     assert!(second.wav_path.is_none());
 
     assert_tampered_pop_inputs_fail(&output_root, &pop_dir, &pcm_path, &pcm_bytes, &report_path);
+}
+
+#[kithara::test(native)]
+fn real_music_phase_pop_accepts_partial_beat_trailing_overlap() {
+    let temp = TestTempDir::new();
+    let output_root = temp.path().join("pop-partial-beat-out");
+    fs::create_dir_all(&output_root).expect("create partial-beat output root");
+    let (pop_dir, corpus_sha, track_hashes) = setup_synthetic_pop_corpus(&temp);
+    fs::write(pop_dir.join("102.mp3"), b"audio-102").expect("write track 102");
+    fs::write(pop_dir.join("103.mp3"), b"audio-103").expect("write track 103");
+
+    let backbeats = pop_backbeats();
+    let mut overlap_master = Vec::with_capacity(396_000);
+    overlap_master.extend_from_slice(&backbeats);
+    overlap_master.extend_from_slice(&backbeats[..12_000]);
+    let overlap_half: Vec<[f32; 2]> = overlap_master
+        .iter()
+        .map(|&[left, right]| [left * 0.5, right * 0.5])
+        .collect();
+    let overlap = 24_000..420_000_i64;
+    let beats = pop_overlap_beats(&overlap);
+    let attacks: Vec<Attack> = (1_u64..16)
+        .step_by(2)
+        .map(|beat| {
+            let source = beat * 24_000;
+            let host = i64::try_from(beat + 1).expect("beat fits i64") * 24_000;
+            Attack {
+                source,
+                consumed: Some(host),
+                host,
+            }
+        })
+        .collect();
+    let deck = Deck {
+        profile: Percussion::Backbeat,
+        pcm: &overlap_half,
+        attacks: &attacks,
+    };
+    let measured = measure_phase(48_000, overlap, &beats, &[deck; 2]);
+    assert!(measured.complete && measured.windows.len() == 2);
+
+    let mut samples = vec![0.0_f32; 24_000 * 2];
+    for frame in &overlap_master {
+        samples.extend_from_slice(frame);
+    }
+    let pcm_bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let pcm_hash = sha256_hex(&pcm_bytes);
+    fs::write(pop_dir.join(format!("{pcm_hash}.f32le")), &pcm_bytes).expect("write master");
+    let incoming_bytes: Vec<u8> = overlap_half
+        .iter()
+        .flat_map(|&[l, r]| [l.to_le_bytes(), r.to_le_bytes()].concat())
+        .collect();
+    let incoming_sha = sha256_hex(&incoming_bytes);
+    fs::write(
+        pop_dir.join(format!("{incoming_sha}.incoming.f32le")),
+        &incoming_bytes,
+    )
+    .expect("write incoming");
+
+    let rate = NonZeroU32::new(48_000).expect("48 kHz");
+    let span = SourceSpan::new(0, 396_000, rate, 396_000).expect("identity span");
+    let trace = PopTrace(VecDeque::from([PopSlice {
+        origin: Duration::ZERO,
+        words: span.into(),
+        end: 420_000,
+        start: 24_000,
+        segment: 1,
+    }]));
+    let mapping_bytes = serde_json::to_vec(&[&trace, &trace]).expect("mapping json");
+    let mapping_sha = sha256_hex(&mapping_bytes);
+    fs::write(
+        pop_dir.join(format!("{mapping_sha}.mapping.json")),
+        &mapping_bytes,
+    )
+    .expect("write mapping");
+
+    let report = partial_beat_pop_report(
+        &corpus_sha,
+        &track_hashes,
+        &pcm_hash,
+        &mapping_sha,
+        &incoming_sha,
+        &measured,
+    );
+    fs::write(
+        pop_dir.join("partial-beat-dev.scored.json"),
+        serde_json::to_vec(&report).expect("serialize report"),
+    )
+    .expect("write partial-beat report");
+
+    let rows = evaluate_licensed_pop_rows(&output_root, Some(&pop_dir));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "rendered");
+    assert_eq!(rows[0].numeric_verdict, "passed");
+    assert!(rows[0].wav_path.as_ref().is_some_and(|p| p.is_file()));
+}
+
+fn partial_beat_pop_report(
+    corpus_sha: &str,
+    track_hashes: &[String; 3],
+    pcm_hash: &str,
+    mapping_sha: &str,
+    incoming_sha: &str,
+    measured: &PhaseReport,
+) -> Value {
+    let declared_attacks: Vec<(u64, i64)> = (1_u64..16)
+        .step_by(2)
+        .map(|b| (b * 24_000, i64::try_from(b + 1).expect("beat") * 24_000))
+        .collect();
+    let note = json!({
+        "provenance": "manual-pop-v1",
+        "profile": "Backbeat",
+        "attacks": declared_attacks,
+    });
+    let windows: Vec<Value> = measured
+        .windows
+        .iter()
+        .map(|w| {
+            json!({
+                "status": "passed",
+                "common_beat_count": w.mutual.len(),
+                "left_abs_p95_ms": 0.0,
+                "right_abs_p95_ms": 0.0,
+                "mutual_abs_p95_ms": 0.0,
+                "oracle": w,
+            })
+        })
+        .collect();
+    let mut pair = json!({
+        "from": "101",
+        "to": "102",
+        "mode": "next",
+        "audio_sha256": [track_hashes[0], track_hashes[1]],
+        "grid_sha256": [sha256_hex(b"g1"), sha256_hex(b"g2")],
+        "host": {
+            "status": "captured",
+            "decoder_backend": "symphonia",
+            "sample_rate": 48_000,
+            "channels": 2,
+            "target_bpm": 120.0,
+            "limiter_reduction_db": 0.0,
+            "frames": 420_000,
+            "start_frames": [0, 24_000],
+            "outgoing_end_frame": 420_000,
+            "pcm_sha256": pcm_hash,
+            "phase": {
+                "status": "isolated",
+                "muted_since": 0,
+                "mapping_sha256": mapping_sha,
+                "incoming_sha256": incoming_sha
+            }
+        },
+        "pcm": {
+            "status": "passed",
+            "annotations": [note.clone(), note],
+            "windows": windows,
+            "aggregate": {
+                "status": "passed",
+                "window_count": measured.windows.len(),
+                "scored_window_count": measured.windows.len(),
+                "incomplete_reasons": [],
+                "left_abs_p95_ms": 0.0,
+                "right_abs_p95_ms": 0.0,
+                "mutual_abs_p95_ms": 0.0
+            }
+        }
+    });
+    pair["capture_sha256"] = json!(pop_capture_sha256(&pair).expect("capture sha"));
+    json!({
+        "corpus_sha256": corpus_sha,
+        "split": "dev",
+        "pairs": [pair]
+    })
 }
