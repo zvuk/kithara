@@ -286,7 +286,7 @@ impl DeckSnapshot {
     pub(crate) fn superseded_transition(&self) -> Option<(TrackId, TrackId)> {
         self.published
             .as_deref()
-            .and_then(|snap| snap.superseded_transition())
+            .and_then(AppQueueSnapshot::superseded_transition)
     }
 
     pub(crate) fn sync(&self) -> Option<SyncObservation> {

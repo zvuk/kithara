@@ -13,6 +13,7 @@ use super::super::{
 };
 use crate::{
     broadcast::Broadcaster,
+    engine::DeckSnapshot,
     gui::{app::Kithara, settings::SettingsNode},
 };
 
@@ -68,7 +69,7 @@ impl<'state> ReadRoot<'state> {
         let session_frame = snapshot
             .decks
             .iter()
-            .filter_map(|deck| deck.session_frame())
+            .filter_map(DeckSnapshot::session_frame)
             .max();
 
         Self {

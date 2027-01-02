@@ -246,7 +246,6 @@ fn format_quality(deck: &DeckSnapshot) -> String {
 
 fn format_sync(deck: &DeckSnapshot) -> String {
     match deck.sync().map(|sync| sync.status) {
-        Some(SyncStatus::Off) => "SYNC OFF".to_owned(),
         Some(SyncStatus::WaitingForGrid { .. }) => "SYNC WAITING".to_owned(),
         Some(SyncStatus::Preparing) => "SYNC PREPARING".to_owned(),
         Some(SyncStatus::Scheduled { at }) => format!("SYNC AT {}", i64::from(at)),
@@ -260,7 +259,7 @@ fn format_sync(deck: &DeckSnapshot) -> String {
         }
         Some(SyncStatus::Unsyncable) => "SYNC UNAVAILABLE".to_owned(),
         None if deck.sync_requested() => "SYNC REQUESTED".to_owned(),
-        None => "SYNC OFF".to_owned(),
+        Some(SyncStatus::Off) | None => "SYNC OFF".to_owned(),
     }
 }
 

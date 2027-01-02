@@ -372,17 +372,20 @@ impl DeckRecord {
             Some(amount)
         });
         let filter = published.mix_settings().filter();
-        let sync_owns_tempo = match published.track.as_ref().and_then(|track| track.sync) {
-            Some(sync) => matches!(
-                sync.status,
-                SyncStatus::WaitingForGrid { .. }
-                    | SyncStatus::Preparing
-                    | SyncStatus::Scheduled { .. }
-                    | SyncStatus::Correcting { .. }
-                    | SyncStatus::On
-            ),
-            None => published.sync_default.unwrap_or(false),
-        };
+        let sync_owns_tempo = published
+            .track
+            .as_ref()
+            .and_then(|track| track.sync)
+            .map_or(published.sync_default == Some(true), |sync| {
+                matches!(
+                    sync.status,
+                    SyncStatus::WaitingForGrid { .. }
+                        | SyncStatus::Preparing
+                        | SyncStatus::Scheduled { .. }
+                        | SyncStatus::Correcting { .. }
+                        | SyncStatus::On
+                )
+            });
         if sync_owns_tempo {
             self.tempo = None;
         }
