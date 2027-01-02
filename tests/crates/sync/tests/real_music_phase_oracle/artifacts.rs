@@ -662,9 +662,36 @@ fn not_run_row(cohort: &str, corpus: &str, inputs: Vec<String>, reason: &str) ->
     }
 }
 
+fn recomputed_p95(values: &[Value]) -> Option<u64> {
+    let mut sorted = Vec::with_capacity(values.len());
+    for value in values {
+        sorted.push(value.as_i64()?.unsigned_abs());
+    }
+    sorted.sort_unstable();
+    let index = (sorted.len() * 95).div_ceil(100).checked_sub(1)?;
+    sorted.get(index).copied()
+}
+
+fn has_per_channel_variation(interleaved_stereo: &[f32], threshold: f32) -> bool {
+    let (frames, remainder) = interleaved_stereo.as_chunks::<2>();
+    if !remainder.is_empty() || frames.is_empty() {
+        return false;
+    }
+    let mut min = [f32::INFINITY; 2];
+    let mut max = [f32::NEG_INFINITY; 2];
+    for &[left, right] in frames {
+        if !left.is_finite() || !right.is_finite() {
+            return false;
+        }
+        min[0] = min[0].min(left);
+        max[0] = max[0].max(left);
+        min[1] = min[1].min(right);
+        max[1] = max[1].max(right);
+    }
+    (max[0] - min[0]) > threshold || (max[1] - min[1]) > threshold
+}
+
 fn oracle_window_is_qualified_pass(window: &Value, rate: u32) -> bool {
-    let side_limit = u64::from(rate) * 15 / 2000;
-    let mutual_limit = u64::from(rate) * 15 / 1000;
     if window["verdict"] != "Passed" {
         return false;
     }
@@ -672,23 +699,53 @@ fn oracle_window_is_qualified_pass(window: &Value, rate: u32) -> bool {
         return false;
     };
     let sides_ok = sides.iter().all(|side| {
-        let notes = side["annotations"].as_array().map_or(0, Vec::len);
-        let offsets = side["offsets"].as_array().map_or(0, Vec::len);
-        let candidates = side["candidates"].as_array().map_or(0, Vec::len);
+        let Some(notes) = side["annotations"].as_array().filter(|n| n.len() >= 4) else {
+            return false;
+        };
+        let Some(offsets) = side["offsets"]
+            .as_array()
+            .filter(|o| o.len() == notes.len())
+        else {
+            return false;
+        };
+        let candidates_ok = side["candidates"]
+            .as_array()
+            .is_some_and(|c| c.len() == notes.len());
         let inverted_empty = side["inverted"].as_array().is_some_and(Vec::is_empty);
-        notes >= 4
-            && offsets == notes
-            && candidates == notes
-            && inverted_empty
-            && side["p95"].as_u64().is_some_and(|p| p <= side_limit)
+        let parsed: Option<Vec<(i64, u64, i64)>> = notes
+            .iter()
+            .map(|note| {
+                Some((
+                    note["host"].as_i64()?,
+                    note["source"].as_u64()?,
+                    note["consumed"].as_i64()?,
+                ))
+            })
+            .collect();
+        let ordered = parsed.is_some_and(|rows| {
+            rows.windows(2)
+                .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1 && pair[0].2 < pair[1].2)
+        });
+        let p95_ok = recomputed_p95(offsets).is_some_and(|computed| {
+            side["p95"].as_u64() == Some(computed) && computed * 2000 <= u64::from(rate) * 15
+        });
+        candidates_ok && inverted_empty && ordered && p95_ok
     });
     let mutual_ok = window["mutual"]
         .as_array()
-        .is_some_and(|mutual| mutual.len() >= 4)
-        && window["mutual_p95"]
-            .as_u64()
-            .is_some_and(|p| p <= mutual_limit);
-    sides_ok && mutual_ok
+        .filter(|mutual| mutual.len() >= 4)
+        .and_then(|mutual| recomputed_p95(mutual))
+        .is_some_and(|computed| {
+            window["mutual_p95"].as_u64() == Some(computed)
+                && computed * 1000 <= u64::from(rate) * 15
+        });
+    let polarity_ok = !window["min_kick_correlation"]
+        .as_f64()
+        .is_some_and(|corr| corr < 0.0)
+        && !window["min_kick_host_correlation"]
+            .as_f64()
+            .is_some_and(|corr| corr < 0.0);
+    sides_ok && mutual_ok && polarity_ok
 }
 
 fn wav_frame_count(path: &Path, expected_rate: u32, expected_channels: u16) -> Option<i64> {
@@ -941,18 +998,15 @@ fn queue_wav_matches_manifest(
     if actual_pcm_sha != master_sha && output_sha != Some(actual_pcm_sha.as_str()) {
         return None;
     }
-    let (chunks, _) = pcm_bytes.as_chunks::<4>();
-    let mut min_sample = f32::INFINITY;
-    let mut max_sample = f32::NEG_INFINITY;
-    for chunk in chunks {
-        let sample = f32::from_le_bytes(*chunk);
-        if !sample.is_finite() {
-            return None;
-        }
-        min_sample = min_sample.min(sample);
-        max_sample = max_sample.max(sample);
+    let (chunks, remainder) = pcm_bytes.as_chunks::<4>();
+    if !remainder.is_empty() {
+        return None;
     }
-    ((max_sample - min_sample) > 0.01).then_some(wav_frames)
+    let mut samples = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        samples.push(f32::from_le_bytes(*chunk));
+    }
+    has_per_channel_variation(&samples, 0.01).then_some(wav_frames)
 }
 
 fn find_retained_queue_capture(
@@ -1127,21 +1181,19 @@ fn validate_pop_master_pcm(pop_root: &Path, host: &Value) -> Option<(Vec<f32>, u
         }
         samples.push(sample);
     }
-    let overlap = pop_overlap_range(host)?;
-    let start = usize::try_from(overlap.start)
+    let start = usize::try_from(incoming)
         .ok()?
         .checked_mul(usize::from(channels))?;
-    let end = usize::try_from(overlap.end)
+    let stop = usize::try_from(end)
         .ok()?
         .checked_mul(usize::from(channels))?;
-    let overlap_samples = samples.get(start..end)?;
-    let mut min_sample = f32::INFINITY;
-    let mut max_sample = f32::NEG_INFINITY;
-    for &sample in overlap_samples {
-        min_sample = min_sample.min(sample);
-        max_sample = max_sample.max(sample);
-    }
-    ((max_sample - min_sample) > 1e-4).then_some((samples, sample_rate, channels, hash.to_owned()))
+    let overlap_samples = samples.get(start..stop)?;
+    has_per_channel_variation(overlap_samples, 1e-4).then_some((
+        samples,
+        sample_rate,
+        channels,
+        hash.to_owned(),
+    ))
 }
 
 fn failed_pop_row(
@@ -2145,6 +2197,21 @@ fn real_music_phase_queue_validator_rejects_boundary_window_deletion_and_mismatc
         validated_queue_verdict(&wrong_beats, wav_frames),
         "indeterminate"
     );
+
+    let mut missing_consumed = phase.clone();
+    missing_consumed["transitions"][0]["observed"]["windows"][0]["sides"][0]["annotations"][0]["consumed"] =
+        Value::Null;
+    assert_eq!(
+        validated_queue_verdict(&missing_consumed, wav_frames),
+        "indeterminate"
+    );
+
+    let mut bad_p95 = phase.clone();
+    bad_p95["transitions"][0]["observed"]["windows"][0]["sides"][0]["offsets"][0] = json!(5_000);
+    assert_eq!(
+        validated_queue_verdict(&bad_p95, wav_frames),
+        "indeterminate"
+    );
 }
 
 fn scored_pop_fixture(
@@ -2291,24 +2358,26 @@ fn assert_tampered_pop_inputs_fail(
 
     fs::write(pcm_path, pcm_bytes).expect("restore valid PCM");
     let silent_bytes = vec![0_u8; pcm_bytes.len()];
-    let silent_hash = sha256_hex(&silent_bytes);
-    fs::write(pop_dir.join(format!("{silent_hash}.f32le")), &silent_bytes)
-        .expect("write digest-consistent silent PCM");
-    let mut silent_report: Value =
-        serde_json::from_slice(&original_report).expect("parse original report");
-    silent_report["pairs"][0]["host"]["pcm_sha256"] = json!(silent_hash);
-    let silent_capture =
-        pop_capture_sha256(&silent_report["pairs"][0]).expect("recompute silent capture digest");
-    silent_report["pairs"][0]["capture_sha256"] = json!(silent_capture);
-    fs::write(
+    assert_digest_consistent_pop_pcm_rejected(
+        output_root,
+        pop_dir,
         report_path,
-        serde_json::to_vec(&silent_report).expect("serialize silent report"),
-    )
-    .expect("write silent report");
-    let silent_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
-    assert_eq!(silent_rows[0].status, "failed");
-    assert_eq!(silent_rows[0].numeric_verdict, "failed");
-    assert!(silent_rows[0].wav_path.is_none());
+        &original_report,
+        &silent_bytes,
+    );
+
+    let mut stereo_dc_bytes = Vec::with_capacity(pcm_bytes.len());
+    for _ in 0..(pcm_bytes.len() / 8) {
+        stereo_dc_bytes.extend_from_slice(&0.1_f32.to_le_bytes());
+        stereo_dc_bytes.extend_from_slice(&(-0.1_f32).to_le_bytes());
+    }
+    assert_digest_consistent_pop_pcm_rejected(
+        output_root,
+        pop_dir,
+        report_path,
+        &original_report,
+        &stereo_dc_bytes,
+    );
 
     fs::write(report_path, &original_report).expect("restore original report");
     fs::write(pop_dir.join("101.mp3"), b"replaced-audio-101").expect("replace track audio");
@@ -2316,6 +2385,35 @@ fn assert_tampered_pop_inputs_fail(
     assert_eq!(replaced_rows[0].status, "failed");
     assert_eq!(replaced_rows[0].numeric_verdict, "failed");
     assert!(replaced_rows[0].wav_path.is_none());
+}
+
+fn assert_digest_consistent_pop_pcm_rejected(
+    output_root: &Path,
+    pop_dir: &Path,
+    report_path: &Path,
+    original_report: &[u8],
+    replacement_pcm: &[u8],
+) {
+    let replacement_hash = sha256_hex(replacement_pcm);
+    fs::write(
+        pop_dir.join(format!("{replacement_hash}.f32le")),
+        replacement_pcm,
+    )
+    .expect("write digest-consistent replacement PCM");
+    let mut report: Value = serde_json::from_slice(original_report).expect("parse original report");
+    report["pairs"][0]["host"]["pcm_sha256"] = json!(replacement_hash);
+    let capture =
+        pop_capture_sha256(&report["pairs"][0]).expect("recompute replacement capture digest");
+    report["pairs"][0]["capture_sha256"] = json!(capture);
+    fs::write(
+        report_path,
+        serde_json::to_vec(&report).expect("serialize replacement report"),
+    )
+    .expect("write replacement report");
+    let rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(rows[0].status, "failed");
+    assert_eq!(rows[0].numeric_verdict, "failed");
+    assert!(rows[0].wav_path.is_none());
 }
 
 fn measured_pop_backbeat_pcm() -> (Vec<f32>, Value) {
