@@ -162,9 +162,54 @@ where
     rendered
 }
 
+trait NormalizedLevel {
+    fn normalized(self) -> f64;
+    fn filtered_partition_tolerance() -> f64;
+}
+
+impl NormalizedLevel for f32 {
+    fn normalized(self) -> f64 {
+        f64::from(self)
+    }
+
+    fn filtered_partition_tolerance() -> f64 {
+        1.0e-4
+    }
+}
+
+impl NormalizedLevel for Sample<i16> {
+    fn normalized(self) -> f64 {
+        f64::from(self.get()) / 32_768.0
+    }
+
+    fn filtered_partition_tolerance() -> f64 {
+        1.0 / 16_384.0
+    }
+}
+
+impl NormalizedLevel for Sample<i64> {
+    fn normalized(self) -> f64 {
+        self.get().to_f64().expect("i64 level") / 2.0_f64.powi(63)
+    }
+
+    fn filtered_partition_tolerance() -> f64 {
+        1.0e-12
+    }
+}
+
+impl NormalizedLevel for Sample<f64> {
+    fn normalized(self) -> f64 {
+        self.get()
+    }
+
+    fn filtered_partition_tolerance() -> f64 {
+        1.0e-12
+    }
+}
+
 fn check_typed_streaming_heap<T>(input: &[T], zero: T)
 where
-    T: GlideSample + PartialEq + Debug,
+    T: GlideSample + NormalizedLevel + PartialEq + Debug,
     GlidePools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
     let backend = GlideBackend::new().for_sample::<T>();
@@ -216,6 +261,14 @@ where
     );
     assert!(!first.is_empty());
     assert_eq!(first.len(), unpartitioned_filtered.len());
+    let tolerance = T::filtered_partition_tolerance();
+    for (idx, (&actual, &expected)) in first.iter().zip(&unpartitioned_filtered).enumerate() {
+        let diff = (actual.normalized() - expected.normalized()).abs();
+        assert!(
+            diff <= tolerance,
+            "filtered partition drift at frame {idx}: {diff} > {tolerance}"
+        );
+    }
 
     let linear_backend = GlideBackend::with_config(
         GlideConfig::builder()

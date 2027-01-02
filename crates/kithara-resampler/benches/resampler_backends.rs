@@ -631,6 +631,7 @@ metabench::main!(
 mod consts {
     pub(super) const TYPED_BLOCK: usize = 1_024;
     pub(super) const IRREGULAR: usize = 13;
+    pub(super) const ADAPT_RAMP_FRAMES: u32 = 512;
 }
 
 #[derive(Pool)]
@@ -739,12 +740,16 @@ where
     create_resampler(&config).unwrap_or_else(|err| panic!("typed Glide: {err}"))
 }
 
-fn apply_glide<T: GlideSample>(resampler: &mut GlideResampler<T>, target: f64) {
+fn apply_glide_frames<T: GlideSample>(resampler: &mut GlideResampler<T>, frames: u32, target: f64) {
     resampler
         .control_mut()
         .expect("glide control")
-        .glide_ratio(RatioGlide::new(non_zero_u32(1_024), target))
+        .glide_ratio(RatioGlide::new(non_zero_u32(frames), target))
         .unwrap_or_else(|err| panic!("glide: {err}"));
+}
+
+fn apply_glide<T: GlideSample>(resampler: &mut GlideResampler<T>, target: f64) {
+    apply_glide_frames(resampler, 1_024, target);
 }
 
 fn bench_glide_paths<T>(c: &mut Criterion, name: &str, fill: T)
@@ -991,7 +996,8 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
     let mut steady_adapted = build_typed_glide::<f32>(pools.clone(), 1.25);
     let out_max = steady_native
         .output_frames_max()
-        .max(steady_adapted.output_frames_max());
+        .max(steady_adapted.output_frames_max())
+        .max(consts::TYPED_BLOCK * 2);
     let mut native_out = vec![input[0]; out_max];
     let mut adapted_out = vec![input[0]; out_max];
     let mut single_in = vec![0.0_f32; input.len()];
@@ -1008,6 +1014,28 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
     assert_samples_close(
         &native_out[..native_counts.second()],
         &adapted_out[..adapted_counts.second()],
+        tolerance,
+    );
+
+    let mut check_ramp_native = build_typed_glide::<Sample<S>>(pools.clone(), 1.25);
+    let mut check_ramp_adapted = build_typed_glide::<f32>(pools.clone(), 1.25);
+    apply_glide_frames(&mut check_ramp_native, consts::ADAPT_RAMP_FRAMES, 0.8);
+    apply_glide_frames(&mut check_ramp_adapted, consts::ADAPT_RAMP_FRAMES, 0.8);
+    let ramp_native_counts = process_mono(&mut check_ramp_native, input, &mut native_out);
+    adapt_to_f32(input, &mut single_in);
+    let ramp_adapted_counts = process_mono(&mut check_ramp_adapted, &single_in, &mut single_out);
+    adapt_from_f32(
+        &single_out[..ramp_adapted_counts.second()],
+        &mut adapted_out[..ramp_adapted_counts.second()],
+    );
+    assert_eq!(ramp_native_counts, ramp_adapted_counts);
+    assert!(
+        ramp_native_counts.second() > usize::try_from(consts::ADAPT_RAMP_FRAMES).expect("ramp"),
+        "ramp must complete inside the measured block"
+    );
+    assert_samples_close(
+        &native_out[..ramp_native_counts.second()],
+        &adapted_out[..ramp_adapted_counts.second()],
         tolerance,
     );
 
@@ -1036,7 +1064,7 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
         b.iter_batched_ref(
             || build_typed_glide::<Sample<S>>(pools.clone(), 1.25),
             |ramp| {
-                apply_glide(ramp, 0.8);
+                apply_glide_frames(ramp, consts::ADAPT_RAMP_FRAMES, 0.8);
                 let counts = process_mono(ramp, input, &mut native_out);
                 std::hint::black_box((counts, &native_out[..counts.second()]));
             },
@@ -1047,7 +1075,7 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
         b.iter_batched_ref(
             || build_typed_glide::<f32>(pools.clone(), 1.25),
             |ramp| {
-                apply_glide(ramp, 0.8);
+                apply_glide_frames(ramp, consts::ADAPT_RAMP_FRAMES, 0.8);
                 adapt_to_f32(input, &mut single_in);
                 let counts = process_mono(ramp, &single_in, &mut single_out);
                 adapt_from_f32(
@@ -1306,7 +1334,8 @@ where
         frames: usize,
     ) -> Self {
         let mut resampler = build_typed_glide::<Sample<S>>(pools, 1.25);
-        let mut output = vec![full[0]; resampler.output_frames_max()];
+        let out_cap = resampler.output_frames_max().max(consts::TYPED_BLOCK * 2);
+        let mut output = vec![full[0]; out_cap];
         if warm {
             process_mono(&mut resampler, full, &mut output);
         }
@@ -1323,7 +1352,7 @@ where
     }
 
     fn ramp(&mut self) {
-        apply_glide(&mut self.resampler, 0.8);
+        apply_glide_frames(&mut self.resampler, consts::ADAPT_RAMP_FRAMES, 0.8);
         self.steady();
     }
 
@@ -1366,7 +1395,7 @@ where
         frames: usize,
     ) -> Self {
         let mut resampler = build_typed_glide::<f32>(pools, 1.25);
-        let out_max = resampler.output_frames_max();
+        let out_max = resampler.output_frames_max().max(consts::TYPED_BLOCK * 2);
         let mut single_in = vec![0.0_f32; consts::TYPED_BLOCK];
         let mut single_out = vec![0.0_f32; out_max];
         if warm {
@@ -1393,7 +1422,7 @@ where
     }
 
     fn ramp(&mut self) {
-        apply_glide(&mut self.resampler, 0.8);
+        apply_glide_frames(&mut self.resampler, consts::ADAPT_RAMP_FRAMES, 0.8);
         self.steady();
     }
 

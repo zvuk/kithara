@@ -56,8 +56,11 @@ phase shift.
 
 The heap checks measure Rust allocations during conversion. They exclude
 native AudioConverter allocations. The Glide read benchmarks compare the
-same positions in f32 and typed f64 windows. The separate weighted sinc
-cases measure DSP kernels. They do not measure Warp playback.
+same positions in f32 and typed f64 windows. The `rubato_sinc_128` read
+benchmarks compare Rubato `ScalarInterpolator` against `make_interpolator`
+dispatch on identical 128-tap Blackman-Harris squared coefficients. The
+separate weighted sinc cases measure DSP kernels. Measuring the Warp
+shipping read call site belongs in `kithara-warp`.
 
 Enable the backend feature you instantiate (`resample-glide` for `GlideBackend`,
 or `resample-rubato` for `RubatoBackend`).
