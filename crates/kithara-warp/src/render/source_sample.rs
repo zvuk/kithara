@@ -246,13 +246,18 @@ where
     if last.is_some_and(|last| last < first) {
         return Err(ElasticError::EmptySource);
     }
+    if source < first {
+        return Err(ElasticError::SourceHistoryLost {
+            requested: source,
+            resident: first,
+        });
+    }
     let sample_frame = |offset: i64| {
         let frame = source
             .checked_add(offset)
             .ok_or(ElasticError::SampleCountOverflow)?;
-        Ok::<_, ElasticError>(
-            last.map_or_else(|| frame.max(first), |last| frame.clamp(first, last)),
-        )
+        let frame = if first == 0 { frame.max(0) } else { frame };
+        Ok::<_, ElasticError>(last.map_or(frame, |last| frame.min(last)))
     };
     let read = |idx: i64| -> Result<SampleSlice<'a, T, P>, ElasticError> {
         let slice = frame_at(idx)?;

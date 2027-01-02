@@ -243,23 +243,24 @@ impl_float_elastic_sample!(f64, SampleFormat::F64, f64::from, |v: f64| {
         .unwrap_or(0.0)
 });
 
-fn int_to_f32<T: IntSample, P: SamplePolicy<T>>(sample: Sample<T, P>) -> f32 {
+fn int_scale<T: IntSample>() -> f64 {
     const RADIX: f64 = 2.0;
+    RADIX.powi(i32::from(T::BIT_DEPTH) - 1)
+}
+
+fn int_to_f32<T: IntSample, P: SamplePolicy<T>>(sample: Sample<T, P>) -> f32 {
     let storage = T::try_from_raw(sample.get()).unwrap_or(T::EQUILIBRIUM);
     let centered = T::to_i128(storage) - T::EQUILIBRIUM_I128;
-    let scale = RADIX.powi(i32::from(T::BIT_DEPTH) - 1);
-    (centered.to_f64().unwrap_or(0.0) / scale)
+    (centered.to_f64().unwrap_or(0.0) / int_scale::<T>())
         .to_f32()
         .unwrap_or(0.0)
 }
 
 fn f32_to_int<T: IntSample, P: SamplePolicy<T>>(value: f32) -> Result<Sample<T, P>, ElasticError> {
-    const RADIX: f64 = 2.0;
     if !value.is_finite() {
         return Err(ElasticError::SampleConversion);
     }
-    let scale = RADIX.powi(i32::from(T::BIT_DEPTH) - 1);
-    let code = (f64::from(value).clamp(-1.0, 1.0) * scale)
+    let code = (f64::from(value).clamp(-1.0, 1.0) * int_scale::<T>())
         .round()
         .to_i128()
         .ok_or(ElasticError::SampleConversion)?;

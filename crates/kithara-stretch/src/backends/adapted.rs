@@ -12,23 +12,22 @@ fn prepare_scratch<S: HasPool<f32>>(
     pools: &PoolRegion<S>,
     samples: usize,
 ) -> Result<SampleBuffer, ElasticError> {
-    let mut buffer = pools.get::<f32>();
-    buffer
-        .ensure_len(samples)
+    let mut buf = pools.get::<f32>();
+    buf.ensure_len(samples)
         .map_err(|_| ElasticError::PoolCapacity)?;
-    buffer.shrink_to_fit();
-    Ok(buffer)
+    buf.shrink_to_fit();
+    Ok(buf)
 }
 
-fn encode_slice<T: ElasticSample>(src: &[T], dst: &mut [f32]) {
-    for (out, &sample) in dst[..src.len()].iter_mut().zip(src) {
-        *out = sample.encode_f32();
+fn encode<T: ElasticSample>(src: &[T], dst: &mut [f32]) {
+    for (out, &s) in dst[..src.len()].iter_mut().zip(src) {
+        *out = s.encode_f32();
     }
 }
 
-fn decode_slice<T: ElasticSample>(src: &[f32], dst: &mut [T]) -> Result<(), ElasticError> {
-    for (out, &sample) in dst.iter_mut().zip(src) {
-        *out = T::decode_f32(sample)?;
+fn decode<T: ElasticSample>(src: &[f32], dst: &mut [T]) -> Result<(), ElasticError> {
+    for (out, &s) in dst.iter_mut().zip(src) {
+        *out = T::decode_f32(s)?;
     }
     Ok(())
 }
@@ -45,9 +44,7 @@ pub struct AdaptedElastic<E, T> {
     #[debug(skip)]
     output_scratch: SampleBuffer,
     #[debug(skip)]
-    history_scratch: SampleBuffer,
-    #[debug(skip)]
-    lookahead_scratch: SampleBuffer,
+    prime_scratch: SampleBuffer,
     #[debug(skip)]
     _sample: PhantomData<fn() -> T>,
 }
@@ -70,7 +67,11 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
         let inner = build_inner(config)?;
         let capabilities = inner.capabilities().with_boundary(boundary);
         let lat = capabilities.latency();
-        let hist_samples = capabilities.samples(lat.first())?;
+        let prime_frames = lat
+            .first()
+            .checked_add(lat.first())
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let prime_samples = capabilities.samples(prime_frames)?;
         let warm_frames = (lat
             .second()
             .to_f64()
@@ -88,8 +89,7 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
             inner,
             source_scratch: prepare_scratch(&pools, src_samples)?,
             output_scratch: prepare_scratch(&pools, out_samples)?,
-            history_scratch: prepare_scratch(&pools, hist_samples)?,
-            lookahead_scratch: prepare_scratch(&pools, hist_samples)?,
+            prime_scratch: prepare_scratch(&pools, prime_samples)?,
             _sample: PhantomData,
         })
     }
@@ -101,24 +101,24 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
     }
 
     fn flush(&mut self, output: &mut [T]) -> Result<ElasticDrain, ElasticError> {
-        let channels = self.capabilities.channels();
-        let scratch_len = self.output_scratch.len();
-        let drain_len = if output.len() <= scratch_len {
+        let ch = self.capabilities.channels();
+        let slen = self.output_scratch.len();
+        let drain_len = if output.len() <= slen {
             output.len()
-        } else if output.len().is_multiple_of(channels) {
-            (scratch_len / channels) * channels
+        } else if output.len().is_multiple_of(ch) {
+            (slen / ch) * ch
         } else {
-            scratch_len.min(channels.saturating_sub(1))
+            slen.min(ch.saturating_sub(1))
         };
         let drain = self.inner.flush(&mut self.output_scratch[..drain_len])?;
         let written = self.capabilities.samples(drain.frames())?;
         if written > output.len() {
             return Err(ElasticError::EngineOutputFrameCount {
                 actual: drain.frames(),
-                expected: output.len() / channels,
+                expected: output.len() / ch,
             });
         }
-        decode_slice(&self.output_scratch[..written], &mut output[..written])?;
+        decode(&self.output_scratch[..written], &mut output[..written])?;
         Ok(drain)
     }
 
@@ -137,24 +137,24 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
             discarded_output.len(),
         );
         self.capabilities.validate_prime(request, h, l, s, d)?;
+        let total = h.checked_add(l).ok_or(ElasticError::SampleCountOverflow)?;
         if s > self.source_scratch.len()
             || d > self.output_scratch.len()
-            || h > self.history_scratch.len()
-            || l > self.lookahead_scratch.len()
+            || total > self.prime_scratch.len()
         {
             return Err(ElasticError::PoolCapacity);
         }
-        encode_slice(source_history, &mut self.history_scratch);
-        encode_slice(source_lookahead, &mut self.lookahead_scratch);
-        encode_slice(source, &mut self.source_scratch);
+        encode(source_history, &mut self.prime_scratch[..h]);
+        encode(source_lookahead, &mut self.prime_scratch[h..total]);
+        encode(source, &mut self.source_scratch);
         self.inner.prime(
             request,
-            &self.history_scratch[..h],
-            &self.lookahead_scratch[..l],
+            &self.prime_scratch[..h],
+            &self.prime_scratch[h..total],
             &self.source_scratch[..s],
             &mut self.output_scratch[..d],
         )?;
-        decode_slice(&self.output_scratch[..d], discarded_output)
+        decode(&self.output_scratch[..d], discarded_output)
     }
 
     fn process(
@@ -168,13 +168,13 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
         if source.len() > self.source_scratch.len() || output.len() > self.output_scratch.len() {
             return Err(ElasticError::PoolCapacity);
         }
-        encode_slice(source, &mut self.source_scratch);
+        encode(source, &mut self.source_scratch);
         self.inner.process(
             request,
             &self.source_scratch[..source.len()],
             &mut self.output_scratch[..output.len()],
         )?;
-        decode_slice(&self.output_scratch[..output.len()], output)
+        decode(&self.output_scratch[..output.len()], output)
     }
 
     fn reset(&mut self) -> Result<(), ElasticError> {

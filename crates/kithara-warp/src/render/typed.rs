@@ -24,6 +24,13 @@ fn cast<I, O: TryFrom<I>>(v: I) -> Result<O, ElasticError> {
     O::try_from(v).map_err(|_| ElasticError::SampleCountOverflow)
 }
 
+fn lost(requested: i64, resident: i64) -> ElasticError {
+    ElasticError::SourceHistoryLost {
+        requested,
+        resident,
+    }
+}
+
 fn prep_err(msg: &'static str) -> ElasticError {
     ElasticError::EnginePreparation(msg)
 }
@@ -39,22 +46,17 @@ fn whole_frames(samples: usize, ch: usize) -> Result<usize, ElasticError> {
 }
 
 fn align_rational(
-    pos: (u128, NonZeroU128),
-    step: (i128, NonZeroU128),
+    (p_n, p_d): (u128, NonZeroU128),
+    (s_n, s_d): (i128, NonZeroU128),
 ) -> Result<(u128, NonZeroU128, i128), ElasticError> {
-    if pos.1 == step.1 {
-        return Ok((pos.0, pos.1, step.0));
+    if p_d == s_d {
+        return Ok((p_n, p_d, s_n));
     }
-    let den = ovf(pos
-        .1
-        .get()
-        .checked_mul(step.1.get())
-        .and_then(NonZeroU128::new))?;
-    let num = ovf(pos.0.checked_mul(step.1.get()))?;
+    let den = ovf(p_d.get().checked_mul(s_d.get()).and_then(NonZeroU128::new))?;
     Ok((
-        num,
+        ovf(p_n.checked_mul(s_d.get()))?,
         den,
-        ovf(step.0.checked_mul(cast::<u128, i128>(pos.1.get())?))?,
+        ovf(s_n.checked_mul(cast::<u128, i128>(p_d.get())?))?,
     ))
 }
 
@@ -82,21 +84,16 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
             end: None,
         }
     }
-
     fn channels(&self) -> usize {
         usize::from(self.spec.channels().max(1))
     }
-
-    /// Borrows one whole interleaved frame at `frame` without copying or conversion.
+    /// Borrows one whole interleaved frame at `frame`.
     /// # Errors
     /// Returns [`ElasticError`] when `frame` precedes origin or is not resident.
     pub fn frame_slice(&self, frame: i64) -> Result<SampleSlice<'_, T, P>, ElasticError> {
         let origin_i64: i64 = cast(self.origin.ok_or(ElasticError::EmptySource)?)?;
         if frame < origin_i64 {
-            return Err(ElasticError::SourceHistoryLost {
-                requested: frame,
-                resident: origin_i64,
-            });
+            return Err(lost(frame, origin_i64));
         }
         let target: u64 = cast(frame)?;
         let idx = self
@@ -114,15 +111,13 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
             .subslice(start..ovf(start.checked_add(ch))?)
             .ok_or(prep_err("frame exceeds page slice"))
     }
-
     #[must_use]
     pub fn page_count(&self) -> usize {
         self.pages.len()
     }
-
-    /// Appends one contiguous typed source page without copying its samples.
+    /// Appends one contiguous typed source page without copying samples.
     /// # Errors
-    /// Returns [`ElasticError`] on spec mismatch or discontinuous source offset.
+    /// Returns [`ElasticError`] on spec mismatch or discontinuous offset.
     pub fn push_page(&mut self, chunk: Chunk<T, P>) -> Result<(), ElasticError> {
         if chunk.spec() != self.spec {
             return Err(prep_err("page spec mismatch"));
@@ -146,39 +141,19 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         self.pages.push_back(chunk);
         Ok(())
     }
-
-    /// Copies whole frames at unit speed (`+1.0` forward or `-1.0` reverse) across page boundaries.
-    /// Returns `true` when reverse reaches frame `0`.
-    /// # Errors
-    /// Returns [`ElasticError`] on misaligned output, underflow, or missing frames.
-    pub(crate) fn copy_unit_frames(
-        &self,
-        start: u64,
-        reverse: bool,
-        output: &mut [Sample<T, P>],
-    ) -> Result<bool, ElasticError> {
-        let ch = self.channels();
-        let frames: u64 = cast(whole_frames(output.len(), ch)?)?;
-        if frames == 0 {
-            return Ok(false);
+    /// Drops whole leading pages whose frames all precede `frame`.
+    pub fn trim_before(&mut self, frame: u64) {
+        while self
+            .pages
+            .front()
+            .is_some_and(|p| p.meta().frame_range().end <= frame)
+        {
+            self.pages.pop_front();
         }
-        if reverse && start < frames - 1 {
-            let resident: i64 = self.origin.map(cast).transpose()?.unwrap_or(0);
-            return Err(ElasticError::SourceHistoryLost {
-                requested: -1,
-                resident,
-            });
+        self.origin = self.pages.front().map(|p| p.meta().frame_offset);
+        if self.pages.is_empty() {
+            self.end = None;
         }
-        for (i, dst) in output.chunks_exact_mut(ch).enumerate() {
-            let off: u64 = cast(i)?;
-            let f: i64 = cast(if reverse {
-                start - off
-            } else {
-                ovf(start.checked_add(off))?
-            })?;
-            dst.copy_from_slice(&self.frame_slice(f)?);
-        }
-        Ok(reverse && start == frames - 1)
     }
 }
 
@@ -217,10 +192,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
                 .and_then(|v| v.checked_add(step_num)))?;
             if next < 0 {
                 if i + 1 < total {
-                    return Err(ElasticError::SourceHistoryLost {
-                        requested: -1,
-                        resident: first,
-                    });
+                    return Err(lost(-1, first));
                 }
                 pos_num = 0;
                 exhausted = true;
@@ -235,7 +207,6 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
 fn prepare_vec<S, T, P>(
     pools: &PoolRegion<S>,
     len: usize,
-    shrink: bool,
 ) -> Result<PooledVec<Sample<T, P>, 8>, ElasticError>
 where
     T: SampleRepr,
@@ -249,9 +220,6 @@ where
         .map_err(|_| ElasticError::PoolCapacity)?;
     vec.try_extend(std::iter::repeat_n(silence, len))
         .map_err(|_| ElasticError::PoolCapacity)?;
-    if shrink {
-        vec.shrink_to_fit();
-    }
     Ok(vec)
 }
 
@@ -259,6 +227,9 @@ fn step_from_speed(speed: f64) -> Result<(i128, NonZeroU128), ElasticError> {
     const DEN: u128 = 1 << 24;
     if !speed.is_finite() || speed == 0.0 {
         return Err(ElasticError::InvalidRate(speed));
+    }
+    if speed == 1.0 || speed == -1.0 {
+        return Ok((if speed > 0.0 { 1 } else { -1 }, NonZeroU128::MIN));
     }
     let den = ovf(NonZeroU128::new(DEN))?;
     let scaled = (speed * ovf(DEN.to_f64())?)
@@ -269,7 +240,7 @@ fn step_from_speed(speed: f64) -> Result<(i128, NonZeroU128), ElasticError> {
     Ok((scaled, den))
 }
 
-fn forward_meta(
+fn mapped_meta(
     spec: AudioSpec,
     start: (u128, NonZeroU128),
     step: (u128, NonZeroU128),
@@ -297,32 +268,33 @@ fn forward_meta(
     })
 }
 
-fn reverse_meta(
-    spec: AudioSpec,
-    low: u64,
-    out_frames: usize,
-) -> Result<AudioChunkInfo, ElasticError> {
-    let frames: u32 = cast(out_frames)?;
-    let end = ovf(low.checked_add(u64::from(frames)))?;
-    let to_dur = |f| {
-        spec.duration_for(f)
-            .map_err(|_| ElasticError::SampleCountOverflow)
-    };
-    Ok(AudioChunkInfo {
-        spec,
-        frames,
-        frame_offset: low,
-        timestamp: to_dur(low)?,
-        end_timestamp: to_dur(end)?,
-        ..AudioChunkInfo::default()
-    })
+struct ElasticState<T: SampleRepr, P: SamplePolicy<T>> {
+    engine: Box<dyn ElasticEngine<Sample<T, P>>>,
+    primed: bool,
+    cursor: Option<ElasticCursor>,
+    feed: i64,
+    source: PooledVec<Sample<T, P>, 8>,
+    prime: PooledVec<Sample<T, P>, 8>,
+    discard: PooledVec<Sample<T, P>, 8>,
+    cached: PooledVec<Sample<T, P>, 8>,
+    cached_offset: usize,
+    cached_len: usize,
 }
 
-struct ElasticScratch<T: SampleRepr, P: SamplePolicy<T>> {
-    source: PooledVec<Sample<T, P>, 8>,
-    history: PooledVec<Sample<T, P>, 8>,
-    lookahead: PooledVec<Sample<T, P>, 8>,
-    discard: PooledVec<Sample<T, P>, 8>,
+impl<T: SampleRepr, P: SamplePolicy<T>> ElasticState<T, P> {
+    fn drain_cached(&mut self, dst: &mut [Sample<T, P>], ch: usize) -> usize {
+        let avail = self.cached_len.saturating_sub(self.cached_offset);
+        let take = avail.min((dst.len() / ch) * ch);
+        if take > 0 {
+            dst[..take]
+                .copy_from_slice(&self.cached[self.cached_offset..self.cached_offset + take]);
+            self.cached_offset += take;
+            if self.cached_offset == self.cached_len {
+                (self.cached_offset, self.cached_len) = (0, 0);
+            }
+        }
+        take
+    }
 }
 
 /// Typed PCM warp renderer supporting exact identity, integral reverse, typed varispeed,
@@ -347,11 +319,7 @@ pub struct TypedWarpRenderer<
     reverse_exhausted: bool,
     terminal_source_end: Option<u64>,
     tap_scratch: PooledVec<Sample<T, P>, 8>,
-    engine: Option<Box<dyn ElasticEngine<Sample<T, P>>>>,
-    engine_primed: bool,
-    elastic_cursor: Option<ElasticCursor>,
-    engine_feed_frame: i64,
-    elastic_scratch: Option<ElasticScratch<T, P>>,
+    elastic: Option<ElasticState<T, P>>,
 }
 
 impl<S, T, P> TypedWarpRenderer<S, T, P>
@@ -376,11 +344,8 @@ where
         precision_policy: ElasticPrecisionPolicy,
     ) -> Result<Self, ElasticError> {
         let ch = usize::from(spec.channels().max(1));
-        let tap_scratch = prepare_vec::<S, T, P>(
-            &pools,
-            ovf(crate::consts::SOURCE_TAPS.checked_mul(ch))?,
-            true,
-        )?;
+        let tap_scratch =
+            prepare_vec::<S, T, P>(&pools, ovf(crate::consts::SOURCE_TAPS.checked_mul(ch))?)?;
         let mut r = Self {
             window: TypedSourceWindow::new(spec),
             pools,
@@ -392,11 +357,7 @@ where
             reverse_exhausted: false,
             terminal_source_end: None,
             tap_scratch,
-            engine: None,
-            engine_primed: false,
-            elastic_cursor: None,
-            engine_feed_frame: 0,
-            elastic_scratch: None,
+            elastic: None,
         };
         if r.uses_elastic() {
             r.prepare_elastic()?;
@@ -407,7 +368,7 @@ where
     #[must_use]
     pub fn capabilities(&self) -> Option<ElasticCapabilities> {
         self.uses_elastic()
-            .then(|| self.engine.as_ref().map(|e| e.capabilities()))
+            .then(|| self.elastic.as_ref().map(|e| e.engine.capabilities()))
             .flatten()
     }
 
@@ -415,10 +376,28 @@ where
     /// # Errors
     /// Returns [`ElasticError`] when the active engine rejects the drain buffer.
     pub fn flush(&mut self, output: &mut [Sample<T, P>]) -> Result<ElasticDrain, ElasticError> {
-        match self.engine.as_mut() {
-            Some(e) if self.uses_elastic() && self.engine_primed => e.flush(output),
-            _ => Ok(ElasticDrain::new(0, true)),
+        let ch = self.window.channels();
+        whole_frames(output.len(), ch)?;
+        if !self.uses_elastic() {
+            return Ok(ElasticDrain::new(0, true));
         }
+        let Some(el) = self.elastic.as_mut().filter(|e| e.primed) else {
+            return Ok(ElasticDrain::new(0, true));
+        };
+        let copied = el.drain_cached(output, ch);
+        if copied == output.len() && copied > 0 {
+            return Ok(ElasticDrain::new(copied / ch, false));
+        }
+        let drain = el.engine.flush(&mut output[copied..])?;
+        Ok(ElasticDrain::new(
+            copied / ch + drain.frames(),
+            drain.complete(),
+        ))
+    }
+
+    /// Drops whole resident pages wholly preceding `frame`.
+    pub fn retire_before(&mut self, frame: u64) {
+        self.window.trim_before(frame);
     }
 
     /// Appends one contiguous typed source page without copying or converting samples.
@@ -433,7 +412,7 @@ where
     /// Returns [`ElasticError`] when frames are missing, exhausted, or rejected.
     pub fn render_frames(&mut self, output_frames: usize) -> Result<Chunk<T, P>, ElasticError> {
         let samples = ovf(output_frames.checked_mul(self.window.channels()))?;
-        let mut output = prepare_vec::<S, T, P>(&self.pools, samples, false)?;
+        let mut output = prepare_vec::<S, T, P>(&self.pools, samples)?;
         let meta = self.render_into(&mut output)?;
         Chunk::new(meta, output).map_err(|_| ElasticError::SampleConversion)
     }
@@ -451,54 +430,34 @@ where
         let out_frames = whole_frames(output.len(), self.window.channels())?;
         if self.speed < 0.0 && self.reverse_exhausted {
             let resident: i64 = self.window.origin().map(cast).transpose()?.unwrap_or(0);
-            return Err(ElasticError::SourceHistoryLost {
-                requested: -1,
-                resident,
-            });
+            return Err(lost(-1, resident));
         }
         let start = self.cursor;
-        let start_frame: u64 = cast(start.0 / start.1.get())?;
-
         let spec = self.window.spec();
+        let step = step_from_speed(self.speed)?;
+        let step_abs = step.0.unsigned_abs();
+        let mut map_start = start;
         if self.uses_elastic() {
             self.render_elastic(out_frames, output)?;
-            let step = step_from_speed(self.speed)?;
-            return forward_meta(spec, start, (step.0.unsigned_abs(), step.1), out_frames);
+        } else {
+            let (next, exhausted) = self.window.render_varispeed(
+                start,
+                step,
+                self.terminal_source_end,
+                &mut self.tap_scratch,
+                output,
+            )?;
+            self.cursor = next;
+            if self.speed < 0.0 {
+                self.reverse_exhausted = exhausted;
+                let (s_num, den, s_step) = align_rational(start, step)?;
+                let back = ovf(s_step
+                    .unsigned_abs()
+                    .checked_mul(cast::<usize, u128>(out_frames - 1)?))?;
+                map_start = (s_num.saturating_sub(back), den);
+            }
         }
-        if self.speed == 1.0 && start.0 % start.1.get() == 0 {
-            self.window.copy_unit_frames(start_frame, false, output)?;
-            let adv = ovf(cast::<usize, u128>(out_frames)?.checked_mul(start.1.get()))?;
-            self.cursor.0 = ovf(start.0.checked_add(adv))?;
-            return forward_meta(spec, start, (1, NonZeroU128::MIN), out_frames);
-        }
-        if self.speed == -1.0 && start.0 % start.1.get() == 0 {
-            let exhausted = self.window.copy_unit_frames(start_frame, true, output)?;
-            let low = start_frame - (cast::<usize, u64>(out_frames)? - 1);
-            self.reverse_exhausted = exhausted;
-            self.cursor = (
-                if exhausted { 0 } else { u128::from(low - 1) },
-                NonZeroU128::MIN,
-            );
-            return reverse_meta(spec, low, out_frames);
-        }
-        let step = step_from_speed(self.speed)?;
-        let (next, exhausted) = self.window.render_varispeed(
-            start,
-            step,
-            self.terminal_source_end,
-            &mut self.tap_scratch,
-            output,
-        )?;
-        self.cursor = next;
-        if self.speed < 0.0 {
-            self.reverse_exhausted = exhausted;
-            return reverse_meta(
-                spec,
-                cast::<u128, u64>(next.0 / next.1.get())?.min(start_frame),
-                out_frames,
-            );
-        }
-        forward_meta(spec, start, (step.0.unsigned_abs(), step.1), out_frames)
+        mapped_meta(spec, map_start, (step_abs, step.1), out_frames)
     }
 
     /// Moves the source cursor to exact integer `frame` and resets elastic priming state.
@@ -518,22 +477,11 @@ where
         self.pitch = pitch;
         let now = self.uses_elastic();
         if now {
-            if !self
-                .config
-                .backend()
-                .capabilities()
-                .contains(BackendCapabilities::KEYLOCK)
-            {
-                self.pitch = prev;
-                return Err(prep_err("backend lacks keylock support"));
-            }
-            let init = if self.engine.is_none() {
-                self.prepare_elastic()
-            } else {
-                Ok(())
-            };
             let factor = self.pitch.factor(self.speed.abs());
-            let apply = init.and_then(|()| self.engine_mut()?.set_pitch(factor));
+            let apply = match self.elastic.as_mut() {
+                Some(el) => el.engine.set_pitch(factor),
+                None => self.prepare_elastic(),
+            };
             if let Err(e) = apply {
                 self.pitch = prev;
                 return Err(e);
@@ -555,15 +503,17 @@ where
         let prev = self.speed;
         if self.uses_elastic() && speed > 0.0 && !self.pitch.keylock() {
             let factor = self.pitch.factor(speed);
-            if let Some(engine) = self.engine.as_mut() {
-                engine.set_pitch(factor)?;
+            if let Some(el) = self.elastic.as_mut() {
+                el.engine.set_pitch(factor)?;
             }
         }
         self.speed = speed;
         if speed > 0.0 {
             self.reverse_exhausted = false;
         }
-        if prev.is_sign_negative() != speed.is_sign_negative() {
+        if prev.is_sign_negative() != speed.is_sign_negative()
+            || (self.uses_elastic() && prev.to_bits() != speed.to_bits())
+        {
             self.reset_elastic_state()?;
         }
         Ok(())
@@ -590,10 +540,7 @@ where
             if (frame < 0 && origin == 0) || eof_i64.is_some_and(|eof| frame >= eof) {
                 slot.fill(silence);
             } else if frame < origin_i64 {
-                return Err(ElasticError::SourceHistoryLost {
-                    requested: frame,
-                    resident: origin_i64,
-                });
+                return Err(lost(frame, origin_i64));
             } else {
                 slot.copy_from_slice(&self.window.frame_slice(frame)?);
             }
@@ -601,13 +548,15 @@ where
         Ok(())
     }
 
-    fn engine_mut(&mut self) -> Result<&mut dyn ElasticEngine<Sample<T, P>>, ElasticError> {
-        self.engine
-            .as_deref_mut()
-            .ok_or(prep_err("engine unavailable"))
-    }
-
     fn prepare_elastic(&mut self) -> Result<(), ElasticError> {
+        if !self
+            .config
+            .backend()
+            .capabilities()
+            .contains(BackendCapabilities::KEYLOCK)
+        {
+            return Err(prep_err("backend lacks keylock support"));
+        }
         let ch = self.window.channels();
         let max_src = self.config.source_block_frames().get();
         let max_out = self
@@ -628,43 +577,38 @@ where
         engine.set_pitch(self.pitch.factor(self.speed.abs()))?;
         let caps = engine.capabilities();
         let (lat_in, lat_out) = (caps.latency().first(), caps.latency().second());
-        let hist = ovf(lat_in.checked_mul(ch))?;
-        let warm = ovf((ovf(lat_out.to_f64())?
-            * caps.rate_envelope().max_source_frames_per_output())
-        .ceil()
-        .to_usize())?;
-        let src = ovf(caps.max_source_frames().max(warm).checked_mul(ch))?;
-        let disc = ovf(lat_out.checked_mul(ch))?;
-        self.elastic_scratch = Some(ElasticScratch {
-            source: prepare_vec::<S, T, P>(&self.pools, src, true)?,
-            history: prepare_vec::<S, T, P>(&self.pools, hist, true)?,
-            lookahead: prepare_vec::<S, T, P>(&self.pools, hist, true)?,
-            discard: prepare_vec::<S, T, P>(&self.pools, disc, true)?,
+        let max_rate = caps.rate_envelope().max_source_frames_per_output();
+        let warm = ovf((ovf(lat_out.to_f64())? * max_rate).ceil().to_usize())?;
+        let pkt = caps
+            .max_output_frames()
+            .min(crate::consts::NATIVE_PACKET_FRAMES);
+        let alloc =
+            |frames: usize| prepare_vec::<S, T, P>(&self.pools, ovf(frames.checked_mul(ch))?);
+        self.elastic = Some(ElasticState {
+            engine,
+            primed: false,
+            cursor: None,
+            feed: 0,
+            source: alloc(caps.max_source_frames().max(warm))?,
+            prime: alloc(ovf(lat_in.checked_add(lat_in))?)?,
+            discard: alloc(lat_out)?,
+            cached: alloc(pkt)?,
+            cached_offset: 0,
+            cached_len: 0,
         });
-        self.engine = Some(engine);
-        self.engine_primed = false;
-        self.elastic_cursor = None;
         Ok(())
     }
 
-    fn with_scratch(
-        &mut self,
-        f: impl FnOnce(&mut Self, &mut ElasticScratch<T, P>) -> Result<(), ElasticError>,
+    fn prime_elastic(
+        &self,
+        el: &mut ElasticState<T, P>,
+        cue: i64,
+        caps: ElasticCapabilities,
     ) -> Result<(), ElasticError> {
-        let mut s = self
-            .elastic_scratch
-            .take()
-            .ok_or(ElasticError::PoolCapacity)?;
-        let res = f(self, &mut s);
-        self.elastic_scratch = Some(s);
-        res
-    }
-
-    fn prime_elastic(&mut self, cue: i64, caps: ElasticCapabilities) -> Result<(), ElasticError> {
         let (lat_in, lat_out) = (caps.latency().first(), caps.latency().second());
         if lat_in == 0 && lat_out == 0 {
-            self.engine_feed_frame = cue;
-            self.engine_primed = true;
+            el.feed = cue;
+            el.primed = true;
             return Ok(());
         }
         let ch = self.window.channels();
@@ -679,25 +623,27 @@ where
             ovf(warm_in.checked_mul(ch))?,
             ovf(lat_out.checked_mul(ch))?,
         );
-        self.with_scratch(|this, s| {
-            this.copy_window_range(cue - lat_in_i64, &mut s.history, h_len)?;
-            this.copy_window_range(cue, &mut s.lookahead, h_len)?;
-            this.copy_window_range(cue + lat_in_i64, &mut s.source, w_len)?;
-            let discard = s
-                .discard
-                .get_mut(..d_len)
-                .ok_or(ElasticError::PoolCapacity)?;
-            let req = ElasticRequest::new(warm_in, lat_out)?;
-            this.engine_mut()?.prime(
-                req,
-                &s.history[..h_len],
-                &s.lookahead[..h_len],
-                &s.source[..w_len],
-                discard,
-            )
-        })?;
-        self.engine_feed_frame = ovf(cue.checked_add(cast(lat_in + warm_in)?))?;
-        self.engine_primed = true;
+        let (hist, look) = el
+            .prime
+            .get_mut(..ovf(h_len.checked_add(h_len))?)
+            .ok_or(ElasticError::PoolCapacity)?
+            .split_at_mut(h_len);
+        self.copy_window_range(cue - lat_in_i64, hist, h_len)?;
+        self.copy_window_range(cue, look, h_len)?;
+        self.copy_window_range(cue + lat_in_i64, &mut el.source, w_len)?;
+        let discard = el
+            .discard
+            .get_mut(..d_len)
+            .ok_or(ElasticError::PoolCapacity)?;
+        el.engine.prime(
+            ElasticRequest::new(warm_in, lat_out)?,
+            hist,
+            look,
+            &el.source[..w_len],
+            discard,
+        )?;
+        el.feed = ovf(cue.checked_add(cast(lat_in + warm_in)?))?;
+        el.primed = true;
         Ok(())
     }
 
@@ -709,52 +655,74 @@ where
         if self.speed <= 0.0 {
             return Err(ElasticError::InvalidRate(self.speed));
         }
-        let caps = self
-            .engine
-            .as_ref()
-            .ok_or(prep_err("engine unavailable"))?
-            .capabilities();
-        if !caps.rate_envelope().contains_rate(self.speed) {
-            return Err(ElasticError::InvalidRate(self.speed));
-        }
-        let start_f64 = ovf(self.cursor.0.to_f64())? / ovf(self.cursor.1.get().to_f64())?;
-        let end_f64 = start_f64 + ovf(out_frames.to_f64())? * self.speed;
-        let span = ElasticSpan::try_from((start_f64..end_f64, out_frames))?;
-        let plan = ElasticSpanPlan::new(
-            [span],
-            self.elastic_cursor,
-            caps,
-            ElasticSpanConfig::builder().build()?,
-        )?;
-        let seg = *plan.segments().first().ok_or(ElasticError::EmptySpanPlan)?;
-        if !self.engine_primed {
-            self.prime_elastic(seg.source_start(), caps)?;
-        }
-        let req = seg.request();
-        let src_len = ovf(req.source_frames().checked_mul(self.window.channels()))?;
-        self.with_scratch(|this, s| {
-            this.copy_window_range(this.engine_feed_frame, &mut s.source, src_len)?;
-            this.engine_mut()?
-                .process(req, &s.source[..src_len], output)
-        })?;
-        self.engine_feed_frame = ovf(self
-            .engine_feed_frame
-            .checked_add(cast(req.source_frames())?))?;
-        self.elastic_cursor = Some(plan.cursor());
+        let mut el = self.elastic.take().ok_or(prep_err("engine unavailable"))?;
+        let res = (|| {
+            let caps = el.engine.capabilities();
+            if !caps.rate_envelope().contains_rate(self.speed) {
+                return Err(ElasticError::InvalidRate(self.speed));
+            }
+            let ch = self.window.channels();
+            let packet_out = caps
+                .max_output_frames()
+                .min(crate::consts::NATIVE_PACKET_FRAMES)
+                .max(1);
+            let mut written = 0;
+            while written < output.len() {
+                let taken = el.drain_cached(&mut output[written..], ch);
+                if taken > 0 {
+                    written += taken;
+                    continue;
+                }
+                let start = match el.cursor {
+                    Some(c) => c.continuous(),
+                    None => ovf(self.cursor.0.to_f64())? / ovf(self.cursor.1.get().to_f64())?,
+                };
+                let span = ElasticSpan::try_from((
+                    start..start + ovf(packet_out.to_f64())? * self.speed,
+                    packet_out,
+                ))?;
+                let plan = ElasticSpanPlan::new(
+                    [span],
+                    el.cursor,
+                    caps,
+                    ElasticSpanConfig::builder().build()?,
+                )?;
+                let seg = *plan.segments().first().ok_or(ElasticError::EmptySpanPlan)?;
+                if !el.primed {
+                    self.prime_elastic(&mut el, seg.source_start(), caps)?;
+                }
+                let req = seg.request();
+                let (src_len, out_len) = (
+                    ovf(req.source_frames().checked_mul(ch))?,
+                    ovf(packet_out.checked_mul(ch))?,
+                );
+                self.copy_window_range(el.feed, &mut el.source, src_len)?;
+                let dst = el
+                    .cached
+                    .get_mut(..out_len)
+                    .ok_or(ElasticError::PoolCapacity)?;
+                el.engine.process(req, &el.source[..src_len], dst)?;
+                (el.cached_offset, el.cached_len) = (0, out_len);
+                el.feed = ovf(el.feed.checked_add(cast(req.source_frames())?))?;
+                el.cursor = Some(plan.cursor());
+            }
+            Ok(())
+        })();
+        self.elastic = Some(el);
+        res?;
         let (pos_num, den, step_num) = align_rational(self.cursor, step_from_speed(self.speed)?)?;
-        self.cursor = (
-            ovf(pos_num.checked_add(ovf(step_num.unsigned_abs().checked_mul(cast(out_frames)?))?))?,
-            den,
-        );
+        let adv = ovf(step_num.unsigned_abs().checked_mul(cast(out_frames)?))?;
+        self.cursor = (ovf(pos_num.checked_add(adv))?, den);
         Ok(())
     }
 
     fn reset_elastic_state(&mut self) -> Result<(), ElasticError> {
-        self.engine_primed = false;
-        self.elastic_cursor = None;
-        self.engine_feed_frame = 0;
-        if let Some(engine) = self.engine.as_mut() {
-            engine.reset()?;
+        if let Some(el) = self.elastic.as_mut() {
+            el.primed = false;
+            el.cursor = None;
+            el.feed = 0;
+            (el.cached_offset, el.cached_len) = (0, 0);
+            el.engine.reset()?;
         }
         Ok(())
     }

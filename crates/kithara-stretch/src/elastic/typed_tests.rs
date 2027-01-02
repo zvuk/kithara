@@ -21,7 +21,13 @@ mod suite {
         backend_capabilities_for, build_engine_for, test_pools::pools,
     };
 
-    fn unused_rate<R, A>(_: A) -> Result<R, ElasticError> {
+    fn unused_caps<S>(_: &ElasticConfig<S>) -> Result<crate::ElasticCapabilities, ElasticError> {
+        Err(ElasticError::EnginePreparation("unused rate adapter"))
+    }
+
+    fn unused_engine<T, S>(
+        _: ElasticConfig<S>,
+    ) -> Result<Box<dyn crate::ElasticEngine<T>>, ElasticError> {
         Err(ElasticError::EnginePreparation("unused rate adapter"))
     }
 
@@ -39,15 +45,28 @@ mod suite {
             .max_output_frames(16)
             .build()
             .expect("valid identity config");
-        let caps = backend_capabilities_for::<Sample<T>, _, _>(&config, unused_rate).expect("caps");
-        let boundary = caps.boundary();
-        assert_eq!(boundary.requested(), SampleFormat::of::<T>());
-        assert_eq!(boundary.native_audio(), SampleFormat::of::<T>());
-        assert!(!boundary.fixed_audio_port() && !boundary.requires_conversion());
-        assert_eq!(boundary.conversion_count(), 0);
+        let caps = backend_capabilities_for::<Sample<T>, _, _>(&config, unused_caps).expect("caps");
+        let b = caps.boundary();
+        assert_eq!(
+            (
+                b.requested(),
+                b.native_audio(),
+                b.fixed_audio_port(),
+                b.requires_conversion(),
+                b.conversion_count()
+            ),
+            (
+                SampleFormat::of::<T>(),
+                SampleFormat::of::<T>(),
+                false,
+                false,
+                0
+            )
+        );
         assert_eq!((caps.latency().first(), caps.latency().second()), (0, 0));
 
-        let mut engine = build_engine_for::<Sample<T>, _, _>(config, unused_rate).expect("engine");
+        let mut engine =
+            build_engine_for::<Sample<T>, _, _>(config, unused_engine).expect("engine");
         let source = raw.map(|value| Sample::<T>::new(value).expect("valid sample"));
         let mut output = [Sample::<T>::silence().expect("silence"); 6];
         let req = ElasticRequest::new(3, 3).expect("unity");
@@ -88,7 +107,12 @@ mod suite {
         all(feature = "stretch-signalsmith", not(target_arch = "wasm32")),
         all(feature = "stretch-bungee", not(target_arch = "wasm32"))
     ))]
-    fn verify_constrained_f32_backend(backend: StretchKind) {
+    #[kithara::test]
+    #[case::signalsmith(StretchKind::Signalsmith; cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32"))))]
+    #[case::bungee(StretchKind::Bungee; cfg(all(feature = "stretch-bungee", not(target_arch = "wasm32"))))]
+    fn constrained_f32_backend_enforces_exact_port_and_reports_adapted_crossings(
+        #[case] backend: StretchKind,
+    ) {
         let cfg = |policy| {
             ElasticConfig::builder()
                 .backend(backend)
@@ -102,81 +126,90 @@ mod suite {
                 .expect("valid elastic config")
         };
         let exact = cfg(ElasticPrecisionPolicy::Exact);
-        let rejected = [
-            backend_capabilities_for::<Sample<f64>, _, _>(&exact, unused_rate),
-            backend_capabilities_for::<Sample<i32>, _, _>(&exact, unused_rate),
-            backend_capabilities_for::<Sample<i64>, _, _>(&exact, unused_rate),
-        ];
-        for err in rejected {
-            assert!(matches!(
-                err,
-                Err(ElasticError::UnsupportedSampleFormat {
-                    native: SampleFormat::F32,
-                    ..
-                })
-            ));
-        }
-        assert_eq!(
-            build_engine_for::<Sample<f64>, _, _>(cfg(ElasticPrecisionPolicy::Exact), unused_rate)
-                .err(),
-            Some(ElasticError::UnsupportedSampleFormat {
-                requested: SampleFormat::F64,
+        let expect_err = |fmt| {
+            Err(ElasticError::UnsupportedSampleFormat {
+                requested: fmt,
                 native: SampleFormat::F32,
             })
+        };
+        assert_eq!(
+            backend_capabilities_for::<Sample<f64>, _, _>(&exact, unused_caps),
+            expect_err(SampleFormat::F64)
         );
-
+        assert_eq!(
+            backend_capabilities_for::<Sample<i32>, _, _>(&exact, unused_caps),
+            expect_err(SampleFormat::of::<i32>())
+        );
+        assert_eq!(
+            backend_capabilities_for::<Sample<i64>, _, _>(&exact, unused_caps),
+            expect_err(SampleFormat::of::<i64>())
+        );
+        assert_eq!(
+            build_engine_for::<Sample<f64>, _, _>(
+                cfg(ElasticPrecisionPolicy::Exact),
+                unused_engine
+            )
+            .err(),
+            expect_err(SampleFormat::F64).err()
+        );
         let f32_caps =
-            backend_capabilities_for::<Sample<f32>, _, _>(&exact, unused_rate).expect("f32");
-        assert_eq!(f32_caps.boundary().native_audio(), SampleFormat::F32);
+            backend_capabilities_for::<Sample<f32>, _, _>(&exact, unused_caps).expect("f32");
         assert!(
-            f32_caps.boundary().fixed_audio_port() && !f32_caps.boundary().requires_conversion()
+            f32_caps.boundary().native_audio() == SampleFormat::F32
+                && f32_caps.boundary().fixed_audio_port()
+                && !f32_caps.boundary().requires_conversion()
         );
-
         let adapt = cfg(ElasticPrecisionPolicy::Adapt);
         let f64_caps =
-            backend_capabilities_for::<Sample<f64>, _, _>(&adapt, unused_rate).expect("f64");
-        assert_eq!(f64_caps.latency(), f32_caps.latency());
-        assert_eq!(f64_caps.boundary().requested(), SampleFormat::F64);
-        assert_eq!(f64_caps.boundary().native_audio(), SampleFormat::F32);
-        assert!(f64_caps.boundary().fixed_audio_port() && f64_caps.boundary().is_narrowing());
-        assert_eq!(f64_caps.boundary().conversion_count(), 2);
+            backend_capabilities_for::<Sample<f64>, _, _>(&adapt, unused_caps).expect("f64");
+        assert_eq!(
+            (
+                f64_caps.latency(),
+                f64_caps.boundary().requested(),
+                f64_caps.boundary().native_audio()
+            ),
+            (f32_caps.latency(), SampleFormat::F64, SampleFormat::F32)
+        );
+        assert!(
+            f64_caps.boundary().fixed_audio_port()
+                && f64_caps.boundary().is_narrowing()
+                && f64_caps.boundary().conversion_count() == 2
+        );
 
-        let mut engine =
-            build_engine_for::<Sample<f64>, _, _>(adapt, unused_rate).expect("adapted");
+        let mut engine = build_engine_for::<Sample<f64>, _, _>(adapt, unused_engine).expect("ad");
         assert_eq!(engine.capabilities(), f64_caps);
         let (lat_in, lat_out) = (f64_caps.latency().first(), f64_caps.latency().second());
-        let silence = Sample::<f64>::silence().expect("silence");
+        let silence = Sample::<f64>::silence().expect("s");
         let sine = |n: usize, step: f64| -> Vec<Sample<f64>> {
             (0..n)
                 .map(|i| {
-                    Sample::<f64>::new(
-                        (f64::from(u32::try_from(i % 256).expect("i")) * step).sin() * 0.5,
-                    )
-                    .expect("f64")
+                    Sample::new((f64::from(u32::try_from(i % 256).expect("i")) * step).sin() * 0.5)
+                        .expect("f")
                 })
                 .collect()
         };
         let mut discard = vec![silence; lat_out * 2];
+        let zero = vec![silence; lat_in * 2];
         engine
             .prime(
-                ElasticRequest::new(lat_out, lat_out).expect("prime"),
-                &vec![silence; lat_in * 2],
-                &vec![silence; lat_in * 2],
+                ElasticRequest::new(lat_out, lat_out).expect("p"),
+                &zero,
+                &zero,
                 &sine(lat_out * 2, 0.05),
                 &mut discard,
             )
-            .expect("adapted prime");
-        let mut output = vec![silence; 256 * 2];
+            .expect("prime");
+        let mut output = vec![silence; 512];
         engine
             .process(
-                ElasticRequest::new(256, 256).expect("proc"),
-                &sine(256 * 2, 0.02),
+                ElasticRequest::new(256, 256).expect("p"),
+                &sine(512, 0.02),
                 &mut output,
             )
-            .expect("adapted process");
+            .expect("proc");
         assert!(output.iter().any(|s| s.get().abs() > 1e-4));
 
-        let mut tail = vec![silence; 512 * 2];
+        let mut tail = vec![silence; 1024];
         let mut drained = 0;
         assert!((0..32).any(|_| {
             let step = engine.flush(&mut tail).expect("flush");
@@ -185,17 +218,5 @@ mod suite {
         }));
         assert!(drained > 0);
         engine.reset().expect("reset");
-    }
-
-    #[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
-    #[kithara::test]
-    fn signalsmith_enforces_exact_f32_port_and_reports_adapted_crossings() {
-        verify_constrained_f32_backend(StretchKind::Signalsmith);
-    }
-
-    #[cfg(all(feature = "stretch-bungee", not(target_arch = "wasm32")))]
-    #[kithara::test]
-    fn bungee_enforces_exact_f32_port_and_reports_adapted_crossings() {
-        verify_constrained_f32_backend(StretchKind::Bungee);
     }
 }
