@@ -38,6 +38,7 @@ use kithara_test_utils::kithara;
 use super::{
     cache::DeckLayout,
     compile::{AppUi, compile_package, compile_ui},
+    modules::Modules,
     translate,
 };
 use crate::{
@@ -217,7 +218,10 @@ fn engine_descriptor_kind(spec: &ControlSpec) -> Option<&'static str> {
         }
         ControlSpec::Crossfader { .. } => Some("crossfader"),
         ControlSpec::Knob { .. } => Some("knob"),
-        ControlSpec::VuStereo { .. } => Some("stereo-meter"),
+        ControlSpec::BipolarKnob { .. } => Some("bipolar"),
+        ControlSpec::VuStereo {
+            style: ::kithara::ui::module::VuStereoStyle::Main,
+        } => Some("stereo-meter"),
         ControlSpec::VuVertical { .. } => Some("vertical-vu"),
         ControlSpec::Wave {
             style: WaveStyle::Hero,
@@ -237,7 +241,8 @@ fn hosted_engine_claims(ui: &CompiledUi) -> Vec<(&str, &'static str)> {
         let path = ui.resolve(*path);
         if (path.starts_with("deck-")
             || path.starts_with("mixer/")
-            || path.starts_with("overview/"))
+            || path.starts_with("overview/")
+            || path.starts_with("band/"))
             && let Some(kind) = engine_descriptor_kind(spec)
         {
             claims.push((path, kind));
@@ -497,7 +502,7 @@ fn the_bar_reveals_its_telemetry_as_the_window_widens() {
                 ((0.0, None), "bar/volume"),
                 ((1120.0, None), "bar/cpu-block"),
                 ((860.0, None), "bar/before-master"),
-                ((740.0, None), "bar/broadcast-block"),
+                ((740.0, None), "bar/before-rec"),
                 ((0.0, None), "bar/notice-block"),
                 ((0.0, None), "bar/before-settings"),
                 ((0.0, None), "bar/window-block"),
@@ -554,10 +559,12 @@ fn every_walker_reaches_the_nodes_the_documents_declare() {
         let expected = match layout {
             DeckLayout::Single => vec![
                 ("overview", "ui.module.hidden@module=ov"),
+                ("band", "ui.module.hidden@module=master"),
                 ("library", "ui.module.hidden@module=lib"),
             ],
             DeckLayout::Dual => vec![
                 ("overview", "ui.module.hidden@module=ov"),
+                ("band", "ui.module.hidden@module=master"),
                 ("mixer", "ui.module.hidden@module=mix"),
                 ("library", "ui.module.hidden@module=lib"),
             ],
@@ -621,17 +628,17 @@ fn the_cpu_cell_reads_engine_load_as_a_bar_and_a_number() {
 }
 
 #[kithara::test]
-fn the_bar_carries_the_broadcast_cell() {
+fn the_bar_carries_the_recording_cell() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
 
         assert!(
-            controls(&ui).contains(&("bar/broadcast", vec!["broadcast.toggle"])),
-            "{layout:?}: the broadcast cell must press the toggle command",
+            controls(&ui).contains(&("bar/rec", vec!["recording.toggle"])),
+            "{layout:?}: the bar REC cell must press the recording toggle",
         );
 
         let mut dots = Vec::new();
-        each_node(&ui, &mut |node| {
+        each_expanded(module_root(&ui, "bar"), &mut |node| {
             if let ExpandedNode::Control {
                 path,
                 spec: ControlSpec::StatusDot { active, .. },
@@ -646,10 +653,67 @@ fn the_bar_carries_the_broadcast_cell() {
         });
         assert_eq!(
             dots,
-            [("bar/broadcast-dot", Some("broadcast.on_air"))],
+            [("bar/rec-dot", Some("recording.active"))],
             "{layout:?}",
         );
     }
+}
+
+#[kithara::test(native, timeout(Long))]
+fn bar_and_block_follow_one_recorder_across_visibility_changes() {
+    use crate::{engine::AppCmd, gui::rig::Rig};
+
+    let mut rig = Rig::offline();
+    rig.ui.ui.cache.modules.request_front("master");
+    rig.send("bar/menu/record-cut", ControlAction::Activate);
+    assert!(matches!(
+        rig.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    rig.send("bar/rec", ControlAction::Activate);
+    assert!(matches!(
+        rig.commands.try_recv().unwrap().command,
+        Command::App(AppCmd::StartRecording)
+    ));
+    let mut shown = EngineSnapshot::clone(&rig.snapshots.load());
+    shown.recording.is_recording = true;
+    shown.recording.elapsed = "00:01:15".to_owned();
+    rig.snapshots.store(Arc::new(shown));
+    rig.frame();
+    for visible in [true, false, true] {
+        if rig.ui.ui.cache.modules.is_on("master") != visible {
+            rig.ui.ui.cache.modules.toggle("master");
+        }
+        assert!(rig.flag("recording.active"));
+        assert!(!rig.flag("broadcast.on_air"));
+        for key in ["recording.timer", "recording.bar_timer", "recording.action"] {
+            assert_eq!(rig.text(key).as_deref(), Some("00:01:15"));
+        }
+        if !visible {
+            rig.send("bar/rec", ControlAction::Activate);
+            assert!(matches!(
+                rig.commands.try_recv().unwrap().command,
+                Command::App(AppCmd::StopRecording)
+            ));
+        }
+    }
+    rig.send("band/front/master/rec", ControlAction::Activate);
+    for path in ["bar/menu/record-cut", "band/front/master/body/rec/cut"] {
+        rig.send(path, ControlAction::Activate);
+        assert!(matches!(
+            rig.commands.try_recv().unwrap().command,
+            Command::App(AppCmd::CutRecording)
+        ));
+    }
+    rig.send("band/front/master/body/rec/record", ControlAction::Activate);
+    assert!(matches!(
+        rig.commands.try_recv().unwrap().command,
+        Command::App(AppCmd::StopRecording)
+    ));
+    assert!(matches!(
+        rig.commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
 }
 
 #[kithara::test]
@@ -713,7 +777,7 @@ fn every_channel_strip_carries_the_supported_control_set() {
     let paths = control_paths(&ui);
     for letter in ["a", "b"] {
         let controls = strip_controls(&paths, letter);
-        for name in EQ_KNOBS.into_iter().chain(["gain", "volume"]) {
+        for name in EQ_KNOBS.into_iter().chain(["gain", "filter", "volume"]) {
             assert!(
                 controls.contains(&name),
                 "missing control `mixer/{letter}/{name}`"
@@ -808,45 +872,11 @@ fn a_band_count_that_is_no_number_draws_the_three_band_bank() {
 }
 
 #[kithara::test]
-fn the_mode_menu_asks_the_key_the_deck_answers() {
-    let ui = dual_ui();
-    let mut asked = Vec::new();
-    each_node(&ui, &mut |node| {
-        if let ExpandedNode::Row {
-            active: Some(binding),
-            ..
-        } = node
-        {
-            asked.push(ui.resolve(binding.key));
-        }
-    });
-
-    for letter in ["a", "b"] {
-        for bands in [3, 4] {
-            let want = format!("deck.eq.selected@bands={bands},deck={letter}");
-            assert!(
-                asked.contains(&want.as_str()),
-                "no menu row reads `{want}`, saw {asked:?}",
-            );
-        }
-    }
-}
-
-#[kithara::test]
-fn every_eq_bank_carries_its_pointer_menu() {
-    let ui = dual_ui();
-    let paths = control_paths(&ui);
-    for letter in ["a", "b"] {
-        for name in ["eq-menu-anchor", "eq-3", "eq-4"] {
-            let want = format!("mixer/{letter}/{name}");
-            assert!(paths.contains(&want.as_str()), "missing control `{want}`");
-        }
-    }
-}
-
-#[kithara::test]
 fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
-    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 8] = [
+    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 11] = [
+        ("band/front/master/body/fx/ceiling", "knob"),
+        ("band/front/master/body/rec/gain", "knob"),
+        ("band/front/ov/a/wave", "wave"),
         ("deck-a/next", "activation"),
         ("deck-a/play", "activation"),
         ("deck-a/prev", "activation"),
@@ -857,7 +887,11 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("overview/a/wave", "wave"),
     ];
 
-    const DUAL_HOSTED_CLAIMS: [(&str, &str); 35] = [
+    const DUAL_HOSTED_CLAIMS: [(&str, &str); 39] = [
+        ("band/front/master/body/fx/ceiling", "knob"),
+        ("band/front/master/body/rec/gain", "knob"),
+        ("band/front/ov/a/wave", "wave"),
+        ("band/front/ov/b/wave", "wave"),
         ("deck-a/next", "activation"),
         ("deck-a/play", "activation"),
         ("deck-a/prev", "activation"),
@@ -895,12 +929,43 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("overview/b/wave", "wave"),
     ];
 
+    const DIALS: [&str; 7] = [
+        "sub/dial",
+        "low/dial",
+        "mid/dial",
+        "high/dial",
+        "glue/dial",
+        "drive/dial",
+        "rest-dial",
+    ];
+
+    let slots: Vec<String> = (1..=4)
+        .flat_map(|slot| DIALS.map(|dial| format!("band/front/master/body/fx/slot-{slot}/{dial}")))
+        .collect();
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
         let expected = match layout {
             DeckLayout::Single => SINGLE_HOSTED_CLAIMS.as_slice(),
             DeckLayout::Dual => DUAL_HOSTED_CLAIMS.as_slice(),
         };
+        let mut expected = expected.to_vec();
+        let mut rack = Vec::new();
+        if layout == DeckLayout::Dual {
+            for deck in layout.letters() {
+                rack.push((format!("mixer/{deck}/filter"), "bipolar"));
+                for slot in 0..4 {
+                    rack.push((format!("mixer/fx{slot}/{deck}"), "bipolar"));
+                }
+            }
+            for (slot, count) in [3, 3, 4, 4].into_iter().enumerate() {
+                for index in 0..count {
+                    rack.push((format!("mixer/dock{slot}/p{index}/knob"), "knob"));
+                }
+            }
+            expected.extend(rack.iter().map(|(path, kind)| (path.as_str(), *kind)));
+        }
+        expected.extend(slots.iter().map(|path| (path.as_str(), "knob")));
+        expected.sort_unstable();
         assert_eq!(
             hosted_engine_claims(&ui),
             expected,
@@ -929,34 +994,36 @@ fn settle(
 
 #[kithara::test]
 fn a_secondary_press_opens_the_eq_menu_of_its_own_strip_and_a_mode_row_shuts_it() {
-    let mode = |bands: u8, deck: &str| UiEvent::Write {
-        key: format!("deck.eq.mode@bands={bands},deck={deck}"),
-        value: WriteValue::Trigger,
-    };
     let ui = dual_ui();
-    let mut view = ViewState::default();
-
-    let opened = settle(
-        &ui,
-        &mut view,
-        "mixer/a/eq-menu-anchor",
-        ControlAction::SecondaryActivate,
+    let mut zones = Vec::new();
+    each_node(&ui, &mut |node| {
+        let ExpandedNode::Column {
+            id: Some(id),
+            context: Some(zone),
+            ..
+        } = node
+        else {
+            return;
+        };
+        if ui.resolve(*id) == "eq" {
+            zones.push((zone.menu.clone(), zone.with.get("deck").cloned()));
+        }
+    });
+    zones.sort();
+    assert_eq!(
+        zones,
+        [
+            ("eq".to_owned(), Some("a".to_owned())),
+            ("eq".to_owned(), Some("b".to_owned())),
+        ]
     );
-    assert_eq!(opened, None);
-    let picked = settle(&ui, &mut view, "mixer/b/eq-3", ControlAction::Activate);
-    assert_eq!(picked, Some(mode(3, "b")));
-    assert!(
-        view.flag("mixer/a"),
-        "deck B's row leaves deck A's menu open"
-    );
-    assert!(!view.flag("mixer/b"));
-
-    let picked = settle(&ui, &mut view, "mixer/a/eq-4", ControlAction::Activate);
-    assert_eq!(picked, Some(mode(4, "a")));
-    assert!(
-        !view.flag("mixer/a"),
-        "a mode row shuts the menu it sits in"
-    );
+    let paths = control_paths(&ui);
+    for letter in ["a", "b"] {
+        for name in ["eq-menu-anchor", "eq-3", "eq-4"] {
+            let gone = format!("mixer/{letter}/{name}");
+            assert!(!paths.contains(&gone.as_str()), "obsolete control `{gone}`");
+        }
+    }
 }
 
 #[kithara::test(timeout(Long))]
@@ -1167,6 +1234,7 @@ fn a_layout_addresses_only_the_decks_it_lays_out() {
             for path in [
                 format!("deck-{letter}/wave"),
                 format!("overview/{letter}/wave"),
+                format!("band/front/ov/{letter}/wave"),
             ] {
                 assert!(paths.contains(&path.as_str()), "{layout:?}: missing {path}");
             }
@@ -1183,6 +1251,7 @@ fn a_layout_addresses_only_the_decks_it_lays_out() {
             let hidden = [
                 format!("deck-{letter}/"),
                 format!("overview/{letter}/"),
+                format!("band/front/ov/{letter}/"),
                 format!("mixer/{letter}/"),
             ];
             assert!(
@@ -1703,7 +1772,7 @@ fn every_module_cell_switches_the_pane_it_names() {
                 "{layout:?}: `{path}` must state the window through `{key}`",
             );
         }
-        for module in ["ov", "mix", "lib", "cpu"] {
+        for module in Modules::ALL {
             let path = format!("bar/menu/module-{module}/cell");
             let key = format!("ui.module.toggle@module={module}");
             assert!(
@@ -1719,7 +1788,12 @@ fn every_module_cell_switches_the_pane_it_names() {
         );
 
         let panes = optional_modules(&ui, "ui.module.hidden");
-        for (instance, module) in [("overview", "ov"), ("mixer", "mix"), ("library", "lib")] {
+        for (instance, module) in [
+            ("overview", "ov"),
+            ("band", "master"),
+            ("mixer", "mix"),
+            ("library", "lib"),
+        ] {
             if layout == DeckLayout::Single && module == "mix" {
                 assert!(panes.iter().all(|(instance, _)| *instance != "mixer"));
                 continue;
@@ -1739,12 +1813,14 @@ fn every_air_control_hides_with_the_packager() {
         let ui = compile_ui(layout).unwrap();
         let guarded = guarded_by(&ui, "broadcast.hidden");
 
-        for path in ["bar/broadcast", "bar/menu/cast"] {
-            assert!(
-                guarded.contains(&path),
-                "{layout:?}: `{path}` must hide with the packager, guarded: {guarded:?}",
-            );
-        }
+        assert!(
+            guarded.contains(&"bar/menu/cast"),
+            "{layout:?}: `bar/menu/cast` must hide with the packager, guarded: {guarded:?}",
+        );
+        assert!(
+            !guarded.contains(&"bar/rec"),
+            "{layout:?}: bar REC must stay when the packager is absent, guarded: {guarded:?}",
+        );
     }
 }
 
@@ -1901,8 +1977,9 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 
 #[kithara::test]
 fn each_deck_toggles_its_own_signal_path_popover() {
+    let pkg = test_fixture::package(None).expect("embedded package");
     for layout in LAYOUTS {
-        let (ui, mut view) = (compile_ui(layout).expect("ui"), ViewState::new());
+        let (ui, mut view) = (compile_package(&pkg, layout).expect("ui"), ViewState::new());
         for &l in layout.letters() {
             let cell = format!("deck-{l}/signal-path/cell");
             let flag = format!("deck-{l}/signal-path");
@@ -1916,7 +1993,6 @@ fn each_deck_toggles_its_own_signal_path_popover() {
             assert!(!view.flag(&flag));
         }
     }
-    let pkg = test_fixture::package(None).expect("embedded package");
     let title = pkg.text().get("deck.signal_path.title");
     assert_eq!(title, Some("SIGNAL PATH"));
 }
@@ -1985,9 +2061,31 @@ fn the_shipped_package_compiles_from_disk() {
         test_fixture::package(Some(&root)).expect("the shipped package must load from disk");
     let runtime = test_fixture::runtime();
     drop(
-        AppUi::new(package, &UiConfig::default(), runtime.handle().clone())
-            .expect("the shipped package must compile from disk"),
+        AppUi::new(
+            package,
+            &crate::gui::menu::prepared(&UiConfig::default()),
+            runtime.handle().clone(),
+        )
+        .expect("the shipped package must compile from disk"),
     );
+}
+
+#[kithara::test]
+fn the_shipped_ui_compiles_with_a_quarter_of_the_arena_in_reserve() {
+    let runtime = test_fixture::runtime();
+    let mut config = test_fixture::config(runtime.handle());
+    config.ui.max_arena_bytes -= config.ui.max_arena_bytes / 4;
+    let snapshots = Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished()));
+    let (commands, inbox) = mpsc::unbounded_channel();
+    drop(test_fixture::boot(
+        runtime.handle(),
+        &config,
+        snapshots,
+        commands,
+        Vec::new(),
+        test_fixture::bare_settings(),
+    ));
+    drop(inbox);
 }
 
 #[kithara::test]
@@ -1996,8 +2094,12 @@ fn settings_size_window_minimum_holds_the_modal_in_every_layout() {
     let package =
         test_fixture::package(Some(&root)).expect("the shipped package must load from disk");
     let runtime = test_fixture::runtime();
-    let ui = AppUi::new(package, &UiConfig::default(), runtime.handle().clone())
-        .expect("the shipped package must compile from disk");
+    let ui = AppUi::new(
+        package,
+        &crate::gui::menu::prepared(&UiConfig::default()),
+        runtime.handle().clone(),
+    )
+    .expect("the shipped package must compile from disk");
     let min = ui.window_min();
 
     assert!(
@@ -2111,8 +2213,12 @@ fn a_package_path_that_was_never_laid_out_leaves_the_built_in_documents_drawing(
     let package = test_fixture::package(Some(&root)).expect("a package nobody laid out must load");
     let runtime = test_fixture::runtime();
     drop(
-        AppUi::new(package, &UiConfig::default(), runtime.handle().clone())
-            .expect("a package nobody laid out must leave the build drawing"),
+        AppUi::new(
+            package,
+            &crate::gui::menu::prepared(&UiConfig::default()),
+            runtime.handle().clone(),
+        )
+        .expect("a package nobody laid out must leave the build drawing"),
     );
 }
 
@@ -2174,11 +2280,12 @@ fn a_manifest_on_disk_answers_before_the_one_this_build_embeds() {
     contract: 1,
     screens: {
         "deck-dual": "app.klayout.ron",
+        "deck-solo": "app-single.klayout.ron",
     },
 )"#,
     );
     let Err(error) = test_fixture::package(Some(root.path())) else {
-        panic!("the disk manifest names one role only, so this must not compile");
+        panic!("the disk manifest names no single deck, so this must not compile");
     };
     assert!(
         matches!(&error, UiDocError::MissingRole { role, .. } if role == "deck-single"),
@@ -2225,7 +2332,7 @@ fn compiled_from(root: &Path) -> Result<AppUi, UiDocError> {
     let package = test_fixture::package(Some(root)).expect("the edited package must load");
     AppUi::new(
         package,
-        &UiConfig::default(),
+        &crate::gui::menu::prepared(&UiConfig::default()),
         test_fixture::runtime().handle().clone(),
     )
 }
@@ -2332,9 +2439,11 @@ const fn publishes(spec: &ControlSpec) -> bool {
             | ControlSpec::SettingsButton
             | ControlSpec::Crossfader { .. }
             | ControlSpec::Fader { .. }
-            | ControlSpec::Knob { .. }
+            | ControlSpec::Knob { disabled: None, .. }
             | ControlSpec::Vis
-            | ControlSpec::VuStereo { .. }
+            | ControlSpec::VuStereo {
+                style: ::kithara::ui::module::VuStereoStyle::Main
+            }
             | ControlSpec::VuVertical { .. }
             | ControlSpec::Wave { .. }
             | ControlSpec::Range
@@ -2371,24 +2480,31 @@ fn every_control_the_studio_draws_declares_the_write_it_makes() {
 }
 
 mod answered {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        convert::Infallible,
+    };
 
     use ::kithara::{
-        host::{OutputDeviceSelection, api::Tempo},
-        play::PitchStep,
+        host::{
+            FxSlotAddress, FxSlotChange, FxSlotEdit, HostSettingsChange, HostSettingsControl,
+            OutputDeviceSelection, api::Tempo,
+        },
+        play::{DeckMixSettings, PitchStep},
         ui::{
             expand::{Binding, BindingKind},
             geom::Pt,
             render::{Scope, WindowCommand},
         },
     };
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{kithara, off_thread::OffThread};
 
     use super::*;
     use crate::{
         deck::EqMode,
-        engine::{AppCmd, MixCmd},
+        engine::{AppCmd, MixCmd, mock},
         gui::{app::Kithara, deck::DeckMsg, message::Message, rig::Rig, ui::events::translate},
+        pools::AppQueueControl,
         state::AbrVariant,
     };
 
@@ -2485,12 +2601,65 @@ mod answered {
         state.ui.cache.deck_mut(deck?)?.view.zoom
     }
 
-    fn answers(key: &str, value: WriteValue) -> bool {
+    fn slot_answers(key: &str, value: WriteValue) -> bool {
         let (id, scope) = Scope::split(key);
-        let deck = scope.get("deck");
+        let mut rig = Rig::mastering();
+        if let (Some(choice), Some(number)) = (scope.get("choice"), scope.get("slot")) {
+            let key = format!("master.slot.select@choice={choice},slot={number}");
+            let value = WriteValue::Trigger;
+            let select = translate(&mut rig.ui, UiEvent::Write { key, value });
+            rig.message(select.unwrap_or_else(|| panic!("no list offers {choice}")));
+        }
+        let number = |name| scope.get(name)?.parse::<usize>().ok();
+        if matches!(id, "mixer.route" | "rack.control") {
+            crate::mock::render_rig(&mut rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+            rig.engine.tick();
+            rig.engine.publish();
+            rig.frame();
+            rig.ui.ui.cache.rack_slot = number("slot").expect("a scoped rack control");
+        }
+        let write = UiEvent::Write {
+            value,
+            key: key.to_owned(),
+        };
+        let answer = translate(&mut rig.ui, write);
+        if id == "rack.select" {
+            return answer.is_none() && Some(rig.ui.ui.cache.rack_slot) == number("slot");
+        }
+        let deck_id = scope.get("deck").map(|letter| rig.deck(letter));
+        let changes = match (id, answer) {
+            ("mixer.route", Some(Message::Mix(MixCmd::Route { deck, unit, .. }))) => {
+                return Some(deck) == deck_id && Some(unit) == number("slot");
+            }
+            ("mixer.filter", Some(Message::Mix(MixCmd::Filter(deck, _)))) => {
+                return Some(deck) == deck_id;
+            }
+            (_, Some(Message::AudioOutput(AppCmd::Fx(changes)))) => changes,
+            _ => return false,
+        };
+        let [FxSlotChange { slot, edit }] = changes[..] else {
+            return false;
+        };
+        if id == "rack.control" {
+            return Some(slot) == number("slot").map(FxSlotAddress::Rack)
+                && matches!(edit, FxSlotEdit::Param(change) if Some(change.index) == number("param"));
+        }
+        let at = number("slot").and_then(|n| n.checked_sub(1));
+        Some(slot) == at.map(FxSlotAddress::Master)
+            && match (id, edit) {
+                ("master.slot.toggle", FxSlotEdit::Switch(true))
+                | ("master.slot.select", FxSlotEdit::Select(_)) => true,
+                (
+                    "master.slot.control" | "master.slot.control_reset",
+                    FxSlotEdit::Control(_, change),
+                ) => Some(change.index) == number("param"),
+                _ => false,
+            }
+    }
 
+    fn rig_for_write(id: &str, scope: Scope<'_>) -> Rig {
+        let deck = scope.get("deck");
         let mut rig = Rig::offline();
-        let deck_id = deck.map(|letter| rig.deck(letter));
 
         if matches!(id, "deck.eq.low_mid" | "deck.eq.high_mid") {
             rig.message(Message::SetEqMode(EqMode::FourBand));
@@ -2513,11 +2682,28 @@ mod answered {
             });
         }
 
-        let state = &mut rig.ui;
         if let (Some(letter), "deck.queue.load") = (deck, id) {
-            state.ui.cache.focus(if letter == "a" { "b" } else { "a" });
+            rig.ui.ui.cache.focus(if letter == "a" { "b" } else { "a" });
         }
 
+        rig
+    }
+
+    fn answers(key: &str, value: WriteValue) -> bool {
+        let (id, scope) = Scope::split(key);
+        if id.starts_with("master.slot.")
+            || matches!(
+                id,
+                "rack.select" | "rack.control" | "mixer.route" | "mixer.filter"
+            )
+        {
+            return slot_answers(key, value);
+        }
+        let deck = scope.get("deck");
+
+        let mut rig = rig_for_write(id, scope);
+        let deck_id = deck.map(|letter| rig.deck(letter));
+        let state = &mut rig.ui;
         let zoomed = zoom(state, deck);
         let module = scope.get("module");
         let shown = module.map(|module| state.ui.cache.modules.is_on(module));
@@ -2550,6 +2736,7 @@ mod answered {
                 answer.is_none()
                     && module.map(|module| state.ui.cache.modules.is_on(module)) != shown
             }
+            "ui.band.select" => answer.is_none() && Some(state.ui.cache.modules.front()) == module,
             "ui.layout.apply" => matches!(answer, Some(Message::PauseHiddenDecks)),
             "ui.window.toggle_full_screen" => matches!(
                 answer,
@@ -2559,9 +2746,10 @@ mod answered {
             "broadcast.toggle_lan" => matches!(answer, Some(Message::BroadcastToggleLan)),
             "broadcast.copy_url" => matches!(answer, Some(Message::BroadcastCopyUrl)),
             "recording.toggle" => matches!(answer, Some(Message::RecordingToggle)),
-            "recording.cut" => matches!(answer, Some(Message::RecordingCut)),
             "recording.clear_clip" => matches!(answer, Some(Message::RecordingClearClip)),
-            "recording.gain.set" => matches!(answer, Some(Message::RecordingSetGain(_))),
+            "recording.gain.set" | "recording.gain_reset" | "recording.gain_travel" => {
+                matches!(answer, Some(Message::RecordingSetGain(_)))
+            }
             "audio.refresh" => matches!(
                 answer,
                 Some(Message::AudioOutput(AppCmd::RefreshOutputDevices))
@@ -2571,6 +2759,18 @@ mod answered {
                 Some(Message::AudioOutput(AppCmd::SetOutputDevice(
                     OutputDeviceSelection::Default
                 ))) if row == Some(0)
+            ),
+            "master.limiter.ceiling" | "master.limiter.ceiling_reset" => matches!(
+                answer,
+                Some(Message::AudioOutput(AppCmd::Configure(
+                    HostSettingsChange::LimiterCeiling(_)
+                )))
+            ),
+            "master.limiter.toggle" => matches!(
+                answer,
+                Some(Message::AudioOutput(AppCmd::Configure(
+                    HostSettingsChange::LimiterEnabled(false)
+                )))
             ),
             "clock.tempo" => {
                 matches!(answer, Some(Message::SetTempo(_) | Message::StepTempo(_)))
@@ -2608,7 +2808,8 @@ mod answered {
                         })
             }
             "deck.eq.mode" => matches!(answer, Some(Message::SetEqMode(_))),
-            "ui.notice.dismiss"
+            "recording.cut"
+            | "ui.notice.dismiss"
             | "ui.open_url.show"
             | "ui.open_url.close"
             | "ui.open_url.set_input"
@@ -2665,6 +2866,132 @@ mod answered {
             matches!(answer, Some(Message::SetTempo(tempo)) if Tempo::new(128.5).ok() == Some(tempo)),
             "a number typed for the tempo must ask for that tempo: {answer:?}"
         );
+    }
+
+    fn limiter(rig: &mut Rig, key: &str, value: WriteValue) -> Option<HostSettingsChange> {
+        let event = UiEvent::Write {
+            value,
+            key: format!("master.limiter.{key}"),
+        };
+        match translate(&mut rig.ui, event)? {
+            Message::AudioOutput(AppCmd::Configure(change)) => Some(change),
+            other => panic!("{key} asks for {other:?}"),
+        }
+    }
+
+    #[kithara::test(native)]
+    fn a_ceiling_travel_asks_for_its_linear_amplitude() {
+        let mut rig = Rig::offline();
+        for (key, value, db) in [
+            ("ceiling", WriteValue::Scalar(1.0), 0.0),
+            ("ceiling", WriteValue::Scalar(0.5), -6.0),
+            ("ceiling", WriteValue::Scalar(0.0), -12.0),
+            ("ceiling", WriteValue::Scalar(1.5), 0.0),
+            ("ceiling_reset", WriteValue::Trigger, -0.3),
+        ] {
+            let asked = limiter(&mut rig, key, value.clone());
+            let Some(HostSettingsChange::LimiterCeiling(ceiling)) = asked else {
+                panic!("{key} {value:?} asks for {asked:?}");
+            };
+            let wanted = 10_f32.powf(db / 20.0);
+            assert!(
+                (f32::from(ceiling) - wanted).abs() < 1e-6,
+                "{key} {value:?} asks for {ceiling:?}, not {wanted}"
+            );
+        }
+        for travel in [f64::NAN, f64::INFINITY] {
+            assert!(limiter(&mut rig, "ceiling", WriteValue::Scalar(travel)).is_none());
+        }
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn the_limiter_controls_draw_an_edit_at_once_and_drop_a_refused_one() {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(|rig| {
+            let ask = |rig: &mut Rig, key: &str, value: WriteValue| {
+                let change = limiter(rig, key, value).expect("the write asks for a setting");
+                rig.message(Message::AudioOutput(AppCmd::Configure(change)));
+            };
+            let drawn = |rig: &Rig| {
+                (
+                    rig.flag("master.limiter.enabled"),
+                    rig.text("master.limiter.caption").expect("a caption"),
+                )
+            };
+            let factory = (true, "\u{2212}0.2 dB".to_owned());
+            assert_eq!(drawn(rig), factory);
+
+            while mock::host(rig).set_limiter_enabled(true).is_ok() {}
+            ask(rig, "ceiling_reset", WriteValue::Trigger);
+            assert_eq!(drawn(rig), (true, "\u{2212}0.3 dB".to_owned()));
+            assert!((rig.scalar("master.limiter.ceiling") - 0.975).abs() < 1e-6);
+            ask(rig, "toggle", WriteValue::Trigger);
+            assert_eq!(drawn(rig), (false, "\u{2212}0.3 dB".to_owned()));
+            ask(rig, "toggle", WriteValue::Trigger);
+            assert_eq!(drawn(rig), (true, "\u{2212}0.3 dB".to_owned()));
+
+            assert_eq!(rig.apply().len(), 3, "one command per edit");
+            rig.engine.publish();
+            rig.frame();
+            assert_eq!(drawn(rig), factory, "the full session refused each edit");
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn the_master_volume_draws_at_once_and_reaches_the_host_alone() {
+        fn edit(rig: &mut Rig, volume: f64) {
+            let key = "player.output.volume".to_owned();
+            let value = WriteValue::Scalar(volume);
+            let message = translate(&mut rig.ui, UiEvent::Write { key, value });
+            rig.message(message.expect("the write asks for a volume"));
+        }
+
+        fn answer(rig: &mut Rig) {
+            rig.engine.publish();
+            rig.frame();
+        }
+
+        fn volumes(rig: &mut Rig) -> [f32; 2] {
+            let applied = mock::host(rig).master_volume();
+            let root = ReadRoot::new(&rig.ui);
+            let walk = Walk::new(&root);
+            let Some(ReadValue::Stereo(levels)) = walk.get("player.output.levels") else {
+                panic!("the bar draws its levels");
+            };
+            let volume = ReadValue::Scalar(levels.volume.into());
+            assert_eq!(walk.get("player.output.volume"), Some(volume));
+            [levels.volume, applied]
+        }
+
+        fn sent(rig: &Rig) -> Vec<DeckMixSettings> {
+            let queues = rig.queues.iter();
+            queues.map(AppQueueControl::mix_settings).collect()
+        }
+
+        let mut rig = Rig::offline();
+        let decks = sent(&rig);
+        assert_eq!(volumes(&mut rig), [1.0; 2]);
+
+        edit(&mut rig, 0.35);
+        assert_eq!(volumes(&mut rig), [0.35, 1.0]);
+        assert_eq!(rig.apply().len(), 1);
+        answer(&mut rig);
+        assert_eq!(volumes(&mut rig), [0.35, 1.0], "no block has answered");
+        mock::render(&mut rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+        answer(&mut rig);
+        assert_eq!(volumes(&mut rig), [0.35; 2]);
+        assert_eq!(sent(&rig), decks, "no deck takes the volume");
+
+        while mock::host(&mut rig).set_limiter_enabled(true).is_ok() {}
+        edit(&mut rig, 0.5);
+        assert_eq!(volumes(&mut rig), [0.5, 0.35]);
+        assert_eq!(rig.apply().len(), 1);
+        answer(&mut rig);
+        assert_eq!(volumes(&mut rig), [0.35; 2], "the full session refused it");
     }
 
     #[kithara::test(native, timeout(Long))]
@@ -2843,7 +3170,7 @@ fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
             return;
         };
         let path = ui.resolve(*path);
-        if path.starts_with("mixer/") {
+        if path.starts_with("mixer/a/") || path.starts_with("mixer/b/") {
             assert_eq!(
                 *size, None,
                 "{layout:?}: `{path}` must inherit its size from the skin"
@@ -2870,7 +3197,14 @@ fn strip_seats_a_gain_knob_and_binds_the_fader_once_per_deck() {
     let paths = control_paths(&ui);
     let controls = controls(&ui);
     for letter in layout.letters() {
-        for absent in ["filter", "fltr", "cue"] {
+        let filter = format!("mixer/{letter}/filter");
+        let key = format!("mixer.filter@deck={letter}");
+        assert!(
+            controls
+                .iter()
+                .any(|(path, keys)| **path == filter && keys.contains(&key.as_str()))
+        );
+        for absent in ["fltr", "cue"] {
             let candidate = format!("mixer/{letter}/{absent}");
             assert!(
                 !paths.contains(&candidate.as_str()),
@@ -2942,12 +3276,17 @@ mod strip_geometry {
 
     use super::*;
 
+    const OVERVIEW_HIDDEN: &str = "ui.module.hidden@module=ov";
+
     struct StripReads {
         bands: u8,
     }
 
     impl Reads for StripReads {
         fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+            if endpoint == OVERVIEW_HIDDEN {
+                return Some(ReadValue::Bool(true));
+            }
             if endpoint.starts_with("deck.eq.bands@") {
                 return Some(ReadValue::Scalar(f64::from(self.bands)));
             }
@@ -3124,9 +3463,22 @@ mod strip_geometry {
                 };
                 walk_boxes(child, scope, ui, bands, inner, out);
             }
-            ExpandedNode::Adaptive { base, steps, .. } => {
+            ExpandedNode::Adaptive {
+                base,
+                steps,
+                measure,
+                ..
+            } => {
+                let value = match measure {
+                    ::kithara::ui::expand::MeasureSpec::Read(read)
+                        if ui.resolve(read.key) == "rack.slot" =>
+                    {
+                        0
+                    }
+                    _ => bands,
+                };
                 walk_boxes(
-                    selected_branch(base, steps, bands),
+                    selected_branch(base, steps, value),
                     scope,
                     ui,
                     bands,
@@ -3138,6 +3490,18 @@ mod strip_geometry {
             | ExpandedNode::Object { child, .. }
             | ExpandedNode::Reveal { child, .. } => {
                 walk_boxes(child, scope, ui, bands, layout, out);
+            }
+            ExpandedNode::Scroll {
+                child,
+                pinned: true,
+                ..
+            } => {
+                let ExpandedNode::Column { children, .. } = child.as_ref() else {
+                    panic!("section parts")
+                };
+                for (part, area) in children.iter().zip(layout.children()) {
+                    walk_boxes(part, scope, ui, bands, area, out);
+                }
             }
             ExpandedNode::Placed { child, .. } | ExpandedNode::Scroll { child, .. } => {
                 walk_boxes(child, scope, ui, bands, first_child(layout), out);
@@ -3181,8 +3545,13 @@ mod strip_geometry {
             CompiledNode::Optional { child, .. } => find_module_layout(child, ui, target, layout),
             CompiledNode::Split { children, .. } => {
                 let flex = first_child(layout);
+                let hidden = |node: &CompiledNode| {
+                    matches!(node, CompiledNode::Optional { block, .. }
+                        if ui.resolve(block.hidden.key) == OVERVIEW_HIDDEN)
+                };
                 children
                     .iter()
+                    .filter(|cell| !hidden(&cell.node))
                     .zip(flex.children())
                     .find_map(|(cell, child_layout)| {
                         find_module_layout(&cell.node, ui, target, child_layout)
@@ -3293,12 +3662,50 @@ mod strip_geometry {
         );
     }
 
+    fn assert_columns(boxes: &BTreeMap<String, Rect>, decks: &[&str], width: f32) {
+        let axis = boxes["mixer/between-strips"];
+        let mut x = 7.0;
+        for (index, deck) in decks.iter().enumerate() {
+            if index == decks.len() / 2 {
+                assert!((x - axis.x).abs() < 1e-3);
+                x += axis.w;
+            }
+            let strip = boxes[&format!("mixer/{deck}/strips-{deck}")];
+            let header = boxes[&format!("mixer/header-{deck}")];
+            assert_eq!((strip.x, strip.w), (header.x, header.w));
+            assert!((x - strip.x).abs() < 1e-3);
+            for unit in 0..4 {
+                let route = boxes[&format!("mixer/fx{unit}/{deck}")];
+                assert_eq!((route.w, route.h), (42.0, 42.0));
+                assert!((center(route).x - center(header).x).abs() < 1e-3);
+            }
+            x += strip.w;
+        }
+        assert!((width - x - 7.0).abs() < 1e-3);
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn one_column_document_has_its_own_channel_without_a_crossfader() {
+        let root = edited_package(&[("app.klayout.ron", |layout| {
+            layout.replace("app-mixer.kmodule.ron", "app-mixer-single.kmodule.ron")
+        })]);
+        let package = test_fixture::package(Some(root.path())).unwrap();
+        let ui = compile_package(&package, DeckLayout::Dual).unwrap();
+        let renderer = renderer().await;
+        let boxes = lay_out_mixer(&ui, &renderer, Size::new(224.0, 392.0), 3);
+        assert!(boxes.contains_key("mixer/a/filter"));
+        assert!(boxes.contains_key("mixer/a/volume"));
+        assert!(!boxes.contains_key("mixer/b/volume"));
+        assert!(!boxes.contains_key("mixer/xfade"));
+    }
+
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn two_deck_strips_mirror_outer_and_inner_columns_around_the_centre() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
         let boxes = lay_out_mixer(&ui, &renderer, Size::new(224.0, 392.0), 3);
 
+        assert_columns(&boxes, &["a", "b"], 224.0);
         let a_outer = boxes["mixer/a/outer"];
         let a_inner = boxes["mixer/a/inner"];
         let b_inner = boxes["mixer/b/inner"];
@@ -3348,61 +3755,38 @@ mod strip_geometry {
             widened
         }
 
-        fn four_channels(_mixer: &str) -> String {
-            r#"(
-    schema: "kithara.module",
-    version: 1,
-    id: "app-mixer",
-    root: Column(
-        size: (w: Fill, h: Fill),
-        children: [
-            Row(
-                id: "strips",
-                gap: 0.0,
-                frame: (top: false, right: false, bottom: true, left: false),
-                size: (w: Fill, h: Fill),
-                children: [
-                    Include(
-                        id: "a",
-                        source: "app-strip.kmodule.ron",
-                        with: { "deck": "a", "side": "left" },
-                    ),
-                    Divider(id: "between-a-c", size: (w: Fixed(1.0), h: Fill)),
-                    Include(
-                        id: "c",
-                        source: "app-strip.kmodule.ron",
-                        with: { "deck": "c", "side": "left" },
-                    ),
-                    Divider(id: "crossfader-axis", size: (w: Fixed(1.0), h: Fill)),
-                    Include(
-                        id: "b",
-                        source: "app-strip.kmodule.ron",
-                        with: { "deck": "b", "side": "right" },
-                    ),
-                    Divider(id: "between-b-d", size: (w: Fixed(1.0), h: Fill)),
-                    Include(
-                        id: "d",
-                        source: "app-strip.kmodule.ron",
-                        with: { "deck": "d", "side": "right" },
-                    ),
-                ],
-            ),
-            Crossfader(
-                id: "xfade",
-                size: (w: Fill, h: Fixed(64.0)),
-                ticks: true,
-                read: Parameter(id: "mix.crossfader"),
-                write: Parameter(id: "mix.crossfader"),
-            ),
-        ],
-    ),
-)"#
-            .to_owned()
+        fn four_channels(document: &str) -> String {
+            let mut document = document.to_owned();
+            for section in ["strips", "header", "cells"] {
+                for (from, to) in [("a", "c"), ("b", "d")] {
+                    let Some(id) = document.find(&format!(r#"id: "{section}-{from}""#)) else {
+                        continue;
+                    };
+                    let start = document[..id].trim_end().rfind('\n').unwrap();
+                    let line = document[start..].lines().nth(1).unwrap();
+                    let indent = &line[..line.len() - line.trim_start().len()];
+                    let close = format!("\n{indent}),");
+                    let end = id + document[id..].find(&close).unwrap() + close.len();
+                    let column = document[start..end]
+                        .replace(&format!(r#""{from}""#), &format!(r#""{to}""#))
+                        .replace(&format!(r#"-{from}""#), &format!(r#"-{to}""#))
+                        .replace(&format!("deck: {from},"), &format!("deck: {to},"))
+                        .replace("background: BgPanel,", "background: BgPanel2,");
+                    if from == "b" {
+                        let original = document[start..end].replace("BgPanel2", "BgPanel");
+                        document.replace_range(start..end, &format!("{original}{column}"));
+                    } else {
+                        document.insert_str(end, &column);
+                    }
+                }
+            }
+            document
         }
 
         let root = edited_package(&[
             ("app.klayout.ron", widen_mixer),
             ("modules/app-mixer.kmodule.ron", four_channels),
+            ("modules/app-mixer/row.kmodule.ron", four_channels),
         ]);
         let package = test_fixture::package(Some(root.path())).unwrap();
         let ui = compile_package(&package, DeckLayout::Dual).unwrap();
@@ -3423,7 +3807,8 @@ mod strip_geometry {
                 "channel {right_deck} must place outer on the right"
             );
         }
-        let axis = boxes["mixer/crossfader-axis"];
+        assert_columns(&boxes, &["a", "c", "b", "d"], 400.0);
+        let axis = boxes["mixer/between-strips"];
         let c_fader = boxes["mixer/c/volume"];
         let b_fader = boxes["mixer/b/volume"];
         let c_letter = boxes["mixer/c/channel"];
@@ -3446,7 +3831,14 @@ mod strip_geometry {
                 let knob = four[&format!("mixer/{deck}/four-band/{name}")];
                 assert_eq!((knob.w, knob.h), (28.0, 39.0));
             }
-            for invariant in ["outer", "inner", "eq", "channel", "volume"] {
+            let filter = three[&format!("mixer/{deck}/filter")];
+            let gain = three[&format!("mixer/{deck}/gain")];
+            assert_eq!((filter.w, filter.h), (28.0, 39.0));
+            assert_eq!(filter.y - gain.y - gain.h, 6.0);
+            assert_eq!(filter.x, gain.x);
+            for invariant in [
+                "outer", "inner", "eq", "channel", "volume", "filter", "gain",
+            ] {
                 let key = format!("mixer/{deck}/{invariant}");
                 assert_same_rect(three[&key], four[&key], &key);
             }
@@ -3455,100 +3847,67 @@ mod strip_geometry {
     }
 
     #[::kithara::test(native, tokio, timeout(Long))]
-    async fn seating_a_filter_knob_above_outer_space_keeps_letter_and_fader_in_place() {
-        fn seat_filter(strip: &str) -> String {
-            strip.replace(
-                r#"Slot(id: "space", size: (w: Fill, h: Fill)),"#,
-                r#"Knob(
-                        id: "filter",
-                        label: Some("FLTR"),
-                        read: Parameter(id: "deck.tempo.rate", with: { "deck": "$deck" }),
-                        write: Parameter(id: "deck.tempo.rate", with: { "deck": "$deck" }),
-                    ),
-                    Slot(id: "space", size: (w: Fill, h: Fill)),"#,
-            )
-        }
-
-        let renderer = renderer().await;
-        let shipped_ui = compile_ui(DeckLayout::Dual).unwrap();
-        let before = lay_out_mixer(&shipped_ui, &renderer, Size::new(224.0, 392.0), 3);
-
-        let root = edited_package(&[("modules/app-strip.kmodule.ron", seat_filter)]);
-        let package = test_fixture::package(Some(root.path())).unwrap();
-        let with_filter_ui = compile_package(&package, DeckLayout::Dual).unwrap();
-        let after = lay_out_mixer(&with_filter_ui, &renderer, Size::new(224.0, 392.0), 3);
-
-        for deck in ["a", "b"] {
-            let filter = after[&format!("mixer/{deck}/filter")];
-            let eq_high = after[&format!("mixer/{deck}/three-band/high-3")];
-            assert_eq!((filter.w, filter.h), (eq_high.w, eq_high.h));
-            assert_eq!((filter.w, filter.h), (28.0, 39.0));
-            for invariant in ["outer", "inner", "eq", "channel", "volume"] {
-                let key = format!("mixer/{deck}/{invariant}");
-                assert_same_rect(before[&key], after[&key], &key);
-            }
-        }
-    }
-
-    #[::kithara::test(native, tokio, timeout(Long))]
     async fn eq_menu_opens_only_from_secondary_press_on_the_eq_zone() {
         let mut renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
-        let size = Size::new(224.0, 392.0);
-        let boxes = lay_out_mixer(&ui, &renderer, size, 3);
+        let size = Size::new(1280.0, 900.0);
+        let boxes = lay_out_root_mixer(&ui, &renderer, size, 3);
         let reads = StripReads { bands: 3 };
-
-        let right_click = |at: Point, renderer: &mut Renderer| -> ViewState {
-            let mut state = ViewState::default();
-            let mut messages = Vec::new();
-            let ctx = Ctx::new(&ui, &reads, &state, builtin::skin_doc(), Clock::default());
-            let element = tree::render(module(&ui, "mixer"), ctx, builtin::skin());
+        let request = |at: Point, button: Button, renderer: &mut Renderer| {
+            let mut view = ViewState::default();
+            let ctx = Ctx::new(&ui, &reads, &view, builtin::skin_doc(), Clock::default())
+                .with_viewport(Some(iced::Rectangle::with_size(size).into()));
+            let element = tree::render(&ui.root, ctx, builtin::skin());
             let mut interface = UserInterface::build(element, size, Cache::default(), renderer);
-            let events = [
-                Event::Mouse(mouse::Event::CursorMoved { position: at }),
-                Event::Mouse(mouse::Event::ButtonPressed(Button::Right)),
-            ];
+            let mut messages = Vec::new();
             let _ = interface.update(
-                &events,
+                &[
+                    Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                    Event::Mouse(mouse::Event::ButtonPressed(button)),
+                ],
                 Cursor::Available(at),
                 renderer,
                 &mut clipboard::Null,
                 &mut messages,
             );
-            for published in messages {
-                let _ = ui.views().settle(published, &reads, &mut state);
-            }
-            state
+            messages
+                .into_iter()
+                .filter_map(|published| ui.views().settle(published, &reads, &mut view))
+                .find_map(|event| match event {
+                    UiEvent::Context(request) => Some(request),
+                    _ => None,
+                })
         };
-
-        let on_letter = right_click(center(boxes["mixer/a/channel"]), &mut renderer);
+        for path in ["mixer/a/channel", "mixer/a/volume"] {
+            let hit = request(center(boxes[path]), Button::Right, &mut renderer);
+            assert!(hit.is_none_or(|hit| hit.menu != "eq"), "{path}");
+        }
+        let outer = boxes["mixer/a/outer"];
         assert!(
-            !on_letter.flag("mixer/a"),
-            "secondary press on the channel letter must not open the EQ menu"
+            request(
+                Point::new(outer.x + outer.w / 2.0, outer.y + 20.0),
+                Button::Right,
+                &mut renderer
+            )
+            .is_none_or(|hit| hit.menu != "eq")
         );
-
-        let outer_top = Point::new(
-            boxes["mixer/a/outer"].x + boxes["mixer/a/outer"].w * 0.5,
-            boxes["mixer/a/outer"].y + 20.0,
-        );
-        let on_outer = right_click(outer_top, &mut renderer);
-        assert!(
-            !on_outer.flag("mixer/a"),
-            "secondary press on the outer column must not open the EQ menu"
-        );
-
-        let on_fader = right_click(center(boxes["mixer/a/volume"]), &mut renderer);
-        assert!(
-            !on_fader.flag("mixer/a"),
-            "secondary press on the fader must not open the EQ menu"
-        );
-
-        let on_eq = right_click(center(boxes["mixer/a/eq"]), &mut renderer);
-        assert!(
-            on_eq.flag("mixer/a"),
-            "secondary press on the EQ block must open that strip's EQ menu"
-        );
-        assert!(!on_eq.flag("mixer/b"));
+        for deck in ["a", "b"] {
+            let eq = boxes[&format!("mixer/{deck}/eq")];
+            let at = Point::new(eq.x + eq.w / 2.0, eq.y + 2.0);
+            assert!(request(at, Button::Left, &mut renderer).is_none());
+            let hit = request(at, Button::Right, &mut renderer).expect("the EQ padding answers");
+            assert_eq!(hit.menu, "eq");
+            assert_eq!(hit.scope.get("deck").map(String::as_str), Some(deck));
+            assert!(hit.key.ends_with("/eq"));
+            assert_eq!((hit.at.x, hit.at.y), (at.x, at.y));
+        }
+        let knob = request(
+            center(boxes["mixer/a/three-band/high-3"]),
+            Button::Right,
+            &mut renderer,
+        )
+        .expect("the EQ knob answers");
+        assert_eq!(knob.menu, "reset");
     }
 
     #[::kithara::test(native, tokio, timeout(Long))]
@@ -3613,8 +3972,8 @@ mod strip_geometry {
                     let volume_section = boxes[&format!("mixer/{deck}/volume-section")];
                     let fader = boxes[&format!("mixer/{deck}/volume")];
                     assert!(
-                        inner.h >= 400.0,
-                        "{label} {bands}-band deck {deck}: expected >= 400px strip height, got {inner:?}"
+                        (fader.h - 88.0).abs() < 1e-3,
+                        "{label} {bands}-band deck {deck}: expected the 88px fader, got {fader:?}"
                     );
                     assert!(
                         (eq.h - 184.0).abs() < 1e-3,
@@ -3642,16 +4001,18 @@ mod stage_visibility {
     use ::kithara::ui::{
         compile::{CompiledNode, CompiledUi},
         draw::Rect,
-        expand::{ControlSpec, ExpandedNode},
+        expand::{Binding, ControlSpec, ExpandedNode},
         module::{MeasureAxis, WaveStyle},
-        render::{Clock, Ctx, UiEvent, WriteValue},
+        render::{Clock, Ctx, ReadValue, Reads, UiEvent, Walk, WriteValue},
         view,
     };
     use kithara_test_utils::kithara;
 
     use super::{LAYOUTS, compile_ui, module_root};
     use crate::gui::{
+        app::Kithara,
         message::Message,
+        reads::ReadRoot,
         rig::Rig,
         ui::{
             cache::DeckLayout,
@@ -3669,10 +4030,10 @@ mod stage_visibility {
         }
     }
 
-    fn frame<'a>(ui: &'a CompiledUi, modules: &'a Modules, rect: Rect) -> Ctx<'a, 'a> {
+    fn frame<'a: 'r, 'r>(ui: &'a CompiledUi, reads: &'r dyn Reads, rect: Rect) -> Ctx<'a, 'r> {
         Ctx::new(
             ui,
-            modules,
+            reads,
             &view::EMPTY,
             ::kithara::ui::builtin::skin_doc(),
             Clock::default(),
@@ -3680,9 +4041,14 @@ mod stage_visibility {
         .with_viewport(Some(rect))
     }
 
+    fn window(state: &Kithara) -> Rect {
+        let size = state.ui.cache.window.size();
+        viewport(size.width, size.height)
+    }
+
     fn switches(mask: u8) -> Modules {
         let mut modules = Modules::default();
-        for (index, key) in ["ov", "mix", "lib", "cpu"].into_iter().enumerate() {
+        for (index, key) in Modules::ALL.into_iter().enumerate() {
             if mask & (1 << index) != 0 {
                 modules.toggle(key);
             }
@@ -3767,8 +4133,37 @@ mod stage_visibility {
         }
     }
 
-    fn check_stage(ui: &CompiledUi, layout: DeckLayout, modules: &Modules, rect: Rect) {
-        let ctx = frame(ui, modules, rect);
+    fn rail<'a>(ui: &'a CompiledUi, drawn: &[&'a ExpandedNode]) -> Vec<&'a str> {
+        drawn
+            .iter()
+            .filter_map(|node| match node {
+                ExpandedNode::Control {
+                    path,
+                    spec: ControlSpec::TabLarge { .. },
+                    ..
+                } => Some(ui.resolve(*path)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn check_menu(reads: &dyn Reads, module: &str, on_with_room: (bool, bool), diagnostic: &str) {
+        let expected = match on_with_room {
+            (false, _) => "off",
+            (true, true) => "shown",
+            (true, false) => "no room",
+        };
+        let state = reads.get(&format!("ui.module.state@module={module}"));
+        let wanted = Some(ReadValue::Text(expected));
+        assert_eq!(state, wanted, "{diagnostic}: {module}");
+    }
+
+    fn check_stage(ui: &CompiledUi, state: &Kithara) {
+        let (layout, modules) = (state.ui.cache.layout(), &state.ui.cache.modules);
+        let rect = window(state);
+        let root = ReadRoot::new(state);
+        let reads = Walk::new(&root);
+        let ctx = frame(ui, &reads, rect);
         let placed = ctx.modules_at(rect);
         let names: Vec<_> = placed.iter().map(|(name, _)| *name).collect();
         let diagnostic = format!("{layout:?} {}x{} {names:?}", rect.w, rect.h);
@@ -3776,30 +4171,46 @@ mod stage_visibility {
             .iter()
             .filter(|name| name.starts_with("deck-"))
             .count();
-        let full = match layout {
-            DeckLayout::Single => 451.0,
-            DeckLayout::Dual => 493.0,
+        let (full, plain) = match layout {
+            DeckLayout::Single => (451.0, 40.0),
+            DeckLayout::Dual => (493.0, 82.0),
         };
         let console = rect.h >= full;
+        let club = console && layout == DeckLayout::Dual && rect.w >= 1156.0;
+        let library = rect.h >= 252.0;
+        let master = rect.h >= 493.0 && rect.w >= 520.0;
+        for (module, room) in [
+            ("ov", console),
+            ("mix", club),
+            ("lib", library),
+            ("master", master),
+        ] {
+            check_menu(&reads, module, (modules.is_on(module), room), &diagnostic);
+        }
+        let overview = console && modules.is_on("ov");
+        let band = master && modules.is_on("master");
         for (name, expected) in [
             ("deck-a", console),
             ("bar", console),
-            ("overview", console && modules.is_on("ov")),
-            ("library", rect.h >= 252.0 && modules.is_on("lib")),
-            (
-                "deck-b",
-                console && layout == DeckLayout::Dual && rect.w >= 1156.0,
-            ),
-            (
-                "mixer",
-                console && layout == DeckLayout::Dual && rect.w >= 1156.0 && modules.is_on("mix"),
-            ),
+            ("overview", overview && !band),
+            ("band", band),
+            ("library", library && modules.is_on("lib")),
+            ("deck-b", club),
+            ("mixer", club && modules.is_on("mix")),
         ] {
             assert_eq!(
                 names.contains(&name),
                 expected,
                 "{diagnostic}: stage membership of {name}"
             );
+        }
+        if let Some((_, deck)) = placed.iter().find(|(name, _)| *name == "deck-a") {
+            let above = match (band, overview) {
+                (true, _) => 82.0,
+                (false, true) => plain,
+                (false, false) => 0.0,
+            };
+            assert_eq!(deck.y, 42.0 + above, "{diagnostic}: top of the console");
         }
 
         assert!(
@@ -3815,6 +4226,15 @@ mod stage_visibility {
         for (name, bounds) in &placed {
             controls(module_root(ui, name), ctx, bounds.w, &mut drawn);
         }
+        assert_eq!(
+            rail(ui, &drawn),
+            if band && overview {
+                vec!["band/rail/waves", "band/rail/master"]
+            } else {
+                Vec::new()
+            },
+            "{diagnostic}: tabs of the band"
+        );
         let mut views = BTreeMap::new();
         let mut play = false;
         let mut track = false;
@@ -3872,6 +4292,18 @@ mod stage_visibility {
                 );
             }
         }
+        if console {
+            let behind =
+                band && ctx.get("ui.band.selected@module=ov") != Some(ReadValue::Bool(true));
+            for letter in layout.letters() {
+                let wave = format!("deck.playback.waveform@deck={letter}");
+                assert_eq!(
+                    views.contains_key(&("overview", wave.as_str())),
+                    overview && !behind,
+                    "{diagnostic}: overview of deck {letter}"
+                );
+            }
+        }
         assert!(
             play && track && menu && window,
             "{diagnostic}: missing floor play={play} track={track} menu={menu} window={window}"
@@ -3880,21 +4312,128 @@ mod stage_visibility {
 
     #[kithara::test(timeout(Long))]
     fn every_layout_boundary_and_switch_combination_preserves_the_contract() {
+        let mut rig = Rig::offline();
         for layout in LAYOUTS {
             let ui = compile_ui(layout).unwrap();
-            let mut widths = vec![320.0, 420.0, 540.0, 640.0, 740.0, 860.0, 1120.0, 1250.0];
-            let mut heights = Vec::new();
+            let mut widths = vec![
+                320.0, 390.0, 420.0, 520.0, 540.0, 640.0, 740.0, 860.0, 1120.0, 1250.0,
+            ];
+            let mut heights = vec![451.0, 493.0];
             layout_edges(&ui.root, &mut widths, &mut heights);
             let widths = boundaries(widths, ui.min.w.min());
             let heights = boundaries(heights, ui.min.h.min());
-            for mask in 0..16 {
-                let modules = switches(mask);
+            rig.ui.ui.cache.set_layout(layout);
+            for mask in 0..1 << Modules::ALL.len() {
+                rig.ui.ui.cache.modules = switches(mask);
                 for width in &widths {
                     for height in &heights {
-                        check_stage(&ui, layout, &modules, viewport(*width, *height));
+                        let size = iced::Size::new(*width, *height);
+                        rig.ui.ui.cache.window.set_size(size);
+                        check_stage(&ui, &rig.ui);
                     }
                 }
             }
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Picture<'ui> {
+        modules: Vec<(&'ui str, Rect)>,
+        controls: Vec<[&'ui str; 3]>,
+    }
+
+    impl Picture<'_> {
+        fn draws(&self, prefix: &str) -> bool {
+            self.controls.iter().any(|row| row[0].starts_with(prefix))
+        }
+    }
+
+    fn picture<'a>(ui: &'a CompiledUi, state: &Kithara) -> Picture<'a> {
+        let rect = window(state);
+        let root = ReadRoot::new(state);
+        let reads = Walk::new(&root);
+        let ctx = frame(ui, &reads, rect);
+        let modules = ctx.modules_at(rect);
+        let mut drawn = Vec::new();
+        for (name, bounds) in &modules {
+            controls(module_root(ui, name), ctx, bounds.w, &mut drawn);
+        }
+        let key = |binding: &Option<Binding>| {
+            binding
+                .as_ref()
+                .map_or("", |binding| ui.resolve(binding.key))
+        };
+        let controls = drawn
+            .into_iter()
+            .filter_map(|node| match node {
+                ExpandedNode::Control {
+                    path, read, write, ..
+                } => Some([ui.resolve(*path), key(read), key(write)]),
+                _ => None,
+            })
+            .collect();
+        Picture { modules, controls }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_band_tab_changes_the_front_and_nothing_else() {
+        fn press(rig: &mut Rig, key: &str) {
+            let event = UiEvent::Write {
+                key: key.to_owned(),
+                value: WriteValue::Trigger,
+            };
+            assert!(translate(&mut rig.ui, event).is_none(), "{key} stays local");
+        }
+
+        fn resize(rig: &mut Rig, width: f32) {
+            let size = iced::Size::new(width, 760.0);
+            rig.ui.ui.cache.window.set_size(size);
+        }
+
+        let mut rig = Rig::offline();
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout)
+                .unwrap_or_else(|error| panic!("{layout:?} layout must compile: {error}"));
+            rig.ui.ui.cache.set_layout(layout);
+            resize(&mut rig, 1280.0);
+            let waves = picture(&ui, &rig.ui);
+            let tab = |path: &str| {
+                let bound = waves.controls.iter().find(|bound| bound[0] == path);
+                let [_, read, write] = *bound.unwrap_or_else(|| panic!("{path} is drawn"));
+                (read, write)
+            };
+            let (waves_read, waves_press) = tab("band/rail/waves");
+            let (master_read, master_press) = tab("band/rail/master");
+            assert!(rig.flag(waves_read) && !rig.flag(master_read));
+
+            press(&mut rig, master_press);
+            assert!(!rig.flag(waves_read) && rig.flag(master_read));
+            let master = picture(&ui, &rig.ui);
+            assert_eq!(master.modules, waves.modules, "{layout:?} tab");
+            assert!(!master.draws("band/front/ov/"), "{layout:?}: {master:?}");
+            check_stage(&ui, &rig.ui);
+            press(&mut rig, master_press);
+            assert_eq!(picture(&ui, &rig.ui), master, "{layout:?}: a second press");
+
+            resize(&mut rig, 519.0);
+            let narrow = picture(&ui, &rig.ui);
+            assert!(narrow.modules.iter().any(|(name, _)| *name == "overview"));
+            resize(&mut rig, 1280.0);
+            assert_eq!(picture(&ui, &rig.ui), master, "{layout:?}: room returns");
+
+            for module in ["ov", "master"] {
+                let toggle = format!("ui.module.toggle@module={module}");
+                press(&mut rig, &toggle);
+                let sole = picture(&ui, &rig.ui);
+                assert!(!sole.draws("band/rail/"), "{layout:?}: {sole:?}");
+                press(&mut rig, &toggle);
+                let restored = picture(&ui, &rig.ui);
+                assert_eq!(restored, master, "{layout:?}: {module} returns");
+            }
+
+            press(&mut rig, waves_press);
+            press(&mut rig, waves_press);
+            assert_eq!(picture(&ui, &rig.ui), waves, "{layout:?}: the round trip");
         }
     }
 
@@ -3941,12 +4480,9 @@ mod stage_visibility {
                 _ => {}
             }
         }
-        check_stage(
-            &ui,
-            DeckLayout::Dual,
-            &Modules::default(),
-            viewport(1280.0, 760.0),
-        );
+        let mut rig = Rig::offline();
+        rig.ui.ui.cache.modules.toggle("master");
+        check_stage(&ui, &rig.ui);
     }
 
     #[kithara::test]
@@ -4268,18 +4804,20 @@ mod stage_visibility {
         let mut table = String::from(
             "<!-- Generated by stage_visibility::stage_table from the shipped documents. -->\n\n| Layout | Width | Height | Placed modules |\n| --- | ---: | ---: | --- |\n",
         );
+        let mut rig = Rig::offline();
         for layout in LAYOUTS {
             let ui = compile_ui(layout).unwrap();
-            let full = match layout {
-                DeckLayout::Single => 451.0,
-                DeckLayout::Dual => 493.0,
+            rig.ui.ui.cache.set_layout(layout);
+            let heights: &[f32] = match layout {
+                DeckLayout::Single => &[42.0, 252.0, 451.0, 493.0],
+                DeckLayout::Dual => &[42.0, 252.0, 493.0],
             };
-            for height in [42.0, 252.0, full] {
+            for height in heights {
                 for width in [280.0, 540.0, 1108.0] {
-                    let modules = Modules::default();
-                    let rect = viewport(width, height);
-                    let names: Vec<_> = frame(&ui, &modules, rect)
-                        .modules_at(rect)
+                    let size = iced::Size::new(width, *height);
+                    rig.ui.ui.cache.window.set_size(size);
+                    let names: Vec<_> = picture(&ui, &rig.ui)
+                        .modules
                         .into_iter()
                         .map(|(name, _)| name)
                         .collect();
@@ -4339,21 +4877,6 @@ mod stage_visibility {
             reads.get("ui.module.state@module=mix"),
             Some(ReadValue::Text("off"))
         );
-    }
-
-    #[kithara::test(native, timeout(Long))]
-    fn master_volume_write_reaches_the_mix_owner() {
-        let mut rig = Rig::offline();
-        let event = UiEvent::Write {
-            key: "player.output.volume".to_owned(),
-            value: WriteValue::Scalar(0.35),
-        };
-        let message = translate(&mut rig.ui, event).expect("master volume has a command");
-        assert!(matches!(message, Message::Mix(_)));
-        rig.message(message);
-        rig.pump();
-        rig.frame();
-        assert!((rig.ui.snapshot.mix.group_master - 0.35).abs() < f32::EPSILON);
     }
 
     #[kithara::test(native)]
@@ -4751,6 +5274,18 @@ mod size_stability {
         key: &'static str,
         transpose: &'static str,
         gain: f64,
+        front: &'static str,
+        choice: &'static str,
+        limiter: Limiter,
+    }
+
+    #[derive(Clone)]
+    struct Limiter {
+        ceiling: f64,
+        caption: &'static str,
+        protection: &'static str,
+        enabled: bool,
+        reducing: bool,
     }
 
     impl LiveReads {
@@ -4782,6 +5317,33 @@ mod size_stability {
                 key: "",
                 transpose: "",
                 gain: 0.0,
+                front: "ov",
+                choice: "eq",
+                limiter: Limiter {
+                    ceiling: 1.0,
+                    caption: "0.0 dB",
+                    protection: "ON",
+                    enabled: true,
+                    reducing: false,
+                },
+            }
+        }
+
+        fn effects(&self, id: &str, named: bool) -> Option<ReadValue<'_>> {
+            match id {
+                "rack.slot" => Some(ReadValue::Scalar(0.0)),
+                "rack.control" | "mixer.route" | "mixer.filter" => {
+                    Some(ReadValue::Scalar(self.gain))
+                }
+                "rack.caption" => Some(ReadValue::Text(if self.playing { "100%" } else { "1%" })),
+                "master.limiter.ceiling" => Some(ReadValue::Scalar(self.limiter.ceiling)),
+                "master.limiter.caption" => Some(ReadValue::Text(self.limiter.caption)),
+                "master.limiter.protection" => Some(ReadValue::Text(self.limiter.protection)),
+                "master.limiter.enabled" => Some(ReadValue::Bool(self.limiter.enabled)),
+                "master.limiter.reducing" => Some(ReadValue::Bool(self.limiter.reducing)),
+                "master.slot.selected" => Some(ReadValue::Bool(named)),
+                "master.slot.absent" => Some(ReadValue::Bool(!named)),
+                _ => None,
             }
         }
 
@@ -4813,13 +5375,66 @@ mod size_stability {
                 key: "11m",
                 transpose: "+12",
                 gain: 1.0,
+                front: "ov",
+                choice: "eq",
+                limiter: Limiter {
+                    ceiling: 0.0,
+                    caption: "\u{2212}60.0 dB",
+                    protection: "OFF",
+                    enabled: false,
+                    reducing: true,
+                },
+            }
+        }
+
+        fn recording(&self, id: &str) -> Option<ReadValue<'_>> {
+            match id {
+                "ui.set.record_time" | "recording.bar_timer" => {
+                    Some(ReadValue::Text(if self.playing { "11:11:11" } else { "" }))
+                }
+                "recording.active" | "recording.clipped" => Some(ReadValue::Bool(self.playing)),
+                "recording.gain_travel" | "recording.gain" => Some(ReadValue::Scalar(self.gain)),
+                "recording.idle" => Some(ReadValue::Bool(!self.playing)),
+                "recording.timer" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "—"
+                })),
+                "recording.action" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "REC"
+                })),
+                "recording.size" => Some(ReadValue::Text(if self.playing {
+                    "234.5 MB"
+                } else {
+                    "— MB"
+                })),
+                "recording.gain_caption" => Some(ReadValue::Text(if self.playing {
+                    "+12 dB"
+                } else {
+                    "0 dB"
+                })),
+                "recording.levels" => Some(ReadValue::Stereo(StereoLevels::default())),
+                "recording.elapsed" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "00:00:00"
+                })),
+                "recording.bytes" => Some(ReadValue::Text(if self.playing {
+                    "4294967296"
+                } else {
+                    "0"
+                })),
+                _ => None,
             }
         }
     }
 
     impl Reads for LiveReads {
         fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
-            let (id, _) = ::kithara::ui::render::Scope::split(endpoint);
+            let (id, scope) = ::kithara::ui::render::Scope::split(endpoint);
+            let named = scope.get("choice") == Some(self.choice);
             if id.ends_with(".hidden") || id == "ui.module.hidden" {
                 return Some(ReadValue::Bool(false));
             }
@@ -4841,12 +5456,24 @@ mod size_stability {
                 "settings.value.app.output_block_frames" => {
                     Some(ReadValue::Scalar(if self.playing { 5.0 } else { 0.0 }))
                 }
-                "settings.value.app.waveform_fold"
+                "settings.value.limiter.release_ms"
+                | "settings.value.limiter.lookahead_ms"
+                | "settings.value.app.recording_split_frames"
+                | "settings.value.broadcast.bit_rate"
+                | "settings.value.broadcast.window"
+                | "settings.value.app.waveform_fold"
                 | "settings.value.queue.max_concurrent_loads"
                 | "mix.crossfade_duration_value" => {
                     Some(ReadValue::Scalar(if self.playing { 2.0 } else { 1.0 }))
                 }
-                "settings.text.app.waveform_fold"
+                "settings.value.broadcast.bind"
+                | "settings.value.broadcast.segment_target"
+                | "settings.text.limiter.release_ms"
+                | "settings.text.limiter.lookahead_ms"
+                | "settings.text.app.recording_split_frames"
+                | "settings.text.broadcast.bit_rate"
+                | "settings.text.broadcast.window"
+                | "settings.text.app.waveform_fold"
                 | "settings.text.queue.max_concurrent_loads"
                 | "mix.crossfade_duration_text" => {
                     Some(ReadValue::Text(if self.playing { "2" } else { "1" }))
@@ -4882,13 +5509,12 @@ mod size_stability {
                 | "ui.open_url.deck_b"
                 | "ui.window.can_open"
                 | "ui.set.recording"
-                | "recording.active"
-                | "recording.clipped"
                 | "broadcast.lan_enabled"
                 | "ui.module.on"
                 | "ui.window.active"
                 | "settings.reset_enabled"
                 | "deck.signal_path.clean"
+                | "master.slot.on"
                 | "deck.signal_path.stage_active" => Some(ReadValue::Bool(self.playing)),
                 "ui.layouts.active"
                 | "deck.track.title"
@@ -4903,19 +5529,6 @@ mod size_stability {
                 | "ui.open_url.error"
                 | "recording.last_error"
                 | "broadcast.last_error" => Some(ReadValue::Text(&self.layouts_active)),
-                "ui.set.record_time" => {
-                    Some(ReadValue::Text(if self.playing { "11:11:11" } else { "" }))
-                }
-                "recording.elapsed" => Some(ReadValue::Text(if self.playing {
-                    "11:11:11"
-                } else {
-                    "00:00:00"
-                })),
-                "recording.bytes" => Some(ReadValue::Text(if self.playing {
-                    "4294967296"
-                } else {
-                    "0"
-                })),
                 "broadcast.active_listeners"
                 | "broadcast.segments"
                 | "broadcast.dropped_samples" => {
@@ -4930,18 +5543,22 @@ mod size_stability {
                 "broadcast.hint" => Some(ReadValue::Text(&self.hint)),
                 "ui.app.version" => Some(ReadValue::Text(&self.version)),
                 "ui.window.count" => Some(ReadValue::Text(&self.window_count)),
+                "ui.band.front" => Some(ReadValue::Text(self.front)),
+                "ui.band.selected" => {
+                    Some(ReadValue::Bool(scope.get("module") == Some(self.front)))
+                }
                 "ui.modules.count" => Some(ReadValue::Text(&self.modules_count)),
                 "ui.module.state" => Some(ReadValue::Text(&self.module_state)),
-                "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
+                "master.slot.name" | "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
                 "deck.signal_path.verdict" => Some(ReadValue::Text(&self.signal_path)),
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
                 "settings.value.queue.playback_order"
                 | "settings.value.app.eq_bands"
-                | "recording.gain"
                 | "mix.crossfade_duration_unit_index"
                 | "mixer.gain"
                 | "deck.tempo.rate"
                 | "mix.crossfader"
+                | "master.slot.control"
                 | "player.output.volume" => Some(ReadValue::Scalar(self.gain)),
                 "mixer.volume" | "player.output.levels" => Some(ReadValue::Stereo(StereoLevels {
                     l: f32::from(self.playing),
@@ -4950,7 +5567,7 @@ mod size_stability {
                 })),
                 "deck.eq.high" | "deck.eq.mid" | "deck.eq.low" | "deck.eq.high_mid"
                 | "deck.eq.low_mid" => Some(ReadValue::Scalar(0.5)),
-                _ => None,
+                _ => self.effects(id, named).or_else(|| self.recording(id)),
             }
         }
     }
@@ -5018,6 +5635,26 @@ mod size_stability {
     }
 
     impl Mounted {
+        fn centers(&self) -> BTreeMap<(u32, u32), Vec<&str>> {
+            let mut targets = BTreeMap::new();
+            for path in &self.interactive {
+                let rect = self
+                    .rects
+                    .get(path)
+                    .unwrap_or_else(|| panic!("missing {path}"));
+                assert!(rect.w > 0.0 && rect.h > 0.0, "{path}: {rect:?}");
+                let point = (
+                    (rect.x + rect.w * 0.5).to_bits(),
+                    (rect.y + rect.h * 0.5).to_bits(),
+                );
+                targets
+                    .entry(point)
+                    .or_insert_with(Vec::new)
+                    .push(path.as_str());
+            }
+            targets
+        }
+
         fn expect_node(&mut self, node: &ExpandedNode, ui: &CompiledUi, ctx: Ctx<'_, '_>) {
             if let ExpandedNode::Popover { open, content, .. }
             | ExpandedNode::Modal { open, content, .. } = node
@@ -5027,12 +5664,6 @@ mod size_stability {
             }
             let (path, active) = match node {
                 ExpandedNode::Pressable { path, .. } => (*path, true),
-                ExpandedNode::Popover { anchor, .. } => {
-                    let ExpandedNode::Pressable { path, .. } = anchor.as_ref() else {
-                        panic!("expected a pressable popover anchor");
-                    };
-                    (*path, true)
-                }
                 ExpandedNode::Control {
                     path, spec, read, ..
                 } => (
@@ -5052,7 +5683,9 @@ mod size_stability {
                         | ControlSpec::Fader { .. }
                         | ControlSpec::Crossfader { .. }
                         | ControlSpec::Range
-                        | ControlSpec::VuStereo { .. }
+                        | ControlSpec::VuStereo {
+                            style: ::kithara::ui::module::VuStereoStyle::Main,
+                        }
                         | ControlSpec::VuVertical { .. } => {
                             let binding = read.as_ref().unwrap_or_else(|| {
                                 panic!("missing binding for {}", ui.resolve(*path))
@@ -5076,26 +5709,6 @@ mod size_stability {
                     self.declared.insert(ui.resolve(path).to_owned());
                 }
             }
-        }
-
-        fn centers(&self) -> BTreeMap<(u32, u32), Vec<&str>> {
-            let mut targets = BTreeMap::new();
-            for path in &self.interactive {
-                let rect = self
-                    .rects
-                    .get(path)
-                    .unwrap_or_else(|| panic!("missing {path}"));
-                assert!(rect.w > 0.0 && rect.h > 0.0, "{path}: {rect:?}");
-                let point = (
-                    (rect.x + rect.w * 0.5).to_bits(),
-                    (rect.y + rect.h * 0.5).to_bits(),
-                );
-                targets
-                    .entry(point)
-                    .or_insert_with(Vec::new)
-                    .push(path.as_str());
-            }
-            targets
         }
     }
 
@@ -5193,10 +5806,10 @@ mod size_stability {
                 out.rects
                     .insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
                 let mut layers = layout.children();
-                if layout.children().count() == children.len() + 1 {
+                let mounted = flow_children(children, ctx);
+                if layout.children().count() == mounted.len() + 1 {
                     layers.next();
                 }
-                let mounted = flow_children(children, ctx);
                 assert_eq!(mounted.len(), layers.len());
                 for (child, child_layout) in mounted.into_iter().zip(layers) {
                     walk_boxes(child, ui, ctx, viewport, child_layout, out);
@@ -5233,6 +5846,18 @@ mod size_stability {
                     layout,
                     out,
                 );
+            }
+            ExpandedNode::Scroll {
+                child,
+                pinned: true,
+                ..
+            } => {
+                let ExpandedNode::Column { children, .. } = child.as_ref() else {
+                    panic!("section parts")
+                };
+                for (part, area) in children.iter().zip(layout.children()) {
+                    walk_boxes(part, ui, ctx, viewport, area, out);
+                }
             }
             ExpandedNode::Placed { child, .. } | ExpandedNode::Scroll { child, .. } => {
                 walk_boxes(child, ui, ctx, viewport, first_child(layout), out);
@@ -5589,7 +6214,7 @@ mod size_stability {
         boxes
     }
 
-    async fn renderer() -> Renderer {
+    pub(super) async fn renderer() -> Renderer {
         load_once().expect("toolkit fonts load");
         Renderer::new(SANS, 14.0.into(), Some("tiny-skia"))
             .await
@@ -5733,6 +6358,134 @@ mod size_stability {
     }
 
     #[::kithara::test(native, tokio, timeout(Long))]
+    async fn the_band_keeps_its_rail_and_centres_a_single_overview() {
+        let renderer = renderer().await;
+        let bounds = Size::new(520.0, 82.0);
+        let box_at = |x, y, w, h| Rect { x, y, w, h };
+        for (layout, alone, drop) in [
+            (DeckLayout::Single, 40.0, 21.0),
+            (DeckLayout::Dual, 82.0, 0.0),
+        ] {
+            let ui = compile_ui(layout).expect("the shipped layout compiles");
+            let view = ViewState::new();
+            let lay_out = |instance, bounds| {
+                let reads = LiveReads::compact();
+                lay_out_module(&ui, &renderer, instance, bounds, &reads, &view)
+            };
+            let band = lay_out("band", bounds);
+            let overview = lay_out("overview", Size::new(499.0, alone));
+            assert_same_rect(band["tabs"], box_at(0.0, 0.0, 20.0, 82.0), "tabs");
+            assert_same_rect(band["front"], box_at(21.0, 0.0, 499.0, 82.0), "front");
+            for deck in layout.letters() {
+                let wave = overview[&format!("overview/{deck}/wave")];
+                let shown = band[&format!("band/front/ov/{deck}/wave")];
+                let expected = box_at(wave.x + 21.0, wave.y + drop, wave.w, wave.h);
+                assert_same_rect(shown, expected, &format!("{layout:?}: {deck}"));
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn master_size_stability_holds_when_its_reads_change() {
+        let renderer = renderer().await;
+        let bounds = Size::new(1177.0, 82.0);
+        let box_at = |x, y, w, h| Rect { x, y, w, h };
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).expect("the shipped layout compiles");
+            let view = ViewState::new();
+            let [idle, limiting] = [LiveReads::compact(), LiveReads::wide()].map(|reads| {
+                let front = "master";
+                let reads = LiveReads { front, ..reads };
+                lay_out_module(&ui, &renderer, "band", bounds, &reads, &view)
+            });
+            let ceiling = "band/front/master/body/fx/ceiling";
+            let caption = "band/front/master/body/fx/caption";
+            for (name, rect) in [
+                ("head", box_at(21.0, 0.0, 103.0, 82.0)),
+                ("fx-track", box_at(21.0, 0.0, 103.0, 21.0)),
+                ("clock-track", box_at(21.0, 62.0, 103.0, 20.0)),
+                ("column-1", box_at(125.0, 0.0, 210.0, 82.0)),
+                ("limiter-head", box_at(968.0, 0.0, 209.0, 20.0)),
+                (ceiling, box_at(1059.5, 25.0, 26.0, 26.0)),
+                (caption, box_at(968.0, 52.0, 209.0, 7.0)),
+                ("protection-face", box_at(968.0, 64.0, 209.0, 18.0)),
+            ] {
+                assert_same_rect(idle[name], rect, name);
+            }
+            assert_same_boxes(&idle, &limiting, "master");
+            let mut recorder = ViewState::new();
+            recorder.stand("band/block", "rec");
+            for width in [520.0, bounds.width] {
+                let measure = |view: &ViewState, reads: LiveReads| {
+                    let reads = LiveReads {
+                        front: "master",
+                        ..reads
+                    };
+                    lay_out_module(&ui, &renderer, "band", Size::new(width, 82.0), &reads, view)
+                };
+                let fx = measure(&view, LiveReads::compact());
+                let rec = measure(&recorder, LiveReads::compact());
+                let running = measure(&recorder, LiveReads::wide());
+                assert_same_boxes(&rec, &running, "recorder");
+                for name in [
+                    "head",
+                    "fx-track",
+                    "rec-track",
+                    "live-track",
+                    "clock-track",
+                    "body",
+                ] {
+                    assert_same_rect(fx[name], rec[name], name);
+                }
+                assert_eq!(rec["body"].h, 82.0);
+                assert_eq!(rec["band/front/master/body/rec/gain"].w, 26.0);
+                assert_eq!(rec["band/front/master/body/rec/levels"].w, 79.0);
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    #[case::sub(1280.0, "sub", &[("sub/dial", 102.0)])]
+    #[case::eq(1280.0, "eq", &[("low/dial", 38.0), ("mid/dial", 102.0), ("high/dial", 166.0)])]
+    #[case::glue(1280.0, "glue", &[("glue/dial", 102.0)])]
+    #[case::drive(1280.0, "drive", &[("drive/dial", 102.0)])]
+    #[case::empty(1280.0, "empty", &[("rest-dial", 102.0)])]
+    #[case::four_eq_in_the_least_room(520.0, "eq", &[("low/dial", 0.0), ("mid/dial", 26.0), ("high/dial", 52.0)])]
+    async fn each_choice_stands_in_the_same_slot(
+        #[case] width: f32,
+        #[case] choice: &'static str,
+        #[case] dials: &[(&str, f32)],
+    ) {
+        let renderer = renderer().await;
+        let ui = dual_ui();
+        let bounds = Size::new(width, 82.0);
+        let reads = LiveReads {
+            choice,
+            front: "master",
+            ..LiveReads::compact()
+        };
+        let boxes = lay_out_module(&ui, &renderer, "band", bounds, &reads, &ViewState::new());
+        let stands = |name: &str, x, y, w, h| {
+            assert_same_rect(boxes[name], Rect { x, y, w, h }, name);
+        };
+        let column = (width - 125.0) / 5.0;
+        let fourth = 125.0 + column * 3.0;
+        stands("set", 111.0, 8.0, 5.0, 5.0);
+        stands("switch", fourth, 64.0, column - 1.0, 18.0);
+        let limiter = fourth + column + 1.0;
+        stands("limiter-face", limiter, 0.0, column - 1.0, 82.0);
+        for slot in [1.0, 2.0, 3.0, 4.0] {
+            let x = 125.0 + column * (slot - 1.0);
+            let part = |name| format!("band/front/master/body/fx/slot-{slot}/{name}");
+            stands(&part("picker"), x, 0.0, column - 1.0, 20.0);
+            stands(&format!("rule-{slot}"), x + column - 1.0, 0.0, 1.0, 82.0);
+            for (dial, at) in dials {
+                stands(&part(dial), x + at, 25.0, 26.0, 26.0);
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn strip_size_stability_holds_when_live_strip_reads_change() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -5801,7 +6554,7 @@ mod size_stability {
                 package.registry(),
                 package.skin().document(),
                 package.text(),
-                &UiConfig::default(),
+                &crate::gui::menu::prepared(&UiConfig::default()),
                 &view,
             )
             .unwrap();
@@ -5929,5 +6682,652 @@ mod size_stability {
         for reads in settings_updates() {
             assert_same_boxes(&before, &measure(&reads), "settings rows");
         }
+    }
+}
+
+#[cfg(all(feature = "masonry", not(target_arch = "wasm32")))]
+mod master_unit {
+    use std::{fmt::Write, mem};
+
+    use ::kithara::{
+        effects::MasterFx,
+        host::{FxParamChange, FxSlotAddress, FxSlotChange, FxSlotEdit, HostSettingsControl},
+        platform::time::Duration,
+        ui::{
+            app::{App, Ui},
+            geom::Pt,
+            interact::iced::input_at,
+        },
+    };
+    use iced::{
+        Event, Size,
+        advanced::clipboard,
+        keyboard::{
+            self, Location,
+            key::{Code, Named, Physical},
+        },
+        mouse::{self, Button, Cursor},
+    };
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::{
+        engine::{AppCmd, mock},
+        gui::{
+            retained::Studio,
+            rig::Rig,
+            test_fixture::{
+                retained::{centre, laid, press, studio, studio_over},
+                studio_rack,
+            },
+            view::view as window,
+        },
+    };
+
+    type Snapshots = Arc<ArcSwap<EngineSnapshot>>;
+
+    const WINDOW: (u32, u32) = (1440, 900);
+    const FX: &str = "band/front/master/fx-name";
+    const REC: &str = "band/front/master/rec-name";
+    const WAVES: &str = "band/rail/waves";
+    const NAME: &str = "band/front/master/body/fx/limiter-name";
+    const CEILING: &str = "band/front/master/body/fx/ceiling";
+    const STATE: &str = "band/front/master/body/fx/protection-state";
+    const AMOUNT: &str = "band/front/master/body/fx/slot-3/glue/dial";
+    const DRIVE_ROW: &str = "band/front/master/body/fx/choices-1/drive/name";
+    const REST: &str = "band/front/master/body/fx/slot-4/rest-dial";
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        Click(&'static str),
+        Hover(&'static str),
+        Sweep(&'static str, bool),
+        Across(Pt),
+        Down(&'static str, f32, f32),
+        Rise(f32),
+        Up,
+        Key(Named, Code),
+        Hide,
+        Show,
+        Replace,
+    }
+
+    const ENTER: Act = Act::Key(Named::Enter, Code::Enter);
+    const ESCAPE: Act = Act::Key(Named::Escape, Code::Escape);
+    const NEXT: Act = Act::Key(Named::ArrowDown, Code::ArrowDown);
+    const PREV: Act = Act::Key(Named::ArrowUp, Code::ArrowUp);
+    const SPACE: Act = Act::Key(Named::Space, Code::Space);
+
+    fn session() -> Snapshots {
+        let mut shown = EngineSnapshot::unpublished();
+        shown.fx = studio_rack();
+        Arc::new(ArcSwap::from_pointee(shown))
+    }
+
+    fn mastering(check: impl FnOnce(&mut Ui<'_, Studio>, &Snapshots)) -> usize {
+        let snapshots = session();
+        let shared = Arc::clone(&snapshots);
+        studio_over(Vec::new(), WINDOW, shared, ("", true), |ui| {
+            check(ui, &snapshots)
+        })
+    }
+
+    fn replace(snapshots: &Snapshots) {
+        let mut shown = EngineSnapshot::clone(&snapshots.load());
+        let (index, value) = (1, shown.fx.parameter(FxSlotAddress::Master(1), 1));
+        let value = *value.expect("EQ holds MID").descriptor().range().end();
+        for edit in [
+            FxSlotEdit::Select(Some(MasterFx::Tone)),
+            FxSlotEdit::Control(MasterFx::Tone, FxParamChange { index, value }),
+        ] {
+            let slot = FxSlotAddress::Master(2);
+            let cells = shown.fx.resolve(&[FxSlotChange { slot, edit }]);
+            for cell in cells.expect("the slot takes EQ") {
+                shown.fx.apply(cell, None);
+            }
+        }
+        snapshots.store(Arc::new(shown));
+    }
+
+    fn events(act: Act, at: Pt) -> Vec<Event> {
+        let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+        let at = at.into();
+        let down = Event::Mouse(mouse::Event::ButtonPressed(Button::Left));
+        let up = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
+        match act {
+            Act::Click(_) => vec![moved(at), down, up],
+            Act::Sweep(_, true) => vec![down, moved(at), up],
+            Act::Sweep(_, false) => vec![down, moved(at)],
+            Act::Across(from) => vec![moved(from.into()), down, moved(at), up],
+            Act::Down(..) => vec![moved(at), down],
+            Act::Up => vec![up],
+            Act::Key(key, code) => typed(key, code).into(),
+            _ => vec![moved(at)],
+        }
+    }
+
+    fn play(ui: &mut Ui<'_, Studio>, snapshots: &Snapshots, acts: &[Act]) -> Vec<Pt> {
+        press(ui, "band/rail/master");
+        let mut at = centre(ui, FX);
+        let mut trace = Vec::new();
+        for &act in acts {
+            let mut cursor = Cursor::Available(at.into());
+            match act {
+                Act::Click(name) => at = centre(ui, &format!("band/front/master/body/fx/{name}")),
+                Act::Hover(path) | Act::Sweep(path, _) => at = centre(ui, path),
+                Act::Down(path, right, down) => {
+                    at = centre(ui, path);
+                    at.x += right;
+                    at.y += down;
+                }
+                Act::Rise(up) => at.y -= up,
+                Act::Hide => ui.resize((1440, 480), 1.0),
+                Act::Show => ui.resize(WINDOW, 1.0),
+                Act::Replace => {
+                    replace(snapshots);
+                    ui.frame(Duration::ZERO);
+                }
+                Act::Up | Act::Key(..) | Act::Across(_) => {}
+            }
+            if !matches!(act, Act::Hide | Act::Show | Act::Replace) {
+                for event in events(act, at) {
+                    if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
+                        cursor = Cursor::Available(position);
+                    }
+                    ui.input(input_at(&event, cursor).expect("a portable input"));
+                }
+            }
+            trace.push(at);
+        }
+        trace
+    }
+
+    fn typed(key: Named, code: Code) -> [Event; 2] {
+        let key = keyboard::Key::Named(key);
+        let (location, modifiers) = (Location::Standard, keyboard::Modifiers::empty());
+        let physical_key = Physical::Code(code);
+        [
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                location,
+                modifiers,
+                physical_key,
+                key: key.clone(),
+                modified_key: key.clone(),
+                text: None,
+                repeat: false,
+            }),
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                location,
+                modifiers,
+                physical_key,
+                key: key.clone(),
+                modified_key: key,
+            }),
+        ]
+    }
+
+    fn replay(rig: &mut Rig, acts: &[Act], trace: &[Pt]) -> Vec<String> {
+        let mut renderer = futures::executor::block_on(size_stability::renderer());
+        let mut cache = Cache::default();
+        let mut gestures = Vec::new();
+        rig.ui.ui.cache.modules.request_front("master");
+        let mut size = Size::new(1440.0, 900.0);
+        rig.message(Message::WindowResized(size));
+        for (&act, &at) in acts.iter().zip(trace) {
+            if matches!(act, Act::Replace) {
+                replace(&rig.snapshots);
+                rig.frame();
+            } else if matches!(act, Act::Hide | Act::Show) {
+                size.height = if act == Act::Show { 900.0 } else { 480.0 };
+                rig.message(Message::WindowResized(size));
+            }
+            let events = events(act, at);
+            let together = matches!(act, Act::Sweep(..) | Act::Across(_));
+            let batch = if together { events.len() } else { 1 };
+            for batch in events.chunks(batch) {
+                let mut messages = Vec::new();
+                let view = window(&rig.ui, rig.ui.window_id);
+                let mut ui = UserInterface::build(view, size, mem::take(&mut cache), &mut renderer);
+                let cursor = Cursor::Available(at.into());
+                let mut clipboard = clipboard::Null;
+                let _ = ui.update(batch, cursor, &mut renderer, &mut clipboard, &mut messages);
+                cache = ui.into_cache();
+                for message in messages {
+                    if let Message::Ui(Published::Gesture { path, .. }) = &message {
+                        gestures.push(path.clone());
+                    }
+                    rig.message(message);
+                }
+            }
+        }
+        gestures
+    }
+
+    fn limiter(reads: &dyn Reads) -> (bool, String) {
+        match (
+            reads.get("master.limiter.enabled"),
+            reads.get("master.limiter.caption"),
+        ) {
+            (Some(ReadValue::Bool(enabled)), Some(ReadValue::Text(caption))) => {
+                (enabled, caption.to_owned())
+            }
+            other => panic!("the limiter draws {other:?}"),
+        }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::the_words_of_the_switch(&[Act::Down(STATE, 0.0, 0.0), Act::Up], (false, "\u{2212}0.2 dB"))]
+    #[case::a_key_on_the_switch(&[Act::Down(STATE, 0.0, 0.0), Act::Up, ENTER], (true, "\u{2212}0.2 dB"))]
+    #[case::a_key_after_the_dial(&[Act::Down(STATE, 0.0, 0.0), Act::Up, Act::Down(CEILING, 0.0, 0.0), Act::Up, ENTER], (false, "\u{2212}0.3 dB"))]
+    #[case::the_name_takes_no_press(&[Act::Down(NAME, 0.0, 0.0), Act::Up, ENTER], (true, "\u{2212}0.2 dB"))]
+    #[case::a_drag(&[Act::Down(CEILING, 0.0, 0.0), Act::Rise(-14.0), Act::Up, Act::Rise(-28.0)], (true, "\u{2212}1.4 dB"))]
+    #[case::release_over_the_switch(&[Act::Down(CEILING, 0.0, 0.0), Act::Rise(-35.0), Act::Up], (true, "\u{2212}3.2 dB"))]
+    #[case::hiding_ends_the_drag(&[Act::Down(CEILING, 0.0, 0.0), Act::Rise(-14.0), Act::Hide, Act::Rise(-28.0), Act::Show, Act::Rise(-28.0)], (true, "\u{2212}1.4 dB"))]
+    #[case::hiding_takes_the_keys(&[Act::Down(STATE, 0.0, 0.0), Act::Up, Act::Hide, ENTER, Act::Show, ENTER], (false, "\u{2212}0.2 dB"))]
+    fn both_hosts_drive_the_limiter_alike(#[case] acts: &[Act], #[case] drawn: (bool, &str)) {
+        let drawn = (drawn.0, drawn.1.to_owned());
+        let mut trace = Vec::new();
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &session(), acts);
+            assert_eq!(ui.app().reads(limiter), drawn, "retained");
+        });
+        let mut rig = Rig::offline();
+        replay(&mut rig, acts, &trace);
+        let root = ReadRoot::new(&rig.ui);
+        assert_eq!(limiter(&Walk::new(&root)), drawn, "immediate");
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::release_later(&[Act::Hover(CEILING), Act::Sweep(STATE, false), Act::Up], true)]
+    #[case::release_together(&[Act::Hover(CEILING), Act::Sweep(STATE, true)], true)]
+    #[case::switch(&[Act::Hover(STATE), Act::Sweep(STATE, true)], false)]
+    fn iced_routes_a_batch_from_the_point_of_press(#[case] acts: &[Act], #[case] enabled: bool) {
+        let mut trace = Vec::new();
+        let mut expected = None;
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &session(), acts);
+            expected = Some(ui.app().reads(limiter));
+        });
+        let mut rig = Rig::offline();
+        let gestures = replay(&mut rig, acts, &trace);
+        let drawn = limiter(&Walk::new(&ReadRoot::new(&rig.ui)));
+        let commands = rig.apply();
+        assert_eq!(drawn.0, enabled, "{drawn:?}, {gestures:?}, {commands:?}");
+        assert_eq!(Some(drawn), expected);
+        assert_eq!(commands.len(), 1);
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_second_drag_starts_where_the_first_released_the_ceiling() {
+        let acts = [
+            Act::Down(CEILING, 0.0, -6.0),
+            Act::Rise(-6.0),
+            Act::Up,
+            Act::Sweep(STATE, true),
+        ];
+        let mut trace = Vec::new();
+        let mut expected = None;
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &session(), &acts);
+            expected = Some(ui.app().reads(limiter));
+        });
+        let mut rig = Rig::offline();
+        let gestures = replay(&mut rig, &acts, &trace);
+        let drawn = limiter(&Walk::new(&ReadRoot::new(&rig.ui)));
+        assert_eq!(gestures, [CEILING, CEILING]);
+        assert!(drawn.0, "{drawn:?}, {gestures:?}");
+        assert_eq!(Some(drawn), expected);
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn iced_routes_a_popover_batch_from_the_point_of_press() {
+        let click = Act::Click("slot-2/number");
+        let mut rig = Rig::mastering();
+        rig.frame();
+        mastering(|ui, snapshots| {
+            let mut trace = play(ui, snapshots, &[click]);
+            let from = centre(ui, "band/front/master/body/fx/choices-2/sub/name");
+            trace.push(centre(ui, "band/front/master/body/fx/choices-2/empty/name"));
+            replay(&mut rig, &[click, Act::Across(from)], &trace);
+        });
+        assert_eq!(slots(&rig)[1], "SUB off 0.683");
+        assert!(!rig.ui.ui.view().flag("master-slot-2"));
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::the_words_of_fx(FX, 0.0, 0.0, Some("fx"))]
+    #[case::the_rec_track(REC, 0.0, 0.0, Some("rec"))]
+    #[case::the_live_track(FX, 0.0, 41.0, None)]
+    #[case::the_clock_track(FX, 0.0, 61.5, None)]
+    #[case::the_first_slot(NAME, -1052.0, 30.0, None)]
+    #[case::the_fourth_slot(NAME, -263.0, 30.0, None)]
+    fn only_fx_and_rec_select_a_block(
+        #[case] path: &'static str,
+        #[case] right: f32,
+        #[case] down: f32,
+        #[case] expected: Option<&str>,
+    ) {
+        let acts = [Act::Down(path, right, down), Act::Up, ENTER];
+        let mut trace = Vec::new();
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &session(), &acts);
+            assert_eq!(ui.view().page("band/block"), expected, "retained");
+        });
+        let gestures = replay(&mut Rig::offline(), &acts, &trace);
+        let paths = expected.map_or_else(Vec::new, |name| {
+            vec![format!("band/front/master/{name}"); 2]
+        });
+        assert_eq!(gestures, paths, "immediate");
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::switch(&[REC], "rec")]
+    #[case::repress(&[REC, REC], "rec")]
+    #[case::return_to_fx(&[REC, REC, FX], "fx")]
+    fn leaving_the_slot_list_keeps_the_rack(#[case] pages: &[&'static str], #[case] last: &str) {
+        let mut acts = vec![Act::Click("slot-2/number")];
+        for &path in pages {
+            acts.extend([Act::Down(path, 0.0, 0.0), Act::Up]);
+        }
+        let check = |view: &ViewState| {
+            assert_eq!(view.page("band/block"), Some(last));
+            assert!(!view.flag("master-slot-2"));
+        };
+        let mut trace = Vec::new();
+        let commands = mastering(|ui, snapshots| {
+            trace = play(ui, snapshots, &acts);
+            check(ui.view());
+        });
+        assert_eq!(commands, 0);
+        let mut rig = Rig::mastering();
+        rig.frame();
+        replay(&mut rig, &acts, &trace);
+        check(rig.ui.ui.view());
+        assert_eq!(slots(&rig), START);
+        assert!(matches!(
+            rig.commands.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    const START: [&str; 4] = [
+        "SUB off 0.683",
+        "EQ off 0.500 0.500 0.500",
+        "GLUE off 0.333",
+        "DRIVE off 0.250",
+    ];
+
+    fn slot(reads: &dyn Reads, number: u8) -> String {
+        const KNOBS: [(&str, u8); 4] = [("sub", 1), ("eq", 3), ("glue", 1), ("drive", 1)];
+        let read = |name: &str, scope: String| {
+            let key = format!("master.slot.{name}@{scope}slot={number}");
+            reads.get(&key).unwrap_or_else(|| panic!("no `{key}`"))
+        };
+        let ReadValue::Text(name) = read("name", String::new()) else {
+            panic!("slot {number} draws its name");
+        };
+        let on = read("on", String::new()) == ReadValue::Bool(true);
+        let mut drawn = format!("{name} {}", if on { "on" } else { "off" });
+        for (choice, knobs) in KNOBS {
+            if read("absent", format!("choice={choice},")) == ReadValue::Bool(true) {
+                continue;
+            }
+            for param in 0..knobs {
+                let ReadValue::Scalar(travel) =
+                    read("control", format!("choice={choice},param={param},"))
+                else {
+                    panic!("slot {number} draws a pointer for {choice} {param}");
+                };
+                write!(drawn, " {travel:.3}").expect("a string takes the text");
+            }
+        }
+        let choices = ["sub", "eq", "glue", "drive", "empty"];
+        let marked = choices.iter().filter(|choice| {
+            read("selected", format!("choice={choice},")) == ReadValue::Bool(true)
+        });
+        assert_eq!(marked.count(), 1, "slot {number} marks one choice");
+        drawn
+    }
+
+    fn slots(rig: &Rig) -> [String; 4] {
+        let root = ReadRoot::new(&rig.ui);
+        [1, 2, 3, 4].map(|number| slot(&Walk::new(&root), number))
+    }
+
+    fn asked(rig: &mut Rig, key: &str, value: WriteValue) -> Option<Message> {
+        let key = format!("master.slot.{key}");
+        translate(&mut rig.ui, UiEvent::Write { key, value })
+    }
+
+    fn ask(rig: &mut Rig, key: &str, value: WriteValue) {
+        let message = asked(rig, key, value).expect("the write asks for a slot edit");
+        rig.message(message);
+    }
+
+    fn answer(rig: &mut Rig) {
+        mock::render(rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+        rig.engine.publish();
+        rig.frame();
+        assert!(rig.snapshots.load().unsettled.is_empty());
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::the_number_opens_the_list(&[Act::Click("slot-1/number")], &[], Some(1))]
+    #[case::the_name_opens_the_list(&[Act::Click("slot-4/name")], &[], Some(4))]
+    #[case::navigation_only(&[Act::Click("slot-4/name"), PREV], &[], Some(4))]
+    #[case::enter_selects_drive(&[Act::Click("slot-3/number"), NEXT, ENTER], &[(3, "DRIVE off 0.250")], None)]
+    #[case::enter_selects_empty(&[Act::Click("slot-4/name"), NEXT, ENTER], &[(4, "\u{2014} off")], None)]
+    #[case::space_selects_eq(&[Act::Click("slot-4/name"), PREV, PREV, SPACE], &[(4, "EQ off 0.500 0.500 0.500")], None)]
+    #[case::the_picker_again(&[Act::Click("slot-1/number"), Act::Click("slot-1/number")], &[], None)]
+    #[case::a_row_by_its_square(&[Act::Click("slot-1/number"), Act::Down(DRIVE_ROW, -53.0, 0.0), Act::Up, ENTER], &[(1, "DRIVE off 0.250")], None)]
+    #[case::a_row_by_its_name(&[Act::Click("slot-1/number"), Act::Click("choices-1/drive/name"), ENTER], &[(1, "DRIVE off 0.250")], None)]
+    #[case::the_row_below_the_band(&[Act::Click("slot-4/number"), Act::Click("choices-4/empty/name")], &[(4, "\u{2014} off")], None)]
+    #[case::empty_is_inert(&[Act::Click("slot-4/number"), Act::Click("choices-4/empty/name"), Act::Click("slot-4/off-state"), ENTER, Act::Down(REST, 0.0, 0.0), Act::Rise(14.0), Act::Up, ENTER], &[(4, "\u{2014} off")], None)]
+    #[case::a_refill_waits_for_its_switch(&[Act::Click("slot-4/number"), Act::Click("choices-4/empty/name"), Act::Click("slot-4/number"), Act::Click("choices-4/glue/name")], &[(4, "GLUE off 0.333")], None)]
+    #[case::the_switch(&[Act::Click("slot-2/on-state")], &[(2, "EQ on 0.500 0.500 0.500")], None)]
+    #[case::the_switch_twice(&[Act::Click("slot-2/on-state"), ENTER], &[], None)]
+    #[case::another_picker_shuts_the_list(&[Act::Click("slot-1/number"), Act::Click("slot-2/number")], &[], None)]
+    #[case::the_edit_goes_to_the_last_picker(&[Act::Click("slot-1/number"), Act::Click("slot-2/number"), Act::Click("slot-2/number"), Act::Click("choices-2/sub/name")], &[(2, "SUB off 0.683")], None)]
+    #[case::fx_shuts_the_list(&[Act::Click("slot-1/number"), Act::Down(FX, 0.0, 0.0), Act::Up], &[], None)]
+    #[case::escape(&[Act::Click("slot-1/number"), ESCAPE], &[], None)]
+    #[case::cancel_navigation(&[Act::Click("slot-1/number"), NEXT, ESCAPE], &[], None)]
+    #[case::a_press_outside(&[Act::Click("slot-1/number"), Act::Click("slot-3/on-state")], &[], None)]
+    #[case::leaving_master(&[Act::Click("slot-1/number"), Act::Down(WAVES, 0.0, 0.0), Act::Up, Act::Down(WAVES, 0.0, 0.0), Act::Up], &[], None)]
+    #[case::hiding_the_picker_closes_its_list(&[Act::Click("slot-1/number"), Act::Hide, Act::Show], &[], None)]
+    #[case::a_caption_takes_no_press(&[Act::Click("slot-2/low/caption"), ENTER], &[], None)]
+    #[case::a_drag(&[Act::Down(AMOUNT, 0.0, 0.0), Act::Rise(14.0), Act::Up, Act::Rise(14.0)], &[(3, "GLUE off 0.433")], None)]
+    #[case::a_reset(&[Act::Down(AMOUNT, 0.0, 0.0), Act::Rise(14.0), Act::Up, ENTER], &[], None)]
+    #[case::a_drag_ends_with_its_knob(&[Act::Down(AMOUNT, 0.0, 0.0), Act::Rise(14.0), Act::Replace, Act::Rise(14.0), Act::Up, ENTER], &[(3, "EQ off 0.500 1.000 0.500")], None)]
+    fn both_hosts_drive_the_slots_alike(
+        #[case] acts: &[Act],
+        #[case] edited: &[(u8, &str)],
+        #[case] list: Option<u8>,
+    ) {
+        let open = |view: &ViewState| {
+            let open = |slot: &u8| view.flag(&format!("master-slot-{slot}"));
+            (1..=4).filter(open).collect::<Vec<_>>()
+        };
+        let mut drawn = START.map(str::to_owned);
+        for (number, slot) in edited {
+            drawn[usize::from(*number) - 1] = (*slot).to_owned();
+        }
+        let expected = (drawn, list.into_iter().collect::<Vec<_>>());
+        let mut trace = Vec::new();
+        let commands = mastering(|ui, snapshots| {
+            trace = play(ui, snapshots, acts);
+            let shown = ui.app().reads(|r| [1, 2, 3, 4].map(|n| slot(r, n)));
+            assert_eq!((shown, open(ui.view())), expected, "retained");
+        });
+        let mut rig = Rig::mastering();
+        rig.frame();
+        replay(&mut rig, acts, &trace);
+        assert_eq!((slots(&rig), open(rig.ui.ui.view())), expected, "immediate");
+        if acts.contains(&NEXT) || acts.contains(&PREV) {
+            assert_eq!([commands, rig.commands.len()], [edited.len(); 2]);
+        }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_list_hangs_below_its_picker_and_grows_into_the_block() {
+        mastering(|ui, _| {
+            press(ui, "band/rail/master");
+            for slot in 1..=4 {
+                let part = |name| format!("band/front/master/body/fx/{name}");
+                let number = part(format!("slot-{slot}/number"));
+                press(ui, &number);
+                let picker = laid(ui, &number).expect("the number stands");
+                let name = laid(ui, &part(format!("slot-{slot}/name"))).expect("the name stands");
+                let mut row = |choice| {
+                    let row = laid(ui, &part(format!("choices-{slot}/{choice}/name")));
+                    row.expect("the list offers the choice")
+                };
+                let (first, last) = (row("sub"), row("empty"));
+                assert!(first.y > picker.y + picker.h, "{first:?} below {picker:?}");
+                assert!(last.y > picker.y + 82.0, "{last:?} below the band");
+                let left = first.x - 10.0 - 6.0 - 8.0;
+                let right = first.x + first.w + 10.0;
+                assert_eq!(right - left + 2.0, 120.0);
+                let offset = if slot > 2 {
+                    name.x + name.w + 6.0 - right
+                } else {
+                    picker.x - 6.0 - left
+                };
+                assert!(
+                    offset.abs() < 0.5,
+                    "list {slot} must align its inner edge with the picker: {first:?} {picker:?} {name:?}"
+                );
+                press(ui, FX);
+            }
+        });
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_slot_draws_each_edit_at_once_and_as_the_host_applies_it() {
+        const GO: WriteValue = WriteValue::Trigger;
+
+        let mut rig = Rig::mastering();
+        rig.frame();
+        let mut drawn = START;
+        assert_eq!(slots(&rig), drawn);
+        assert!(rig.apply().is_empty(), "a start sends no edit");
+
+        let amount = "control@choice=glue,param=0,slot=4";
+        let mid = "control@choice=eq,param=1,slot=4";
+        let reset = "control_reset@choice=eq,param=1,slot=4";
+        for (key, value, fourth) in [
+            ("select@choice=empty,slot=4", GO, "\u{2014} off"),
+            ("select@choice=glue,slot=4", GO, "GLUE off 0.333"),
+            (amount, WriteValue::Scalar(0.8), "GLUE off 0.800"),
+            ("toggle@slot=4", GO, "GLUE on 0.800"),
+            ("select@choice=eq,slot=4", GO, "EQ on 0.500 0.500 0.500"),
+            (mid, WriteValue::Scalar(1.0), "EQ on 0.500 1.000 0.500"),
+            ("select@choice=glue,slot=4", GO, "GLUE on 0.800"),
+            ("select@choice=glue,slot=4", GO, "GLUE on 0.800"),
+            ("select@choice=empty,slot=4", GO, "\u{2014} off"),
+            ("select@choice=eq,slot=4", GO, "EQ off 0.500 1.000 0.500"),
+            (reset, GO, START[1]),
+        ] {
+            ask(&mut rig, key, value);
+            drawn[3] = fourth;
+            assert_eq!(slots(&rig), drawn, "{key} draws at once");
+            if key == "select@choice=empty,slot=4" {
+                assert!(asked(&mut rig, "toggle@slot=4", GO).is_none());
+            }
+            assert_eq!(rig.apply().len(), 1, "one command per edit");
+            answer(&mut rig);
+            assert_eq!(slots(&rig), drawn, "the Host holds {key}");
+        }
+    }
+
+    #[kithara::test(native)]
+    fn a_slot_title_tells_what_stands_there() {
+        let mut rig = Rig::mastering();
+        rig.frame();
+        for (number, work) in [
+            (1, "low cut and mono bass"),
+            (2, "three-band tone"),
+            (3, "bus compressor"),
+            (4, "saturator"),
+            (4, "empty"),
+        ] {
+            if work == "empty" {
+                ask(&mut rig, "select@choice=empty,slot=4", WriteValue::Trigger);
+            }
+            let expected = format!("Slot {number} \u{b7} {work} \u{b7} click to choose");
+            let key = format!("master.slot.title@slot={number}");
+            assert_eq!(rig.text(&key), Some(expected));
+        }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_slot_edit_the_host_refuses_leaves_the_pending_one() {
+        let mut rig = Rig::mastering();
+        rig.frame();
+        let start = slots(&rig);
+
+        ask(&mut rig, "toggle@slot=3", WriteValue::Trigger);
+        assert_eq!(rig.apply().len(), 1);
+        while mock::host(&mut rig).set_limiter_enabled(true).is_ok() {}
+        ask(&mut rig, "toggle@slot=1", WriteValue::Trigger);
+        ask(&mut rig, "select@choice=empty,slot=2", WriteValue::Trigger);
+        let edited = ["SUB on 0.683", "\u{2014} off", "GLUE on 0.333", &start[3]];
+        assert_eq!(slots(&rig), edited);
+
+        assert_eq!(rig.apply().len(), 2, "the full session refuses both");
+        rig.engine.publish();
+        rig.frame();
+        assert_eq!(slots(&rig), [&start[0], &start[1], edited[2], &start[3]]);
+    }
+
+    #[kithara::test(native)]
+    fn a_slot_knob_asks_for_native_values_and_a_reset_for_the_start() {
+        let mut rig = Rig::mastering();
+        rig.frame();
+        let rack = studio_rack();
+        let mut wants = |key: &str, param: usize, choice, (index, fx), value| {
+            let key = format!("{key}@choice={choice},param={param},slot={}", index + 1);
+            match asked(&mut rig, &key, value)? {
+                Message::AudioOutput(AppCmd::Fx(changes)) => match changes[..] {
+                    [
+                        FxSlotChange {
+                            slot: FxSlotAddress::Master(slot),
+                            edit: FxSlotEdit::Control(on, FxParamChange { index: at, value }),
+                        },
+                    ] if (slot, on, at) == (index, fx, param) => Some(value),
+                    _ => panic!("{key} asks for {changes:?}"),
+                },
+                other => panic!("{key} asks for {other:?}"),
+            }
+        };
+        for (at, choice, knobs, middle) in [
+            ((0, MasterFx::Sub), "sub", 1, 8_000_f64.sqrt()),
+            ((1, MasterFx::Tone), "eq", 3, 1.0),
+            ((2, MasterFx::Glue), "glue", 1, 0.5),
+            ((3, MasterFx::Drive), "drive", 1, 0.5),
+        ] {
+            for param in 0..knobs {
+                let shown = rack.parameter(FxSlotAddress::Master(at.0), param);
+                let shown = shown.expect("the processor starts in its slot");
+                let (from, to) = shown.descriptor().range().clone().into_inner();
+                for (travel, native) in [(0.0, from), (-1.0, from), (1.0, to), (1.5, to)] {
+                    let value = WriteValue::Scalar(travel);
+                    assert_eq!(wants("control", param, choice, at, value), Some(native));
+                }
+                let half = wants("control", param, choice, at, WriteValue::Scalar(0.5));
+                assert!((half.expect("a value") - middle).abs() < 1e-9, "{half:?}");
+                let start = wants("control_reset", param, choice, at, WriteValue::Trigger);
+                assert_eq!(start, Some(shown.value()), "{choice} starts there");
+                let lost = wants("control", param, choice, at, WriteValue::Scalar(f64::NAN));
+                assert_eq!(lost, None);
+            }
+        }
+        let sub = (0, MasterFx::Sub);
+        let switch = wants("control", 1, "sub", sub, WriteValue::Scalar(1.0));
+        assert_eq!(switch, None, "Enabled is not a knob");
+        let drive = (0, MasterFx::Drive);
+        let gone = wants("control", 0, "drive", drive, WriteValue::Scalar(0.5));
+        assert_eq!(gone, None, "slot 1 holds another processor");
+        assert!(asked(&mut rig, "toggle@slot=5", WriteValue::Trigger).is_none());
     }
 }

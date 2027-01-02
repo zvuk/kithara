@@ -3,7 +3,7 @@
     version: 1,
     id: "kithara-app",
     contract: 1,
-    skin: "kithara-dark.kskin.ron",
+    skin: "app.kskin.ron",
     text: "app-en.ktext.ron",
     screens: {
         "deck-dual": "app.klayout.ron",

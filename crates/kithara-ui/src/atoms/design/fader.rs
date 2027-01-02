@@ -1,17 +1,22 @@
+use kithara_platform::sync::Arc;
 use lucide_icons::Icon;
 use num_traits::cast::AsPrimitive;
 
 use crate::{
     atoms::design::quad::{border, quad},
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
-    module::FaderStyle,
+    interact::CurvedScalar,
+    module::{FaderStyle, HitRegion},
     render::Skin,
     shaping::TextContext,
     skin::{FaderSkin, TextRoleSkin},
 };
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, with)]
 pub(crate) struct Fader {
+    #[field(with, vis = "pub(crate)")]
+    pub(crate) curve: Option<(CurvedScalar, Arc<HitRegion>)>,
     metrics: FaderSkin,
     style: FaderStyle,
     accent: Rgba,
@@ -34,6 +39,7 @@ impl Fader {
     pub(crate) fn new(style: FaderStyle, skin: &Skin) -> Self {
         let metrics = skin.fader;
         Self {
+            curve: None,
             accent: skin.rgba(metrics.rail_filled),
             background: skin.rgba(metrics.rail_empty),
             handle: skin.rgba(metrics.handle_color),
@@ -51,6 +57,31 @@ impl Fader {
             style,
             ticks: skin.rgba(metrics.tick_color),
         }
+    }
+
+    fn arc(&self, list: &mut DrawListBuilder, spec: &CurvedScalar, value: f32, bounds: Rect) {
+        const SEGMENTS: u32 = 128;
+        let point = |fraction| {
+            let p = spec.handle(fraction);
+            Pt {
+                x: p.x + bounds.x,
+                y: p.y + bounds.y,
+            }
+        };
+        let mut last = point(0.);
+        for i in 1..=SEGMENTS {
+            let fraction = f64::from(i) / f64::from(SEGMENTS);
+            let next = point(fraction);
+            let color = if fraction <= f64::from(value) {
+                self.accent
+            } else {
+                self.background
+            };
+            list.stroke_line(last, next, color, self.metrics.rail_width);
+            last = next;
+        }
+        let radius = AsPrimitive::<f32>::as_(self.metrics.handle_width) / 2.;
+        list.fill_circle(point(f64::from(value)), radius, self.handle);
     }
 
     /// The caption, kept inside the band the rail leaves it. Long words clip at
@@ -93,6 +124,10 @@ impl Fader {
         label: Option<&str>,
         bounds: Rect,
     ) {
+        if let Some((curve, _)) = &self.curve {
+            self.arc(list, curve, value, bounds);
+            return;
+        }
         list.fill_rect(bounds, self.panel);
         let value = value.clamp(0.0, 1.0);
         let rail = self.rail(bounds, label.is_some());
@@ -235,6 +270,9 @@ impl Fader {
 /// painter.
 impl Fader {
     pub(crate) fn rail(&self, bounds: Rect, labelled: bool) -> Rect {
+        if self.curve.is_some() {
+            return bounds;
+        }
         rail_bounds(bounds, self.style, labelled, self.metrics)
     }
 }

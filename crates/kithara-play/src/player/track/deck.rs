@@ -67,22 +67,41 @@ impl PlayerImpl {
         }
         let at = When::At(program.start());
         self.check_when(at, out)?;
-        let slot = self.seat()?;
-        let observed = out
-            .pass()
-            .and_then(|pass| pass.deck.slots.get(slot.index()))
-            .ok_or(PlayError::NotReady)?;
-        let binding = observed
-            .binding
-            .filter(|binding| binding.item() == self.item && binding.segment() == self.segment.id)
-            .filter(|_| observed.state != SlotState::Ended)
-            .ok_or(PlayError::NotReady)?;
+        let (slot, binding, authority) = {
+            let pass = out.pass().ok_or(PlayError::Untimed)?;
+            let earliest = pass.deck_earliest();
+            if program.start() < earliest {
+                tracing::debug!(
+                    requested = ?program.start(),
+                    ?earliest,
+                    pass_now = ?pass.now,
+                    published = ?pass.deck.at,
+                    deck_delivery = ?pass.deck_delivery,
+                    "timed slot gain precedes deck delivery lead"
+                );
+                return Err(PlayError::Late);
+            }
+            let slot = self.seat()?;
+            let observed = pass
+                .deck
+                .slots
+                .get(slot.index())
+                .ok_or(PlayError::NotReady)?;
+            let binding = observed
+                .binding
+                .filter(|binding| {
+                    binding.item() == self.item && binding.segment() == self.segment.id
+                })
+                .filter(|_| observed.state != SlotState::Ended)
+                .ok_or(PlayError::NotReady)?;
+            (slot, binding, observed.output.authority())
+        };
         self.send_playback(
             at,
             vec![DeckPart::GainProgram {
                 slot,
                 binding,
-                authority: observed.output.authority(),
+                authority,
                 program,
             }],
             out,

@@ -1,10 +1,19 @@
+#[path = "fx_takeover.rs"]
+mod takeover;
+
 use kithara_effects::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxSlot, FxSlotParam,
     MasterFx, MasterSlot, tone::ToneConfig,
 };
 use kithara_platform::sync::{Arc, Mutex};
 
-use super::{filter::bits, *};
+use super::{
+    A, BLOCK, Batch, CrossfadeCurve, CrossfadeSettings, DeckEqChange, DeckMixerConfig, DeckPart,
+    DeckRefusal, Fade, GainDb, NonZeroU32, Outcome, ProcBuffers, Rejection, Seconds, SegmentId,
+    SessionEpoch, StreamShape, TestEnds, TestMixer, ToPrimitive, When, assert_applied_at, at,
+    dc_start, filter::bits, frame_at, kithara, outcome_of, pcm_samples, pcm_start, pools, receipts,
+    render, render_frames, send, shape, start_dc,
+};
 use crate::{
     bridge::{
         CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxCellChange,
@@ -19,8 +28,6 @@ use crate::{
     },
 };
 
-/// Its wet signal is its input `delay` frames late, scaled by its first
-/// parameter; it records every sample rate it is tuned to.
 struct Probe {
     parameters: Vec<FxParamDescriptor>,
     line: Vec<f32>,
@@ -80,6 +87,18 @@ impl DeckEffect for Probe {
     }
 }
 
+fn slot_sequence() -> kithara_command::Seq {
+    let cfg = kithara_command::ChannelConfig::builder().build();
+    let empty = Batch {
+        basis: Vec::new(),
+        commands: Vec::new(),
+    };
+    kithara_command::channel::<DeckProtocol>(cfg)
+        .0
+        .send(When::Next, empty)
+        .expect("seq")
+}
+
 fn rates() -> Arc<Mutex<Vec<u32>>> {
     Arc::new(Mutex::new(Vec::new()))
 }
@@ -91,7 +110,6 @@ fn shape_at(hz: u32) -> StreamShape {
     )
 }
 
-/// Unit `unit` routed to `value`.
 fn route_to(unit: usize, value: f32) -> DeckPart {
     DeckPart::Fx(DeckFxChange::Route {
         unit,
@@ -123,8 +141,6 @@ fn live_epoch(ends: &mut TestEnds) -> SessionEpoch {
     ends.deck.snapshot.read().epoch.expect("live axis")
 }
 
-/// A program of `parameter` through `knots` on the live axis with no prior owner.
-/// Each knot gives a frame, value, and outgoing shape.
 fn unowned(
     ends: &mut TestEnds,
     parameter: DeckParameter,
@@ -275,15 +291,13 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
     let init = ends.deck.snapshot.read().clone();
     assert_eq!((init.fx[0].params.len(), init.fx[1].params.len()), (1, 4));
     start_dc(&mut mixer, &mut ends, &[A]);
-    let cfg = kithara_command::ChannelConfig::builder().build();
-    let empty = Batch {
-        basis: Vec::new(),
-        commands: Vec::new(),
-    };
-    let slot_seq = kithara_command::channel::<DeckProtocol>(cfg)
-        .0
-        .send(When::Next, empty)
-        .expect("seq");
+    let held = unowned(&mut ends, param(1, 3), &[(BLOCK, 0.5, CurveShape::HOLD)]);
+    let owner = send(&mut ends, at(BLOCK), vec![held]);
+    render_frames(&mut mixer, BLOCK, 1);
+    let before = ends.deck.snapshot.read().clone();
+    let field = before.parameter(param(1, 3)).expect("held parameter");
+    assert_eq!((field.value(), field.program()), (Some(0.5), Some(owner)));
+    let slot_seq = slot_sequence();
     store.begin_block();
     store.record_change(0, slot_seq, edit);
     let mut chans = [[0.0_f32; BLOCK]; 6];
@@ -294,12 +308,12 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
     };
     mixer.inbox.0.drain();
     let (level, fx_slots) = (mixer.inbox.0.scope(mixer.mixer.scope), Some(&store));
-    let start = frame_at(BLOCK);
+    let start = frame_at(BLOCK + 1);
     let turn = super::super::core::BlockTurn {
         context: None,
         fx_slots,
         start,
-        frames: BLOCK,
+        frames: BLOCK - 1,
     };
     mixer.mixer.render_block_with_fx(level, turn, &mut buffers);
     let snap = ends.deck.snapshot.read().clone();
@@ -394,8 +408,6 @@ fn negotiated_defaults_must_restate_the_declared_schema() {
 #[kithara::test]
 fn a_programmed_route_mixes_while_positive_and_closes_the_gate_from_its_crossing() {
     const START: usize = 2 * BLOCK;
-    /// Frames from the program's first knot to its last: zero falls between
-    /// frames `START + N - 1` and `START + N`.
     const SPAN: usize = 2 * N - 1;
     let heard = heard();
     let (mut mixer, mut ends) = deck(vec![Scaled::boxed(2.0, &heard)]);
@@ -550,7 +562,6 @@ fn a_route_programmed_open_on_a_silent_deck_fades_its_gate_in_from_the_crossing_
 
 #[kithara::test]
 fn a_closed_slot_on_an_idle_deck_takes_the_latest_value_before_processing() {
-    /// It keeps every value set on its one parameter and has no tail.
     struct Logged([FxParamDescriptor; 1], Arc<Mutex<Vec<f64>>>);
 
     impl DeckEffect for Logged {
@@ -715,11 +726,13 @@ fn the_eq_alone_does_not_hold_the_deck_after_eof() {
     let config = DeckMixerConfig::builder().eq_bands(3).build();
     let (mut mixer, mut ends) =
         mixer_with_shape(config, vec![feedback_delay(100, 0.0)], 64, shape());
+    let layout = ends.deck.snapshot.read().eq.layout().expect("EQ layout");
     send(
         &mut ends,
         at(0),
         vec![DeckPart::Eq(DeckEqChange::Gain {
             band: 0,
+            layout,
             gain: GainDb::MIN,
         })],
     );

@@ -4,7 +4,11 @@ use super::{
     super::{docket::Docket, scoped::Lifecycle, sender::Sent, sink::Sink},
     Deferred, Due,
 };
-use crate::{Outcome, Participant, Protocol, Receipt, Rejection, Seq, Target, When};
+use crate::{
+    Outcome, Participant, Protocol, PublicationState, Receipt, Rejection, Seq, Target, When,
+};
+
+type Scheduled<'batch, Clock, Command> = (When<Clock>, bool, &'batch [Command]);
 
 pub struct LevelInbox<'inbox, P: Protocol> {
     pub(in crate::channel) docket: &'inbox mut Docket<P>,
@@ -14,6 +18,41 @@ pub struct LevelInbox<'inbox, P: Protocol> {
 }
 
 impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
+    /// Aborts every scheduled batch without a publication whose commands
+    /// `matches` accepts. Each answers with [`Rejection::Aborted`].
+    pub fn abort_scheduled<F>(&mut self, mut matches: F)
+    where
+        F: FnMut(&[P::Command]) -> bool,
+    {
+        while let Some(sent) = self.docket.schedule.take_if(|sent| {
+            sent.publication.is_none()
+                && matches!(sent.when, When::At(_))
+                && matches(&sent.batch.commands)
+        }) {
+            self.reject(sent, Rejection::Aborted);
+        }
+    }
+
+    /// Aborts undecided proposals scheduled before `bound` and returns their count.
+    pub fn abort_undecided(&mut self, bound: P::Clock) -> usize {
+        let mut aborted = 0;
+        for sent in self.docket.schedule.iter_mut() {
+            if !matches!(sent.when, When::At(at) if at < bound) {
+                continue;
+            }
+            let undecided = sent.publication.as_ref().is_some_and(|participant| {
+                !matches!(
+                    participant.state(),
+                    PublicationState::Aborted | PublicationState::Published
+                ) && participant.abort()
+            });
+            if undecided {
+                aborted += 1;
+            }
+        }
+        aborted
+    }
+
     /// Answers a committed batch at its original moment, without judging its basis again.
     /// Returns false if this level no longer holds the committed batch.
     pub fn complete(&mut self, seq: Seq, data: P::Applied) -> bool {
@@ -41,6 +80,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             inbox: self,
             at,
             offset,
+            projection: sent.projection,
             seq: sent.seq,
             basis: sent.batch.basis,
             commands: sent.batch.commands,
@@ -60,7 +100,12 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
     }
 
     pub fn next_due(&mut self, start: P::Clock, frames: usize) -> Option<Due<'_, P>> {
-        self.reborrow().take_due(start, frames)
+        self.reborrow().take_due(start, frames, false)
+    }
+
+    /// Takes immediate work without consuming timed commands.
+    pub fn next_immediate(&mut self, at: P::Clock) -> Option<Due<'_, P>> {
+        self.reborrow().take_due(at, 1, true)
     }
 
     pub fn parked_batches(&self) -> impl Iterator<Item = &[P::Command]> {
@@ -142,6 +187,20 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         self.sink.closed(self.answered);
     }
 
+    /// Borrows each batch in execution order. Yields its time, whether publication
+    /// permits it to run, and its commands.
+    pub fn scheduled(&self) -> impl Iterator<Item = Scheduled<'_, P::Clock, P::Command>> {
+        self.docket.schedule.execution_order().map(|sent| {
+            (
+                sent.when,
+                sent.publication
+                    .as_ref()
+                    .is_none_or(|participant| participant.state() == PublicationState::Published),
+                sent.batch.commands.as_slice(),
+            )
+        })
+    }
+
     pub(in crate::channel) fn take_deferred(self) -> Option<Deferred<'inbox, P>> {
         if self.docket.arrived.is_empty() {
             return None;
@@ -150,6 +209,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         Some(Deferred {
             inbox: self,
             seq: sent.seq,
+            projection: sent.projection,
             basis: sent.batch.basis,
             commands: sent.batch.commands,
             outcome: Some(Outcome::Rejected(Rejection::Unanswered)),
@@ -164,7 +224,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             .chain(self.docket.arrived.iter())
             .filter(|later| replaces_batch(later, earlier))
             .max_by_key(|later| later.seq)
-            .map(|later| (later.seq, later.when))
+            .map(|later| (later.seq, later.projection))
     }
 
     fn retarget(
@@ -187,7 +247,12 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
 
     fn retire_replaced(&mut self, later: &Sent<P>) {
         while let Some(earlier) = self.take_replaced(later) {
-            self.retarget(earlier.seq, &earlier.batch.basis, later.seq, later.when);
+            self.retarget(
+                earlier.seq,
+                &earlier.batch.basis,
+                later.seq,
+                later.projection,
+            );
             self.reject(earlier, Rejection::Stale);
         }
     }
@@ -226,11 +291,15 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         mut self,
         start: P::Clock,
         frames: usize,
+        immediate: bool,
     ) -> Option<Due<'inbox, P>> {
         if frames == 0 {
             return None;
         }
         loop {
+            if immediate && self.docket.schedule.peek()? != When::Next {
+                return None;
+            }
             let (at, offset) = match self.docket.schedule.peek()? {
                 When::Next => (start, Some(Ok(0))),
                 When::At(at) => (at, P::frames_since(at, start).map(usize::try_from)),
@@ -333,7 +402,7 @@ fn retarget_batch<P: Protocol>(
         if *expected != Some(earlier_seq) {
             continue;
         }
-        *expected = if (sent.when, sent.seq) < (later_when, later_seq) {
+        *expected = if (sent.projection, sent.seq) < (later_when, later_seq) {
             earlier_basis
                 .iter()
                 .find(|(named, _)| named.index() == target.index())

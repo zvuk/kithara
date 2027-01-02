@@ -16,7 +16,10 @@ use crate::{
     backends::rect_rectangle,
     draw::Rect,
     hosts::{layer::ModalChrome, solve},
-    iced::immediate::anchored::{surface_state, sync_open, with_overlay_child},
+    iced::{
+        immediate::anchored::{surface_state, sync_open, with_overlay_child},
+        tree::geometry::{Pick, Picked, PressKind},
+    },
     render::Skin,
 };
 
@@ -72,6 +75,22 @@ where
 
     fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, _limits: &Limits) -> Node {
         Node::new(Size::ZERO)
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if self.open && Pick::request(operation, layout.bounds()).is_some() {
+            Pick::report(
+                operation,
+                layout.bounds(),
+                Picked::surface(PressKind::Blocked),
+            );
+        }
     }
 
     fn overlay<'b>(

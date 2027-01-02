@@ -102,6 +102,8 @@ modal.png                   1
 # Fill is a heading over a slot filled twice from outside, one caption per
 # fill; its 0.5%, measured 2026-10-07, is glyph edges with no ink disagreement.
 fill.png                    1
+# Context, CI 2027-01-01: 0.5% pixels, 0.2% ink; glyphs and shared chrome edges.
+context.png                 1
 micro.png                   2
 table.png                   2
 tokens.png                  2
@@ -120,6 +122,9 @@ cells.png                   2
 typography.png              2
 titlebars.png               2
 faders.png                  2
+# Routing, 2026-12-28, at 1.4% of pixels and 1.0% of ink. The mask follows
+# the glyphs and dial edges. The mode marks and bar fills align.
+routing.png                 2
 atoms.png                   2
 buttons.png                 2
 # Assets landed 2026-08-29 and is priced here for the first time: it measures

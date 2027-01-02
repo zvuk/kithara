@@ -95,6 +95,9 @@ impl StorageResource {
             /// Whether the given range is fully covered by available data.
             #[must_use]
             pub fn contains_range(&self, range: Range<u64>) -> bool;
+            /// Revoke active ranges before a full refill. The writer must exclude concurrent writes.
+            #[doc(hidden)]
+            pub fn discard_coverage(&self);
             /// Mark the resource failed.
             pub fn fail(&self, reason: String);
             /// Committed length, if known.

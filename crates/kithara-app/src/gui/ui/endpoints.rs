@@ -14,19 +14,15 @@ impl Endpoint {
     const GLOBAL: &[&str] = &[];
     const LAYOUT: &[&str] = &["layout"];
     const MODULE: &[&str] = &["module"];
+    const PARAM: &[&str] = &["slot", "param"];
+    const ROUTE: &[&str] = &["deck", "slot"];
+    const SLOT: &[&str] = &["slot"];
+    const SLOT_CHOICE: &[&str] = &["slot", "choice"];
+    const SLOT_CONTROL: &[&str] = &["slot", "choice", "param"];
     const SOURCE: &[&str] = &["source"];
     const STAGE: &[&str] = &["deck", "stage"];
     const VARIANT: &[&str] = &["deck", "variant"];
     const WINDOW: &[&str] = &["window"];
-
-    const fn model(id: &'static str, value: ValueKind) -> Self {
-        Self {
-            id,
-            value,
-            scopes: Self::GLOBAL,
-            category: EndpointCategory::Model,
-        }
-    }
 
     const fn command(id: &'static str, value: ValueKind) -> Self {
         Self {
@@ -56,6 +52,24 @@ impl Endpoint {
             .fold(EndpointDesc::new(self.value), |desc, scope| {
                 desc.with_scope(scope)
             })
+    }
+
+    const fn model(id: &'static str, value: ValueKind) -> Self {
+        Self {
+            id,
+            value,
+            scopes: Self::GLOBAL,
+            category: EndpointCategory::Model,
+        }
+    }
+
+    const fn scalar(id: &'static str, scopes: &'static [&'static str]) -> Self {
+        Self {
+            id,
+            scopes,
+            value: ValueKind::Scalar,
+            category: EndpointCategory::Parameter,
+        }
     }
 
     const fn stage_tl(id: &'static str, value: ValueKind) -> Self {
@@ -391,18 +405,8 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Record,
         scopes: Endpoint::DECK,
     },
-    Endpoint {
-        category: EndpointCategory::Parameter,
-        id: "mixer.gain",
-        value: ValueKind::Scalar,
-        scopes: Endpoint::DECK,
-    },
-    Endpoint {
-        category: EndpointCategory::Parameter,
-        id: "mixer.fader",
-        value: ValueKind::Scalar,
-        scopes: Endpoint::DECK,
-    },
+    Endpoint::scalar("mixer.gain", Endpoint::DECK),
+    Endpoint::scalar("mixer.fader", Endpoint::DECK),
     Endpoint {
         category: EndpointCategory::Telemetry,
         id: "mixer.volume",
@@ -415,12 +419,7 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Bool,
         scopes: Endpoint::DECK,
     },
-    Endpoint {
-        category: EndpointCategory::Parameter,
-        id: "mix.crossfader",
-        value: ValueKind::Scalar,
-        scopes: Endpoint::GLOBAL,
-    },
+    Endpoint::scalar("mix.crossfader", Endpoint::GLOBAL),
     Endpoint {
         category: EndpointCategory::Command,
         id: "mix.crossfade_duration_unit",
@@ -439,12 +438,7 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Text,
         scopes: Endpoint::GLOBAL,
     },
-    Endpoint {
-        category: EndpointCategory::Parameter,
-        id: "mix.crossfade_duration_value",
-        value: ValueKind::Scalar,
-        scopes: Endpoint::GLOBAL,
-    },
+    Endpoint::scalar("mix.crossfade_duration_value", Endpoint::GLOBAL),
     Endpoint {
         category: EndpointCategory::Telemetry,
         id: "player.output.levels",
@@ -701,6 +695,21 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
     Endpoint::command("broadcast.copy_url", ValueKind::Trigger),
     Endpoint::telemetry("recording.active", ValueKind::Bool),
     Endpoint::telemetry("recording.elapsed", ValueKind::Text),
+    Endpoint::telemetry("recording.idle", ValueKind::Bool),
+    Endpoint::telemetry("recording.bar_timer", ValueKind::Text),
+    Endpoint::telemetry("recording.timer", ValueKind::Text),
+    Endpoint::telemetry("recording.action", ValueKind::Text),
+    Endpoint::telemetry("recording.title", ValueKind::Text),
+    Endpoint::telemetry("recording.size", ValueKind::Text),
+    Endpoint::telemetry("recording.levels", ValueKind::Stereo),
+    Endpoint::telemetry("recording.gain_caption", ValueKind::Text),
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "recording.gain_travel",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint::command("recording.gain_reset", ValueKind::Trigger),
     Endpoint::telemetry("recording.bytes", ValueKind::Text),
     Endpoint::telemetry("recording.clipped", ValueKind::Bool),
     Endpoint::telemetry("recording.gain", ValueKind::Scalar),
@@ -809,6 +818,20 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Trigger,
         scopes: Endpoint::MODULE,
     },
+    Endpoint::model("ui.band.front", ValueKind::Text),
+    Endpoint::model("ui.band.rail_hidden", ValueKind::Bool),
+    Endpoint {
+        category: EndpointCategory::Model,
+        id: "ui.band.selected",
+        value: ValueKind::Bool,
+        scopes: Endpoint::MODULE,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "ui.band.select",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::MODULE,
+    },
     Endpoint {
         category: EndpointCategory::Model,
         id: "ui.layouts.active",
@@ -886,6 +909,70 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         id: "deck.stream.select_variant",
         value: ValueKind::Trigger,
         scopes: Endpoint::VARIANT,
+    },
+    Endpoint::telemetry("master.limiter.enabled", ValueKind::Bool),
+    Endpoint::command("master.limiter.toggle", ValueKind::Trigger),
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "master.limiter.ceiling",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint::command("master.limiter.ceiling_reset", ValueKind::Trigger),
+    Endpoint::telemetry("master.limiter.reducing", ValueKind::Bool),
+    Endpoint::telemetry("master.limiter.caption", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.caption_title", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.ceiling_title", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.protection", ValueKind::Text),
+    Endpoint::telemetry("master.limiter.protection_title", ValueKind::Text),
+    Endpoint::deck_tl("mixer.active", ValueKind::Bool),
+    Endpoint::tel("mixer.unavailable", ValueKind::Bool, Endpoint::ROUTE),
+    Endpoint::scalar("mixer.route", Endpoint::ROUTE),
+    Endpoint::scalar("mixer.filter", Endpoint::DECK),
+    Endpoint::model("rack.slot", ValueKind::Scalar),
+    Endpoint::tel("rack.selected", ValueKind::Bool, Endpoint::SLOT),
+    Endpoint::tel("rack.caption", ValueKind::Text, Endpoint::PARAM),
+    Endpoint::tel("rack.absent", ValueKind::Bool, Endpoint::PARAM),
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "rack.select",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT,
+    },
+    Endpoint::scalar("rack.control", Endpoint::PARAM),
+    Endpoint::tel("master.slot.hidden", ValueKind::Bool, Endpoint::SLOT),
+    Endpoint::tel("master.slot.on", ValueKind::Bool, Endpoint::SLOT),
+    Endpoint::tel("master.slot.name", ValueKind::Text, Endpoint::SLOT),
+    Endpoint::tel("master.slot.title", ValueKind::Text, Endpoint::SLOT),
+    Endpoint::tel(
+        "master.slot.selected",
+        ValueKind::Bool,
+        Endpoint::SLOT_CHOICE,
+    ),
+    Endpoint::tel("master.slot.absent", ValueKind::Bool, Endpoint::SLOT_CHOICE),
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.toggle",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.select",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT_CHOICE,
+    },
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "master.slot.control",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::SLOT_CONTROL,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.control_reset",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT_CONTROL,
     },
     Endpoint::deck_tl("deck.signal_path.hidden", ValueKind::Bool),
     Endpoint::deck_tl("deck.signal_path.clean", ValueKind::Bool),

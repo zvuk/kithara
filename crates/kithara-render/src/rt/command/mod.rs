@@ -3,6 +3,7 @@ mod arrivals;
 mod continuation;
 mod finish;
 mod gain;
+mod material;
 pub(in crate::rt) mod parameter;
 mod program;
 mod state;

@@ -1,16 +1,21 @@
-use super::expander::{Context, Expander, child_path};
+use super::expander::{Context, Expander, child_path, walk};
 use crate::{
     error::UiDocError,
     expand::{
-        Binding, ColorSpec, ControlSite, ExpandedNode, SlotWrites, SurfaceSpec,
-        binding_subst::{intern_binding, intern_optional_binding},
+        Binding, ColorSpec, ContextZone, ControlSite, ExpandedNode, SlotWrites, SurfaceSpec,
+        binding_subst::{intern_binding, intern_optional_binding, substitute_map},
         site::substitute_color,
         spec::intern_optional_color,
         structural::walk_children,
     },
     ids::{InternId, Interner, NodeId, SourceUri},
-    module::{BindingRef, ColorSource, ControlNode, RowSide},
+    module::{BindingRef, ColorSource, ContextMenu, ControlNode, RowSide},
+    size::SizeSpec,
 };
+
+mod consts {
+    pub(super) const DEFAULT_HOLD_MS: u64 = 500;
+}
 
 /// What a container binds, as the document declared it.
 #[derive(Clone, Copy)]
@@ -89,6 +94,22 @@ fn container_path(context: &Context<'_>, id: Option<&NodeId>) -> String {
     )
 }
 
+pub(super) fn context_zone(
+    declared: Option<&ContextMenu>,
+    context: &Context<'_>,
+    path: &str,
+) -> Result<Option<ContextZone>, UiDocError> {
+    let Some(declared) = declared else {
+        return Ok(None);
+    };
+    Ok(Some(ContextZone {
+        menu: declared.menu.clone(),
+        with: substitute_map(&context.args, &context.origin, &declared.with, path)?,
+        key: path.to_owned(),
+        hold_ms: declared.hold_ms.unwrap_or(consts::DEFAULT_HOLD_MS),
+    }))
+}
+
 fn container_bindings(
     context: &Context<'_>,
     node: &ControlNode,
@@ -165,6 +186,7 @@ pub(super) fn expand_row(
 ) -> Result<ExpandedNode, UiDocError> {
     let ControlNode::Row {
         id,
+        context: declared,
         side,
         size,
         measure,
@@ -220,6 +242,7 @@ pub(super) fn expand_row(
         surface,
         children,
         id: intern_node_id(id.as_ref(), context, machine)?,
+        context: context_zone(declared.as_ref(), context, &path)?,
         size: *size,
         measure: *measure,
         gap: *gap,
@@ -243,6 +266,7 @@ pub(super) fn expand_column(
 ) -> Result<ExpandedNode, UiDocError> {
     let ControlNode::Column {
         id,
+        context: declared,
         size,
         measure,
         gap,
@@ -280,6 +304,7 @@ pub(super) fn expand_column(
     Ok(ExpandedNode::Column {
         surface,
         id: intern_node_id(id.as_ref(), context, machine)?,
+        context: context_zone(declared.as_ref(), context, &path)?,
         size: *size,
         measure: *measure,
         gap: *gap,
@@ -292,5 +317,51 @@ pub(super) fn expand_column(
         background: *background,
         background_alpha: *background_alpha,
         children: walk_children(context, children, depth, machine)?,
+    })
+}
+
+pub(super) fn expand_scroll(
+    context: &Context<'_>,
+    id: &NodeId,
+    size: Option<SizeSpec>,
+    child: &ControlNode,
+    section: Option<&crate::module::ScrollSection>,
+    depth: usize,
+    machine: &mut Expander<'_, '_>,
+) -> Result<ExpandedNode, UiDocError> {
+    machine.budget.charge(&context.origin)?;
+    let content = if let Some(section) = section {
+        machine.budget.charge(&context.origin)?;
+        let parts = [child, &section.header, &section.rows];
+        machine.address.push(0);
+        let children = walk_children(context, parts, depth, machine);
+        machine.address.pop();
+        ExpandedNode::Column {
+            context: None,
+            id: None,
+            size: None,
+            measure: None,
+            gap: Some(0.0),
+            align: crate::module::TextAlign::Start,
+            pad: Some(0.0),
+            pad_x: None,
+            pad_y: None,
+            frame: None,
+            frame_color: None,
+            background: None,
+            background_alpha: None,
+            surface: None,
+            children: children?,
+        }
+    } else {
+        walk(context, child, depth, machine)?
+    };
+    Ok(ExpandedNode::Scroll {
+        pinned: section.is_some(),
+        id: machine
+            .interner
+            .intern(&child_path(&context.prefix, id), &context.origin)?,
+        size,
+        child: Box::new(content),
     })
 }

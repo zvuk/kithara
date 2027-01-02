@@ -420,6 +420,7 @@ fn row(id: Option<String>, children: Vec<ControlNode>) -> ControlNode {
     ControlNode::Row {
         children,
         id: id.map(NodeId),
+        context: None,
         side: None,
         size: None,
         measure: None,
@@ -445,6 +446,7 @@ fn column(id: Option<String>, children: Vec<ControlNode>) -> ControlNode {
     ControlNode::Column {
         children,
         id: id.map(NodeId),
+        context: None,
         size: None,
         measure: None,
         gap: None,
@@ -474,6 +476,7 @@ fn spacer(id: &str) -> ControlNode {
 fn knob(id: &str, endpoint: &str) -> ControlNode {
     ControlNode::Knob {
         id: NodeId(id.to_owned()),
+        context: None,
         size: None,
         read: Some(model(endpoint)),
         write: None,

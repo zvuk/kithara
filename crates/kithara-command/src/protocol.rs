@@ -10,10 +10,16 @@ pub struct Seq(NonZeroU64);
 impl Seq {
     pub(crate) const FIRST: Self = Self(NonZeroU64::MIN);
 
-    /// The number as an integer, for logs and probes.
-    #[must_use]
-    pub fn get(self) -> u64 {
-        self.0.get()
+    delegate::delegate! {
+        to self.0 {
+            /// The number as an integer, for logs and probes.
+            #[must_use]
+            pub fn get(self) -> u64;
+            /// Adds an offset without wrapping the sequence.
+            #[must_use]
+            #[expr($.map(Self))]
+            pub fn checked_add(self, offset: u64) -> Option<Self>;
+        }
     }
 
     pub(crate) fn next(self) -> Self {
@@ -84,6 +90,16 @@ pub trait Protocol {
         Self: Sized,
     {
         true
+    }
+
+    /// Moment at which a dispatched batch shifts its targets.
+    /// The result must not precede `dispatch`.
+    #[must_use]
+    fn projection_when(
+        dispatch: When<Self::Clock>,
+        _commands: &[Self::Command],
+    ) -> When<Self::Clock> {
+        dispatch
     }
 
     /// Frames from `start` to `at`, or `None` when `at` comes before `start`.

@@ -1,0 +1,33 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-routing-deck",
+    parameters: ["deck"],
+    root: Column(
+        size: (w: Fill, h: Shrink),
+        gap: Some(4.0),
+        pad: Some(6.0),
+        background: BgFooter,
+        children: [
+            Text(id: "name", style: Section, label: Some("$deck")),
+            Row(
+                size: (w: Fill, h: Shrink),
+                gap: Some(4.0),
+                children: [
+                    BipolarKnob(id: "fx1", label: Some("FX 1"), dot: true,
+                        read: Parameter(id: "gallery.routing.position", with: {"specimen": "live"}),
+                        write: Parameter(id: "gallery.routing.position", with: {"specimen": "live"}),
+                        press: Command(id: "gallery.routing.press", with: {"specimen": "live"})),
+                    BipolarKnob(id: "fx2", label: Some("FX 2"), dot: true,
+                        read: Parameter(id: "gallery.routing.position", with: {"specimen": "off"}),
+                        write: Parameter(id: "gallery.routing.position", with: {"specimen": "off"}),
+                        press: Command(id: "gallery.routing.press", with: {"specimen": "off"})),
+                    BipolarKnob(id: "fx3", label: Some("FX 3"), dot: true,
+                        read: Parameter(id: "gallery.routing.position", with: {"specimen": "insert-full"}),
+                        write: Parameter(id: "gallery.routing.position", with: {"specimen": "insert-full"}),
+                        press: Command(id: "gallery.routing.press", with: {"specimen": "insert-full"})),
+                ],
+            ),
+        ],
+    ),
+)

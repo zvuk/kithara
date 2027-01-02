@@ -333,3 +333,19 @@ fn a_clip_retains_its_region_and_nested_list() {
         }]
     );
 }
+
+#[kithara::test]
+fn retained_child_keeps_local_ink_after_its_parent_drops() {
+    let child = {
+        let parent = DrawListBuilder::default();
+        let mut child = parent.child();
+        child.fill_rect(shape(), ink());
+        child.finish()
+    };
+    let local = Transform::translate(Pt { x: 3., y: 2. });
+    let pose = Transform::scale(Pt { x: 2., y: 3. });
+    let geom = Geom::Rect(shape());
+    assert!(matches!(only(&child), DrawCmd::Fill { geom: g, .. } if g == &geom));
+    let Rect { x, y, .. } = shape();
+    assert_eq!(local.then(pose).apply(Pt { x, y }), Pt { x: 14., y: 30. });
+}

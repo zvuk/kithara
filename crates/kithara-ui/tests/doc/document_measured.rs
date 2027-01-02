@@ -56,6 +56,7 @@ impl<'a> Host for Spy<'a> {
         &mut self,
         _node: &kithara_ui::expand::ExpandedNode,
         child: Self::Output,
+        _pose: Transform,
     ) -> Self::Output {
         child
     }
@@ -175,7 +176,7 @@ fn measured() -> Measured {
         panic!("the bank must hand its host exactly one measured plan");
     };
     assert_eq!(plan.size, SizeSpec::new(Dim::Fill, Dim::Shrink));
-    assert_eq!(plan.axis, MeasureAxis::Width);
+    assert_eq!(plan.measure, MeasureAxis::Width.into());
     assert_eq!(
         mounted,
         [

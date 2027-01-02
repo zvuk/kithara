@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
 };
 
-use kithara::{analysis::AnalysisOutcome, platform::tokio::sync::mpsc};
+use kithara::{analysis::AnalysisOutcome, decode::DecoderBackend, platform::tokio::sync::mpsc};
 use tempfile::NamedTempFile;
 
 use crate::{RunError, batch::TrackResult, encode, input::OutputFormat};
@@ -19,6 +19,7 @@ impl<W: Write> Sink<W> {
         mut self,
         mut records: mpsc::Receiver<TrackResult>,
         format: OutputFormat,
+        backend: DecoderBackend,
     ) -> Result<(bool, W), RunError> {
         let mut success = true;
         while let Some((track, outcome)) = records.recv().await {
@@ -27,7 +28,7 @@ impl<W: Write> Sink<W> {
                 Ok(AnalysisOutcome::Complete(_) | AnalysisOutcome::Incomplete(_))
             );
             let record = match format {
-                OutputFormat::Json => Some(("json", encode::json(&track, &outcome)?)),
+                OutputFormat::Json => Some(("json", encode::json(&track, &outcome, backend)?)),
                 OutputFormat::Binary => {
                     encode::binary(&track, &outcome)?.map(|bytes| ("analysis", bytes))
                 }

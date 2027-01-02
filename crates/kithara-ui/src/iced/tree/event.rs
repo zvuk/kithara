@@ -1,15 +1,259 @@
-use iced::{Element, widget::canvas::Action};
+use std::any::Any;
+
+use iced::{
+    Element, Event, Rectangle,
+    advanced::{
+        Shell,
+        widget::{self, Operation, Tree},
+    },
+    mouse::{Button, Cursor, Event as MouseEvent},
+    time::Instant,
+    widget::canvas::Action,
+    window::{Event as WindowEvent, RedrawRequest},
+};
+use kithara_platform::{sync::Arc, time::Duration};
 
 use crate::{
-    engine::EngineEvent,
-    hosts::event::{carry_event, control_event},
-    interact::{Outcome, recognizers::DragEvent},
+    engine::{Engine, EngineEvent},
+    hosts::event::{carry_event, control_event, press_events},
+    iced::immediate::{Retired, reconcile_captures},
+    interact::{
+        Input, MOUSE, Outcome, PointerButton, PointerInput, PointerPhase, PressEvent,
+        PressKind::{Cancel, Down, Up},
+        iced as iced_interact,
+        recognizers::DragEvent,
+    },
     render::{Carry, ControlAction, Published, WindowCommand},
+    view::Routes,
 };
 
 /// Shared view contract: a built control renders itself into the event tree.
 pub(crate) trait Widget<'a> {
     fn view(self) -> Element<'a, Published>;
+}
+
+pub(in crate::iced) fn publish_presses(
+    mut events: Vec<(String, PressEvent)>,
+    shell: &mut Shell<'_, Published>,
+) {
+    events.sort_by(|(a, x), (b, y)| (x.at, a).cmp(&(y.at, b)));
+    for (key, event) in events {
+        if matches!(event.kind, Down | Up | Cancel) {
+            shell.request_redraw();
+        }
+        press_events(key, event, |e| shell.publish(e));
+    }
+}
+
+pub(super) struct PressClock {
+    now: Duration,
+    pub(super) last: Option<Instant>,
+    pub(super) deferred: Vec<(Event, Cursor, Option<Instant>)>,
+    replaying: bool,
+    /// Iced forwards uncaptured events after the overlay batch.
+    forwarded: usize,
+    bubbling: bool,
+    routes: Arc<Routes>,
+}
+
+impl PressClock {
+    pub(super) fn new(now: Duration, routes: &Arc<Routes>) -> Self {
+        Self {
+            now,
+            routes: Arc::clone(routes),
+            last: None,
+            deferred: Vec::new(),
+            replaying: false,
+            forwarded: 0,
+            bubbling: false,
+        }
+    }
+
+    pub(super) fn advance(&mut self, event: &Event, overlay: bool) {
+        if overlay && std::mem::take(&mut self.bubbling) {
+            return;
+        }
+        if !overlay && self.forwarded > 0 {
+            self.forwarded -= 1;
+            return;
+        }
+        if !self.replaying {
+            self.step(match event {
+                Event::Window(WindowEvent::RedrawRequested(at)) => *at,
+                _ => Instant::now(),
+            });
+        }
+    }
+
+    pub(super) fn forward(&mut self, nested: bool) {
+        self.bubbling = nested;
+        self.forwarded += usize::from(!nested);
+    }
+
+    pub(super) fn reconcile(
+        &mut self,
+        child: &mut Tree,
+        element: &Element<'_, Published>,
+        (elapsed, routes): (Duration, &Arc<Routes>),
+        pending: &mut Vec<Published>,
+    ) -> Retired {
+        self.replay(self.deferred.first().and_then(|entry| entry.2), elapsed);
+        let replaced = !Arc::ptr_eq(&self.routes, routes);
+        let mut due = Vec::new();
+        let retired = reconcile_captures(child, element, self.now, replaced, &mut due);
+        publish_presses(due, &mut Shell::new(pending));
+        if replaced {
+            pending.retain_mut(|e| self.routes.bind_expired(e));
+            self.routes = Arc::clone(routes);
+        }
+        retired
+    }
+
+    pub(super) fn replay(&mut self, arrival: Option<Instant>, elapsed: Duration) {
+        self.replaying = arrival.is_some();
+        if let Some(at) = arrival {
+            self.step(at);
+        } else if elapsed > self.now {
+            let step = elapsed.saturating_sub(self.now);
+            self.now = elapsed;
+            self.last = self.last.and_then(|last| last.checked_add(step));
+        }
+    }
+
+    fn step(&mut self, at: Instant) {
+        let last = self.last.unwrap_or(at);
+        self.now = self.now.saturating_add(at.saturating_duration_since(last));
+        self.last = Some(at.max(last));
+    }
+
+    pub(super) fn timers(
+        &self,
+        event: &Event,
+        shell: &mut Shell<'_, Published>,
+        after: bool,
+        operate: impl FnOnce(&mut dyn Operation),
+    ) {
+        let mut timers = Timers {
+            now: self.now,
+            inclusive: after && matches!(event, Event::Window(WindowEvent::RedrawRequested(_))),
+            blur: after && matches!(event, Event::Window(WindowEvent::Unfocused)),
+            ..Timers::default()
+        };
+        operate(&mut timers);
+        publish_presses(timers.events, shell);
+        if after
+            && let (Some(base), Some(at)) = (self.last, timers.next)
+            && let Some(wake) = base.checked_add(at.saturating_sub(self.now))
+        {
+            shell.request_redraw_at(RedrawRequest::At(wake));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Timers {
+    now: Duration,
+    inclusive: bool,
+    blur: bool,
+    next: Option<Duration>,
+    events: Vec<(String, PressEvent)>,
+}
+
+impl Operation for Timers {
+    fn custom(&mut self, _: Option<&widget::Id>, _: Rectangle, state: &mut dyn Any) {
+        let Some(engine) = state.downcast_mut::<Engine>() else {
+            return;
+        };
+        engine.set_press_time(self.now);
+        if self.blur {
+            engine.retire_presses();
+        }
+        while let Some((at, path)) = engine.deadline() {
+            if at > self.now || (at == self.now && !self.inclusive) {
+                self.next = Some(self.next.map_or(at, |old| old.min(at)));
+                break;
+            }
+            let key = path.to_owned();
+            engine.fire_press(&key);
+        }
+        self.events.extend(engine.take_presses());
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
+
+pub(super) fn host_input(event: &Event, cursor: Cursor, menu_open: bool) -> Option<Input<'_>> {
+    if menu_open {
+        document_input(event, cursor)
+    } else {
+        iced_interact::input_at(event, cursor)
+    }
+}
+
+pub(super) fn document_input(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
+    let (button, phase) = match event {
+        Event::Mouse(MouseEvent::ButtonPressed(button)) => (button, PointerPhase::Down),
+        Event::Mouse(MouseEvent::ButtonReleased(button)) => (button, PointerPhase::Up),
+        _ => return iced_interact::input_at(event, cursor),
+    };
+    let button = match *button {
+        Button::Left | Button::Right => {
+            return iced_interact::input_at(event, cursor);
+        }
+        Button::Middle => PointerButton::Auxiliary,
+        Button::Back => PointerButton::Back,
+        Button::Forward => PointerButton::Forward,
+        Button::Other(id) => PointerButton::Other(u32::from(id)),
+    };
+    Some(Input::Pointer(PointerInput::new(
+        MOUSE,
+        Some(button),
+        phase,
+        cursor.position().map(Into::into),
+        1,
+    )))
+}
+
+pub(super) fn captures_event(
+    input: Option<Input<'_>>,
+    answered: bool,
+    scroll_answered: bool,
+    control_pointer_answered: bool,
+    pointer_captured: bool,
+) -> bool {
+    let routed_answered = answered
+        && matches!(
+            input,
+            Some(
+                Input::InputMethod(_)
+                    | Input::KeyPressed { .. }
+                    | Input::KeyReleased { .. }
+                    | Input::Wheel(_)
+            )
+        );
+    let pointer_retained = pointer_captured && matches!(input, Some(Input::Pointer(_)));
+    scroll_answered || routed_answered || control_pointer_answered || pointer_retained
+}
+
+pub(super) fn control_pointer_answered(
+    engine: &Engine,
+    input: Input<'_>,
+    path: &str,
+    answered: bool,
+) -> bool {
+    answered
+        && matches!(
+            input,
+            Input::Pointer(pointer)
+                if matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up)
+        )
+        && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
+}
+
+pub(super) fn pointer_down(input: Option<Input<'_>>) -> bool {
+    matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
 }
 
 /// Carry a recognizer's verdict out to the toolkit. The recognizer decides

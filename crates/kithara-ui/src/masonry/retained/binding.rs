@@ -61,12 +61,29 @@ impl Node {
         match &self.layout {
             NodeLayout::Leaf(leaf) => leaf.external_images(),
             NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
+            | NodeLayout::Measured(..)
             | NodeLayout::Scroll(_)
             | NodeLayout::Design(_)
             | NodeLayout::Stage(_)
+            | NodeLayout::Rows(_)
             | NodeLayout::Stack => &[],
         }
+    }
+
+    pub(crate) fn hidden_rows(
+        ctx: &mut LayoutCtx<'_>,
+        child: &mut WidgetPod<Self>,
+        next: Option<f32>,
+    ) -> f32 {
+        let (node, mut raw) = ctx.get_raw_mut(child);
+        let NodeLayout::Rows(hidden) = &mut node.layout else {
+            unreachable!("the viewport wraps its rows")
+        };
+        if let Some(next) = next {
+            *hidden = next;
+            raw.request_layout();
+        }
+        *hidden
     }
 
     pub(crate) fn invalidate(mut widget: WidgetMut<'_, dyn Widget>) {
@@ -89,6 +106,10 @@ impl Node {
             &self.layout,
             NodeLayout::Leaf(Leaf::Custom { .. } | Leaf::Shader(_))
         )
+    }
+
+    pub(crate) const fn is_section_rows(&self) -> bool {
+        matches!(self.layout, NodeLayout::Rows(_))
     }
 
     pub(crate) fn mark_pointer_target(&mut self) {
@@ -156,6 +177,10 @@ impl Node {
         changed
     }
 
+    pub(crate) const fn set_hover_fill(&mut self, fill: Rgba) {
+        self.hover_fill = Some(fill);
+    }
+
     pub(crate) fn set_pressed(&mut self, pressed: bool) -> bool {
         self.button
             .as_mut()
@@ -179,10 +204,11 @@ impl Node {
         match &self.layout {
             NodeLayout::Leaf(leaf) => leaf.shader_declaration(),
             NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
+            | NodeLayout::Measured(..)
             | NodeLayout::Scroll(_)
             | NodeLayout::Design(_)
             | NodeLayout::Stage(_)
+            | NodeLayout::Rows(_)
             | NodeLayout::Stack => None,
         }
     }
@@ -230,10 +256,11 @@ impl Node {
                 | Leaf::Shader(_),
             )
             | NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
+            | NodeLayout::Measured(..)
             | NodeLayout::Scroll(_)
             | NodeLayout::Design(_)
             | NodeLayout::Stage(_)
+            | NodeLayout::Rows(_)
             | NodeLayout::Stack => None,
         }
     }

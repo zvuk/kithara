@@ -48,7 +48,13 @@ impl Pose {
     #[must_use]
     pub fn between(&self, to: &Self, phase: f32) -> Self {
         let phase = phase.clamp(0.0, 1.0);
-        let travel = |from: f32, to: f32| (to - from).mul_add(phase, from);
+        let travel = |from: f32, to: f32| {
+            if from.is_sign_negative() == to.is_sign_negative() {
+                (to - from).mul_add(phase, from)
+            } else {
+                (1.0 - phase).mul_add(from, phase * to)
+            }
+        };
         let pair = |from: (f32, f32), to: (f32, f32)| (travel(from.0, to.0), travel(from.1, to.1));
         Self {
             position: pair(self.position, to.position),
@@ -134,6 +140,18 @@ impl Pose {
         self.validate(interactive)?;
         if let Some(to) = to {
             to.validate(interactive)?;
+            let peak = |a: f32, b: f32| f64::from(a.abs().max(b.abs()));
+            let x = peak(self.anchor.0, to.anchor.0);
+            let y = peak(self.anchor.1, to.anchor.1);
+            let sx = peak(self.scale.0, to.scale.0);
+            let sy = peak(self.scale.1, to.scale.1);
+            let offset = (x + peak(self.position.0, to.position.0))
+                .max(y + peak(self.position.1, to.position.1));
+            GeometryError::check(offset + x * sx + y * sy <= f64::from(f32::MAX), "transform")?;
+            GeometryError::check(
+                !interactive || sx * sy <= f64::from(f32::MAX),
+                "transform.scale",
+            )?;
             if interactive {
                 let same_side = |a: f32, b: f32| a.is_sign_negative() == b.is_sign_negative();
                 GeometryError::check(same_side(self.scale.0, to.scale.0), "transform.scale.x")?;
@@ -275,5 +293,24 @@ impl<B> Motion<B> {
             repeat: self.repeat,
             easing: self.easing,
         }
+    }
+}
+
+/// Logical parent clip in the document.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::Mirror)]
+#[mirror(into = crate::geom::Rect,from = crate::geom::Rect)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LayerClip {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl LayerClip {
+    pub(crate) fn valid(self) -> bool {
+        let Self { x, y, w, h } = self;
+        w >= 0.0 && h >= 0.0 && [x, y, x + w, y + h].into_iter().all(f32::is_finite)
     }
 }

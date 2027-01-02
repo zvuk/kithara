@@ -1,0 +1,32 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-master-knob",
+    parameters: ["slot", "choice", "name"],
+    root: Row(
+        id: "face",
+        size: (w: Fill, h: Fill),
+        gap: 0.0,
+        children: [
+            Column(
+                id: "cell",
+                size: (w: Fill, h: Shrink),
+                gap: 1.0,
+                align: Center,
+                children: [
+                    Knob(
+                        id: "dial",
+                        context: (menu: "reset", with: { "id": "master.slot.control_reset", "slot": "$slot", "choice": "$choice", "param": "0" }),
+                        style: Small,
+                        origin: Start,
+                        hint: "@master.$choice.$name.title",
+                        read: Parameter(id: "master.slot.control", with: { "slot": "$slot", "choice": "$choice", "param": "0" }),
+                        write: Parameter(id: "master.slot.control", with: { "slot": "$slot", "choice": "$choice", "param": "0" }),
+                        reset: Command(id: "master.slot.control_reset", with: { "slot": "$slot", "choice": "$choice", "param": "0" }),
+                    ),
+                    Text(id: "caption", size: (w: Fill, h: Fixed(7.0)), style: KnobCaption, align: Center, label: "@master.$choice.$name"),
+                ],
+            ),
+        ],
+    ),
+)

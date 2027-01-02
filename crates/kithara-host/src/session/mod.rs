@@ -2,6 +2,7 @@
 
 pub(crate) mod activity;
 pub(crate) mod context;
+pub(crate) mod cycle;
 pub(crate) mod decks;
 pub(crate) mod dispatch;
 pub(crate) mod graph;

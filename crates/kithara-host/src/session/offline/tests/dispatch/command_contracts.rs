@@ -5,7 +5,12 @@ use kithara_play::{
 };
 use kithara_test_utils::off_thread::OffThread;
 
-use super::*;
+use super::{
+    BeatGridId, HostCommand, HostOwner, PlayError, PlayWorker, PlayWorkerConfig, Queue,
+    QueueConfig, ResourcePrep, SessionError, TestPools, TestState, When, ask, constant_fixture,
+    deck_snapshot, fixture_pass, insert, kithara, play_fixture, pools, render_left,
+    start_route_loss_stream, test_state,
+};
 
 fn mix_level(state: &mut TestState, id: BeatGridId) -> f32 {
     let mut level = None;
@@ -215,19 +220,6 @@ fn independent_levels_for_one_deck_apply_in_send_order() {
 
 #[kithara::test]
 fn a_refused_group_sends_none_of_its_staged_eq_changes() {
-    fn stage(out: &mut kithara_play::Outbox<'_>) -> Result<(), PlayError> {
-        for (band, gain) in [(0, -6.0), (1, 3.0)] {
-            assert_eq!(
-                out.eq(vec![DeckEqChange::Gain {
-                    band,
-                    gain: GainDb::from(gain),
-                }])?,
-                None,
-            );
-        }
-        Ok(())
-    }
-
     let mut state = test_state(start_route_loss_stream);
     let id = insert(&mut state);
     let mut clock = 0;
@@ -235,6 +227,20 @@ fn a_refused_group_sends_none_of_its_staged_eq_changes() {
     let before = deck_snapshot(&mut state, id).eq;
     assert_eq!(before.gain(0), Some(GainDb::DEFAULT));
     assert_eq!(before.gain(1), Some(GainDb::DEFAULT));
+    let layout = before.layout().expect("observed EQ layout");
+    let stage = |out: &mut kithara_play::Outbox<'_>| -> Result<(), PlayError> {
+        for (band, gain) in [(0, -6.0), (1, 3.0)] {
+            assert_eq!(
+                out.eq(vec![DeckEqChange::Gain {
+                    band,
+                    layout,
+                    gain: GainDb::from(gain),
+                }])?,
+                None,
+            );
+        }
+        Ok(())
+    };
 
     state
         .owner

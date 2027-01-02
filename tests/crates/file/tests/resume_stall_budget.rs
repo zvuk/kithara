@@ -1,8 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! A server sends a prefix and stalls. Resume from the gap if it recovers.
-//! A permanent stall must stop after it spends its retry budget.
 use std::{
     io,
     sync::{
@@ -31,11 +29,12 @@ use kithara::{
     stream::Stream,
 };
 use kithara_integration_tests::{
+    TestServerHelper,
     bufpool_ext::{TestPools, pools},
     event::TestEvent,
     kithara,
 };
-use kithara_test_utils::{TestHttpServer, TestTempDir};
+use kithara_test_utils::TestTempDir;
 
 mod consts {
     use super::Duration;
@@ -147,14 +146,14 @@ async fn check_resume(
             gets: Arc::clone(&gets),
             recover_at,
         });
-    let server = TestHttpServer::new(app).await;
+    let server = TestServerHelper::new().await;
     let url = server.url("/audio.mp3");
 
     let temp = TestTempDir::new();
     let cancel = CancelToken::never();
     let pools = pools();
     let downloader = Downloader::new(
-        DownloaderConfig::for_client(HttpClient::new(
+        DownloaderConfig::for_client(HttpClient::new_with_transport(
             NetOptions::builder()
                 .inactivity_timeout(inactivity)
                 .retry_policy(
@@ -165,7 +164,7 @@ async fn check_resume(
                         .build(),
                 )
                 .build(),
-            pools.clone(),
+            server.modeled_transport(app),
             CancelToken::never(),
         ))
         .runtime(kithara::platform::tokio::runtime::Handle::current())

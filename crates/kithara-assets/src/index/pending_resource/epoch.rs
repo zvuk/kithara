@@ -104,7 +104,7 @@ where
                     let mut state = session.slot.state.lock();
                     let old_reader = state.reader.replace(reader);
                     state.phase = SessionPhase::Committed;
-                    (old_reader, state.terminal_wakers())
+                    (old_reader, state.all_wakers())
                 };
                 drop(old_reader);
                 occupied.remove();
@@ -114,7 +114,7 @@ where
                 let primary = error;
                 let (old_reader, wakers) = {
                     let mut state = session.slot.state.lock();
-                    (state.reader.take(), state.terminal_wakers())
+                    (state.reader.take(), state.all_wakers())
                 };
                 drop(old_reader);
                 match (session.slot.remove)(&session.key) {
@@ -206,8 +206,24 @@ where
         state.is_current_writer(&self.identity.claim)
     }
 
-    /// Release writer ownership while keeping the bytes `[0, written_offset)`
-    /// this epoch wrote, for a successor consumer.
+    /// Require explicit completion of a full write across writer handoffs.
+    /// Coverage alone cannot commit this session after this call.
+    pub fn require_full_write(&self) -> WriterOutcome<()> {
+        let Some((_occupied, mut state)) = self.current_guard() else {
+            return WriterOutcome::Stale;
+        };
+        state.requires_full_write = true;
+        WriterOutcome::Current(())
+    }
+
+    /// Whether this session needs a full write and explicit commit.
+    #[must_use]
+    pub fn requires_full_write(&self) -> bool {
+        self.identity.session.slot.state.lock().requires_full_write
+    }
+
+    /// Keep the prefix `[0, written_offset)` for the successor unless the
+    /// session requires a full write. A full write must start with no coverage.
     ///
     /// The session keeps its writer until a consumer attaches, keeping the
     /// prefix in storage and availability. A store keeps one such session at a
@@ -224,12 +240,13 @@ where
             return WriterOutcome::Stale;
         };
         state.retained = true;
-        state.writer_claim = None;
-        let wakers = state.peer_wakers();
-        session
-            .inner
-            .availability
-            .retain_prefix(&session.key, written_offset);
+        let wakers = state.release_writer();
+        if !state.requires_full_write {
+            session
+                .inner
+                .availability
+                .retain_prefix(&session.key, written_offset);
+        }
         drop(state);
         drop(occupied);
 
@@ -242,8 +259,7 @@ where
         let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        state.writer_claim = None;
-        let wakers = state.peer_wakers();
+        let wakers = state.release_writer();
         drop(state);
         drop(occupied);
         wake(wakers);
@@ -268,7 +284,7 @@ where
             panic!("BUG: active pending resource lost its writer");
         };
         let reader = state.reader.take();
-        let wakers = state.terminal_wakers();
+        let wakers = state.all_wakers();
         drop(state);
 
         writer.fail(reason);
@@ -291,10 +307,9 @@ where
 
     /// Write through the current epoch and commit complete extents before notifying readers.
     ///
-    /// `final_len` is the validated resource extent; `None` leaves completion to the producer.
-    /// A write that completes the extent commits inside its producer delivery
-    /// and leaves cancellation alone. That producer finishes its response, and
-    /// other producers see their next write as stale.
+    /// `final_len` is the validated resource extent. For `None` or after
+    /// [`Self::require_full_write`], the producer must commit explicitly.
+    /// Otherwise, full coverage commits without cancelling the producer.
     ///
     /// # Panics
     /// Panics if an active session loses its canonical writer.
@@ -312,6 +327,7 @@ where
         };
         let result = writer.write_at(offset, data);
         if result.is_ok()
+            && !state.requires_full_write
             && final_len.is_some_and(|len| {
                 state
                     .reader

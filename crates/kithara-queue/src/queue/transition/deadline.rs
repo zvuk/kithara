@@ -238,6 +238,10 @@ where
         self.release_tails(out)?;
         self.reap_released();
         self.loaded_tracks(out)?;
+        self.advance_material(output, out);
+        if !self.material.is_empty() && self.target.is_none() {
+            return Ok(());
+        }
         if self.config.action_at_item_end != ActionAtItemEnd::Advance {
             return self.cancel_auto(out);
         }

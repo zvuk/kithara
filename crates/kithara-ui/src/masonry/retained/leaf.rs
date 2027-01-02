@@ -347,12 +347,20 @@ impl Leaf {
     /// Draws in the leaf's own box. Every enclosing object's pose is the
     /// node's Masonry transform, which moves this picture and the region that
     /// answers the pointer as one.
-    pub(crate) fn paint(&mut self, bounds: Rect, scale: f32, scene: &mut Scene) {
+    pub(crate) fn paint(
+        &mut self,
+        bounds: Rect,
+        scale: f32,
+        scene: &mut Scene,
+        recording: Option<(&crate::render::presentation::Recording, Rect, Transform)>,
+    ) {
         if let Self::Control(control) = self {
-            replay(
-                &control.draw_list_at(bounds, scale),
-                &mut VelloBackend::new(scene),
-            );
+            let list = control.draw_list_at(bounds, scale);
+            if let Some((rec, position, axes)) = recording {
+                rec.keep_transformed(position, &list, axes);
+            } else {
+                replay(&list, &mut VelloBackend::new(scene));
+            }
             return;
         }
         let mut list = DrawListBuilder::default();
@@ -389,6 +397,10 @@ impl Leaf {
             }
         }
         let list = list.finish();
+        if let Some((rec, position, axes)) = recording {
+            rec.keep_transformed(position, &list, axes);
+            return;
+        }
         if let Self::Custom {
             widget, pictures, ..
         } = self
@@ -518,7 +530,7 @@ pub(crate) struct TextFaces {
     pub(crate) lit: TextFace,
 }
 
-pub(super) fn replay_and_append(
+pub(in crate::masonry) fn replay_and_append(
     scratch: &mut Scene,
     scene: &mut Scene,
     list: &DrawList,

@@ -1,0 +1,33 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-fx-phaser",
+    root: Row(
+        size: (w: Fill, h: Fixed(92.0)),
+        gap: 0.0,
+        pad_x: 6.0,
+        pad_y: 10.0,
+        children: [
+            Include(
+                id: "p0",
+                source: "param.kmodule.ron",
+                with: { "slot": "3", "param": "0", "name": "RATE" },
+            ),
+            Include(
+                id: "p1",
+                source: "param.kmodule.ron",
+                with: { "slot": "3", "param": "1", "name": "DEPTH" },
+            ),
+            Include(
+                id: "p2",
+                source: "param.kmodule.ron",
+                with: { "slot": "3", "param": "2", "name": "CENTER" },
+            ),
+            Include(
+                id: "p3",
+                source: "param.kmodule.ron",
+                with: { "slot": "3", "param": "3", "name": "FDBK" },
+            ),
+        ],
+    ),
+)

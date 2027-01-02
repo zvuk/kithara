@@ -37,6 +37,7 @@ fn control(interner: &mut Interner, id: &str, size: SizeSpec) -> ExpandedNode {
         path: interner.intern(id, &origin).unwrap(),
         id: interner.intern(id, &origin).unwrap(),
         spec: knob(),
+        context: None,
         read: None,
         write: None,
         size: Some(size),
@@ -68,6 +69,7 @@ fn row(
         measure,
         children,
         id: None,
+        context: None,
         align: TextAlign::Center,
         pad: None,
         pad_x: None,
@@ -88,6 +90,7 @@ fn column(children: Vec<ExpandedNode>, gap: Option<f32>) -> ExpandedNode {
         gap,
         children,
         id: None,
+        context: None,
         size: None,
         measure: None,
         align: TextAlign::Start,
@@ -238,6 +241,7 @@ fn each_axis_grows_by_its_own_padding() {
     let node = ExpandedNode::Row {
         children,
         id: None,
+        context: None,
         size: None,
         measure: None,
         gap: Some(0.0),
@@ -354,7 +358,14 @@ fn a_shrinking_text_role_is_one_line_tall() {
         )
     };
 
-    for style in [TextStyle::Mono, TextStyle::Caption, TextStyle::BrandSmall] {
+    for style in [
+        TextStyle::Mono,
+        TextStyle::Caption,
+        TextStyle::BrandSmall,
+        TextStyle::KnobCaption,
+        TextStyle::Picker,
+        TextStyle::State,
+    ] {
         assert_eq!(
             text(style),
             SizeSpec::new(Dim::Shrink, Dim::Shrink),
@@ -411,6 +422,7 @@ fn a_scroll_only_offers_its_own_box_but_measures_its_contents_without_one() {
     let viewport = fixed(100.0, 40.0);
     for (size, expected) in [(None, content), (Some(viewport), viewport)] {
         let scroll = ExpandedNode::Scroll {
+            pinned: false,
             id,
             size,
             child: Box::new(control(&mut interner, "list", content)),
@@ -759,6 +771,7 @@ fn a_measuring_column_sums_the_cells_standing_in_its_room() {
     };
     let node = ExpandedNode::Column {
         children,
+        context: None,
         gap: Some(4.0),
         measure: Some(MeasureAxis::Height),
         size: Some(SizeSpec::new(Dim::Fixed(20.0), Dim::Fill)),
@@ -888,6 +901,7 @@ fn a_control_with_no_box_of_its_own_offers_the_one_its_skin_gives_it() {
         path: id,
         id,
         spec,
+        context: None,
         read: None,
         write: None,
         size: None,

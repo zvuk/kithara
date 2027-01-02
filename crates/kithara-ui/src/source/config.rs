@@ -45,10 +45,15 @@ pub struct UiConfig {
     #[builder(default)]
     #[patch(skip)]
     pub custom_kinds: BTreeSet<String>,
+    /// Registered context menu ids; unknown document ids fail compilation.
+    #[builder(default)]
+    #[patch(skip)]
+    pub context_menus: BTreeSet<String>,
     #[builder(default)]
     #[patch(nested)]
     pub limits: Limits,
-    #[builder(default = 64 * 1024)]
+    /// Maximum UTF-8 string bytes per compiled screen.
+    #[builder(default = 128 * 1024)]
     pub max_arena_bytes: usize,
     /// Compiled screens a host keeps while a document turns between its pages.
     ///
@@ -114,7 +119,7 @@ mod document_tests {
     #[kithara::test(native)]
     fn the_arena_byte_cap_lands_without_moving_the_screen_cache() {
         let patch: UiConfigPatch =
-            serde_yaml_ng::from_str("max_arena_bytes: 131072\n").expect("the document types");
+            serde_yaml_ng::from_str("max_arena_bytes: 49152\n").expect("the document types");
         let mut config = UiConfig {
             screen_cache: 3,
             ..UiConfig::default()
@@ -122,7 +127,7 @@ mod document_tests {
 
         config.apply(patch);
 
-        assert_eq!(config.max_arena_bytes, 131_072);
+        assert_eq!(config.max_arena_bytes, 49_152);
         assert_eq!(
             config.screen_cache, 3,
             "a field the document does not name must keep its seeded value"

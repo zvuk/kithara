@@ -1,0 +1,128 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-master",
+    root: Row(
+        size: (w: Fill, h: Fill),
+        gap: 0.0,
+        background: BgPanel,
+        children: [
+            Column(
+                id: "head",
+                size: (w: Fixed(103.0), h: Fill),
+                gap: 0.0,
+                children: [
+                    Pressable(
+                        id: "fx",
+                        press: Page(id: "block", name: "fx"),
+                        button: Some((name: "@master.fx", active: Page(id: "block", name: "fx"))),
+                        hint: "@master.fx.title",
+                        hover_background: BgSelect,
+                        child: Row(
+                            id: "fx-track",
+                            size: (w: Fill, h: Fill),
+                            gap: 0.0,
+                            frame: (top: false, right: false, bottom: true, left: false),
+                            frame_color: LineInner,
+                            children: [
+                                Row(
+                                    id: "fx-edge",
+                                    size: (w: Fixed(2.0), h: Fill),
+                                    active: Page(id: "block", name: "fx"),
+                                    active_background: Accent,
+                                    children: [],
+                                ),
+                                Row(
+                                    id: "fx-face",
+                                    size: (w: Fill, h: Fill),
+                                    gap: 6.0,
+                                    pad_x: 8.0,
+                                    children: [
+                                        Text(
+                                            id: "fx-name",
+                                            style: PivotLabel,
+                                            label: "@master.fx",
+                                            active: Page(id: "block", name: "fx"),
+                                            active_color: Text,
+                                        ),
+                                        Row(
+                                            id: "fx-state",
+                                            size: (w: Fill, h: Fixed(7.0)),
+                                            gap: 3.0,
+                                            children: [
+                                                Spacer(id: "fx-room", size: Some((w: Fill, h: Fill))),
+                                                Include(id: "mark-1", source: "app-master/mark.kmodule.ron", with: { "slot": "1" }),
+                                                Include(id: "mark-2", source: "app-master/mark.kmodule.ron", with: { "slot": "2" }),
+                                                Include(id: "mark-3", source: "app-master/mark.kmodule.ron", with: { "slot": "3" }),
+                                                Include(id: "mark-4", source: "app-master/mark.kmodule.ron", with: { "slot": "4" }),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ),
+                    Pressable(
+                        id: "rec",
+                        press: Page(id: "block", name: "rec"),
+                        button: Some((name: "@master.rec", active: Page(id: "block", name: "rec"))),
+                        hint: "@master.rec.title",
+                        hover_background: BgSelect,
+                        child: Row(
+                            id: "rec-track",
+                            size: (w: Fill, h: Fill),
+                            gap: 0.0,
+                            frame: (top: false, right: false, bottom: true, left: false),
+                            frame_color: LineInner,
+                            children: [
+                                Row(
+                                    id: "rec-edge",
+                                    size: (w: Fixed(2.0), h: Fill),
+                                    active: Page(id: "block", name: "rec"),
+                                    active_background: Accent,
+                                    children: [],
+                                ),
+                                Row(
+                                    id: "rec-face",
+                                    size: (w: Fill, h: Fill),
+                                    pad_x: 8.0,
+                                    gap: 6.0,
+                                    children: [
+                                        Text(id: "rec-name", style: PivotLabel, label: "@master.rec",
+                                            active: Page(id: "block", name: "rec"), active_color: Text),
+                                        Row(id: "rec-state", size: (w: Fill, h: Fixed(7.0)), gap: 3.0,
+                                            children: [
+                                                Spacer(id: "rec-room", size: Some((w: Fill, h: Fill))),
+                                                Row(id: "rec-dot", size: (w: Fixed(4.0), h: Fixed(4.0)),
+                                                    background: Danger, background_alpha: 0.35,
+                                                    children: [
+                                                        Row(id: "rec-light", size: (w: Fill, h: Fill),
+                                                            active_background: Danger,
+                                                            active: Telemetry(id: "recording.active"), children: []),
+                                                    ]),
+                                                Text(id: "rec-time", style: State, align: End,
+                                                    size: (w: Fixed(40.0), h: Fixed(7.0)),
+                                                    read: Telemetry(id: "recording.timer"), color: Disabled,
+                                                    active: Telemetry(id: "recording.active"), active_color: Text),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ),
+                    Row(
+                        id: "live-track",
+                        size: (w: Fill, h: Fill),
+                        frame: (top: false, right: false, bottom: true, left: false),
+                        frame_color: LineInner,
+                        children: [],
+                    ),
+                    Row(id: "clock-track", size: (w: Fill, h: Fill), children: []),
+                ],
+            ),
+            Column(id: "head-edge", size: (w: Fixed(1.0), h: Fill), background: Line, children: []),
+            Slot(id: "body", size: (w: Fill, h: Fill), from: "blocks", select: Page(id: "block")),
+        ],
+    ),
+)

@@ -4,10 +4,10 @@ use firewheel::node::{ProcInfo, ProcStore};
 use kithara_command::{Due, ScopeId, ScopedInbox};
 use kithara_config::LiveConfig;
 use kithara_render::{
-    bridge::DeckProtocol,
+    bridge::{DeckPart, DeckProtocol},
     rt::{FxSlotStore, put_fx_slots, take_fx_slots},
 };
-use kithara_signal::{SessionEpoch, SessionFrame};
+use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
 use ringbuf::HeapCons;
 use triple_buffer::Input;
@@ -21,6 +21,7 @@ use crate::{
     rt::{AppliedSpans, Span, put_applied_spans, take_applied_spans},
     session::{
         activity::OutputActivity,
+        cycle::{CycleRuntime, command::handler as cycle_handler},
         queue::{HostPart, HostProtocol},
     },
     settings::{HostSettings, HostSettingsChange},
@@ -35,7 +36,9 @@ pub(super) struct TransportFrame {
 /// The transport's half of the Host queue. Holds applied settings and the
 /// beat anchor on the render clock, split at the frames where changes
 /// applied. Also holds the inbox that the session owner sends changes
-/// through.
+/// through, and the cycles it projects on that anchor.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct TransportState {
     pub(super) abandoned: Option<HeapCons<ScopeId>>,
     pub(super) inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
@@ -46,14 +49,16 @@ pub(crate) struct TransportState {
     snapshot: Option<SessionTransportSnapshot>,
     session_grid: SessionGridGeneration,
     activity: Option<OutputActivity>,
+    #[field(get, vis = "pub(crate)")]
+    pub(super) cycles: CycleRuntime,
 }
 
 /// What one due batch leaves behind once every command of it applied.
 #[derive(Clone, Copy)]
-struct Staged {
-    settings: HostSettings,
-    anchor: Option<SessionAnchor>,
-    retargeted: bool,
+pub(crate) struct Staged {
+    pub(crate) settings: HostSettings,
+    pub(crate) anchor: Option<SessionAnchor>,
+    pub(crate) retargeted: bool,
 }
 
 #[derive(Debug)]
@@ -85,8 +90,31 @@ pub(super) fn process_transport(
     if let Some(fx) = fx {
         put_fx_slots(store, fx);
     }
+    if result.is_ok() {
+        stage_replacements(store, info);
+    }
     publish_observation(store)?;
     result
+}
+
+fn stage_replacements(store: &mut ProcStore, info: &ProcInfo) {
+    let Some(mut inbox) = store
+        .try_get_mut::<TransportState>()
+        .and_then(|state| state.inbox.take())
+    else {
+        return;
+    };
+    inbox.visit_scopes(|level| {
+        for command in level.pending_commands() {
+            if let DeckPart::SwapSource { prepared, .. } = command {
+                prepared.stage_block(store, info);
+            }
+        }
+    });
+    store
+        .try_get_mut::<TransportState>()
+        .expect("invariant: transport remains installed during staging")
+        .inbox = Some(inbox);
 }
 
 pub(crate) fn restart_transport(store: &mut ProcStore) -> Result<(), TransportProcessError> {
@@ -136,6 +164,7 @@ impl TransportState {
     pub(crate) fn new(
         inbox: ScopedInbox<HostProtocol, DeckProtocol>,
         session_grid: SessionGridGeneration,
+        cycles: CycleRuntime,
     ) -> Self {
         Self {
             abandoned: None,
@@ -147,6 +176,7 @@ impl TransportState {
             revision: TransportRevision::first(),
             snapshot: None,
             activity: None,
+            cycles,
         }
     }
 
@@ -195,6 +225,7 @@ impl TransportState {
             inbox,
             revision,
             session_grid,
+            cycles,
             ..
         } = self;
         let AppliedSpans { closed, current } = spans;
@@ -203,13 +234,15 @@ impl TransportState {
             .ok_or(TransportProcessError::MissingState)?
             .root();
         let start = SessionFrame::new(info.clock_samples.0);
+        cycles.interrupt(&mut root, start);
+        let mut finish = None;
         while let Some(due) = root.next_due(start, info.frames) {
             let valid = due
                 .commands()
                 .iter()
                 .try_for_each(|command| command.validate_epoch(session_grid.epoch()));
             let staged = valid
-                .and_then(|()| Self::stage(&due, current.settings, current.anchor, continuity))
+                .and_then(|()| Self::stage(due.commands(), due.at(), *current, continuity))
                 .and_then(|staged| {
                     if !staged.retargeted {
                         return Ok((staged, *revision, None));
@@ -221,6 +254,19 @@ impl TransportState {
                 });
             match staged {
                 Ok((staged, next, grid)) => {
+                    match cycle_handler(due.commands()) {
+                        Ok(Some(execute)) => {
+                            if let Some(next) = execute(cycles, due, session_grid.epoch(), next) {
+                                finish = Some(next);
+                            }
+                            continue;
+                        }
+                        Err(error) => {
+                            due.refuse(error);
+                            continue;
+                        }
+                        Ok(None) => {}
+                    }
                     commit_due(&due, &staged, (closed, current), fx.as_deref_mut());
                     *revision = next;
                     if let Some(grid) = grid {
@@ -230,6 +276,15 @@ impl TransportState {
                 }
                 Err(error) => due.refuse(error),
             }
+        }
+        if let Some(finish) = finish {
+            finish(
+                cycles,
+                &mut root,
+                spans,
+                start..start + FrameCount::new(info.frames),
+                session_grid.epoch(),
+            );
         }
         Ok(())
     }
@@ -335,13 +390,23 @@ impl TransportState {
             continuity,
         );
         self.apply_due(info, spans, continuity, fx)?;
-        continuity?;
+        if let Err(error) = continuity {
+            self.cycles.restart(SessionFrame::new(info.clock_samples.0));
+            return Err(error);
+        }
         let anchor = spans
             .current
             .anchor
             .ok_or(TransportProcessError::InvalidBeatRange)?;
         let (frames, beats) = Self::block_span(anchor, info)?;
         self.boundary = Some(frames.end);
+        let epoch = self.session_grid.epoch();
+        let inbox = self
+            .inbox
+            .as_mut()
+            .ok_or(TransportProcessError::MissingState)?;
+        self.cycles
+            .project_block(&mut inbox.root(), spans, frames, epoch);
         self.snapshot = Some(SessionTransportSnapshot::new(
             beats.end,
             spans.current.settings.tempo(),
@@ -366,7 +431,7 @@ impl TransportState {
         let completed_frame = SessionFrame::new(info.clock_samples.0.saturating_add(frames));
         self.activity = Some(OutputActivity::new(
             completed_frame,
-            output_silent && self.inbox_quiescent(completed_frame),
+            output_silent && self.inbox_quiescent(completed_frame) && self.cycles.quiescent(),
         ));
     }
 
@@ -375,6 +440,7 @@ impl TransportState {
     /// beat for the next stream to anchor.
     fn restart(&mut self, spans: &mut AppliedSpans) -> Result<(), TransportProcessError> {
         self.refuse_ended_axis()?;
+        let at = self.boundary.unwrap_or_default();
         if let Some(snapshot) = self.snapshot.take() {
             self.reanchor_beat = Some(snapshot.position());
         }
@@ -385,21 +451,24 @@ impl TransportState {
         spans.current.anchor = None;
         self.boundary = None;
         self.activity = None;
+        self.cycles.restart(at);
         generation
     }
 
-    fn stage(
-        due: &Due<'_, HostProtocol>,
-        settings: HostSettings,
-        anchor: Option<SessionAnchor>,
+    /// Stages the settings and beat anchor the due batch leaves behind: an
+    /// unchanged tempo stages nothing, and a tempo retargets at `at`.
+    pub(crate) fn stage(
+        commands: &[HostPart],
+        at: SessionFrame,
+        current: Span,
         continuity: Result<(), TransportProcessError>,
     ) -> Result<Staged, TransportProcessError> {
         let mut staged = Staged {
-            settings,
-            anchor,
+            settings: current.settings(),
+            anchor: current.anchor(),
             retargeted: false,
         };
-        for command in due.commands() {
+        for command in commands {
             let Some(change) = command.settings_change() else {
                 continue;
             };
@@ -414,7 +483,7 @@ impl TransportState {
                         staged
                             .anchor
                             .ok_or(TransportProcessError::InvalidBeatRange)?
-                            .retarget_tempo(due.at(), tempo.beats_per_second())
+                            .retarget_tempo(at, tempo.beats_per_second())
                             .map_err(|_| TransportProcessError::InvalidBeatRange)?,
                     );
                     staged.retargeted = true;
@@ -422,6 +491,7 @@ impl TransportState {
                 HostSettingsChange::SampleRate(_)
                 | HostSettingsChange::Metronome(_)
                 | HostSettingsChange::Ducking(_)
+                | HostSettingsChange::MasterVolume(_)
                 | HostSettingsChange::LimiterCeiling(_)
                 | HostSettingsChange::LimiterEnabled(_) => {
                     staged.settings.apply_change(change);

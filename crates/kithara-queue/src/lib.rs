@@ -23,7 +23,8 @@ pub use kithara_play::{CrossfadeCurve, CrossfadeEnvelope, CrossfadeLength, Cross
 pub use loading::LoadReport;
 pub use navigation::{ActionAtItemEnd, NavigationState, PlaybackOrder, RepeatMode};
 pub use queue::{
-    OutputMeter, PlaybackView, Queue, QueueCommand, QueueControl, QueueSnapshot, Transition,
+    OutputMeter, PlaybackView, Queue, QueueCommand, QueueControl, QueueSnapshot, QueueTicket,
+    Transition,
 };
 pub use track::{TrackEntry, TrackSource};
 mod consts;

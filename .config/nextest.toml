@@ -246,6 +246,11 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'package(=kithara-ffi) and test(=native::inner::prepared_pcm::synced_bars_crossfade_follows_mid_overlap_tempo_change)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+# The full PCM pass and gzip subprocess use the real-clock Long budget.
+[[profile.flash.overrides]]
+filter = 'package(=kithara-analysis) and test(/^json::tests::corpus::mobile_bundle_meets_the_fixed_pcm_budgets_(ambient_dub|trip_hop|downtempo|house|techno|breakbeat)$/)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
 # Cold FLAC/fMP4 packaging shares the stress test's `timeout(Long)` 30s body budget.
 [[profile.flash.overrides]]
 filter = 'binary_id(=kithara-hls-tests::hls_stress) and test(/^stress_seek_abr_audio::stress_seek_abr_audio_(wav_file_like|flac_fmp4)$/)'

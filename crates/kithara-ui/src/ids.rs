@@ -222,8 +222,12 @@ impl Interner {
         self.placements.iter().map(String::as_str)
     }
 
-    pub(crate) fn resolve(&self, id: InternId) -> &str {
-        self.arena.resolve(id)
+    delegate::delegate! {
+        to self.arena {
+            pub(crate) fn resolve(&self, id: InternId) -> &str;
+            #[cfg(feature = "render")]
+            pub(crate) fn route(&self, id: InternId) -> &str;
+        }
     }
 }
 
@@ -276,9 +280,26 @@ mod tests {
         let origin = SourceUri("test.ron".to_owned());
         let mut interner = Interner::new(3);
 
-        let error = interner.intern("four", &origin).unwrap_err();
+        let multibyte = interner.intern("\u{00e9}", &origin).unwrap();
+        let ascii = interner.intern("x", &origin).unwrap();
+        assert_eq!(interner.intern("\u{00e9}", &origin).unwrap(), multibyte);
 
-        assert!(matches!(error, UiDocError::ArenaFull { max: 3, .. }));
+        for _ in 0..2 {
+            let error = interner.intern("y", &origin).unwrap_err();
+            assert!(matches!(
+                error,
+                UiDocError::ArenaFull {
+                    origin: ref failed,
+                    max: 3,
+                } if failed == &origin
+            ));
+        }
+
+        let arena = interner.finish();
+        assert_eq!(arena.bytes.len(), 3);
+        assert_eq!(arena.spans.len(), 2);
+        assert_eq!(arena.resolve(multibyte), "\u{00e9}");
+        assert_eq!(arena.resolve(ascii), "x");
     }
 
     #[kithara::test]

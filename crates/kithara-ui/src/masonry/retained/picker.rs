@@ -3,8 +3,9 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use kithara_platform::time::Instant;
+use kithara_platform::time::{Duration, Instant};
 use masonry::{
+    app::RenderRoot,
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
     ui_events::pointer::{PointerInfo, PointerType},
@@ -14,14 +15,16 @@ use num_traits::cast::AsPrimitive;
 use super::{
     built::{NodeBox, Within},
     custom::HostAction,
+    node::Node,
 };
 use crate::{
-    atoms::{bar::context::Context, table::face::Drawn},
+    atoms::table::face::Drawn,
     draw::{Pt, Rect, Rgba},
-    engine::{Descriptor, Engine, PickerSnapshot, Target, TextInputSnapshot},
+    engine::{Descriptor, Engine, PickerSnapshot, Target, TextInputSnapshot, component::Timed},
     hosts::{
         drag::Carried,
         hosted::{HostedControlPlan, SearchPlan, TablePlan, TreePlan},
+        picker::{Menu, raise_menu},
     },
     interact::{
         CursorShape, Input, Outcome, PointerInput, PointerPhase,
@@ -33,7 +36,7 @@ use crate::{
         paint::tree::Drawn as TreeDrawn,
         widgets::draw_rect,
     },
-    render::{Published, document::Ctx},
+    render::{Published, document::Ctx, presentation::Recording},
 };
 
 #[derive(Clone, Copy)]
@@ -53,12 +56,15 @@ impl PointerLocation {
 }
 
 pub(crate) type SharedPointer = Rc<Cell<Option<PointerLocation>>>;
+type DrawnMenu = (Rect, Affine, Option<usize>);
 
 /// One control an engine drives: what it is and where it sits.
 ///
 /// The box is a carrier, not a source of truth. The tree owns node
 /// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
+    pub(crate) recording: Option<Recording>,
+    blocked: Cell<bool>,
     pub(crate) parent: Option<String>,
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     /// The box of the widget that draws this control. It matches the engine
@@ -76,31 +82,39 @@ impl EngineTarget {
             plan,
             stood,
             parent: None,
+            recording: None,
+            blocked: Cell::new(false),
         }
     }
 
-    fn open_snapshot(&self, engine: &Engine) -> Option<PickerSnapshot> {
-        let HostedControlPlan::Picker { path, .. } = &self.plan else {
-            return None;
-        };
-        engine
-            .picker_snapshot(path)
-            .filter(|snapshot| snapshot.open)
+    fn local_menu_room(&self, room: Option<MasonryRect>) -> Option<Rect> {
+        let room = room?;
+        let map = self.stood.map.get();
+        map.determinant()
+            .is_normal()
+            .then(|| draw_rect(map.inverse().transform_rect_bbox(room)))
     }
-}
 
-pub(crate) struct OpenPicker {
-    pub(crate) highlighted: Option<usize>,
-    pub(crate) anchor: Rect,
-    pub(crate) map: Affine,
-    pub(crate) items: Vec<String>,
-}
+    fn open_menu(&self, engine: &Engine) -> Option<(Menu<'_>, PickerSnapshot)> {
+        let menu = self.plan.menu()?;
+        engine
+            .picker_snapshot(menu.path)
+            .filter(|snapshot| snapshot.open)
+            .map(|snapshot| (menu, snapshot))
+    }
 
-pub(crate) struct Routed {
-    pub(crate) outcome: Outcome<HostAction>,
-    pub(crate) drag: Option<Published>,
-    pub(crate) repaint: Vec<WidgetId>,
-    pub(crate) focused: bool,
+    fn picker(&self, engine: &Engine, room: Option<MasonryRect>) -> Option<OpenPicker<'_>> {
+        let (menu, snapshot) = self.open_menu(engine)?;
+        let anchor = part(engine, self, menu.path)?;
+        let shape = menu.look.shape;
+        (!self.stood.local.get().is_zero_area()).then(|| OpenPicker {
+            bounds: shape.bounds(anchor, menu.items.len(), self.local_menu_room(room)),
+            anchor,
+            node: &self.stood,
+            highlighted: snapshot.highlighted,
+            menu,
+        })
+    }
 }
 
 /// The face one control an engine drives shows right now.
@@ -114,6 +128,7 @@ enum Face {
     Tree(Option<TreeDrawn>),
     Search(Option<TextInputSnapshot>),
     Picker(Option<PickerSnapshot>),
+    Pressed(bool),
     Unread,
 }
 
@@ -124,8 +139,10 @@ pub(crate) struct HostedEngine {
     /// The layer sits outside this engine's tree, so nothing below marks
     /// it. The root checks this flag after each event and repaints it.
     menu: Cell<Option<WidgetId>>,
-    /// Where that layer drew the menu last.
-    menu_anchor: Cell<Option<(Rect, Affine)>>,
+    /// Where that layer drew the menu last, and the option it marked.
+    menu_drawn: Cell<Option<DrawnMenu>>,
+    /// The box of that layer, which the menu keeps inside.
+    menu_room: Cell<Option<MasonryRect>>,
     menu_changed: Cell<bool>,
     outlined: Cell<Option<MasonryRect>>,
     focus_color: Rgba,
@@ -195,7 +212,8 @@ impl HostedEngine {
                 engine: Rc::clone(&engine),
                 outlined: Cell::new(None),
                 menu: Cell::new(None),
-                menu_anchor: Cell::new(None),
+                menu_drawn: Cell::new(None),
+                menu_room: Cell::new(None),
                 menu_changed: Cell::new(false),
                 pointer: Rc::clone(&pointer),
                 _projections: projections,
@@ -248,6 +266,24 @@ impl HostedEngine {
         engine.cursor(&targets)
     }
 
+    pub(crate) fn page_at(
+        &self,
+        point: Pt,
+        picked: Option<WidgetId>,
+        routes: &crate::view::Routes,
+    ) -> Option<HostAction> {
+        let engine = self.engine.borrow();
+        let targets = self.targets(&engine, Some(point), picked, None);
+        let hit = engine.active_hit(&targets)?;
+        let path = hit.parent.unwrap_or(hit.path);
+        routes.selects_page(path).then(|| {
+            self.action(crate::hosts::event::control_event(
+                path,
+                crate::render::ControlAction::Activate,
+            ))
+        })
+    }
+
     pub(crate) fn defers_press(
         &self,
         event: &PointerEvent,
@@ -282,6 +318,10 @@ impl HostedEngine {
                 let target = &target.item;
                 let point = point.and_then(|pointer| pointer.local(&target.stood));
                 match &target.plan {
+                    HostedControlPlan::Activation { .. } => target
+                        .plan
+                        .project_press(engine)
+                        .map_or(Face::Unread, Face::Pressed),
                     HostedControlPlan::Table(plan) => {
                         Face::Table(plan.view(engine, point, target_bounds(target)))
                     }
@@ -291,10 +331,9 @@ impl HostedEngine {
                     HostedControlPlan::Tree(plan) => {
                         Face::Tree(plan.view(engine, point, target_bounds(target)))
                     }
-                    HostedControlPlan::Picker { path, .. } => {
-                        Face::Picker(engine.picker_snapshot(path))
-                    }
-                    _ => Face::Unread,
+                    plan => plan.menu().map_or(Face::Unread, |menu| {
+                        Face::Picker(engine.picker_snapshot(menu.path))
+                    }),
                 }
             })
             .collect()
@@ -304,15 +343,38 @@ impl HostedEngine {
         let engine = self.engine.borrow();
         let path = engine.focused_path()?;
         self.standing()
-            .find(|target| target.plan.path() == path)
+            .find(|target| part(&engine, target, path).is_some())
             .map(|target| target.stood.node)
             .filter(|id| *id != self.owner)
+    }
+}
+
+pub(crate) struct OpenPicker<'host> {
+    anchor: Rect,
+    pub(crate) highlighted: Option<usize>,
+    pub(crate) bounds: Rect,
+    pub(crate) node: &'host NodeBox,
+    pub(crate) menu: Menu<'host>,
+}
+
+impl HostedEngine {
+    pub(crate) fn focus_choices(&self, root: &RenderRoot, count: usize) -> bool {
+        self.standing().any(|target| {
+            root.get_widget(target.stood.node)
+                .and_then(|widget| widget.downcast::<Node>())
+                .and_then(|node| node.inner().button.as_ref()?.pressed)
+                == Some(true)
+                && self
+                    .engine
+                    .borrow_mut()
+                    .focus_choices(target.plan.path(), count)
+        })
     }
 
     pub(crate) fn has_open_picker(&self) -> bool {
         let engine = self.engine.borrow();
         self.standing()
-            .any(|target| target.open_snapshot(&engine).is_some())
+            .any(|target| target.open_menu(&engine).is_some())
     }
 
     pub(crate) fn input_method_area(&self) -> Option<Rect> {
@@ -328,6 +390,7 @@ impl HostedEngine {
             .iter()
             .filter(|target| target.within.shown())
             .map(|target| &target.item)
+            .filter(|target| !target.recording.as_ref().is_some_and(Recording::blocked))
             .filter(|target| {
                 target.stood.area.get() != MasonryRect::ZERO
                     || matches!(
@@ -337,33 +400,60 @@ impl HostedEngine {
             })
     }
 
-    /// The visible menu, its anchor, and the active option.
-    pub(crate) fn open_picker(&self) -> Option<OpenPicker> {
+    /// The visible menu, its local bounds, and the active option.
+    pub(crate) fn open_picker(&self) -> Option<OpenPicker<'_>> {
         let engine = self.engine.borrow();
-        self.standing().find_map(|target| {
-            let HostedControlPlan::Picker { items, face, .. } = &target.plan else {
-                return None;
-            };
-            let snapshot = target.open_snapshot(&engine)?;
-            (!target.stood.local.get().is_zero_area()).then(|| OpenPicker {
-                anchor: Context::placed(*face, target_bounds(target)),
-                map: target.stood.map.get(),
-                highlighted: snapshot.highlighted,
-                items: items.clone(),
-            })
-        })
+        self.standing()
+            .find_map(|target| target.picker(&engine, self.menu_room.get()))
     }
 
     /// Return the focus bounds only for a fully visible control.
     pub(crate) fn outline(&self) -> Option<(MasonryRect, Rgba)> {
         let engine = self.engine.borrow();
         let path = engine.outlined_path()?;
-        let stood = &self
-            .standing()
-            .find(|target| target.plan.path() == path)?
-            .stood;
-        let area = stood.area.get();
-        (stood.shown() == area).then_some((area, self.focus_color))
+        self.standing().find_map(|target| {
+            let local = masonry_rect(part(&engine, target, path)?);
+            let area = target.stood.map.get().transform_rect_bbox(local);
+            (target.stood.shown().intersect(area) == area).then_some((area, self.focus_color))
+        })
+    }
+
+    pub(crate) fn picker_at(&self, at: Pt) -> bool {
+        self.open_picker().is_some_and(|open| {
+            open.node
+                .point(at)
+                .is_some_and(|point| open.anchor.contains(point) || open.bounds.contains(point))
+        })
+    }
+}
+
+pub(crate) struct Routed {
+    pub(crate) outcome: Outcome<HostAction>,
+    pub(crate) drag: Option<Published>,
+    pub(crate) repaint: Vec<WidgetId>,
+    pub(crate) focused: bool,
+}
+
+impl HostedEngine {
+    pub(crate) fn pending_press(&self, path: &str) -> bool {
+        self.engine.borrow().pending_press() == Some(path)
+    }
+
+    pub(crate) fn press_actions(&self, root: &mut RenderRoot) -> Vec<HostAction> {
+        let events = self.engine.borrow_mut().take_presses();
+        let mut actions: Vec<HostAction> = Vec::new();
+        for (key, event) in events {
+            if event.kind == crate::interact::PressKind::Cancel {
+                let targets = self.all().filter(|t| {
+                    t.plan.path() == key && t.plan.project_press(&self.engine.borrow()).is_some()
+                });
+                for target in targets {
+                    root.edit_widget(target.stood.node, |mut w| w.ctx.request_paint_only());
+                }
+            }
+            crate::hosts::event::press_events(key, event, |e| actions.push(self.action(e)));
+        }
+        actions
     }
 
     pub(super) fn press_target(&self, child: WidgetId) -> WidgetId {
@@ -378,6 +468,10 @@ impl HostedEngine {
         let mut turned = false;
         for target in self.targets.iter().filter(|target| target.within.shown()) {
             turned |= target.item.plan.reread(ctx);
+            if let Some(recording) = &target.item.recording {
+                let blocked = recording.blocked();
+                turned |= target.item.blocked.replace(blocked) != blocked;
+            }
         }
         if turned {
             self.stand(true);
@@ -447,6 +541,10 @@ impl HostedEngine {
         self.menu.set(Some(layer));
     }
 
+    pub(crate) fn set_menu_room(&self, room: MasonryRect) {
+        self.menu_room.set(Some(room));
+    }
+
     pub(crate) fn stand(&self, shown: bool) {
         let open = self.has_open_picker();
         self.engine
@@ -465,8 +563,10 @@ impl HostedEngine {
     /// The layer to repaint, once, because the menu it draws has changed or
     /// the control under the menu has moved.
     pub(crate) fn take_changed_menu(&self) -> Option<WidgetId> {
-        let anchor = self.open_picker().map(|open| (open.anchor, open.map));
-        let moved = self.menu_anchor.replace(anchor) != anchor;
+        let drawn = self
+            .open_picker()
+            .map(|open| (open.bounds, open.node.map.get(), open.menu.selected));
+        let moved = self.menu_drawn.replace(drawn) != drawn;
         let changed = self.menu_changed.replace(false);
         (changed || moved).then(|| self.menu.get())?
     }
@@ -510,8 +610,11 @@ impl HostedEngine {
         let mut targets = Vec::new();
         let mut menu = None;
         for target in self.standing() {
-            if target.open_snapshot(engine).is_some() {
-                menu = Some(target);
+            if let Some((look, _)) = target.open_menu(engine) {
+                menu = Some((target, look));
+                continue;
+            }
+            if point.is_some() && target.recording.as_ref().is_some_and(Recording::excluded) {
                 continue;
             }
             let start = targets.len();
@@ -526,19 +629,39 @@ impl HostedEngine {
                 native.parent = target.parent.as_deref();
             }
         }
-        if let Some(target) = menu {
-            target.plan.append_targets(
-                target_bounds(target),
-                point.and_then(|at| target.stood.point(at)),
-                Some(engine),
+        if let Some((target, menu)) = menu {
+            let local = point.and_then(|at| target.stood.point(at));
+            target
+                .plan
+                .append_targets(target_bounds(target), local, Some(engine), &mut targets);
+            raise_menu(
                 &mut targets,
+                menu,
+                local,
+                target.local_menu_room(self.menu_room.get()),
             );
         }
         targets
     }
 
+    pub(crate) fn timed_slot(&self, path: &str, id: WidgetId) -> bool {
+        self.standing()
+            .any(|t| t.stood.node == id && t.plan.path() == path)
+            && self.engine.borrow().timed_press(path)
+    }
+
     delegate::delegate! {
+        to self.engine.borrow() {
+            #[expr($.map(str::to_owned))]
+            pub(crate) fn focused_path(&self) -> Option<String>;
+            #[expr($.map(|(at, path)| (at, path.to_owned())))]
+            pub(crate) fn deadline(&self) -> Option<(Duration, String)>;
+        }
         to self.engine.borrow_mut() {
+            pub(crate) fn focus_path(&self, path: Option<&str>) -> bool;
+            pub(crate) fn fire_press(&self, path: &str);
+            pub(crate) fn set_press_time(&self, now: Duration);
+            pub(crate) fn retire_presses(&self);
             pub(crate) fn clear_focus(&self);
             pub(crate) fn retain_visible_input(&self, targets: &[Target<'_>]);
         }
@@ -552,6 +675,51 @@ pub(crate) fn crossing_node(engine: &HostedEngine) -> Option<WidgetId> {
         .map(|target| target.stood.node)
 }
 
+pub(in crate::masonry) fn visit_taps(
+    engines: &[Within<Rc<HostedEngine>>],
+    pending: bool,
+    mut visit: impl FnMut(&EngineTarget, &mut Timed),
+) {
+    for entry in engines.iter().filter(|e| e.within.shown()) {
+        let host = &entry.item;
+        for (path, timer) in host.engine.borrow_mut().timers() {
+            if !timer.state.is_pressed()
+                && timer.state.next_deadline().is_some() == pending
+                && let Some(target) = host.mounted().find(|t| t.plan.path() == path)
+            {
+                visit(target, timer);
+            }
+        }
+    }
+}
+
+pub(in crate::masonry) fn inherit_capture<F: Fn(&EngineTarget, &EngineTarget) -> bool>(
+    next: &HostedEngine,
+    old: &HostedEngine,
+    same_slots: F,
+) -> bool {
+    let Some(held) = old
+        .mounted()
+        .find(|t| old.engine.borrow().captures(t.plan.path()))
+    else {
+        return false;
+    };
+    let same = |t: &EngineTarget| {
+        Recording::same_owner(held.recording.as_ref(), t.recording.as_ref())
+            && t.plan.path() == held.plan.path()
+            && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
+            && t.stood.shown() == held.stood.shown()
+            && same_slots(held, t)
+    };
+    if !next.mounted().any(same) {
+        return false;
+    }
+    next.engine.swap(&old.engine);
+    let plans = descriptors(next.mounted());
+    next.engine.borrow_mut().reconcile(plans);
+    true
+}
+
 fn target_point(
     target: &EngineTarget,
     engine: &Engine,
@@ -560,6 +728,7 @@ fn target_point(
     parent: Option<&str>,
     crossing: Option<WidgetId>,
 ) -> Option<Pt> {
+    let selected = target.recording.as_ref().and_then(Recording::point);
     point
         .filter(|_| {
             picked == Some(target.stood.node)
@@ -568,6 +737,7 @@ fn target_point(
                 || (matches!(target.plan, HostedControlPlan::Crossing { .. })
                     && crossing == Some(target.stood.node))
         })
+        .map(|at| selected.unwrap_or(at))
         .and_then(|at| target.stood.point(at))
 }
 
@@ -639,6 +809,27 @@ fn menu_changed(before: &[Face], after: &[Face]) -> bool {
         .any(|(before, after)| matches!(before, Face::Picker(_)) && before != after)
 }
 
+/// The box of the part that this path names, when the control has it.
+fn part(engine: &Engine, target: &EngineTarget, path: &str) -> Option<Rect> {
+    let mut targets = Vec::new();
+    target
+        .plan
+        .append_targets(target_bounds(target), None, Some(engine), &mut targets);
+    targets
+        .iter()
+        .find(|target| target.path == path && target.index.is_none())
+        .map(|target| target.hit.area())
+}
+
+fn masonry_rect(area: Rect) -> MasonryRect {
+    MasonryRect::new(
+        f64::from(area.x),
+        f64::from(area.y),
+        f64::from(area.x + area.w),
+        f64::from(area.y + area.h),
+    )
+}
+
 fn target_bounds(target: &EngineTarget) -> Rect {
     draw_rect(target.stood.local.get())
 }
@@ -652,14 +843,9 @@ pub(crate) fn sync_ime_area(ctx: &mut EventCtx<'_>, engine: &HostedEngine) {
 }
 
 pub(crate) fn local_ime_area(engine: &HostedEngine, transform: Affine) -> Option<MasonryRect> {
-    engine.input_method_area().map(|area| {
-        transform.inverse().transform_rect_bbox(MasonryRect::new(
-            f64::from(area.x),
-            f64::from(area.y),
-            f64::from(area.x + area.w),
-            f64::from(area.y + area.h),
-        ))
-    })
+    engine
+        .input_method_area()
+        .map(|area| transform.inverse().transform_rect_bbox(masonry_rect(area)))
 }
 
 pub(crate) fn at(event: &PointerEvent) -> Option<Pt> {
@@ -704,43 +890,57 @@ pub(crate) fn pointing(
     double_click: &mut bool,
     scale: f64,
 ) -> Option<(Input<'static>, Option<Pt>)> {
-    let pointer = match event {
+    let at = at(event);
+    Some((portable(event, double_click, at, scale)?, at))
+}
+
+/// Only a primary press and its release form a double click.
+pub(super) fn portable(
+    event: &PointerEvent,
+    double_click: &mut bool,
+    at: Option<Pt>,
+    scale: f64,
+) -> Option<Input<'static>> {
+    let (phase, button, clicks) = match event {
         PointerEvent::Down(button) => {
-            *double_click = button.state.count >= 2;
-            Some((
+            if matches!(button.button, Some(PointerButton::Primary) | None) {
+                *double_click = button.state.count >= 2;
+            }
+            (
                 PointerPhase::Down,
                 button.button.map(pointer_button),
                 button.state.count,
-            ))
+            )
         }
-        PointerEvent::Move(update) => Some((PointerPhase::Move, None, update.current.count)),
+        PointerEvent::Move(update) => (PointerPhase::Move, None, update.current.count),
         PointerEvent::Up(button) => {
-            let phase = if std::mem::take(double_click) {
+            let phase = if matches!(button.button, Some(PointerButton::Primary) | None)
+                && std::mem::take(double_click)
+            {
                 PointerPhase::DoubleClick
             } else {
                 PointerPhase::Up
             };
-            Some((phase, button.button.map(pointer_button), button.state.count))
+            (phase, button.button.map(pointer_button), button.state.count)
         }
-        PointerEvent::Leave(_) => Some((PointerPhase::Leave, None, 0)),
-        PointerEvent::Cancel(_) => Some((PointerPhase::Cancel, None, 0)),
-        PointerEvent::Enter(_) | PointerEvent::Scroll(_) | PointerEvent::Gesture(_) => None,
+        PointerEvent::Leave(_) => (PointerPhase::Leave, None, 0),
+        PointerEvent::Cancel(info) => {
+            *double_click = false;
+            if info.pointer_id.is_none() {
+                return Some(Input::Pointer(PointerInput::cancel_every()));
+            }
+            (PointerPhase::Cancel, None, 0)
+        }
+        PointerEvent::Scroll(scroll) => {
+            return Some(Input::Wheel(portable_scroll(scroll.delta, scale)?));
+        }
+        PointerEvent::Enter(_) | PointerEvent::Gesture(_) => return None,
     };
-    let at = at(event);
-    match (pointer, event) {
-        (Some((phase, button, clicks)), _) => Some((
-            Input::Pointer(PointerInput::new(
-                portable_pointer_id(event),
-                button,
-                phase,
-                at,
-                clicks,
-            )),
-            at,
-        )),
-        (None, PointerEvent::Scroll(scroll)) => {
-            Some((Input::Wheel(portable_scroll(scroll.delta, scale)?), at))
-        }
-        (None, _) => None,
-    }
+    Some(Input::Pointer(PointerInput::new(
+        portable_pointer_id(event),
+        button,
+        phase,
+        at,
+        clicks,
+    )))
 }

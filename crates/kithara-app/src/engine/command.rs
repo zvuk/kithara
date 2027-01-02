@@ -1,8 +1,8 @@
 use kithara::{
     assets::OfflinePinKey,
     effects::GainDb,
-    host::{DeckId, api::Tempo},
-    play::{CrossfadeLength, PitchStep},
+    host::{DeckId, FxSlotChange, HostSettingsChange, OutputDeviceSelection},
+    play::{CrossfadeLength, FilterKnob, PitchStep, RouteKnob},
     queue::TrackId,
 };
 use kithara_app_library::{Playable, ResolvedStream};
@@ -74,16 +74,25 @@ pub(crate) enum MixCmd {
     Gain(DeckId, f32),
     /// Channel fader, `0.0..=1.0`, the deck's volume after its FX units.
     Fader(DeckId, f32),
+    Filter(DeckId, FilterKnob),
+    Route {
+        deck: DeckId,
+        unit: usize,
+        amount: RouteKnob,
+        zero_position: f32,
+    },
     MasterVolume(f32),
 }
 
 #[derive(Debug, Clone)]
 pub enum AppCmd {
-    SetOutputDevice(kithara::host::OutputDeviceSelection),
+    SetOutputDevice(OutputDeviceSelection),
     RefreshOutputDevices,
     SetEqMode(EqMode),
     ResetEqMode(EqMode),
-    SetTempo(Tempo),
+    Configure(HostSettingsChange),
+    /// Edits of session FX slots the Host takes whole or not at all.
+    Fx(Vec<FxSlotChange>),
     StepTempo(f32),
     BroadcastToggle,
     SetBroadcastBindMode(crate::broadcast::BroadcastBindMode),
@@ -145,7 +154,9 @@ mod tests {
             assert!((rig.scalar("deck.eq.mid@deck=a") - 0.75).abs() < consts::KNOB);
             assert_eq!(rig.queues[0].eq_gain(1), Some(mid));
 
-            rig.send("mixer/a/eq-4", ControlAction::Activate);
+            rig.message(crate::gui::message::Message::SetEqMode(
+                crate::deck::EqMode::FourBand,
+            ));
             rig.send("mixer/a/three-band/high-3", ControlAction::SetScalar(0.0));
             let applied = rig.pump();
             crate::mock::render_rig(rig, 128);

@@ -7,8 +7,8 @@ use crate::{
     item::AudioPlayerItem,
     player::AudioPlayer,
     types::{
-        FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiItemConfig,
-        FfiPlaybackOrder, FfiTransition,
+        FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeSettings, FfiError,
+        FfiItemConfig, FfiPlaybackOrder, FfiTransition,
     },
     web::observer::{
         marshal::{crossfade_length, encode_crossfade_duration},
@@ -34,15 +34,45 @@ fn item_for_url(url: String) -> Arc<AudioPlayerItem> {
     })
 }
 
-fn id_to_f64(item: &Arc<AudioPlayerItem>) -> f64 {
+fn id_to_f64(item: &AudioPlayerItem) -> f64 {
     cast::<u64, f64>(item.track_id().as_u64()).unwrap_or(0.0)
 }
 
+#[inline(never)]
 fn id_from_f64(raw: f64) -> Option<u64> {
     if raw.fract() != 0.0 || !(0.0..=Number::MAX_SAFE_INTEGER).contains(&raw) {
         return None;
     }
     cast(raw)
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn js_error(error: &FfiError) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
+#[inline(never)]
+fn command_result(result: Result<(), FfiError>) -> Result<(), JsValue> {
+    result.map_err(|error| js_error(&error))
+}
+
+#[inline(never)]
+fn require_item(player: &AudioPlayer, id: f64) -> Result<Arc<AudioPlayerItem>, JsValue> {
+    player
+        .item_by_id(id)
+        .ok_or_else(|| JsValue::from_str("unknown track id"))
+}
+
+#[inline(never)]
+fn require_fn(obj: JsValue, message: &str) -> Result<Function, JsValue> {
+    obj.dyn_into().map_err(|_| JsValue::from_str(message))
+}
+
+#[inline(never)]
+fn admitted_id(item: &AudioPlayerItem, admitted: Result<(), FfiError>) -> Result<f64, JsValue> {
+    command_result(admitted)?;
+    Ok(id_to_f64(item))
 }
 
 /// Browser control surface for the cross-platform
@@ -73,12 +103,8 @@ impl AudioPlayer {
     /// callable function.
     #[wasm_bindgen(js_name = addItemObserver)]
     pub fn add_item_observer_js(&self, id: f64, obj: JsValue) -> Result<f64, JsValue> {
-        let func: Function = obj
-            .dyn_into()
-            .map_err(|_| JsValue::from_str("observer must be a function"))?;
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
+        let func = require_fn(obj, "observer must be a function")?;
+        let item = require_item(self, id)?;
         let observer_id = item.add_observer(Arc::new(ItemObserverJs::new(func)));
         Ok(cast::<u64, f64>(observer_id).unwrap_or(0.0))
     }
@@ -89,12 +115,8 @@ impl AudioPlayer {
     /// Returns a JS error if the id is not in the queue or analysis is unavailable.
     #[wasm_bindgen(js_name = analyze)]
     pub fn analyze_js(&self, track_id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(track_id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
-        self.inner
-            .analyze(item.track_id())
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        let item = require_item(self, track_id)?;
+        command_result(self.inner.analyze(item.track_id()))
     }
 
     /// Append a track to the tail of the queue. Returns the allocated
@@ -105,10 +127,7 @@ impl AudioPlayer {
     #[wasm_bindgen(js_name = append)]
     pub fn append_js(&self, url: String) -> Result<f64, JsValue> {
         let item = item_for_url(url);
-        self.inner
-            .append(&item)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(id_to_f64(&item))
+        admitted_id(&item, self.inner.append(&item))
     }
 
     #[wasm_bindgen(js_name = crossfadeSettings)]
@@ -169,16 +188,10 @@ impl AudioPlayer {
         let after = if after_id < 0.0 && id_from_f64(-after_id).is_some() {
             None
         } else {
-            Some(
-                self.item_by_id(after_id)
-                    .ok_or_else(|| JsValue::from_str("unknown track id"))?,
-            )
+            Some(require_item(self, after_id)?)
         };
         let item = item_for_url(url);
-        self.inner
-            .insert(&item, after.as_ref())
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(id_to_f64(&item))
+        admitted_id(&item, self.inner.insert(&item, after.as_ref()))
     }
 
     #[wasm_bindgen(js_name = isMuted)]
@@ -212,8 +225,7 @@ impl AudioPlayer {
 
     #[wasm_bindgen(js_name = next)]
     pub fn next_js(&self) -> Result<(), JsValue> {
-        self.next(FfiTransition::Cut)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.next(FfiTransition::Cut))
     }
 
     #[wasm_bindgen(js_name = pause)]
@@ -244,9 +256,7 @@ impl AudioPlayer {
 
     #[wasm_bindgen(js_name = previous)]
     pub fn previous_js(&self) -> Result<(), JsValue> {
-        self.inner
-            .return_to_previous_item()
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.inner.return_to_previous_item())
     }
 
     #[wasm_bindgen(js_name = removeAllItems)]
@@ -262,9 +272,7 @@ impl AudioPlayer {
     /// a nonnegative safe integer.
     #[wasm_bindgen(js_name = removeItemObserver)]
     pub fn remove_item_observer_js(&self, id: f64, observer_id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
+        let item = require_item(self, id)?;
         let observer_id =
             id_from_f64(observer_id).ok_or_else(|| JsValue::from_str("invalid observer id"))?;
         item.remove_observer(observer_id);
@@ -276,12 +284,8 @@ impl AudioPlayer {
     /// Returns a JS error if the id is not in the queue.
     #[wasm_bindgen(js_name = remove)]
     pub fn remove_js(&self, id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
-        self.inner
-            .remove(&item)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        let item = require_item(self, id)?;
+        command_result(self.inner.remove(&item))
     }
 
     /// Replace the track at `index`. Returns the new track id.
@@ -291,10 +295,7 @@ impl AudioPlayer {
     #[wasm_bindgen(js_name = replaceItem)]
     pub fn replace_item_js(&self, index: u32, url: String) -> Result<f64, JsValue> {
         let item = item_for_url(url);
-        self.inner
-            .replace_item(index, &item)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(id_to_f64(&item))
+        admitted_id(&item, self.inner.replace_item(index, &item))
     }
 
     /// Reset every EQ band to 0 dB.
@@ -302,9 +303,7 @@ impl AudioPlayer {
     /// Returns a JS error if the engine rejects the change.
     #[wasm_bindgen(js_name = resetEq)]
     pub fn reset_eq_js(&self) -> Result<(), JsValue> {
-        self.inner
-            .reset_eq()
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        command_result(self.inner.reset_eq())
     }
 
     /// Latest owner-published mixer block count, saturated at `u32::MAX`.
@@ -337,9 +336,7 @@ impl AudioPlayer {
     /// Returns a JS error if `obj` is not a callable function.
     #[wasm_bindgen(js_name = seekWithCallback)]
     pub fn seek_with_callback_js(&self, position_ms: f64, obj: JsValue) -> Result<(), JsValue> {
-        let func: Function = obj
-            .dyn_into()
-            .map_err(|_| JsValue::from_str("callback must be a function"))?;
+        let func = require_fn(obj, "callback must be a function")?;
         let callback: Arc<dyn crate::observer::SeekCallback> = Arc::new(SeekCallbackJs::new(func));
         self.inner
             .seek(position_ms / consts::MS_PER_SECOND, None, &callback);
@@ -352,12 +349,8 @@ impl AudioPlayer {
     /// Returns a JS error if the id is not in the queue.
     #[wasm_bindgen(js_name = select)]
     pub fn select_js(&self, id: f64) -> Result<(), JsValue> {
-        let item = self
-            .item_by_id(id)
-            .ok_or_else(|| JsValue::from_str("unknown track id"))?;
-        self.inner
-            .select(&item, FfiTransition::Cut)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        let item = require_item(self, id)?;
+        command_result(self.inner.select(&item, FfiTransition::Cut))
     }
 
     /// Pin a manual ABR variant by index, or pass a negative index to
@@ -382,9 +375,7 @@ impl AudioPlayer {
             "none" => FfiActionAtItemEnd::None,
             _ => return Err(JsValue::from_str("invalid terminal action")),
         };
-        self.inner
-            .set_action_at_item_end(action)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.inner.set_action_at_item_end(action))
     }
 
     /// Register a JS callback receiving analysis publications.
@@ -393,9 +384,7 @@ impl AudioPlayer {
     /// Returns a JS error if `obj` is not a callable function.
     #[wasm_bindgen(js_name = setAnalysisObserver)]
     pub fn set_analysis_observer_js(&self, obj: JsValue) -> Result<(), JsValue> {
-        let func: Function = obj
-            .dyn_into()
-            .map_err(|_| JsValue::from_str("observer must be a function"))?;
+        let func = require_fn(obj, "observer must be a function")?;
         self.inner.set_analysis_observer(func);
         Ok(())
     }
@@ -415,14 +404,12 @@ impl AudioPlayer {
             "equalPower" => FfiCrossfadeCurve::EqualPower,
             _ => return Err(JsValue::from_str("invalid crossfade curve")),
         };
-        self.inner
-            .set_crossfade_settings(FfiCrossfadeSettings {
-                duration: ffi_duration,
-                curve,
-                depth,
-                position,
-            })
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.inner.set_crossfade_settings(FfiCrossfadeSettings {
+            duration: ffi_duration,
+            curve,
+            depth,
+            position,
+        }))
     }
 
     /// Set the gain (dB) for an EQ band.
@@ -431,18 +418,14 @@ impl AudioPlayer {
     /// Returns a JS error if the engine rejects the change.
     #[wasm_bindgen(js_name = setEqGain)]
     pub fn set_eq_gain_js(&self, band: u32, gain_db: f32) -> Result<(), JsValue> {
-        self.inner
-            .set_eq_gain(band, gain_db)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        command_result(self.inner.set_eq_gain(band, gain_db))
     }
 
     /// # Errors
     /// Returns a JS error if the worker cannot admit the command.
     #[wasm_bindgen(js_name = setMuted)]
     pub fn set_muted_js(&self, muted: bool) -> Result<(), JsValue> {
-        self.inner
-            .set_muted(muted)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.inner.set_muted(muted))
     }
 
     /// Register a JS callback (`obj`) as the player-level observer. The
@@ -455,9 +438,7 @@ impl AudioPlayer {
     /// Returns a JS error if `obj` is not a callable function.
     #[wasm_bindgen(js_name = setObserver)]
     pub fn set_observer_js(&self, obj: JsValue) -> Result<(), JsValue> {
-        let func: Function = obj
-            .dyn_into()
-            .map_err(|_| JsValue::from_str("observer must be a function"))?;
+        let func = require_fn(obj, "observer must be a function")?;
         self.inner
             .set_observer(Arc::new(PlayerObserverJs::new(func)));
         Ok(())
@@ -470,26 +451,21 @@ impl AudioPlayer {
             "shuffle" => FfiPlaybackOrder::Shuffle,
             _ => return Err(JsValue::from_str("invalid playback order")),
         };
-        self.inner
-            .set_playback_order(order)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.inner.set_playback_order(order))
     }
 
     /// # Errors
     /// Returns a JS error for a non-finite rate or failed worker admission.
     #[wasm_bindgen(js_name = setPlayingRate)]
     pub fn set_playing_rate_js(&self, rate: f32) -> Result<(), JsValue> {
-        self.set_playing_rate(rate)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.set_playing_rate(rate))
     }
 
     /// # Errors
     /// Returns a JS error if the worker cannot admit the command.
     #[wasm_bindgen(js_name = setVolume)]
     pub fn set_volume_js(&self, volume: f32) -> Result<(), JsValue> {
-        self.inner
-            .set_volume(volume)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        command_result(self.inner.set_volume(volume))
     }
 
     /// Register a JS DRM key processor (`process_key(key: Uint8Array,
@@ -501,9 +477,7 @@ impl AudioPlayer {
     /// Returns a JS error if `obj` is not a callable function.
     #[wasm_bindgen(js_name = setupHlsAes)]
     pub fn setup_hls_aes_js(&self, obj: JsValue) -> Result<(), JsValue> {
-        let func: Function = obj
-            .dyn_into()
-            .map_err(|_| JsValue::from_str("key processor must be a function"))?;
+        let func = require_fn(obj, "key processor must be a function")?;
         self.inner
             .setup_hls_aes(Arc::new(KeyProcessorJs::new(func)));
         Ok(())

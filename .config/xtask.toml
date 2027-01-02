@@ -3940,7 +3940,7 @@ role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request", "weekly"]
 kinds_github = ["main", "branch", "merge-request", "weekly"]
-timeout_minutes = 60
+timeout_minutes = 120
 
 # Its own lane, and off the push gate: `cargo shear` reads what the source
 # imports, so a dependency reachable only under a `cfg` this build

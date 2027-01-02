@@ -19,7 +19,7 @@ use crate::interact::{
 /// The pointers over one mounted document, as the events its tree hears.
 #[derive(Default)]
 pub(super) struct Pointers {
-    lead: LeadPointer,
+    pub(super) lead: LeadPointer,
     /// Where the mouse stands. The wheel acts there.
     mouse: PhysicalPosition<f64>,
     touch: PhysicalPosition<f64>,
@@ -80,6 +80,12 @@ impl Pointers {
             PointerPhase::Cancel => Some(PointerEvent::Cancel(pointer)),
             PointerPhase::LongPress => None,
         }
+    }
+
+    pub(super) fn picker_press(&self, input: PointerInput) -> bool {
+        input.phase == PointerPhase::Down
+            && matches!(input.button, Some(PointerButton::Other(_)))
+            && self.lead.can_route(input.id)
     }
 
     pub(super) fn locate(&mut self, input: PointerInput, scale: f64) -> PhysicalPosition<f64> {

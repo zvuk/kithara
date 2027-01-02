@@ -36,7 +36,6 @@ use crate::{
 };
 
 const OFFLINE_BLOCK: usize = 512;
-const QUIET_RENDERS: u64 = 4;
 
 #[derive(Clone, Copy)]
 struct Silent;
@@ -124,6 +123,11 @@ impl RackHost {
         Self::with_rack_and_rates(44_100, 44_100, vec![Arc::new(Silent)])
     }
 
+    fn settle(&mut self) {
+        self.owner.begin_pass();
+        self.owner.pass();
+    }
+
     fn with_rack_and_rates(requested_hz: u32, actual_hz: u32, fx_rack: FxRack<TestPools>) -> Self {
         Self::with_slots_and_rates(requested_hz, actual_hz, fx_rack, Vec::new())
     }
@@ -166,11 +170,6 @@ impl RackHost {
             owner: HostCore::new(state, inbox),
             _messages: messages,
         }
-    }
-
-    fn settle(&mut self) {
-        self.owner.begin_pass();
-        self.owner.pass();
     }
 }
 
@@ -239,6 +238,8 @@ fn closing_the_last_deck_of_a_suspended_fx_rack_idles_without_a_restart() {
 
 #[kithara::test]
 fn an_offline_fx_rack_with_no_decks_stays_prepared_through_quiet_renders() {
+    const QUIET_RENDERS: u64 = 4;
+
     let mut host = RackHost::new();
     host.owner.prepare_offline().expect("prepare");
     assert!(
@@ -389,13 +390,20 @@ fn production_fx2_delay_initializes_from_negotiated_rate_and_preserves_user_over
 
     let rack = crate::production_fx_rack(requested, crate::consts::DEFAULT_MAX_SAMPLE_RATE);
     let mut custom = RackHost::with_rack_and_rates(44_100, 48_000, rack);
-    custom
+    let admission = custom
         .owner
         .apply(HostCommand::Fx {
             at: When::Next,
             changes: vec![FxSlotChange::new(Rack(1), 0, 12_345.0)],
         })
         .expect("explicit FX2 delay before activation");
+    assert_eq!(admission, None);
+    let view = &custom.owner.session.root_view;
+    assert!(view.unsettled().is_empty());
+    let direct = view.fx_snapshot();
+    let time = direct.parameter(Rack(1), 0).expect("Delay TIME");
+    assert_eq!(time.value(), 12_345.0);
+    assert_eq!(time.authority(), None);
     custom.owner.prepare_offline().expect("prepare at 48 kHz");
     assert_eq!(
         custom
@@ -452,6 +460,62 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
         Some(12_345.0),
         "RT FX slot store preserves the explicit user value on first activation"
     );
+}
+
+#[kithara::test]
+#[case::applied(false)]
+#[case::refused_late(true)]
+fn a_session_fx_batch_stays_unsettled_until_its_final_answer(#[case] late: bool) {
+    const FIRST: f64 = 12_345.0;
+    let rate = NonZeroU32::new(44_100).expect("fixture: nonzero rate");
+    let slot: Arc<dyn FxSlot<TestPools>> = Arc::new(RateDelayProbe::new(rate, Arc::default()));
+    let mut host = RackHost::with_rack_and_rates(44_100, 44_100, vec![slot; 2]);
+    host.owner.prepare_offline().expect("fixture: offline rack");
+    let mut position = 0;
+    let mut render = |host: &mut RackHost, blocks: u64| {
+        for _ in 0..blocks {
+            render_quiet(host, position);
+            position += u64::try_from(OFFLINE_BLOCK).expect("fixture: block fits u64");
+        }
+    };
+    render(&mut host, 1);
+    host.settle();
+    let before = host.owner.session.root_view.fx_snapshot().value(Rack(0), 0);
+
+    host.owner.begin_pass();
+    let clock = host.owner.clock().expect("fixture: rendered clock");
+    let mut submit = |at, index| {
+        host.owner
+            .apply(HostCommand::Fx {
+                at,
+                changes: vec![FxSlotChange::new(Rack(index), 0, FIRST)],
+            })
+            .expect("fixture: valid FX batch")
+            .expect("fixture: queued edit")
+    };
+    let edits = [
+        submit(When::At(clock.now + clock.delivery), 0),
+        submit(When::Next, 1),
+    ];
+    assert_eq!(host.owner.session.root_view.unsettled(), edits);
+    if late {
+        render(&mut host, 4);
+    }
+    host.owner.pass();
+    assert_eq!(host.owner.session.root_view.unsettled(), edits);
+
+    render(&mut host, 4);
+    host.owner.begin_pass();
+    let root = &host.owner.session.root_view;
+    let rack = root.fx_snapshot();
+    let expected = if late { before } else { Some(FIRST) };
+    assert_eq!(rack.value(Rack(0), 0), expected);
+    assert_eq!(rack.value(Rack(1), 0), Some(FIRST));
+    assert_eq!(root.unsettled(), edits);
+    assert_eq!(host.owner.session.unsettled, edits);
+    host.owner.pass();
+    assert_eq!(host.owner.session.root_view.fx_snapshot(), rack);
+    assert!(host.owner.session.root_view.unsettled().is_empty());
 }
 
 /// Each number is the upper bound of one parameter.

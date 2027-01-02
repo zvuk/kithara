@@ -236,6 +236,8 @@ impl TextInputComponent {
             | Key::Character { .. }
             | Key::Enter
             | Key::Escape
+            | Key::ContextMenu
+            | Key::F10
             | Key::Other
             | Key::PageDown
             | Key::PageUp

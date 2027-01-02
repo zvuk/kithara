@@ -99,6 +99,8 @@ pub(super) enum Continuation {
     /// A replacement seated stopped on its slot: the executor owns the
     /// exchange until its receipt settles.
     Seat(Seq),
+    /// Retry the stopped exchange before applying the requested transport.
+    RetrySeat(Seq),
     Removal {
         seq: Seq,
         handover: Seq,
@@ -114,6 +116,7 @@ impl Continuation {
             | Self::Entry(seq)
             | Self::Pause(seq)
             | Self::Seat(seq)
+            | Self::RetrySeat(seq)
             | Self::Removal { seq, .. } => seq,
         }
     }
@@ -124,6 +127,35 @@ impl Continuation {
 pub(super) enum TargetBound {
     Flexible(Bound),
     At(SessionFrame),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MaterialEntry {
+    Unbound,
+    /// Distinct material keeps its prepared media position.
+    Origin,
+    Held(Position),
+    Bound(Position),
+}
+
+impl MaterialEntry {
+    pub(super) fn for_reason(reason: AdvanceReason) -> Option<Self> {
+        (reason == AdvanceReason::RemovedCurrent).then_some(Self::Origin)
+    }
+
+    pub(super) const fn held(self) -> Option<Position> {
+        match self {
+            Self::Held(to) => Some(to),
+            Self::Unbound | Self::Origin | Self::Bound(_) => None,
+        }
+    }
+
+    pub(super) const fn position(self) -> Option<Position> {
+        match self {
+            Self::Held(to) | Self::Bound(to) => Some(to),
+            Self::Unbound | Self::Origin => None,
+        }
+    }
 }
 
 /// The transition the queue carries out, and why.
@@ -137,26 +169,34 @@ pub(super) struct Target {
     pub(super) playing: bool,
     /// Scheduled ahead of the current track's end rather than pressed.
     pub(super) auto: bool,
-    /// The withdrawn transition whose stale receipt permits recomputation.
+    /// The withdrawn transition that awaits its receipt.
     pub(super) stale: Option<Seq>,
     pub(super) continued: Option<Continuation>,
     pub(super) repeat: Option<Seq>,
     pub(super) chained: bool,
+    pub(super) material: Option<MaterialEntry>,
 }
 
 impl Target {
-    /// Whether a replacement seat is in flight; its receipt alone applies
-    /// the requested play state.
+    pub(super) const fn needs_cut(&self) -> bool {
+        matches!(
+            self.material,
+            Some(MaterialEntry::Bound(_) | MaterialEntry::Origin)
+        )
+    }
+
     pub(super) fn seated(&self) -> bool {
         matches!(self.continued, Some(Continuation::Seat(_)))
     }
 
+    pub(super) fn awaits_seat(&self) -> bool {
+        self.seated() || matches!(self.continued, Some(Continuation::RetrySeat(_)))
+    }
+
     pub(super) fn set_playing(&mut self, playing: bool) {
         if self.playing != playing
-            && !matches!(
-                self.continued,
-                Some(Continuation::Removal { .. } | Continuation::Seat(_))
-            )
+            && !self.awaits_seat()
+            && !matches!(self.continued, Some(Continuation::Removal { .. }))
         {
             self.continued = None;
         }
@@ -237,6 +277,7 @@ mod tests {
             continued: None,
             repeat: None,
             chained: false,
+            material: None,
         };
 
         assert_eq!(target.to, TrackId(5));
@@ -264,6 +305,7 @@ mod tests {
             continued: None,
             repeat: None,
             chained: false,
+            material: None,
         };
         assert_eq!(target.to, TrackId(5));
         assert_eq!(target.settings.duration, Seconds(0.0));

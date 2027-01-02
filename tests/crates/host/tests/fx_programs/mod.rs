@@ -18,6 +18,7 @@ use kithara_integration_tests::offline::{
 };
 use kithara_test_fixtures::assets;
 use num_traits::ToPrimitive;
+pub(crate) use regressions::{EqInbox, EqRequest, ProgramReceipts};
 
 use crate::{
     deck_fx::{Curve, route_to},

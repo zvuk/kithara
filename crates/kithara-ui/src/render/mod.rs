@@ -1,4 +1,6 @@
 pub mod address;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) mod context;
 pub mod custom;
 pub mod document;
 pub mod event;
@@ -13,9 +15,12 @@ pub mod theme;
 mod zoom;
 
 pub use address::{Node, Scope, Walk};
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) use context::ContextZoneHit;
 pub use document::{Clock, Ctx, PlacedMount, Snap};
 pub use event::{
-    Carry, ControlAction, OsFileEvent, Published, UiEvent, WindowCommand, WindowEdge, WriteValue,
+    Carry, ContextRequest, ControlAction, OpenContext, OsFileEvent, Published, UiEvent,
+    WindowCommand, WindowEdge, WriteValue,
 };
 pub use geometry::{AreaKind, LayoutGeometry, PlacedArea};
 pub use model::{
@@ -37,3 +42,6 @@ pub use crate::iced::screenshot::capture::Readback;
 pub use crate::iced::{fonts, immediate::LayoutPreview, tree};
 #[cfg(feature = "masonry")]
 pub use crate::masonry::{external, retained as masonry, shader, vis};
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub mod presentation;

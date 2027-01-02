@@ -207,7 +207,7 @@ fn production_analysis_agrees_with_independent_score_truth() {
 }
 
 #[kithara::test(native)]
-#[ignore = "production beat analysis does not yet classify shifted bar phase"]
+#[ignore = "run: just test run -p kithara-test-fixtures --run-ignored=only -E 'test(production_analysis_tracks_score_downbeat_phase)'"]
 fn production_analysis_tracks_score_downbeat_phase() {
     for (style, bpm) in STYLES {
         for control in CONTROLS {

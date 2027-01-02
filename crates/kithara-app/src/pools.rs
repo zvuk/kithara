@@ -4,7 +4,7 @@ use kithara::{
     host::{Host, HostConfig, HostCore},
     link::{LinkedFactory, LinkedHost, LinkedHostConfig, LinkedHostDeck},
     play::{PlayError, PlayWorker, PlaybackResamplerBackend, PlayerFactory, ResourceConfig},
-    queue::{Queue, QueueControl, TrackSource},
+    queue::{Queue, QueueControl, QueueSnapshot, TrackSource},
 };
 #[cfg(feature = "gui")]
 use kithara::{host::HostSettings, link::LinkedConfig};
@@ -41,6 +41,7 @@ pub type AppResourceConfig<B = PlaybackResamplerBackend> = ResourceConfig<AppPoo
 pub type AppQueue = Queue<AppPools, LinkedFactory<PlayerFactory>>;
 
 pub type AppQueueControl = QueueControl<AppPools>;
+pub(crate) type AppQueueSnapshot = QueueSnapshot<AppPools>;
 pub type AppTrackSource = TrackSource<AppPools>;
 
 /// Builds the application's audio host.

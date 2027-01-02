@@ -14,10 +14,11 @@
 
 # kithara-pack
 
-Deterministic standard USTAR resource packs, shared by native and WASM clients.
-The crate owns framing, resource limits and whole-pack integrity. Applications
-own grouping, network requests, credentials, caching and typed resource admission.
-It does not extract files to disk or depend on the audio/UI runtime.
+Deterministic USTAR resource packs for native and WASM clients. The crate checks
+names, sizes, framing and SHA-256 without extracting files. Applications own
+grouping, credentials, cache policy and payload checks.
+
+## Usage
 
 ```rust
 use kithara_pack::{Decoder, Event, Limits, PackPin, Writer};
@@ -29,28 +30,19 @@ let bytes = writer.finish()?;
 # Ok::<(), kithara_pack::Error>(())
 ```
 
-Construct `Decoder::new(trusted_pin, limits)` before accepting bytes. It refuses
-a pin outside the configured framing/payload budget. Feed each received network
-chunk through `Decoder::next(&mut remaining)` until the input is consumed.
-`Event::Entry` announces a canonical relative UTF-8 name and its payload range
-in the archive. `Event::Data` borrows sequential payload bytes and their file
-offset.
+Pass a trusted pin and limits to `Decoder::new`. For each chunk, call
+`next(&mut remaining)` until empty. Stage each `Event::Entry` name and range
+and each borrowed `Event::Data` slice. Publish only after `finish()` returns a
+checked `Directory` and application checks pass. Discard staged data on error.
 
-The reader keeps one 512-byte header plus at most `Limits::entries` names of
-at most 255 bytes. It never keeps payload bytes. Consumers must stage events and
-publish only after `finish()` returns a checked `Directory` and their own
-resource checks succeed. `Directory::range` and `entries` expose only checked
-payload bounds; `Directory::pin` identifies the checked backing. Any decoding
-error invalidates the reader; dropping the reader and staged owner cancels the
-transfer.
+The decoder keeps one 512-byte header and up to `Limits::entries` names of
+at most 255 bytes. It rejects links, extensions, unsafe or duplicate paths,
+bad padding, truncation and trailing bytes. Packs must end with two zero blocks.
 
-Only regular USTAR entries are supported. Links, extension records, duplicate
-or unsafe names, corrupt headers, invalid padding, truncation and trailing bytes
-are errors. Two zero blocks end the archive. Compression and HTTP Range are not
-part of this contract. The writer fixes ownership, permissions and timestamps;
-ordered names and bytes completely determine the resulting pack.
+### Build a pack
 
-Build an archive from explicitly ordered files (output must not already exist):
+Use ordered files and a new output path. Publish the digest and byte length
+in the application catalog. Keep a stable URL for each unchanged group.
 
 ```sh,doctest
 pack_dir=$(mktemp -d)
@@ -64,20 +56,31 @@ pack_payload=$(tar -xOf "$pack_dir/bootstrap.tar" manifest.json)
 test "$pack_payload" = '{}'
 ```
 
-Name the published archive by its SHA-256 and publish that digest and byte length
-through the application bootstrap/catalog. Unchanged groups retain URLs and use
-the application's existing immutable HTTP cache policy. Do not combine the whole
-catalog into a single download when only one resource group is demanded.
+## Features
 
-The `web` feature exports `WebDecoder` through wasm-bindgen, using this same
-reader. Construct `WebDecoder(length, digestBytes, maxEntries, maxEntryBytes, maxPayloadBytes)`
-and call `push(chunk, callback)` with chunks up to 64 KiB. Entry callbacks
-receive `(path, size, undefined)` and data callbacks `(null, offset, Uint8Array)`.
-The adapter checks the host array length before copying into one reusable
-64 KiB scratch buffer; it never marshals an oversized input into WASM first.
+### Runtime loading
 
-Call `finish()` before publishing, then `free()` on every path. Callback
-exceptions close the reader permanently. Hosts use the same reader without
-imposing application-specific payload formats.
+Enable `runtime` and select HTTP and TLS features. Use `PackLoader::new(store, pools)` with the shared store and its pool region. On native targets, open
+packs inside the application runtime. Pass the application downloader to
+`remote` and a separate discriminator for each security namespace.
+The default key ignores query and fragment and includes the digest and length.
+
+Give each open a cancellation child. Concurrent opens share one transfer under
+the first writer's limits. Each caller also checks its own limits. The last
+waiter releases uncommitted storage. A failed open does not start a new fetch.
+Keep the previous ready pack until its replacement succeeds.
+
+Native `local` copies an absolute file into the store. Local copies and cache
+checks use one pooled buffer of up to 16 KiB. Remote writes borrow downloader
+chunks. The memory store copies the snapshot at commit and releases its pooled
+buffer. Browser memory entries expire with the store or earlier.
+`ReadyPack` holds the reader and bounds each read to one entry.
+
+### Web decoder
+
+The `web` feature exports `WebDecoder(length, digestBytes, maxEntries, maxEntryBytes, maxPayloadBytes)`. Call `push(chunk, callback)` with up to
+64 KiB per chunk. Callbacks receive `(path, size, undefined)` for entries and
+`(null, offset, Uint8Array)` for data. A callback exception closes the decoder.
+Call `finish()` before publication and `free()` on every path.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/Crates) for the workspace ownership map.

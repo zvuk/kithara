@@ -1,12 +1,13 @@
 use kithara_test_utils::kithara;
 
-use super::tree::*;
+use super::tree::{ExpandedNode, adaptive_branch};
 use crate::module::TextAlign;
 
 fn form(gap: f32) -> ExpandedNode {
     ExpandedNode::Row {
         gap: Some(gap),
         id: None,
+        context: None,
         size: None,
         align: TextAlign::default(),
         measure: None,

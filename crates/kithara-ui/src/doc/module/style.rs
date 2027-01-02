@@ -146,10 +146,12 @@ macro_rules! text_roles {
             brand_small => BrandSmall,
             caption => Caption,
             cell => Cell,
+            knob_caption => KnobCaption,
             micro_label => MicroLabel,
             module_title => ModuleTitle,
             mono => Mono,
             note => Note,
+            picker => Picker,
             pivot_arrow => PivotArrow,
             pivot_duration => PivotDuration,
             pivot_footer => PivotFooter,
@@ -161,6 +163,7 @@ macro_rules! text_roles {
             pivot_title => PivotTitle,
             pivot_value => PivotValue,
             section => Section,
+            state => State,
             telemetry => Telemetry,
             track_title => TrackTitle,
             vis_footer => VisFooter,
@@ -236,16 +239,6 @@ pub enum Deck {
 }
 
 impl Deck {
-    /// The letter that names the deck.
-    pub(crate) const fn letter(self) -> &'static str {
-        match self {
-            Self::A => "A",
-            Self::B => "B",
-            Self::C => "C",
-            Self::D => "D",
-        }
-    }
-
     /// The palette role that carries the deck's hue.
     pub(crate) const fn hue(self) -> crate::skin::ColorRole {
         match self {
@@ -253,6 +246,16 @@ impl Deck {
             Self::B => crate::skin::ColorRole::DeckB,
             Self::C => crate::skin::ColorRole::DeckC,
             Self::D => crate::skin::ColorRole::DeckD,
+        }
+    }
+
+    /// The letter that names the deck.
+    pub(crate) const fn letter(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
         }
     }
 }
@@ -279,6 +282,17 @@ pub enum KnobStyle {
     Large,
 }
 
+/// What a press on the disc of a dual ring knob does.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum DualRingSelector {
+    /// Selects the next mode, and the first after the last.
+    #[default]
+    Step,
+    /// Opens the list of the modes.
+    Menu,
+}
+
 /// Where the value arc of a knob starts.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -301,7 +315,7 @@ pub enum TabSide {
     Left,
 }
 
-/// Which skin size a stereo level meter uses.
+/// Stereo meter face. Recorder is a read-only level display.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum VuStereoStyle {

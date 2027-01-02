@@ -13,7 +13,7 @@ use crate::{
     CrossfadeCurve, CrossfadeEnvelope,
     CrossfadeLength::Seconds,
     CrossfadeSettings,
-    bridge::{DeckEvent, Fade, FadeDir, SlotMark, SlotState, TrackClock},
+    bridge::{DeckEvent, Fade, FadeDir, SlotMark, SlotState, TrackClock, protocol::MATERIAL_CUT},
     consts::DEFAULT_DECLICK,
     envelope::MusicalDeadline,
 };
@@ -98,6 +98,7 @@ impl PlayerTrack {
     }
 
     pub(crate) fn advance(&mut self, range: Range<usize>, sink: &mut RtSink<'_>) {
+        self.output.advance_manual(range.len());
         let fading_out = self.fade.is_fading_out();
         let remaining = self.fade.remaining();
         self.fade.advance(range.len());
@@ -108,10 +109,12 @@ impl PlayerTrack {
             self.shut();
             let offset = usize::try_from(remaining).unwrap_or(usize::MAX);
             self.finish_underrun(range.start.saturating_add(offset), sink);
-            sink.report(DeckEvent::Faded {
-                slot: sink.slot,
-                at: sink.at(range.start.saturating_add(offset)),
-            });
+            if !self.fade.is_material_cut() {
+                sink.report(DeckEvent::Faded {
+                    slot: sink.slot,
+                    at: sink.at(range.start.saturating_add(offset)),
+                });
+            }
         }
         if let StopState::Pending { deadline, .. } = self.stop
             && deadline <= sink.at(range.end)
@@ -163,6 +166,18 @@ impl PlayerTrack {
                 seq,
                 resume: self.resource.mark(at),
             };
+        }
+    }
+
+    pub(in crate::rt) fn material_cut(&mut self) {
+        self.fade.material_out(MATERIAL_CUT, self.sample_rate);
+    }
+
+    pub(in crate::rt) fn recover_material(&mut self) {
+        if self.fade.is_material_cut()
+            && matches!(self.state, SlotState::Playing | SlotState::Stopped)
+        {
+            self.start(Fade::Crossfade(CrossfadeEnvelope::physical(MATERIAL_CUT)));
         }
     }
 
@@ -251,6 +266,7 @@ impl PlayerTrack {
     }
 
     pub fn set_host_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        self.output.update_sample_rate(sample_rate);
         self.fade.update_sample_rate(sample_rate);
         self.gate.update_sample_rate(sample_rate);
         self.sample_rate = sample_rate;

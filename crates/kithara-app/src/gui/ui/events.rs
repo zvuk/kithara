@@ -2,10 +2,11 @@ use std::num::NonZeroU16;
 
 use kithara::{
     effects::GainDb,
-    host::{OutputDeviceSelection, api::Tempo},
-    play::{CrossfadeLength, PitchStep},
+    host::{HostSettingsChange, OutputDeviceSelection, api::Tempo},
+    play::{CrossfadeLength, FilterKnob, PitchStep, RouteKnob},
     ui::render::{
-        DEFAULT_ZOOM, Scope, UiEvent, WindowCommand, WriteValue, Zoom, zoom_in, zoom_out,
+        ContextRequest, DEFAULT_ZOOM, OpenContext, Scope, UiEvent, WindowCommand, WriteValue, Zoom,
+        zoom_in, zoom_out,
     },
 };
 use kithara_app_library::Playable;
@@ -20,6 +21,7 @@ use crate::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
         message::{Message, SettingsMsg},
+        reads::{CeilingDial, MasterSlot, RecordingGain, rack_edit, rack_slot, route_dial},
     },
     mix::MixStrip,
 };
@@ -29,8 +31,21 @@ pub(crate) fn translate(state: &mut Kithara, event: UiEvent) -> Option<Message> 
         UiEvent::Write { key, value } => write(state, &key, value),
         UiEvent::Window(command) => Some(Message::Window(command)),
         UiEvent::OsFile(os) => Some(Message::OsFile(os)),
+        UiEvent::Context(request) => {
+            answer_context(state, request);
+            None
+        }
+        UiEvent::ContextClosed => {
+            state.ui.open = None;
+            None
+        }
         _ => None,
     }
+}
+
+fn answer_context(state: &mut Kithara, request: ContextRequest) {
+    state.ui.open = crate::gui::menu::answer(state, &request.menu, &request.scope)
+        .map(|menu| OpenContext::new(request, menu));
 }
 
 fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
@@ -47,6 +62,18 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
         "recording" => recording_write(state, id, &value),
         "clock" => clock_write(id, &value),
         "audio" => audio_write(&state.snapshot, id, &value),
+        "rack" => match (id, value) {
+            ("rack.select", WriteValue::Trigger) => {
+                state.ui.cache.rack_slot = rack_slot(scope)?;
+                None
+            }
+            ("rack.control", WriteValue::Scalar(travel)) => {
+                let edit = rack_edit(&state.snapshot.fx, state.ui.cache.rack_slot, scope, travel)?;
+                Some(Message::AudioOutput(AppCmd::Fx(vec![edit])))
+            }
+            _ => None,
+        },
+        "master" => master_write(&state.snapshot, id, scope, &value),
         "library" => {
             library_write(state, id, &value);
             None
@@ -109,6 +136,9 @@ fn deck_write(
             DeckMsg::SetTempo(TempoPercent::from(steps.mul_add(TEMPO_STEP, tempo)))
         }
         ("deck.tempo.reset", WriteValue::Trigger) => DeckMsg::SetTempo(TempoPercent::DEFAULT),
+        (id, WriteValue::Trigger) if id.starts_with("deck.eq.") && id != "deck.eq.mode" => {
+            eq_band(state, id.strip_prefix("deck.eq.")?, 0.5)?
+        }
         (id, WriteValue::Scalar(knob)) => eq_band(state, id.strip_prefix("deck.eq.")?, knob)?,
         _ => return None,
     };
@@ -265,6 +295,7 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         ("player.output.volume", WriteValue::Scalar(volume)) if volume.is_finite() => {
             MixCmd::MasterVolume(volume.clamp(0.0, 1.0).as_())
         }
+        ("mix.crossfader", WriteValue::Trigger) => MixCmd::Crossfader(0.5),
         ("mix.crossfader", WriteValue::Scalar(position)) => {
             MixCmd::Crossfader(position.clamp(0.0, 1.0).as_())
         }
@@ -277,17 +308,36 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         ("mix.crossfade_duration_value", WriteValue::Step(steps)) => {
             MixCmd::CrossfadeDuration(step_crossfade_value(current, *steps)?)
         }
-        ("mixer.gain", WriteValue::Scalar(knob)) => MixCmd::Gain(
-            deck_snapshot(state, scope)?.id,
-            MixStrip::gain_at_knob(*knob),
-        ),
-        ("mixer.fader", WriteValue::Scalar(fader)) => {
-            MixCmd::Fader(deck_snapshot(state, scope)?.id, fader.clamp(0.0, 1.0).as_())
+        ("mixer.gain", WriteValue::Trigger) => {
+            MixCmd::Gain(deck_snapshot(state, scope)?.id, MixStrip::gain_at_knob(0.5))
         }
+        (_, WriteValue::Scalar(knob)) => strip_write(state, id, scope, *knob)?,
         _ => return None,
     };
 
     Some(Message::Mix(cmd))
+}
+
+fn strip_write(state: &Kithara, id: &str, scope: Scope<'_>, knob: f64) -> Option<MixCmd> {
+    let deck = deck_snapshot(state, scope)?;
+    Some(match id {
+        "mixer.filter" => MixCmd::Filter(deck.id, FilterKnob::checked(knob)?),
+        "mixer.route" if (-1.0..=1.0).contains(&knob) => {
+            let unit = rack_slot(scope)?;
+            deck.routes[unit]?;
+            let metrics = route_dial(state.ui.package.skin(), deck.letter, unit);
+            let position = knob.to_f32()?;
+            MixCmd::Route {
+                deck: deck.id,
+                unit,
+                amount: RouteKnob::checked(metrics.amount(position))?,
+                zero_position: position,
+            }
+        }
+        "mixer.gain" => MixCmd::Gain(deck.id, MixStrip::gain_at_knob(knob)),
+        "mixer.fader" => MixCmd::Fader(deck.id, knob.clamp(0.0, 1.0).as_()),
+        _ => return None,
+    })
 }
 
 pub(super) fn requested_layout(
@@ -314,6 +364,10 @@ fn ui_write(state: &mut Kithara, id: &str, scope: Scope<'_>, value: WriteValue) 
         ("ui.library.add_folder", WriteValue::Trigger) => Some(Message::AddMusicFolder),
         ("ui.module.toggle", WriteValue::Trigger) => {
             state.ui.cache.modules.toggle(scope.get("module")?);
+            None
+        }
+        ("ui.band.select", WriteValue::Trigger) => {
+            state.ui.cache.modules.request_front(scope.get("module")?);
             None
         }
         ("ui.notice.dismiss", WriteValue::Trigger) => {
@@ -403,6 +457,31 @@ fn audio_write(
     Some(Message::AudioOutput(command))
 }
 
+fn master_write(
+    snapshot: &crate::engine::EngineSnapshot,
+    id: &str,
+    scope: Scope<'_>,
+    value: &WriteValue,
+) -> Option<Message> {
+    if let Some(endpoint) = id.strip_prefix("master.slot.") {
+        let change = MasterSlot::new(&snapshot.fx, scope)?.edit(endpoint, scope, value)?;
+        return Some(Message::AudioOutput(AppCmd::Fx(vec![change])));
+    }
+    let change = match (id, value) {
+        ("master.limiter.toggle", WriteValue::Trigger) => {
+            HostSettingsChange::LimiterEnabled(!snapshot.host_settings.limiter_enabled())
+        }
+        ("master.limiter.ceiling", WriteValue::Scalar(travel)) if travel.is_finite() => {
+            HostSettingsChange::LimiterCeiling(CeilingDial::ceiling(*travel)?)
+        }
+        ("master.limiter.ceiling_reset", WriteValue::Trigger) => {
+            HostSettingsChange::LimiterCeiling(CeilingDial::ceiling(CeilingDial::RESET)?)
+        }
+        _ => return None,
+    };
+    Some(Message::AudioOutput(AppCmd::Configure(change)))
+}
+
 fn clock_write(id: &str, value: &WriteValue) -> Option<Message> {
     match (id, value) {
         ("clock.tempo", WriteValue::Step(steps)) => Some(Message::StepTempo(*steps)),
@@ -423,8 +502,16 @@ fn broadcast_write(id: &str, value: &WriteValue) -> Option<Message> {
 fn recording_write(state: &Kithara, id: &str, value: &WriteValue) -> Option<Message> {
     match (id, value) {
         ("recording.toggle", WriteValue::Trigger) => Some(Message::RecordingToggle),
-        ("recording.cut", WriteValue::Trigger) => Some(Message::RecordingCut),
+        ("recording.cut", WriteValue::Trigger) => state
+            .snapshot
+            .recording
+            .is_recording
+            .then_some(Message::RecordingCut),
         ("recording.clear_clip", WriteValue::Trigger) => Some(Message::RecordingClearClip),
+        ("recording.gain_reset", WriteValue::Trigger) => Some(Message::RecordingSetGain(1.0)),
+        ("recording.gain_travel", WriteValue::Scalar(travel)) => {
+            RecordingGain::amplitude(*travel).map(Message::RecordingSetGain)
+        }
         ("recording.gain.set", WriteValue::Scalar(gain)) if gain.is_finite() => {
             Some(Message::RecordingSetGain(gain.as_()))
         }

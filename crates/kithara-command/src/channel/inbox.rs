@@ -136,7 +136,7 @@ impl<P: Protocol> Inbox<P> {
     }
 
     pub fn next_due(&mut self, start: P::Clock, frames: usize) -> Option<Due<'_, P>> {
-        self.level().take_due(start, frames)
+        self.level().take_due(start, frames, false)
     }
 
     #[must_use]

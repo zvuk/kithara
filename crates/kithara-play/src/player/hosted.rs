@@ -1,12 +1,16 @@
 use std::task::Waker;
 
+use kithara_bufpool::PoolRegion;
 use kithara_command::Seq;
-use kithara_render::{bridge::DeckSnapshot, rt::DeckMixerConfig};
+use kithara_render::{
+    bridge::DeckSnapshot,
+    rt::{DeckMixerConfig, PreparedSource, StreamShape},
+};
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_sync::TempoTrajectory;
 
 use super::{Outbox, TrackReceipt};
-use crate::{OutputSnapshot, PlayError, PlayWorker, ResourcePrep};
+use crate::{OutputSnapshot, PlayError, PlayWorker, ResourcePrep, SourceBinding};
 
 /// A deck's public control endpoint before the owner registers it.
 pub trait DeckControl {
@@ -78,6 +82,25 @@ pub trait HostedDeck<S>: Send + 'static {
 
     /// The worker and typed pools shared by the deck's resource loads.
     fn worker(&self) -> Option<&PlayWorker<S>>;
+
+    /// The binding that stages a source replacement and owns the lifetime of
+    /// this deck's controls. Decks that cannot be replaced have none.
+    fn source_binding(&mut self) -> Option<&mut SourceBinding> {
+        None
+    }
+
+    /// Prepares the instrument source of this deck for the negotiated stream.
+    /// `None` selects the deck's own tracks.
+    ///
+    /// # Errors
+    /// Returns why the source cannot serve this stream.
+    fn prepare_source(
+        &mut self,
+        _shape: StreamShape,
+        _pools: &PoolRegion<S>,
+    ) -> Result<Option<PreparedSource>, PlayError> {
+        Ok(None)
+    }
 }
 
 /// What the owner tells its deck on one pass.

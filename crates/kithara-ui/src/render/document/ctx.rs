@@ -16,6 +16,12 @@ use crate::{
     solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
     view::ViewState,
 };
+#[cfg(any(feature = "iced", feature = "masonry"))]
+use crate::{
+    expand::ExpandedNode,
+    layout::FrameCorners,
+    size::{Dim, compute_size, floats, min_size},
+};
 
 /// The host's reading of time for one frame.
 ///
@@ -78,10 +84,15 @@ pub struct Ctx<'a: 'r, 'r> {
     /// the same set was declared to `UiConfig`.
     #[field(with, option_set_some, vis = "pub")]
     pub kinds: Option<&'a CustomKinds>,
-    view: &'r ViewState,
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    #[field(with, option_set_some, vis = "pub")]
+    pub(crate) presentation: Option<&'r crate::render::presentation::Presentation>,
+    pub(crate) view: &'r ViewState,
     reads: &'r dyn Reads,
     #[field(with, vis = "pub")]
     viewport: Option<Rect>,
+    #[field(with, option_set_some, vis = "pub")]
+    pub context: Option<&'r crate::render::OpenContext>,
     #[field(with, vis = "pub")]
     os_drop_zone: Option<&'a str>,
 }
@@ -134,9 +145,12 @@ impl<'a, 'r> Ctx<'a, 'r> {
             clock,
             view,
             reads,
+            #[cfg(any(feature = "iced", feature = "masonry"))]
+            presentation: None,
             kinds: None,
             viewport: None,
             os_drop_zone: None,
+            context: None,
         }
     }
 
@@ -150,6 +164,17 @@ impl<'a, 'r> Ctx<'a, 'r> {
                 _ => *base,
             }),
         }
+    }
+
+    /// Every declaring context zone after `offset` moves each scroll path.
+    #[cfg(feature = "masonry")]
+    #[must_use]
+    pub(crate) fn context_zones_scrolled(
+        self,
+        viewport: Rect,
+        mut offset: impl FnMut(&str) -> f32,
+    ) -> Vec<crate::render::ContextZoneHit> {
+        crate::render::context::collect(self, viewport, &mut offset, true)
     }
 
     /// The instance of the module that takes drops and contains `at`.
@@ -197,6 +222,73 @@ impl<'a, 'r> Ctx<'a, 'r> {
         )
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn flow_rooms(
+        self,
+        node: &ExpandedNode,
+        room: Rect,
+    ) -> Option<Vec<(&ExpandedNode, Rect)>> {
+        let (group, children) = super::facade::flow(node, FrameCorners::EMPTY, self);
+        let measured = group.measure.map(|a| extent(a, room));
+        let (axis, x, y) = (group.axis, group.padding_x, group.padding_y);
+        if measured.is_some_and(|n| n <= 0.0) {
+            return None;
+        }
+        let (mut output, mut cells) = (Vec::new(), Vec::new());
+        let (mut sizes, mut items) = (Vec::new(), Vec::new());
+        for child in children {
+            if is_hidden(child, &self)
+                || measured.is_some_and(|n| !super::facade::band_of(child).stands(n))
+            {
+                continue;
+            }
+            if floats(child) {
+                output.push((child, room));
+            } else {
+                let mut size = compute_size(child, self.skin, &self);
+                if size.w == Dim::Shrink || size.h == Dim::Shrink {
+                    let content = min_size(child, self.skin);
+                    size.w = size.w.or_content(content.w);
+                    size.h = size.h.or_content(content.h);
+                }
+                let (min, max) = super::cell::main_bounds(child, axis, self.skin, &self);
+                items.push(Item::new(solve::declared(size), min, max));
+                sizes.push(size);
+                cells.push(child);
+            }
+        }
+        let layout = solve::resolve(
+            Input {
+                limits: &Limits::new(Size::ZERO, Size::new(room.w, room.h)),
+                axis,
+                align_items: Alignment::Start,
+                width: Length::Fill,
+                height: Length::Fill,
+                items,
+                padding: Padding {
+                    left: x,
+                    right: x,
+                    top: y,
+                    bottom: y,
+                },
+                spacing: group.gap,
+            },
+            &mut Boxes(&sizes),
+        );
+        for (node, item) in cells.into_iter().zip(layout.items) {
+            output.push((
+                node,
+                Rect {
+                    x: room.x + item.offset.x,
+                    y: room.y + item.offset.y,
+                    w: item.size.width,
+                    h: item.size.height,
+                },
+            ));
+        }
+        Some(output)
+    }
+
     /// The value at one endpoint, with the host's own answered before the
     /// application is asked.
     #[must_use]
@@ -242,14 +334,17 @@ impl<'a, 'r> Ctx<'a, 'r> {
         let mut modules = Vec::new();
         if viewport.w > 0.0 && viewport.h > 0.0 && viewport.w.is_finite() && viewport.h.is_finite()
         {
-            walk(
-                &self.ui.root,
-                viewport,
-                self.with_viewport(None),
-                &mut modules,
-            );
+            modules = self
+                .visible_modules(&self.ui.root, viewport)
+                .unwrap_or_default();
         }
         modules
+            .into_iter()
+            .filter_map(|(node, rect)| match node {
+                CompiledNode::Module { instance, .. } => Some((self.ui.resolve(*instance), rect)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Module instance highlighted by an active OS file drag, if any.
@@ -315,6 +410,27 @@ impl<'a, 'r> Ctx<'a, 'r> {
         })
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn stage_room(self) -> Rect {
+        let (w, h) = self.ui.viewport.map_or((0.0, 0.0), |v| v.design_size);
+        self.viewport.unwrap_or(Rect {
+            w,
+            h,
+            x: 0.0,
+            y: 0.0,
+        })
+    }
+
+    pub(crate) fn visible_modules(
+        self,
+        node: &CompiledNode,
+        room: Rect,
+    ) -> Option<Vec<(&CompiledNode, Rect)>> {
+        let mut modules = Vec::new();
+        walk(node, room, self.with_viewport(None), &mut modules)?;
+        Some(modules)
+    }
+
     /// The zoom a waveform is drawn at, or the default when nothing answers.
     #[must_use]
     pub fn wave_zoom(self, zoom: Option<&Binding>) -> crate::render::Zoom {
@@ -371,29 +487,38 @@ fn takes_drops(node: &CompiledNode, ui: &CompiledUi, name: &str) -> bool {
     }
 }
 
-fn extent(axis: MeasureAxis, rect: Rect) -> f32 {
+pub(crate) fn extent(axis: MeasureAxis, rect: Rect) -> f32 {
     match axis {
         MeasureAxis::Width => rect.w,
         MeasureAxis::Height => rect.h,
     }
 }
 
-fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'a str, Rect)>) {
+fn walk<'n>(
+    node: &'n CompiledNode,
+    rect: Rect,
+    ctx: Ctx<'_, '_>,
+    out: &mut Vec<(&'n CompiledNode, Rect)>,
+) -> Option<()> {
     if is_hidden(node, &ctx) {
-        return;
+        return Some(());
     }
     match node {
-        CompiledNode::Optional { child, .. } => walk(child, rect, ctx, out),
-        CompiledNode::Module { instance, .. } => out.push((ctx.ui.resolve(*instance), rect)),
+        CompiledNode::Optional { child, .. } => walk(child, rect, ctx, out)?,
+        CompiledNode::Module { .. } => out.push((node, rect)),
         CompiledNode::Adaptive {
             axis, base, steps, ..
         } => {
+            if extent(*axis, rect) <= 0.0 {
+                return None;
+            }
+            out.push((node, rect));
             let branch = steps
                 .iter()
                 .rev()
                 .find(|(from, _)| extent(*axis, rect) >= *from)
                 .map_or_else(|| base.as_ref(), |(_, node)| node);
-            walk(branch, rect, ctx, out);
+            walk(branch, rect, ctx, out)?;
         }
         CompiledNode::Split {
             axis,
@@ -410,6 +535,15 @@ fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'
                         })
                 })
                 .collect();
+            if rect.w <= 0.0 || rect.h <= 0.0 {
+                if measure.is_some() {
+                    return None;
+                }
+                for cell in cells {
+                    walk(&cell.node, rect, ctx, out)?;
+                }
+                return Some(());
+            }
             let sizes: Vec<_> = cells
                 .iter()
                 .map(|cell| compiled_node_size_with_hidden(&cell.node, ctx.skin, &ctx))
@@ -440,11 +574,12 @@ fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'
                     h: item.size.height,
                 };
                 if bounds.w > 0.0 && bounds.h > 0.0 {
-                    walk(&cell.node, bounds, ctx, out);
+                    walk(&cell.node, bounds, ctx, out)?;
                 }
             }
         }
     }
+    Some(())
 }
 
 struct Boxes<'a>(&'a [crate::size::SizeSpec]);

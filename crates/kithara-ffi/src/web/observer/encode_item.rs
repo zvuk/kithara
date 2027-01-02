@@ -1,9 +1,10 @@
-use js_sys::{Array, Object, Reflect, Uint8Array};
+use js_sys::{Array, Object, Uint8Array};
 use wasm_bindgen::JsValue;
 
 use super::marshal::{
     consts::{FAILURE, KIND},
-    set_bool, set_f64, set_failure, set_opt_f64, set_opt_str, set_str, set_u64,
+    set_bool, set_f64, set_failure, set_js, set_opt_f64, set_opt_str, set_opt_u64_f64, set_str,
+    set_u64_f64, set_u64_or_null,
 };
 use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
@@ -14,46 +15,30 @@ use crate::types::{
 
 pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
     let obj = Object::new();
+    set_str(&obj, KIND, item_event_kind(event));
     match event {
         FfiItemEvent::TrackMetadataChanged { metadata } => {
-            set_str(&obj, KIND, "TrackMetadataChanged");
-            let _ = Reflect::set(
-                &obj,
-                &JsValue::from_str("metadata"),
-                &metadata_to_js(metadata),
-            );
+            set_js(&obj, "metadata", &metadata_to_js(metadata));
         }
         FfiItemEvent::DurationChanged { seconds } => {
-            set_str(&obj, KIND, "DurationChanged");
             set_f64(&obj, "seconds", *seconds);
         }
         FfiItemEvent::LoadedRangesChanged { ranges } => {
-            set_str(&obj, KIND, "LoadedRangesChanged");
             let arr: Array = ranges.iter().map(range_to_js).collect();
-            let _ = Reflect::set(&obj, &JsValue::from_str("ranges"), &arr);
+            set_js(&obj, "ranges", &arr);
         }
         FfiItemEvent::StatusChanged { status } => {
-            set_str(&obj, KIND, "StatusChanged");
             set_f64(&obj, "status", item_status_code(*status));
         }
         FfiItemEvent::VariantsDiscovered { variants } => {
-            set_str(&obj, KIND, "VariantsDiscovered");
             let arr: Array = variants.iter().map(variant_to_js).collect();
-            let _ = Reflect::set(&obj, &JsValue::from_str("variants"), &arr);
+            set_js(&obj, "variants", &arr);
         }
-        FfiItemEvent::VariantSelected { variant } => {
-            set_str(&obj, KIND, "VariantSelected");
-            let _ = Reflect::set(&obj, &JsValue::from_str("variant"), &variant_to_js(variant));
+        FfiItemEvent::VariantSelected { variant } | FfiItemEvent::VariantApplied { variant } => {
+            set_js(&obj, "variant", &variant_to_js(variant));
         }
-        FfiItemEvent::VariantApplied { variant } => {
-            set_str(&obj, KIND, "VariantApplied");
-            let _ = Reflect::set(&obj, &JsValue::from_str("variant"), &variant_to_js(variant));
-        }
-        FfiItemEvent::DidReachEnd => set_str(&obj, KIND, "DidReachEnd"),
-        FfiItemEvent::DidFail => set_str(&obj, KIND, "DidFail"),
-        FfiItemEvent::DidStall => set_str(&obj, KIND, "DidStall"),
+        FfiItemEvent::DidReachEnd | FfiItemEvent::DidFail | FfiItemEvent::DidStall => {}
         FfiItemEvent::Error { failure } => {
-            set_str(&obj, KIND, "Error");
             set_failure(&obj, FAILURE, failure);
         }
         FfiItemEvent::DecoderChanged {
@@ -72,7 +57,6 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             gapless_trailing,
             has_gapless,
         } => {
-            set_str(&obj, KIND, "DecoderChanged");
             set_str(&obj, "backend", decoder_backend_str(*backend));
             set_opt_str(&obj, "codec", codec.map(audio_codec_kind_str));
             set_opt_str(&obj, "container", container.map(container_kind_str));
@@ -82,22 +66,10 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             set_opt_f64(&obj, "bitrate", bitrate.map(f64::from));
             set_str(&obj, "cause", decoder_change_cause_str(*cause));
             set_opt_f64(&obj, "variant", variant.map(f64::from));
-            set_f64(
-                &obj,
-                "base_offset",
-                num_traits::cast(*base_offset).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "base_offset", *base_offset);
             set_opt_f64(&obj, "duration_seconds", *duration_seconds);
-            set_f64(
-                &obj,
-                "gapless_leading",
-                num_traits::cast(*gapless_leading).unwrap_or(0.0),
-            );
-            set_f64(
-                &obj,
-                "gapless_trailing",
-                num_traits::cast(*gapless_trailing).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "gapless_leading", *gapless_leading);
+            set_u64_f64(&obj, "gapless_trailing", *gapless_trailing);
             set_bool(&obj, "has_gapless", *has_gapless);
         }
         FfiItemEvent::DecodeError {
@@ -106,7 +78,6 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             codec,
             detail,
         } => {
-            set_str(&obj, KIND, "DecodeError");
             set_str(&obj, "class", decode_error_class_str(*class));
             set_decode_kind(&obj, *kind);
             set_opt_str(&obj, "codec", codec.map(audio_codec_kind_str));
@@ -119,17 +90,8 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             codec,
             sample_rate,
         } => {
-            set_str(&obj, KIND, "GaplessResolved");
-            set_f64(
-                &obj,
-                "leading_frames",
-                num_traits::cast(*leading_frames).unwrap_or(0.0),
-            );
-            set_f64(
-                &obj,
-                "trailing_frames",
-                num_traits::cast(*trailing_frames).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "leading_frames", *leading_frames);
+            set_u64_f64(&obj, "trailing_frames", *trailing_frames);
             set_str(&obj, "domain", frame_domain_str(*domain));
             set_opt_str(&obj, "codec", codec.map(audio_codec_kind_str));
             set_f64(&obj, "sample_rate", f64::from(*sample_rate));
@@ -141,7 +103,6 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             channels,
             bypassed,
         } => {
-            set_str(&obj, KIND, "ResamplerConfigured");
             set_str(&obj, "backend", resampler_kind_str(*backend));
             set_f64(&obj, "input_rate", f64::from(*input_rate));
             set_f64(&obj, "output_rate", f64::from(*output_rate));
@@ -152,7 +113,6 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             channels,
             sample_rate,
         } => {
-            set_str(&obj, KIND, "AudioFormatDetected");
             set_f64(&obj, "channels", f64::from(*channels));
             set_f64(&obj, "sample_rate", f64::from(*sample_rate));
         }
@@ -162,41 +122,32 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             new_channels,
             new_sample_rate,
         } => {
-            set_str(&obj, KIND, "AudioFormatChanged");
             set_f64(&obj, "old_channels", f64::from(*old_channels));
             set_f64(&obj, "old_sample_rate", f64::from(*old_sample_rate));
             set_f64(&obj, "new_channels", f64::from(*new_channels));
             set_f64(&obj, "new_sample_rate", f64::from(*new_sample_rate));
         }
         FfiItemEvent::SeekComplete { position_seconds } => {
-            set_str(&obj, KIND, "SeekComplete");
             set_f64(&obj, "position_seconds", *position_seconds);
         }
         FfiItemEvent::SeekRejected { target_seconds } => {
-            set_str(&obj, KIND, "SeekRejected");
             set_f64(&obj, "target_seconds", *target_seconds);
         }
         FfiItemEvent::DecoderReady {
             base_offset,
             variant,
         } => {
-            set_str(&obj, KIND, "DecoderReady");
-            set_f64(
-                &obj,
-                "base_offset",
-                num_traits::cast(*base_offset).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "base_offset", *base_offset);
             set_opt_f64(&obj, "variant", variant.map(f64::from));
         }
         FfiItemEvent::TrackFailed { reason } => {
-            set_str(&obj, KIND, "TrackFailed");
             set_str(&obj, "reason", track_failure_kind_str(reason));
             match reason {
                 FfiTrackFailureKind::Decode { kind } => {
                     set_decode_kind(&obj, *kind);
                 }
                 FfiTrackFailureKind::RecreateFailed { offset } => {
-                    set_f64(&obj, "offset", num_traits::cast(*offset).unwrap_or(0.0));
+                    set_u64_f64(&obj, "offset", *offset);
                 }
                 FfiTrackFailureKind::SourceCancelled
                 | FfiTrackFailureKind::ChannelClosed
@@ -204,44 +155,22 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
                 | FfiTrackFailureKind::Unknown => {}
             }
         }
-        FfiItemEvent::UnderrunStarted { position_ms } => {
-            set_str(&obj, KIND, "UnderrunStarted");
-            set_f64(
-                &obj,
-                "position_ms",
-                num_traits::cast(*position_ms).unwrap_or(0.0),
-            );
-        }
-        FfiItemEvent::UnderrunEnded { position_ms } => {
-            set_str(&obj, KIND, "UnderrunEnded");
-            set_f64(
-                &obj,
-                "position_ms",
-                num_traits::cast(*position_ms).unwrap_or(0.0),
-            );
+        FfiItemEvent::UnderrunStarted { position_ms }
+        | FfiItemEvent::UnderrunEnded { position_ms } => {
+            set_u64_f64(&obj, "position_ms", *position_ms);
         }
         FfiItemEvent::BufferHealth {
             buffered_ms,
             decoded_frontier_ms,
         } => {
-            set_str(&obj, KIND, "BufferHealth");
-            set_f64(
-                &obj,
-                "buffered_ms",
-                num_traits::cast(*buffered_ms).unwrap_or(0.0),
-            );
-            set_f64(
-                &obj,
-                "decoded_frontier_ms",
-                num_traits::cast(*decoded_frontier_ms).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "buffered_ms", *buffered_ms);
+            set_u64_f64(&obj, "decoded_frontier_ms", *decoded_frontier_ms);
         }
         FfiItemEvent::EngineLoad {
             load,
             ms_per_chunk,
             realtime_factor,
         } => {
-            set_str(&obj, KIND, "EngineLoad");
             set_f64(&obj, "load", f64::from(*load));
             set_f64(&obj, "ms_per_chunk", f64::from(*ms_per_chunk));
             set_f64(&obj, "realtime_factor", f64::from(*realtime_factor));
@@ -252,42 +181,26 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             source_sample_rate,
             active,
         } => {
-            set_str(&obj, KIND, "PlaybackResamplerConfigured");
             set_str(&obj, "backend", playback_resampler_kind_str(*backend));
             set_f64(&obj, "host_sample_rate", f64::from(*host_sample_rate));
             set_f64(&obj, "source_sample_rate", f64::from(*source_sample_rate));
             set_bool(&obj, "active", *active);
         }
         FfiItemEvent::HlsCacheComplete { total_bytes } => {
-            set_str(&obj, KIND, "HlsCacheComplete");
-            set_opt_f64(
-                &obj,
-                "total_bytes",
-                total_bytes.and_then(|value| num_traits::cast(value)),
-            );
+            set_opt_u64_f64(&obj, "total_bytes", *total_bytes);
         }
         FfiItemEvent::DownloadStarted {
             request_id,
             wait_in_queue_seconds,
         } => {
-            set_str(&obj, KIND, "DownloadStarted");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
             set_f64(&obj, "wait_in_queue_seconds", *wait_in_queue_seconds);
         }
         FfiItemEvent::DownloadSlow {
             request_id,
             elapsed_seconds,
         } => {
-            set_str(&obj, KIND, "DownloadSlow");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
             set_f64(&obj, "elapsed_seconds", *elapsed_seconds);
         }
         FfiItemEvent::DownloadCompleted {
@@ -296,23 +209,10 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             duration_seconds,
             bandwidth_bps,
         } => {
-            set_str(&obj, KIND, "DownloadCompleted");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
-            set_f64(
-                &obj,
-                "bytes_transferred",
-                num_traits::cast(*bytes_transferred).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
+            set_u64_f64(&obj, "bytes_transferred", *bytes_transferred);
             set_f64(&obj, "duration_seconds", *duration_seconds);
-            set_f64(
-                &obj,
-                "bandwidth_bps",
-                num_traits::cast(*bandwidth_bps).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "bandwidth_bps", *bandwidth_bps);
         }
         FfiItemEvent::DownloadRetrying {
             request_id,
@@ -321,12 +221,7 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             error,
             backoff_seconds,
         } => {
-            set_str(&obj, KIND, "DownloadRetrying");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
             set_f64(&obj, "attempt", f64::from(*attempt));
             set_f64(&obj, "max_retries", f64::from(*max_retries));
             set_str(&obj, "error", error);
@@ -338,18 +233,9 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             expected,
             stall_seconds,
         } => {
-            set_str(&obj, KIND, "DownloadBodyStalled");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
-            set_f64(&obj, "consumed", num_traits::cast(*consumed).unwrap_or(0.0));
-            set_opt_f64(
-                &obj,
-                "expected",
-                expected.and_then(|value| num_traits::cast(value)),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
+            set_u64_f64(&obj, "consumed", *consumed);
+            set_opt_u64_f64(&obj, "expected", *expected);
             set_f64(&obj, "stall_seconds", *stall_seconds);
         }
         FfiItemEvent::DownloadBodyResumed {
@@ -358,18 +244,9 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             from_offset,
             honoured_range,
         } => {
-            set_str(&obj, KIND, "DownloadBodyResumed");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
             set_f64(&obj, "resume_number", f64::from(*resume_number));
-            set_f64(
-                &obj,
-                "from_offset",
-                num_traits::cast(*from_offset).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "from_offset", *from_offset);
             set_bool(&obj, "honoured_range", *honoured_range);
         }
         FfiItemEvent::DownloadRetryExhausted {
@@ -378,14 +255,9 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             consumed,
             error,
         } => {
-            set_str(&obj, KIND, "DownloadRetryExhausted");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
             set_f64(&obj, "max_retries", f64::from(*max_retries));
-            set_f64(&obj, "consumed", num_traits::cast(*consumed).unwrap_or(0.0));
+            set_u64_f64(&obj, "consumed", *consumed);
             set_str(&obj, "error", error);
         }
         FfiItemEvent::DownloadFirstByte {
@@ -394,12 +266,7 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             status,
             partial,
         } => {
-            set_str(&obj, KIND, "DownloadFirstByte");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
             set_f64(&obj, "ttfb_seconds", *ttfb_seconds);
             set_f64(&obj, "status", f64::from(*status));
             set_bool(&obj, "partial", *partial);
@@ -409,18 +276,9 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             reason,
             bytes_transferred,
         } => {
-            set_str(&obj, KIND, "DownloadCancelled");
-            set_f64(
-                &obj,
-                "request_id",
-                num_traits::cast(*request_id).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "request_id", *request_id);
             set_str(&obj, "reason", cancel_reason_str(*reason));
-            set_f64(
-                &obj,
-                "bytes_transferred",
-                num_traits::cast(*bytes_transferred).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "bytes_transferred", *bytes_transferred);
         }
         FfiItemEvent::FileOpened {
             codec,
@@ -428,42 +286,26 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             total_bytes,
             cached,
         } => {
-            set_str(&obj, KIND, "FileOpened");
             set_opt_str(&obj, "codec", codec.map(audio_codec_kind_str));
             set_opt_str(&obj, "container", container.map(container_kind_str));
-            set_opt_f64(
-                &obj,
-                "total_bytes",
-                total_bytes.and_then(|value| num_traits::cast(value)),
-            );
+            set_opt_u64_f64(&obj, "total_bytes", *total_bytes);
             set_bool(&obj, "cached", *cached);
         }
         FfiItemEvent::FileTotalBytesResolved {
             total_bytes,
             source,
         } => {
-            set_str(&obj, KIND, "FileTotalBytesResolved");
-            set_f64(
-                &obj,
-                "total_bytes",
-                num_traits::cast(*total_bytes).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "total_bytes", *total_bytes);
             set_str(&obj, "source", total_bytes_source_str(*source));
         }
         FfiItemEvent::FileCacheComplete { total_bytes } => {
-            set_str(&obj, KIND, "FileCacheComplete");
-            set_f64(
-                &obj,
-                "total_bytes",
-                num_traits::cast(*total_bytes).unwrap_or(0.0),
-            );
+            set_u64_f64(&obj, "total_bytes", *total_bytes);
         }
         FfiItemEvent::DrmKeyFetchFailed {
             key_host,
             stage,
             detail,
         } => {
-            set_str(&obj, KIND, "DrmKeyFetchFailed");
             set_opt_str(&obj, "key_host", key_host.as_deref());
             set_str(&obj, "stage", key_failure_stage_str(*stage));
             set_str(&obj, "detail", detail);
@@ -474,22 +316,16 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             bytes,
             latency_ms,
         } => {
-            set_str(&obj, KIND, "DrmKeyAcquired");
             set_opt_str(&obj, "key_host", key_host.as_deref());
             set_str(&obj, "source", key_source_str(*source));
-            set_f64(&obj, "bytes", num_traits::cast(*bytes).unwrap_or(0.0));
-            set_opt_f64(
-                &obj,
-                "latency_ms",
-                latency_ms.and_then(|value| num_traits::cast(value)),
-            );
+            set_u64_f64(&obj, "bytes", *bytes);
+            set_opt_u64_f64(&obj, "latency_ms", *latency_ms);
         }
         FfiItemEvent::DrmSegmentDecryptFailed {
             variant,
             segment_index,
             detail,
         } => {
-            set_str(&obj, KIND, "DrmSegmentDecryptFailed");
             set_f64(&obj, "variant", f64::from(*variant));
             set_f64(&obj, "segment_index", f64::from(*segment_index));
             set_str(&obj, "detail", detail);
@@ -498,14 +334,57 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
     obj.into()
 }
 
+fn item_event_kind(event: &FfiItemEvent) -> &'static str {
+    match event {
+        FfiItemEvent::TrackMetadataChanged { .. } => "TrackMetadataChanged",
+        FfiItemEvent::DurationChanged { .. } => "DurationChanged",
+        FfiItemEvent::LoadedRangesChanged { .. } => "LoadedRangesChanged",
+        FfiItemEvent::StatusChanged { .. } => "StatusChanged",
+        FfiItemEvent::VariantsDiscovered { .. } => "VariantsDiscovered",
+        FfiItemEvent::VariantSelected { .. } => "VariantSelected",
+        FfiItemEvent::VariantApplied { .. } => "VariantApplied",
+        FfiItemEvent::DidReachEnd => "DidReachEnd",
+        FfiItemEvent::DidFail => "DidFail",
+        FfiItemEvent::DidStall => "DidStall",
+        FfiItemEvent::Error { .. } => "Error",
+        FfiItemEvent::DecoderChanged { .. } => "DecoderChanged",
+        FfiItemEvent::DecodeError { .. } => "DecodeError",
+        FfiItemEvent::GaplessResolved { .. } => "GaplessResolved",
+        FfiItemEvent::ResamplerConfigured { .. } => "ResamplerConfigured",
+        FfiItemEvent::AudioFormatDetected { .. } => "AudioFormatDetected",
+        FfiItemEvent::AudioFormatChanged { .. } => "AudioFormatChanged",
+        FfiItemEvent::SeekComplete { .. } => "SeekComplete",
+        FfiItemEvent::SeekRejected { .. } => "SeekRejected",
+        FfiItemEvent::DecoderReady { .. } => "DecoderReady",
+        FfiItemEvent::TrackFailed { .. } => "TrackFailed",
+        FfiItemEvent::UnderrunStarted { .. } => "UnderrunStarted",
+        FfiItemEvent::UnderrunEnded { .. } => "UnderrunEnded",
+        FfiItemEvent::BufferHealth { .. } => "BufferHealth",
+        FfiItemEvent::EngineLoad { .. } => "EngineLoad",
+        FfiItemEvent::PlaybackResamplerConfigured { .. } => "PlaybackResamplerConfigured",
+        FfiItemEvent::HlsCacheComplete { .. } => "HlsCacheComplete",
+        FfiItemEvent::DownloadStarted { .. } => "DownloadStarted",
+        FfiItemEvent::DownloadSlow { .. } => "DownloadSlow",
+        FfiItemEvent::DownloadCompleted { .. } => "DownloadCompleted",
+        FfiItemEvent::DownloadRetrying { .. } => "DownloadRetrying",
+        FfiItemEvent::DownloadBodyStalled { .. } => "DownloadBodyStalled",
+        FfiItemEvent::DownloadBodyResumed { .. } => "DownloadBodyResumed",
+        FfiItemEvent::DownloadRetryExhausted { .. } => "DownloadRetryExhausted",
+        FfiItemEvent::DownloadFirstByte { .. } => "DownloadFirstByte",
+        FfiItemEvent::DownloadCancelled { .. } => "DownloadCancelled",
+        FfiItemEvent::FileOpened { .. } => "FileOpened",
+        FfiItemEvent::FileTotalBytesResolved { .. } => "FileTotalBytesResolved",
+        FfiItemEvent::FileCacheComplete { .. } => "FileCacheComplete",
+        FfiItemEvent::DrmKeyFetchFailed { .. } => "DrmKeyFetchFailed",
+        FfiItemEvent::DrmKeyAcquired { .. } => "DrmKeyAcquired",
+        FfiItemEvent::DrmSegmentDecryptFailed { .. } => "DrmSegmentDecryptFailed",
+    }
+}
+
 fn variant_to_js(variant: &FfiVariant) -> JsValue {
     let obj = Object::new();
     set_f64(&obj, "index", f64::from(variant.index));
-    set_f64(
-        &obj,
-        "bandwidth_bps",
-        num_traits::cast(variant.bandwidth_bps).unwrap_or(0.0),
-    );
+    set_u64_f64(&obj, "bandwidth_bps", variant.bandwidth_bps);
     set_opt_str(&obj, "name", variant.name.as_deref());
     obj.into()
 }
@@ -598,16 +477,7 @@ fn set_decode_kind(obj: &Object, kind: FfiDecodeErrorKind) {
     } = kind
     {
         set_f64(obj, "decode_status", f64::from(status));
-        match retry_after_secs {
-            Some(secs) => set_u64(obj, "decode_retry_after_secs", secs),
-            None => {
-                let _ = Reflect::set(
-                    obj,
-                    &JsValue::from_str("decode_retry_after_secs"),
-                    &JsValue::NULL,
-                );
-            }
-        }
+        set_u64_or_null(obj, "decode_retry_after_secs", retry_after_secs);
     }
 }
 
@@ -733,11 +603,7 @@ fn metadata_to_js(metadata: &FfiTrackMetadata) -> JsValue {
         set_opt_f64(&obj, key, value);
     }
     if let Some(bytes) = metadata.artwork {
-        let _ = Reflect::set(
-            &obj,
-            &JsValue::from_str("artwork"),
-            &Uint8Array::from(bytes.as_slice()),
-        );
+        set_js(&obj, "artwork", &Uint8Array::from(bytes.as_slice()));
     }
     obj.into()
 }

@@ -2,7 +2,7 @@ use std::future::Future;
 
 use arc_swap::ArcSwap;
 use kithara::{
-    host::{HostSettingsControl, api::Tempo},
+    host::{DeckId, HostSettingsChange, HostSettingsControl, OutputDeviceInfo, api::Tempo},
     platform::{
         sync::Arc,
         time::Duration,
@@ -14,10 +14,11 @@ use kithara::{
             task,
         },
     },
-    play::{OfflineDownloadManager, OfflinePinRequest},
+    play::{DeckMixSettingsChange, OfflineDownloadManager, OfflinePinRequest},
     worker::{Worker, WorkerConfig},
 };
-use kithara_config::ConfigOwner;
+use kithara_command::{Seq, When};
+use kithara_config::{ConfigOwner, Configure};
 use remote::RemoteSeq;
 use tracing::{error, info};
 
@@ -31,7 +32,7 @@ use crate::{
     config::AppConfig,
     deck::{DeckRecord, DeckSet, EqMode},
     master_outputs::MasterOutputsHandle,
-    pools::AppPools,
+    pools::{AppPools, AppQueueSnapshot},
     recording::{RecordingController, RecordingStopOutcome},
     signal::SignalOutputContext,
 };
@@ -41,8 +42,8 @@ use crate::{
 pub(crate) struct Engine {
     config: AppConfig,
     offline: OfflineDownloadManager<AppPools>,
-    output_devices: Vec<kithara::host::OutputDeviceInfo>,
-    probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
+    output_devices: Vec<OutputDeviceInfo>,
+    probe_output_devices: fn() -> Vec<OutputDeviceInfo>,
     analysis: AnalysisHandle,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     snapshot_tx: watch::Sender<Arc<EngineSnapshot>>,
@@ -58,6 +59,9 @@ pub(crate) struct Engine {
     applied_seq: u64,
     remote_seq: RemoteSeq,
     accepted_tempo: Tempo,
+    /// The deepest limiter reduction of the last tick, in positive decibels.
+    limiter_reduction: f32,
+    unsettled: Vec<(u64, Option<DeckId>, Seq)>,
 }
 
 impl Engine {
@@ -67,20 +71,26 @@ impl Engine {
         broadcast: Broadcaster,
         snapshots: Arc<ArcSwap<EngineSnapshot>>,
         analysis: AnalysisHandle,
-        probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
+        probe_output_devices: fn() -> Vec<OutputDeviceInfo>,
     ) -> Self {
         let accepted_tempo = session.host().tempo();
         let worker = config
             .base_worker
             .clone()
             .unwrap_or_else(|| Worker::new(WorkerConfig::new()));
-        let engine = Self {
+        let mut engine = Self {
             accepted_tempo,
+            limiter_reduction: 0.0,
+            unsettled: Vec::new(),
             output_devices: probe_output_devices(),
             probe_output_devices,
             broadcast,
             master_outputs: MasterOutputsHandle::default(),
-            recording: RecordingController::new(config.worker.pools().clone(), worker),
+            recording: RecordingController::new(
+                config.worker.pools().clone(),
+                worker,
+                config.recording_split_frames,
+            ),
             analysis,
             offline: OfflineDownloadManager::new(
                 config.store.clone(),
@@ -109,7 +119,7 @@ impl Engine {
             Command::Deck { deck, cmd } => {
                 self.session.apply(deck, cmd, self.eq_mode, &self.config);
             }
-            Command::Mix(cmd) => self.apply_mix(cmd),
+            Command::Mix(cmd) => self.apply_mix(cmd, envelope.seq),
             Command::LoadOntoDeck {
                 deck,
                 track,
@@ -121,12 +131,12 @@ impl Engine {
                     error!(deck = %deck, error = %e, "load onto deck failed");
                 }
             }
-            Command::App(cmd) => self.apply_app(cmd),
+            Command::App(cmd) => self.apply_app(cmd, envelope.seq),
         }
         remote::record_seq(&mut self.applied_seq, &mut self.remote_seq, envelope.seq);
     }
 
-    fn apply_app(&mut self, cmd: AppCmd) {
+    fn apply_app(&mut self, cmd: AppCmd, seq: u64) {
         match cmd {
             AppCmd::SetOutputDevice(s) => {
                 if let Err(error) = self.session.host().set_output_device(s) {
@@ -136,12 +146,18 @@ impl Engine {
             AppCmd::RefreshOutputDevices => self.output_devices = (self.probe_output_devices)(),
             AppCmd::SetEqMode(mode) => self.set_eq_mode(mode, true),
             AppCmd::ResetEqMode(mode) => self.set_eq_mode(mode, false),
-            AppCmd::SetTempo(tempo) => self.set_tempo(tempo),
+            AppCmd::Configure(change) => self.configure(change, seq),
+            AppCmd::Fx(changes) => match self.session.host().fx(When::Next, changes.clone()) {
+                Ok(admitted) => self
+                    .unsettled
+                    .extend(admitted.map(|edit| (seq, None, edit))),
+                Err(error) => error!(?changes, %error, "FX slot edit refused"),
+            },
             AppCmd::StepTempo(steps) => {
                 const STEP_BPM: f64 = 0.1;
                 let bpm = f64::from(steps).mul_add(STEP_BPM, f64::from(self.accepted_tempo));
                 if let Ok(tempo) = Tempo::new(bpm) {
-                    self.set_tempo(tempo);
+                    self.configure(HostSettingsChange::Tempo(tempo), seq);
                 }
             }
             AppCmd::BroadcastToggle => self.change_broadcast(None),
@@ -176,13 +192,42 @@ impl Engine {
         }
     }
 
-    fn apply_mix(&mut self, cmd: MixCmd) {
+    fn apply_mix(&mut self, cmd: MixCmd, seq: u64) {
         if let Err(error) = match cmd {
             MixCmd::Crossfader(position) => self.session.set_crossfader(position),
             MixCmd::CrossfadeDuration(length) => self.session.set_crossfade_duration(length),
             MixCmd::Gain(id, gain) => self.session.set_gain(id, gain),
             MixCmd::Fader(id, fader) => self.session.set_fader(id, fader),
-            MixCmd::MasterVolume(volume) => self.session.set_master_volume(volume),
+            MixCmd::Route {
+                deck,
+                unit,
+                amount,
+                zero_position,
+            } => {
+                let Some(record) = self.session.record_mut(deck) else {
+                    return;
+                };
+                record.route(unit, amount, zero_position).map(|admitted| {
+                    self.unsettled
+                        .extend(admitted.map(|edit| (seq, Some(deck), edit)));
+                })
+            }
+            MixCmd::Filter(deck, knob) => {
+                let Some(record) = self.session.record_mut(deck) else {
+                    return;
+                };
+                record
+                    .queue()
+                    .mix(When::Next, DeckMixSettingsChange::Filter(knob))
+                    .map(|admitted| {
+                        self.unsettled
+                            .extend(admitted.map(|edit| (seq, Some(deck), edit)));
+                    })
+            }
+            MixCmd::MasterVolume(volume) => {
+                self.configure(HostSettingsChange::MasterVolume(volume), seq);
+                Ok(())
+            }
         } {
             error!(?cmd, %error, "mix edit rejected");
         }
@@ -197,6 +242,16 @@ impl Engine {
         if active { ACTIVE } else { IDLE }
     }
 
+    fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
+        let stop = match mode {
+            Some(m) => self.broadcast.set_bind_mode(&mut self.master_outputs, m),
+            None => self.broadcast.toggle(&mut self.master_outputs),
+        };
+        if let Some(stop) = stop {
+            self.drain = Some(spawn_stop(stop.run()));
+        }
+    }
+
     fn complete_stop(&mut self, elapsed: Option<Duration>) {
         self.broadcast.complete_stop();
         if let Some(elapsed) = elapsed {
@@ -207,13 +262,35 @@ impl Engine {
         }
     }
 
+    fn configure(&mut self, change: HostSettingsChange, seq: u64) {
+        match self.session.host().configure(change, When::Next) {
+            Ok(admitted) => self
+                .unsettled
+                .extend(admitted.map(|edit| (seq, None, edit))),
+            Err(error) => {
+                error!(?change, %error, "host setting refused");
+                return;
+            }
+        }
+        if let HostSettingsChange::Tempo(tempo) = change {
+            self.accepted_tempo = tempo;
+        }
+    }
+
+    pub(super) async fn finish_preferences(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(preferences) = &self.config.preferences {
+            preferences.flush().await;
+        }
+    }
+
     fn finish_recording_drain(&mut self) {
         if let Some(Some(outcome)) = poll_drain(&mut self.recording_drain) {
             self.recording.complete_stop(outcome);
         }
     }
 
-    pub(crate) fn publish(&self) {
+    pub(crate) fn publish(&mut self) {
         let snap = Arc::new(self.snapshot());
         self.snapshots.store(Arc::clone(&snap));
         let _ = self.snapshot_tx.send(snap);
@@ -226,20 +303,6 @@ impl Engine {
             if record {
                 remote::persist_eq_mode(&self.config, mode);
             }
-        }
-    }
-
-    pub(super) async fn finish_preferences(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(preferences) = &self.config.preferences {
-            preferences.flush().await;
-        }
-    }
-
-    fn set_tempo(&mut self, tempo: Tempo) {
-        match self.session.host().set_tempo(tempo) {
-            Ok(()) => self.accepted_tempo = tempo,
-            Err(error) => error!(?tempo, %error, "host tempo refused"),
         }
     }
 
@@ -257,26 +320,62 @@ impl Engine {
         self.has_shut_down = true;
     }
 
-    fn snapshot(&self) -> EngineSnapshot {
-        let (h, wb) = (self.session.host(), self.config.warp.backend());
-        let output_device = h.output_device();
-        let mut sig_out = SignalOutputContext::new(&output_device, h.output_sample_rate(), wb);
-        sig_out.limiter_active = h.take_limiter_reduction() > 0.0;
+    /// Reads the engine; a limiter switched off drops the sample taken before.
+    fn snapshot(&mut self) -> EngineSnapshot {
+        let deck_views: Vec<_> = self
+            .session
+            .records()
+            .iter()
+            .map(|record| (record.id(), record.queue().snapshot()))
+            .collect();
+        self.snapshot_from(&deck_views)
+    }
+
+    pub(crate) fn snapshot_from(
+        &mut self,
+        deck_views: &[(DeckId, Arc<AppQueueSnapshot>)],
+    ) -> EngineSnapshot {
+        let wb = self.config.warp.backend();
+        let (unsettled, host_settings, output_device, rate, fx) = {
+            let h = self.session.host();
+            (
+                h.unsettled(),
+                h.settings(),
+                h.output_device(),
+                h.output_sample_rate(),
+                h.fx_snapshot(),
+            )
+        };
+        self.unsettled.retain(|(_, deck, edit)| {
+            deck.map_or_else(
+                || unsettled.contains(edit),
+                |id| {
+                    deck_views
+                        .iter()
+                        .find(|(deck_id, _)| *deck_id == id)
+                        .is_some_and(|(_, view)| view.edit_pending(*edit))
+                },
+            )
+        });
+        if !host_settings.limiter_enabled() {
+            self.limiter_reduction = 0.0;
+        }
+        let mut sig_out = SignalOutputContext::new(&output_device, rate, wb);
+        sig_out.limiter_active = self.limiter_reduction > 0.0;
+        let decks = self.session.snapshots(deck_views, &sig_out);
         EngineSnapshot {
             output_device,
+            host_settings,
+            fx,
+            decks,
             output_devices: self.output_devices.clone(),
             track_facts: Arc::clone(&self.analysis.track_facts()),
-            decks: self
-                .session
-                .records()
-                .iter()
-                .map(|record| record.snapshot(sig_out.clone()))
-                .collect(),
             broadcast: BroadcastPhase::new(&self.broadcast),
             recording: self.recording.snapshot(),
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
-            tempo: self.session.host().tempo(),
+            output_rate: rate.output(),
+            limiter_reduction: self.limiter_reduction,
             offline: self
                 .offline
                 .list()
@@ -287,6 +386,7 @@ impl Engine {
                 })
                 .collect(),
             applied_seq: self.applied_seq,
+            unsettled: self.unsettled.iter().map(|(seq, _, _)| *seq).collect(),
             #[cfg(not(target_arch = "wasm32"))]
             remote_seq: self.remote_seq,
         }
@@ -309,16 +409,7 @@ impl Engine {
         self.recording.poll(&mut self.master_outputs);
         self.finish_recording_drain();
         self.session.records().iter().for_each(DeckRecord::refresh);
-    }
-
-    fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
-        let stop = match mode {
-            Some(m) => self.broadcast.set_bind_mode(&mut self.master_outputs, m),
-            None => self.broadcast.toggle(&mut self.master_outputs),
-        };
-        if let Some(stop) = stop {
-            self.drain = Some(spawn_stop(stop.run()));
-        }
+        self.limiter_reduction = self.session.host().take_limiter_reduction();
     }
 }
 
@@ -436,7 +527,7 @@ mod tests {
     use ::kithara::{
         assets::StorageBackend,
         effects::Ceiling,
-        host::HostSettingsControl,
+        host::{HostSettingsChange, HostSettingsControl},
         platform::{CancelToken, time::Instant},
         play::{
             CrossfadeLength::Seconds, CrossfadeSettings, OfflineDownloadStatus,
@@ -519,7 +610,7 @@ mod tests {
                 .append(tone_mp3.as_str())
                 .expect("deck A takes the track");
             rig.send("deck-a/play", ControlAction::Activate);
-            rig.send("bar/broadcast", ControlAction::Activate);
+            rig.send("bar/menu/cast", ControlAction::Activate);
             let applied = rig.pump();
             assert_eq!(applied.len(), 2, "play and the air toggle");
             assert_eq!(rig.applied_seq(), applied[1]);
@@ -760,6 +851,7 @@ mod tests {
         assert!(snapshot.broadcast.qr_ascii.is_empty());
         assert!((snapshot.recording.pre_gain - 0.5).abs() < f32::EPSILON);
         assert!(!snapshot.recording.clipped && !snapshot.recording.is_recording);
+        assert_eq!(snapshot.recording.peaks, [0.0; 2]);
     }
 
     #[kithara::test(native, tokio)]
@@ -768,6 +860,8 @@ mod tests {
             .await
             .expect("rig fixture is infallible");
         rig.call(move |rig| {
+            rig.engine.tick();
+            assert_eq!(rig.engine.limiter_reduction, 0.0);
             rig.engine
                 .session
                 .host()
@@ -794,12 +888,39 @@ mod tests {
                 |_| {},
                 |r| flags(r) == [Some(true), Some(true)],
             );
-            rig.engine.publish();
+            let published = |r: &mut Rig| {
+                r.engine.publish();
+                (r.engine.limiter_reduction, flags(r))
+            };
+            let active = [Some(true), Some(true)];
+            let idle = (0.0, [Some(false), Some(false)]);
+            let peak = rig.engine.limiter_reduction;
+            assert!(peak > 0.0);
             assert_eq!(
-                flags(rig),
-                [Some(false), Some(false)],
-                "no new audio rendered"
+                published(rig),
+                (peak, active),
+                "a command publication between ticks keeps the sample"
             );
+
+            let switch = |rig: &mut Rig, enabled, seq| {
+                rig.engine.apply(Envelope {
+                    command: Command::App(AppCmd::Configure(HostSettingsChange::LimiterEnabled(
+                        enabled,
+                    ))),
+                    seq,
+                });
+                crate::mock::render_rig(rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+                assert_eq!(rig.engine.session.host().limiter_enabled(), enabled);
+            };
+            switch(rig, false, 1);
+            assert_eq!(published(rig), idle, "bypass drops the sample");
+            switch(rig, true, 2);
+            assert_eq!(published(rig), idle, "the old peak does not return");
+
+            rig.engine.tick();
+            assert_eq!(published(rig).1, active, "the interval after bypass");
+            rig.engine.tick();
+            assert_eq!(published(rig), idle, "no new audio rendered");
             close(rig);
         })
         .await;

@@ -7,10 +7,11 @@ pub mod api;
 pub mod bridge;
 mod error;
 mod host;
+mod instrument;
 mod output_device;
 pub mod owner;
 mod rt;
-mod sampler;
+pub mod sampler;
 mod session;
 mod settings;
 
@@ -20,7 +21,8 @@ pub mod wasm;
 pub use api::{CrossfaderBus, Tap, crossfader_gain};
 pub use consts::DEFAULT_MAX_SAMPLE_RATE;
 pub use error::PlayError;
-pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster};
+pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster, SourceHandle};
+pub use instrument::{InstrumentCommand, InstrumentControl, InstrumentDeck, PrepareInstrument};
 pub use kithara_play::{
     FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxRackSnapshot, FxSlotAddress,
     FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, InterruptionKind,
@@ -35,10 +37,20 @@ pub use rt::{
     production_master_fx,
 };
 pub use sampler::{
-    HostedSampler, SamplerBatch, SamplerError, SamplerOutputs, SamplerRegistration,
-    SamplerSnapshot, SamplerState, SamplerTarget,
+    HostedSampler, SamplerBatch, SamplerDeck, SamplerDeckControl, SamplerDeckSource, SamplerError,
+    SamplerFailures, SamplerOutputs, SamplerRegistration, SamplerSnapshot, SamplerState,
+    SamplerTarget,
 };
-pub use session::TransportEvent;
+pub use session::{
+    TransportEvent,
+    cycle::{
+        BeatCycle, Binding, CycleBlock, CycleEdit, CycleEvent, CycleFault, CycleId, CycleLimits,
+        CycleReject, CycleRequest, CycleRevision, CycleSnapshot, CycleState, CycleSummary,
+        DestinationId, EventBatch, EventSink, EventSource, MusicalEvent, NoteId, OccurrenceId,
+        Pairing, PreparedEvent, ReleaseScope, ResolvedLaunch, ScheduledEvent, SequencedSource,
+        TimedEvent, open_cycle_block, resolve_launch,
+    },
+};
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};
 mod consts;
 #[cfg(all(feature = "offline", feature = "mock", not(target_arch = "wasm32")))]

@@ -19,6 +19,10 @@ pub use outcome::{Outcome, PointerOwnership, Propagation};
 pub use pointer::{
     LeadPointer, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase, mouse,
 };
+pub use recognizers::{
+    Curve, CurveError, CurvedScalar, Detent, Direction, PressError, PressEvent, PressKind,
+    PressPolicy, PressState, Projection, RepeatPolicy, RepeatStage,
+};
 pub use text_input::{InputMethodRequest, PreeditRef, TextInputLayout};
 
 #[cfg(doctest)]

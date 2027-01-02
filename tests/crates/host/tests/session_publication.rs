@@ -323,7 +323,7 @@ impl PublicationHarness {
                     .expect("the join is posted at its frame");
                 loop {
                     match ticket.wait_until(time::Instant::now() + Duration::from_secs(2)) {
-                        Ok(Ok(())) => break,
+                        Ok(Ok(_)) => break,
                         Ok(Err(error)) => panic!("the future join frame was refused: {error:?}"),
                         Err(pending) => ticket = pending,
                     }

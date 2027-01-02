@@ -1,3 +1,5 @@
+use std::array;
+
 use kithara::{
     abr::{AbrHandle, AbrMode},
     effects::{GainDb, eq::EqBandConfig},
@@ -5,13 +7,16 @@ use kithara::{
     host::{DeckId, HostOwned},
     platform::CancelToken,
     play::{
-        Pitch, PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
+        DeckFxChange, Pitch, PitchStep, PlayError, ResourcePrep, RouteKnob, TrackSettings,
+        TrackSettingsChange, WarpControls,
     },
-    queue::{QueueConfig, QueueConfigPatch, Transition},
+    queue::{QueueConfig, QueueConfigPatch, QueueError, Transition},
 };
 use kithara_app_library::{Playable, ResolvedStream};
+use kithara_command::{Seq, When};
 use kithara_config::Configure;
 use media_seq::MediaSeq;
+use num_traits::ToPrimitive;
 use tracing::{debug, error};
 
 use super::{EqMode, TempoPercent};
@@ -20,7 +25,7 @@ use crate::{
     config::AppConfig,
     engine::DeckSnapshot,
     mix::MixStrip,
-    pools::{self, AppHost, AppQueue, AppQueueControl},
+    pools::{self, AppHost, AppQueue, AppQueueControl, AppQueueSnapshot},
     signal::{SignalOutputContext, applied_eq_active, loaded_signal_origin},
     state::{GridPost, StateController},
 };
@@ -34,12 +39,60 @@ pub struct DeckRecord {
     pub(super) eq_bands: Vec<GainDb>,
     cancel: CancelToken,
     media_seq: MediaSeq,
+    zero_positions: [ZeroPosition; 4],
     controller: StateController,
     tempo: TempoPercent,
     synced: bool,
 }
 
+#[derive(Default)]
+struct ZeroPosition {
+    confirmed: Option<(Seq, f32)>,
+    admitted: Vec<(Seq, f32)>,
+}
+
+impl ZeroPosition {
+    fn admit(&mut self, value: RouteKnob, admitted: Option<Seq>, zero_position: f32) {
+        match (f32::from(value) == 0.0, admitted) {
+            (true, Some(seq)) => self.admitted.push((seq, zero_position)),
+            (_, None) => {
+                self.confirmed = None;
+                self.admitted.clear();
+            }
+            (false, Some(_)) => {}
+        }
+    }
+
+    fn resolve<P>(&mut self, authority: Option<Seq>, amount: RouteKnob, pending: P) -> f32
+    where
+        P: Fn(Seq) -> bool,
+    {
+        if let Some(seq) = authority
+            && let Some(&(_, position)) = self.admitted.iter().rev().find(|(edit, _)| *edit == seq)
+        {
+            self.confirmed = Some((seq, position));
+        } else if self
+            .confirmed
+            .is_some_and(|(seq, _)| Some(seq) != authority)
+        {
+            self.confirmed = None;
+        }
+        self.admitted.retain(|(seq, _)| pending(*seq));
+        self.confirmed
+            .filter(|&(seq, _)| f32::from(amount) == 0.0 && authority == Some(seq))
+            .map_or(0.0, |(_, position)| position)
+    }
+}
+
 impl DeckRecord {
+    pub(super) fn advance(&self) {
+        if let Err(error) = self.queue().next(Transition::Crossfade) {
+            error!(%error, "advance to next track failed");
+        } else {
+            self.refresh();
+        }
+    }
+
     pub(crate) fn bump_queue_rev(&mut self) {
         media_seq::bump_queue_rev(&mut self.media_seq);
     }
@@ -61,6 +114,14 @@ impl DeckRecord {
             next: next.layout(&gains),
             gains,
         })
+    }
+
+    pub(super) fn is_playing(&self) -> bool {
+        self.queue().is_playing()
+            && !media_seq::is_stopped(
+                &self.media_seq,
+                self.queue().current().map(|track| track.id),
+            )
     }
 
     pub(crate) fn load(
@@ -136,13 +197,40 @@ impl DeckRecord {
             controller,
             catalogue: Catalog::default(),
             media_seq: MediaSeq::default(),
+            zero_positions: Default::default(),
             tempo: TempoPercent::DEFAULT,
             synced: false,
         })
     }
 
+    pub(super) fn pause(&mut self) {
+        self.queue().pause();
+        self.refresh();
+    }
+
+    pub(super) fn play(&mut self) {
+        media_seq::clear_stop(&mut self.media_seq);
+        self.queue().play();
+        self.refresh();
+    }
+
     pub(crate) fn refresh(&self) {
         self.controller.refresh_continuous();
+    }
+
+    pub(crate) fn route(
+        &mut self,
+        unit: usize,
+        value: RouteKnob,
+        zero_position: f32,
+    ) -> Result<Option<Seq>, QueueError> {
+        let admitted = self
+            .queue()
+            .fx(When::Next, vec![DeckFxChange::Route { unit, value }])?;
+        if let Some(position) = self.zero_positions.get_mut(unit) {
+            position.admit(value, admitted, zero_position);
+        }
+        Ok(admitted)
     }
 
     pub(super) fn seek(&mut self, fraction: f64) {
@@ -167,33 +255,6 @@ impl DeckRecord {
         self.refresh();
         media_seq::bump_seek_seq(&mut self.media_seq);
         true
-    }
-
-    pub(super) fn is_playing(&self) -> bool {
-        self.queue().is_playing()
-            && !media_seq::is_stopped(
-                &self.media_seq,
-                self.queue().current().map(|track| track.id),
-            )
-    }
-
-    pub(super) fn play(&mut self) {
-        media_seq::clear_stop(&mut self.media_seq);
-        self.queue().play();
-        self.refresh();
-    }
-
-    pub(super) fn pause(&mut self) {
-        self.queue().pause();
-        self.refresh();
-    }
-
-    pub(super) fn advance(&self) {
-        if let Err(error) = self.queue().next(Transition::Crossfade) {
-            error!(%error, "advance to next track failed");
-        } else {
-            self.refresh();
-        }
     }
 
     pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
@@ -261,7 +322,21 @@ impl DeckRecord {
         self.queue().follows_host().unwrap_or(self.synced)
     }
 
-    pub(crate) fn snapshot(&self, mut signal_output: SignalOutputContext) -> DeckSnapshot {
+    pub(crate) fn snapshot(
+        &mut self,
+        published: &AppQueueSnapshot,
+        mut signal_output: SignalOutputContext,
+    ) -> DeckSnapshot {
+        let mut zero_positions = [0.0; 4];
+        let routes = array::from_fn(|unit| {
+            let route = published.fx_route(unit)?;
+            let amount = RouteKnob::checked(route.value()?.to_f32()?)?;
+            zero_positions[unit] =
+                self.zero_positions[unit]
+                    .resolve(route.authority(), amount, |seq| published.edit_pending(seq));
+            Some(amount)
+        });
+        let filter = published.mix_settings().filter();
         let synced = self.shows_sync();
         let queue = self.queue();
         signal_output.active_source = loaded_signal_origin(queue);
@@ -292,6 +367,9 @@ impl DeckRecord {
                         .and_then(|track| self.catalogue.get(track.id)),
                 )
                 .build();
+            snap.routes = routes;
+            snap.zero_positions = zero_positions;
+            snap.filter = filter;
             media_seq::attach(&self.media_seq, &mut snap);
             snap
         })
@@ -380,4 +458,60 @@ pub(super) struct EqModeChange {
     pub(super) gains: Vec<GainDb>,
     pub(super) next: Vec<EqBandConfig>,
     pub(super) previous: Vec<EqBandConfig>,
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_command::mailbox;
+    use kithara_test_utils::kithara;
+
+    use super::{RouteKnob, ZeroPosition};
+
+    #[kithara::test]
+    fn confirmed_side_zero_survives_refused_opposite_zero_and_refused_reset() {
+        let (postbox, _mailbox) = mailbox::<(), ()>();
+        let next_seq = || postbox.post(()).expect("open").seq();
+        let zero = RouteKnob::default();
+        let nonzero = RouteKnob::checked(0.5).expect("route");
+
+        let mut slot = ZeroPosition::default();
+        let send_zero = next_seq();
+        slot.admit(zero, Some(send_zero), -0.07);
+        assert_eq!(slot.resolve(None, zero, |seq| seq == send_zero), 0.0);
+        assert_eq!(slot.resolve(Some(send_zero), zero, |_| false), -0.07);
+
+        let opposite_zero = next_seq();
+        slot.admit(zero, Some(opposite_zero), 0.07);
+        assert_eq!(
+            slot.resolve(Some(send_zero), zero, |seq| seq == opposite_zero),
+            -0.07
+        );
+        assert_eq!(slot.resolve(Some(send_zero), zero, |_| false), -0.07);
+
+        let refused_reset = next_seq();
+        slot.admit(zero, Some(refused_reset), 0.0);
+        assert_eq!(
+            slot.resolve(Some(send_zero), zero, |seq| seq == refused_reset),
+            -0.07
+        );
+        assert_eq!(slot.resolve(Some(send_zero), zero, |_| false), -0.07);
+
+        let refused_nonzero = next_seq();
+        slot.admit(nonzero, Some(refused_nonzero), 0.5);
+        assert_eq!(slot.resolve(Some(send_zero), zero, |_| false), -0.07);
+
+        let confirmed_reset = next_seq();
+        slot.admit(zero, Some(confirmed_reset), 0.0);
+        assert_eq!(slot.resolve(Some(confirmed_reset), zero, |_| false), 0.0);
+
+        let insert_zero = next_seq();
+        slot.admit(zero, Some(insert_zero), 0.07);
+        assert_eq!(slot.resolve(Some(insert_zero), zero, |_| false), 0.07);
+        let confirmed_nonzero = next_seq();
+        slot.admit(nonzero, Some(confirmed_nonzero), 0.5);
+        assert_eq!(
+            slot.resolve(Some(confirmed_nonzero), nonzero, |_| false),
+            0.0
+        );
+    }
 }

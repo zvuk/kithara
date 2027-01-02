@@ -284,7 +284,7 @@ impl AudioPlayer {
     /// Returns an error if the session is unavailable or refuses the batch.
     pub fn edit_master_slots(&self, edits: Vec<FfiMasterEdit>) -> Result<(), FfiError> {
         let changes = edits.into_iter().map(FxSlotChange::from).collect();
-        with_active(|host| host.fx(When::Next, changes)).map_err(FfiError::from)
+        with_active(|host| host.fx(When::Next, changes).map(drop)).map_err(FfiError::from)
     }
 
     /// Notify the native player that the platform audio route changed.
@@ -308,7 +308,7 @@ impl AudioPlayer {
     ///
     /// Returns [`FfiError`] when the audio session rejects the change.
     pub fn set_ducking_mode(&self, mode: FfiDuckingMode) -> Result<(), FfiError> {
-        with_active(|host| host.set_ducking(mode.into())).map_err(FfiError::from)
+        with_active(|host| host.set_ducking(mode.into()).map(drop)).map_err(FfiError::from)
     }
 
     /// Set the session limiter's ceiling, a linear peak from 0.001 to 1, while
@@ -322,7 +322,7 @@ impl AudioPlayer {
         let ceiling = Ceiling::try_from(ceiling).map_err(|error| FfiError::InvalidArgument {
             reason: error.to_string(),
         })?;
-        with_active(|host| host.set_limiter_ceiling(ceiling)).map_err(FfiError::from)
+        with_active(|host| host.set_limiter_ceiling(ceiling).map(drop)).map_err(FfiError::from)
     }
 
     /// Switch the session limiter on or off over 5 ms; off, it passes the
@@ -332,7 +332,7 @@ impl AudioPlayer {
     ///
     /// Returns [`FfiError`] when the audio session rejects the change.
     pub fn set_limiter_enabled(&self, enabled: bool) -> Result<(), FfiError> {
-        with_active(|host| host.set_limiter_enabled(enabled)).map_err(FfiError::from)
+        with_active(|host| host.set_limiter_enabled(enabled).map(drop)).map_err(FfiError::from)
     }
 
     /// The deepest gain reduction the session limiter applied since the last

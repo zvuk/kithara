@@ -102,6 +102,11 @@ impl Availability {
         if self.committed {
             return false;
         }
+        if written_offset == 0 {
+            self.ranges.clear();
+            self.retained = false;
+            return true;
+        }
         let end = self
             .ranges
             .gaps(&(0..written_offset))

@@ -107,7 +107,7 @@ where
     Painter: Retained,
 {
     fn gripped(&self, hit: &Hit) -> Hit {
-        Hit::new(hit.at(), self.painter.grip_bounds(&self.data, hit.area()))
+        self.painter.gripped(&self.data, *hit)
     }
 
     pub(crate) fn interactive(
@@ -170,12 +170,13 @@ where
     }
 }
 
-impl<Painter> MasonryControl for Painted<Painter>
-where
-    Painter: Retained,
-{
+impl<Painter: Retained + 'static> MasonryControl for Painted<Painter> {
     fn accepts_input(&self) -> bool {
         self.interaction.is_some() && self.artwork().is_none_or(|frame| !frame.disabled)
+    }
+
+    fn hit_test(&self, hit: Hit) -> bool {
+        self.gripped(&hit).over()
     }
 
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {
@@ -244,7 +245,7 @@ where
                 &mut self.text,
                 &self.data,
                 bounds,
-                self.press.visual(),
+                self.painter.visual(self.press.visual()),
                 scale,
             );
         }
@@ -268,6 +269,27 @@ where
             _ => self.press.hover(hovered),
         };
         self.repaint
+    }
+
+    fn inherit(&mut self, old: &mut dyn std::any::Any) -> bool {
+        let Some(old) = old.downcast_mut::<Self>() else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (&mut self.interaction, &mut old.interaction) else {
+            return false;
+        };
+        if a.path != b.path || Painter::artwork(&self.data).is_some_and(|f| f.disabled) {
+            return false;
+        }
+        match (&mut a.recognize, &mut b.recognize) {
+            (Recognize::Press, Recognize::Press) => {}
+            (Recognize::Index { count: x, .. }, Recognize::Index { count: y, .. }) if x == y => {}
+            (Recognize::Span(x), Recognize::Span(y)) => std::mem::swap(&mut x.state, &mut y.state),
+            _ => return false,
+        }
+        self.press = std::mem::take(&mut old.press);
+        self.index = std::mem::take(&mut old.index);
+        true
     }
 
     /// Applies the interaction's value immediately so the control draws
@@ -459,7 +481,7 @@ mod indexed {
         point: Option<Pt>,
     ) -> (Option<Published>, Propagation, PointerOwnership)
     where
-        Painter: Retained,
+        Painter: Retained + 'static,
     {
         let outcome = control.input(
             Input::Pointer(mouse(phase, point)),

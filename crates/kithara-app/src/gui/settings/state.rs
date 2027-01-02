@@ -131,8 +131,18 @@ impl Settings {
         &self,
         key: &'static str,
         snapshot: &EngineSnapshot,
-    ) -> Option<ReadValue<'static>> {
-        decode(admitted(key)?, &self.shown(key, snapshot)?)
+    ) -> Option<ReadValue<'_>> {
+        let admitted = admitted(key)?;
+        let value = self.shown(key, snapshot)?;
+        match admitted.shape {
+            #[cfg(feature = "broadcast")]
+            Shape::Text => self.text(key).map(ReadValue::Text),
+            Shape::Switch => value.as_bool().map(ReadValue::Bool),
+            Shape::Choice(_) => admitted
+                .leaf_index(&value)
+                .map(|at| ReadValue::Scalar(at.as_())),
+            Shape::Integer => value.as_f64().map(ReadValue::Scalar),
+        }
     }
 
     pub(in crate::gui) fn text(&self, key: &str) -> Option<&str> {
@@ -282,16 +292,6 @@ fn apply(key: &str, value: &Value, mode: Mode) -> Option<Message> {
     })
 }
 
-fn decode(admitted: &Key, value: &Value) -> Option<ReadValue<'static>> {
-    match admitted.shape {
-        Shape::Switch => value.as_bool().map(ReadValue::Bool),
-        Shape::Choice(_) => admitted
-            .leaf_index(value)
-            .map(|at| ReadValue::Scalar(at.as_())),
-        Shape::Integer => value.as_u64().map(|number| ReadValue::Scalar(number.as_())),
-    }
-}
-
 /// Explicit override or return to the key owner's default.
 enum Written {
     Value(Value),
@@ -300,6 +300,8 @@ enum Written {
 
 fn encode(admitted: &Key, value: &WriteValue, shown: Option<&Value>) -> Option<Written> {
     match (admitted.shape, value) {
+        #[cfg(feature = "broadcast")]
+        (Shape::Text, WriteValue::Text(text)) => Some(Written::Value(Value::String(text.clone()))),
         (Shape::Switch, _) => shown
             .and_then(Value::as_bool)
             .map(|on| Written::Value(Value::Bool(!on))),
@@ -309,7 +311,7 @@ fn encode(admitted: &Key, value: &WriteValue, shown: Option<&Value>) -> Option<W
         },
         (Shape::Integer, WriteValue::Scalar(number)) => Some(Written::Value(integer(*number))),
         (Shape::Integer, WriteValue::Step(steps)) => {
-            let current = shown?.as_u64()?.to_f64()?;
+            let current = shown?.as_f64()?;
             Some(Written::Value(integer(current + f64::from(*steps))))
         }
         _ => None,

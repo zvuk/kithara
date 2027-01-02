@@ -1,0 +1,223 @@
+use std::num::NonZeroU32;
+
+use kithara_sync::Tempo;
+use num_traits::ToPrimitive;
+
+use super::event::{Binding, CycleReject};
+use crate::consts::{
+    CYCLE_DESTINATION_EVENTS as EVENTS, CYCLE_DESTINATION_RELEASES as RELEASES,
+    CYCLE_MARGIN_FRAMES, CYCLE_MAX_CYCLES as CYCLES, CYCLE_MAX_DESTINATIONS as DESTINATIONS,
+    CYCLE_MAX_LEAD_FRAMES, CYCLE_OUTSTANDING_EVENTS as OUTSTANDING, CYCLE_RELEASE_RECORDS,
+};
+
+/// The declared bounds every cycle admission is proven against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CycleLimits {
+    sample_rate: u32,
+    max_block_frames: u32,
+}
+
+impl CycleLimits {
+    /// Greatest lead a destination can declare, in frames.
+    pub const MAX_LEAD: u32 = CYCLE_MAX_LEAD_FRAMES;
+
+    /// Session limits for a stream of `max_block_frames` frames at `sample_rate`.
+    #[must_use]
+    pub const fn new(sample_rate: u32, max_block_frames: u32) -> Self {
+        Self {
+            sample_rate,
+            max_block_frames,
+        }
+    }
+
+    /// Record bound per block for one cycle at one destination, including all
+    /// pending releases. Count events across revisions with undelivered occurrences.
+    ///
+    /// # Errors
+    /// Returns [`CycleReject::Overflow`] when `period` is not finite and
+    /// positive, when the sample rate is zero, or when a bound is not a `u32`.
+    pub fn per_block(self, period: f64, events: usize) -> Result<u32, CycleReject> {
+        self.occurrences(period, events, 0)?
+            .checked_add(bound(RELEASES))
+            .ok_or(CycleReject::Overflow)
+    }
+
+    /// Greatest occurrences of one cycle that wait for their dispatch frame.
+    ///
+    /// # Errors
+    /// Returns the faults of [`Self::per_block`].
+    pub fn outstanding(self, period: f64, events: usize) -> Result<u32, CycleReject> {
+        self.occurrences(period, events, CYCLE_MAX_LEAD_FRAMES)
+    }
+
+    pub(super) fn charge(self, period: f64, events: usize) -> Result<u32, CycleReject> {
+        let outstanding = self.outstanding(period, events)?;
+        if outstanding > bound(OUTSTANDING) {
+            return Err(over("outstanding occurrences", outstanding, OUTSTANDING));
+        }
+        self.occurrences(period, events, 0)?
+            .checked_add(CYCLE_RELEASE_RECORDS)
+            .ok_or(CycleReject::Overflow)
+    }
+
+    fn occurrences(self, period: f64, events: usize, lead: u32) -> Result<u32, CycleReject> {
+        let window = self
+            .max_block_frames
+            .checked_add(CYCLE_MARGIN_FRAMES)
+            .and_then(|frames| frames.checked_add(lead))
+            .ok_or(CycleReject::Overflow)?;
+        let rate = NonZeroU32::new(self.sample_rate).ok_or(CycleReject::Overflow)?;
+        if !(period.is_finite() && period > 0.0) {
+            return Err(CycleReject::Overflow);
+        }
+        let beats = f64::from(window) * Tempo::MAX.beats_per_second() / f64::from(rate.get());
+        let events = u32::try_from(events).map_err(|_| CycleReject::Overflow)?;
+        let bound = ((beats / period).ceil() + 1.0) * f64::from(events);
+        bound.to_u32().ok_or(CycleReject::Overflow)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    binding: Binding,
+    events: u32,
+    cycles: u8,
+}
+
+fn excess(held: &Held) -> Option<CycleReject> {
+    let releases = u32::from(held.cycles);
+    let events =
+        (held.events > bound(EVENTS)).then(|| over("destination events", held.events, EVENTS));
+    events.or_else(|| {
+        (releases > bound(RELEASES)).then(|| over("destination releases", releases, RELEASES))
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reservation {
+    cycles: u8,
+    held: [Option<Held>; DESTINATIONS],
+}
+
+fn bound(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+fn over(resource: &'static str, required: u32, available: usize) -> CycleReject {
+    CycleReject::Capacity {
+        resource,
+        required,
+        available: bound(available),
+    }
+}
+
+impl Reservation {
+    pub(crate) fn reserve(
+        &mut self,
+        limits: CycleLimits,
+        period: f64,
+        events: usize,
+        bindings: &[Binding],
+    ) -> Result<(), CycleReject> {
+        let per_block = limits.charge(period, events)?;
+        let mut next = *self;
+        next.cycles = next.cycles.saturating_add(1);
+        let mut destinations = next.held.iter().flatten().count();
+        for &binding in bindings {
+            let destination = binding.destination;
+            let known = next.held.iter().position(|entry| {
+                entry.is_some_and(|held| held.binding.destination == destination)
+            });
+            let Some(index) = known.or_else(|| {
+                destinations += 1;
+                next.held.iter().position(Option::is_none)
+            }) else {
+                continue;
+            };
+            let held = next.held[index].get_or_insert(Held {
+                binding,
+                events: 0,
+                cycles: 0,
+            });
+            if held.binding.lead != binding.lead {
+                return Err(CycleReject::LeadChanged(destination));
+            }
+            held.events = held.events.saturating_add(per_block);
+            held.cycles = held.cycles.saturating_add(1);
+        }
+        let cycles = u32::from(next.cycles);
+        if cycles > bound(CYCLES) {
+            return Err(over("cycles", cycles, CYCLES));
+        }
+        if destinations > DESTINATIONS {
+            return Err(over("destinations", bound(destinations), DESTINATIONS));
+        }
+        if let Some(excess) = next.held.iter().flatten().find_map(excess) {
+            return Err(excess);
+        }
+        *self = next;
+        Ok(())
+    }
+
+    pub(crate) fn grow(
+        &mut self,
+        limits: CycleLimits,
+        period: f64,
+        events: usize,
+        bindings: &[Binding],
+    ) -> Result<(), CycleReject> {
+        let per_block = limits.charge(period, events)?;
+        let mut next = *self;
+        for held in next.bound_mut(bindings) {
+            held.events = held.events.saturating_add(per_block);
+            if let Some(excess) = excess(held) {
+                return Err(excess);
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+
+    pub(crate) fn shrink(
+        &mut self,
+        limits: CycleLimits,
+        period: f64,
+        events: usize,
+        bindings: &[Binding],
+    ) {
+        if let Ok(per_block) = limits.charge(period, events) {
+            for held in self.bound_mut(bindings) {
+                held.events = held.events.saturating_sub(per_block);
+            }
+        }
+    }
+
+    pub(crate) fn release(
+        &mut self,
+        limits: CycleLimits,
+        period: f64,
+        events: usize,
+        bindings: &[Binding],
+    ) {
+        let Ok(per_block) = limits.charge(period, events) else {
+            return;
+        };
+        self.cycles = self.cycles.saturating_sub(1);
+        for held in self.bound_mut(bindings) {
+            held.events = held.events.saturating_sub(per_block);
+            held.cycles = held.cycles.saturating_sub(1);
+        }
+        for entry in &mut self.held {
+            entry.take_if(|held| held.cycles == 0);
+        }
+    }
+
+    fn bound_mut<'a>(&'a mut self, bindings: &'a [Binding]) -> impl Iterator<Item = &'a mut Held> {
+        self.held.iter_mut().flatten().filter(move |held| {
+            bindings
+                .iter()
+                .any(|binding| binding.destination == held.binding.destination)
+        })
+    }
+}

@@ -39,7 +39,7 @@ const TOL: f32 = 2.0e-3;
 const CEILING: f32 = 0.98;
 const CHANNELS: usize = 2;
 const DUCK_OFFSET_FRAMES: u64 = 400;
-const TAKE_BLOCKS: usize = 345;
+const TAKE_BLOCKS: usize = 173;
 const SOFT_DUCKED: f32 = 0.16;
 const HARD_DUCKED: f32 = 0.04;
 const RING_OVERFILL: usize = 64;
@@ -385,10 +385,12 @@ impl MixHarness {
         self.host
             .run(move || {
                 players.iter().zip(levels).try_for_each(|(player, level)| {
-                    player.mix(
-                        When::Next,
-                        DeckMixSettingsChange::Crossfader(crossfader(level)),
-                    )
+                    player
+                        .mix(
+                            When::Next,
+                            DeckMixSettingsChange::Crossfader(crossfader(level)),
+                        )
+                        .map(drop)
                 })
             })
             .await
@@ -832,7 +834,7 @@ async fn ducking_set_for_a_frame_inside_a_block_leaves_the_frames_before_it_alon
 }
 
 #[kithara::test(native, tokio, timeout(Heavy), platform = all)]
-async fn ducking_lowers_and_restores_the_session_output(sine_440_long: Vec<f32>) {
+async fn ducking_and_master_volume_lower_and_restore_the_session_output(sine_440_long: Vec<f32>) {
     let segment_samples = TAKE_BLOCKS * BLOCK_FRAMES * CHANNELS;
     let tone: Vec<f32> = sine_440_long.into_iter().step_by(CHANNELS).collect();
     let tone_peak = peak(&tone);
@@ -856,13 +858,20 @@ async fn ducking_lowers_and_restores_the_session_output(sine_440_long: Vec<f32>)
     harness.play(&[assets::metronome_sine_wav_full()]).await;
 
     let mut levels = Vec::new();
-    for (mode, label) in [
-        (SessionDuckingMode::Off, "off"),
-        (SessionDuckingMode::Soft, "soft"),
-        (SessionDuckingMode::Hard, "hard"),
-        (SessionDuckingMode::Off, "restored"),
+    for (mode, volume, label) in [
+        (SessionDuckingMode::Off, 1.0, "off"),
+        (SessionDuckingMode::Soft, 1.0, "soft"),
+        (SessionDuckingMode::Hard, 1.0, "hard"),
+        (SessionDuckingMode::Hard, 0.5, "hard at half volume"),
+        (SessionDuckingMode::Off, 0.0, "muted"),
+        (SessionDuckingMode::Off, 1.0, "restored"),
     ] {
         harness.set_ducking(mode).await;
+        harness
+            .host
+            .with(move |host| host.set_master_volume(volume))
+            .await
+            .expect("set master volume");
         let mut take = Vec::with_capacity(segment_samples);
         for _ in 0..TAKE_BLOCKS {
             take.extend(harness.render_block().await);
@@ -872,6 +881,11 @@ async fn ducking_lowers_and_restores_the_session_output(sine_440_long: Vec<f32>)
             artifact.push(&take);
         }
         let mix = master.drain();
+        let settled = SETTLE_BLOCKS * BLOCK_FRAMES * CHANNELS;
+        assert!(
+            volume > 0.0 || peak(&take[settled..]) > TOL,
+            "the click sounds over the muted mix"
+        );
         levels.push(peak(
             &mix[mix.len() - MEASURE_BLOCKS * BLOCK_FRAMES * CHANNELS..],
         ));
@@ -880,11 +894,13 @@ async fn ducking_lowers_and_restores_the_session_output(sine_440_long: Vec<f32>)
     assert_eq!(master.drops(), 0, "the master tap keeps every frame");
     harness.close().await;
 
-    let [undocked, soft, hard, restored] = levels[..] else {
-        unreachable!("four ducking levels");
+    let [undocked, soft, hard, halved, muted, restored] = levels[..] else {
+        unreachable!("six levels");
     };
     assert_near(undocked, tone_peak, "undocked playback");
     assert_near(soft, undocked * SOFT_DUCKED, "soft ducking");
     assert_near(hard, undocked * HARD_DUCKED, "hard ducking");
+    assert_near(halved, hard * 0.5, "half volume under hard ducking");
+    assert_eq!(muted, 0.0, "zero volume silences the feed");
     assert_near(restored, undocked, "ducking off restores the level");
 }

@@ -5,7 +5,10 @@ use crate::protocol::{Protocol, Seq, When};
 ///
 /// Storage is reserved once for the channel's capacity; the sender's credits
 /// keep the batches within it, so inserting and popping never reallocate.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(super) struct Schedule<P: Protocol> {
+    #[field(get = as_slice, vis = "pub(super)")]
     items: Vec<Sent<P>>,
 }
 
@@ -16,13 +19,6 @@ impl<P: Protocol> Schedule<P> {
         }
     }
 
-    pub(super) fn before(&self, key: (When<P::Clock>, Seq)) -> impl Iterator<Item = &Sent<P>> {
-        self.items
-            .iter()
-            .rev()
-            .take_while(move |sent| sent.key() < key)
-    }
-
     pub(super) fn insert(&mut self, sent: Sent<P>) {
         debug_assert!(
             self.items.len() < self.items.capacity(),
@@ -31,6 +27,11 @@ impl<P: Protocol> Schedule<P> {
         let key = sent.key();
         let index = self.items.partition_point(|item| item.key() > key);
         self.items.insert(index, sent);
+    }
+
+    /// The batches in execution order, the first to run first.
+    pub(super) fn execution_order(&self) -> impl Iterator<Item = &Sent<P>> {
+        self.items.iter().rev()
     }
 
     pub(super) fn take_if(&mut self, mut take: impl FnMut(&Sent<P>) -> bool) -> Option<Sent<P>> {

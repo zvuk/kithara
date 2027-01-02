@@ -12,6 +12,7 @@ use crate::{
     HostOwner, HostSettingsExec,
     api::Tempo,
     session::{
+        cycle::launch::lead_frames,
         decks::{DeckMsg, DeckWake},
         queue::{HostPart, HostProtocol},
         tempo::{Prepared, Request},
@@ -230,14 +231,15 @@ where
             return self.exec_unaffected_tempo(value, when);
         }
         let epoch = self.tempo_epoch().ok_or(PlayError::Untimed)?;
-        let (caller, reserved) = self.reserve_tempo(value, epoch)?;
+        let (batch, reserved) = self.reserve_tempo(value, epoch)?;
+        let caller = self.session.edit_seq(batch);
         self.supersede_tempo(when);
         self.session.tempo_admission.insert(Request {
             caller,
             value,
             when,
             epoch,
-            reserved: Some((caller, reserved)),
+            reserved: Some((batch, reserved)),
             prepared: None,
         });
         self.poll_tempo();
@@ -295,7 +297,8 @@ where
 
     pub(super) fn tempo_bounds(&mut self) -> Option<TempoBounds> {
         let clock = self.clock()?;
-        let mut bounds = TempoBounds::empty_at(clock.now + clock.delivery);
+        let lead = lead_frames(self.session.cycles.tempo_lead());
+        let mut bounds = TempoBounds::empty_at(clock.now + clock.delivery + lead);
         self.each_deck(&mut |_, deck, _, pass| bounds.include(deck.tempo_bounds(pass)));
         Some(bounds)
     }

@@ -1,5 +1,3 @@
-//! Scalar and tagged-enum values read from item-event objects.
-
 use wasm_bindgen::JsValue;
 
 use super::marshal::{discriminant, get_f64, get_str, get_u64};
@@ -84,7 +82,7 @@ impl ItemDecode {
             Some("Interrupted") => FfiDecodeErrorKind::Interrupted,
             Some("Backend") => FfiDecodeErrorKind::Backend,
             Some("Refused") => FfiDecodeErrorKind::Refused {
-                status: Self::narrow_u16(get_f64(data, "decode_status")?),
+                status: Self::number_u16(data, "decode_status")?,
                 retry_after_secs: get_u64(data, "decode_retry_after_secs"),
             },
             _ => FfiDecodeErrorKind::Unknown,
@@ -119,9 +117,11 @@ impl ItemDecode {
     }
 
     pub(crate) fn decode_item_status(code: f64) -> FfiItemStatus {
+        const READY_TO_PLAY: u32 = 1;
+        const FAILED: u32 = 2;
         match discriminant(code) {
-            1 => FfiItemStatus::ReadyToPlay,
-            2 => FfiItemStatus::Failed,
+            READY_TO_PLAY => FfiItemStatus::ReadyToPlay,
+            FAILED => FfiItemStatus::Failed,
             _ => FfiItemStatus::Unknown,
         }
     }
@@ -181,7 +181,7 @@ impl ItemDecode {
                 kind: Self::decode_decode_error_kind(data)?,
             },
             Some("RecreateFailed") => FfiTrackFailureKind::RecreateFailed {
-                offset: Self::narrow_u64(get_f64(data, "offset")?),
+                offset: Self::number_u64(data, "offset")?,
             },
             Some("SourceCancelled") => FfiTrackFailureKind::SourceCancelled,
             Some("ChannelClosed") => FfiTrackFailureKind::ChannelClosed,
@@ -191,15 +191,18 @@ impl ItemDecode {
         })
     }
 
-    pub(crate) fn narrow_u16(value: f64) -> u16 {
-        num_traits::cast(value).unwrap_or(0)
+    #[inline(never)]
+    pub(crate) fn number_u16(data: &JsValue, key: &str) -> Option<u16> {
+        get_f64(data, key).map(|value| num_traits::cast(value).unwrap_or(0))
     }
 
-    pub(crate) fn narrow_u32(value: f64) -> u32 {
-        num_traits::cast(value).unwrap_or(0)
+    #[inline(never)]
+    pub(crate) fn number_u32(data: &JsValue, key: &str) -> Option<u32> {
+        get_f64(data, key).map(|value| num_traits::cast(value).unwrap_or(0))
     }
 
-    pub(crate) fn narrow_u64(value: f64) -> u64 {
-        num_traits::cast(value.max(0.0)).unwrap_or(0)
+    #[inline(never)]
+    pub(crate) fn number_u64(data: &JsValue, key: &str) -> Option<u64> {
+        get_f64(data, key).map(|value| num_traits::cast(value.max(0.0)).unwrap_or(0))
     }
 }

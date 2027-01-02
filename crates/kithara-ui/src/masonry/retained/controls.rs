@@ -19,13 +19,14 @@ use crate::{
             select::Select, status_dot::StatusDot, swatch::Swatch,
         },
         icon::glyph::Glyph,
-        knob::Knob,
+        knob::{BipolarKnob, Knob},
         label::Telemetry,
         nav_item::NavItem,
         painter::{ControlPainter, Labelled},
         picture::{illustrated::Illustrated, lottie::Lottie, sprite::Sprite},
         pivot::{map::PortalMap, range::Range},
         readout::Readout,
+        route::{DualRingKnob, RouteBar, RouteData},
         tab::TabLarge,
         toggle::Binary,
         vu::{StereoMeter, VerticalVu},
@@ -41,7 +42,7 @@ use crate::{
 /// Built-ins take this route rather than the public custom-component contract
 /// because they need direct cursor and capture ownership, which that contract
 /// does not expose.
-pub(crate) trait MasonryControl {
+pub(crate) trait MasonryControl: std::any::Any {
     fn accepts_input(&self) -> bool;
 
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {
@@ -71,6 +72,14 @@ pub(crate) trait MasonryControl {
     }
 
     fn hover(&mut self, _hovered: bool) -> bool {
+        false
+    }
+
+    fn hit_test(&self, _hit: Hit) -> bool {
+        true
+    }
+
+    fn inherit(&mut self, _old: &mut dyn std::any::Any) -> bool {
         false
     }
 
@@ -199,11 +208,12 @@ mod table_projection {
 mod flags {
     use kithara_test_utils::kithara;
 
-    use super::{MasonryControl, Painted};
+    use super::{AccessNode, MasonryControl, Painted, Retained, Role};
     use crate::{
         atoms::{
             button::{Button, ButtonConfig, ButtonLabel},
             chip::Chip,
+            knob::{BipolarKnob, BipolarKnobData},
             nav_item::NavItem,
             painter::{ButtonData, Labelled, NavData},
             tab::TabLarge,
@@ -214,6 +224,58 @@ mod flags {
         module::{ButtonStyle, ChipStyle, TabSide},
         render::{ReadValue, Skin},
     };
+
+    #[kithara::test]
+    fn a_dial_without_codes_reports_the_amount_and_disabled_state() {
+        let knob = BipolarKnob::new(builtin::skin());
+        for (position, numeric, value) in [
+            (-1.0, -100.0, "-100%"),
+            (-0.45, -45.0, "-45%"),
+            (-0.1, -10.0, "-10%"),
+            (-0.07, -7.0, "-7%"),
+            (-0.001, 0.0, "0%"),
+            (0.0, 0.0, "0%"),
+            (0.07, 7.0, "7%"),
+            (0.1, 10.0, "10%"),
+            (0.45, 45.0, "45%"),
+            (1.0, 100.0, "100%"),
+        ] {
+            let data = BipolarKnobData {
+                position: Some(position),
+                disabled: true,
+                codes: None,
+                dot: false,
+                label: Some("FLTR".to_owned()),
+            };
+            let mut node = AccessNode::new(Role::Slider);
+            knob.describe(&data, &mut node);
+            assert_eq!(node.label(), Some("FLTR"));
+            assert_eq!(node.numeric_value(), Some(numeric));
+            assert_eq!(node.value(), Some(value));
+            assert!(node.is_disabled());
+        }
+        let codes = Some(["SND", "OFF", "INS"].map(str::to_owned));
+        for (position, numeric, value) in [
+            (-0.45, -45.0, "SND 39%"),
+            (-0.07, -7.0, "SND 0%"),
+            (0.0, 0.0, "OFF"),
+            (0.07, 7.0, "INS 0%"),
+            (0.45, 45.0, "INS 39%"),
+        ] {
+            let data = BipolarKnobData {
+                position: Some(position),
+                disabled: false,
+                codes: codes.clone(),
+                dot: false,
+                label: None,
+            };
+            let mut node = AccessNode::new(Role::Slider);
+            knob.describe(&data, &mut node);
+            assert_eq!(node.numeric_value(), Some(numeric));
+            assert_eq!(node.value(), Some(value));
+            assert!(!node.is_disabled());
+        }
+    }
 
     #[kithara::test]
     fn a_flag_bound_control_redraws_when_its_endpoint_flips() {
@@ -424,11 +486,7 @@ impl Retained for Crossfader {
     }
 }
 
-impl Retained for Fader {
-    fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
-        set_scalar(&mut data.value, value)
-    }
-}
+impl Retained for Fader {}
 
 impl Retained for Meter {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
@@ -474,6 +532,57 @@ impl Retained for Knob {
         if data.disabled {
             node.set_disabled();
         }
+    }
+}
+
+impl Retained for BipolarKnob {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        const PERCENT: f64 = 100.0;
+
+        node.set_role(Role::Slider);
+        if let Some(label) = &data.label {
+            node.set_label(label.as_str());
+        }
+        node.set_min_numeric_value(-PERCENT);
+        node.set_max_numeric_value(PERCENT);
+        if let Some(position) = data.position {
+            node.set_numeric_value((f64::from(position) * PERCENT).round());
+        }
+        if let Some(words) = self.words(data) {
+            node.set_value(words);
+        }
+        if data.disabled {
+            node.set_disabled();
+        }
+    }
+}
+
+fn describe_route(data: &RouteData, node: &mut AccessNode) {
+    const PERCENT: f64 = 100.0;
+
+    node.set_role(Role::Slider);
+    node.set_min_numeric_value(0.0);
+    node.set_max_numeric_value(PERCENT);
+    if let Some(amount) = data.amount {
+        node.set_numeric_value((f64::from(amount) * PERCENT).round());
+    }
+    if let (Some(code), Some(amount)) = (data.code(), data.percent()) {
+        node.set_value(format!("{code} {amount}%"));
+    }
+    if data.disabled {
+        node.set_disabled();
+    }
+}
+
+impl Retained for DualRingKnob {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        describe_route(data, node);
+    }
+}
+
+impl Retained for RouteBar {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        describe_route(data, node);
     }
 }
 

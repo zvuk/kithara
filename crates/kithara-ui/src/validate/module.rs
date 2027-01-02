@@ -12,7 +12,8 @@ use super::{
 use crate::{
     error::UiDocError,
     ids::{NodeId, SourceUri},
-    module::{ControlNode, ModuleDoc, Pose},
+    layout::GeometryError,
+    module::{ControlNode, LayerClip, ModuleDoc, Pose},
     registry::{EndpointRegistry, ValueKind},
 };
 
@@ -170,11 +171,12 @@ pub(super) fn walk_module(
         ControlNode::Pressable { id, child, .. } => {
             walk_named_child("Pressable", id, child, (path, origin, seen))
         }
-        ControlNode::Scroll { id, child, .. } => {
-            walk_named_child("Scroll", id, child, (path, origin, seen))
-        }
+        ControlNode::Scroll { .. } => walk_scroll(node, path, origin, seen),
         ControlNode::Object {
             id,
+            layer,
+            layer_clip,
+            layer_opacity,
             hit_region,
             decorative,
             transform,
@@ -190,6 +192,7 @@ pub(super) fn walk_module(
                 path: here.render(),
                 source,
             };
+            validate_layer(layer.as_deref(), *layer_clip, *layer_opacity).map_err(invalid)?;
             transform
                 .validate_track(to.as_ref(), !decorative)
                 .map_err(invalid)?;
@@ -312,6 +315,27 @@ fn walk_named_child(
     let (path, origin, seen) = at;
     let here = claim_node(kind, id, (path, origin), seen)?;
     walk_module(child, &here, origin, seen, Sibling::Only)
+}
+
+fn walk_scroll(
+    node: &ControlNode,
+    path: &NodePath,
+    origin: &SourceUri,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), UiDocError> {
+    let ControlNode::Scroll {
+        id, child, section, ..
+    } = node
+    else {
+        unreachable!("walk_scroll only receives scroll nodes")
+    };
+    let here = claim_node("Scroll", id, (path, origin), seen)?;
+    walk_module(child, &here, origin, seen, Sibling::Only)?;
+    if let Some(section) = section {
+        walk_module(&section.header, &here, origin, seen, Sibling::Only)?;
+        walk_module(&section.rows, &here, origin, seen, Sibling::Only)?;
+    }
+    Ok(())
 }
 
 fn walk_optional(
@@ -456,4 +480,19 @@ pub(crate) fn check_module_bindings(
         }
     }
     Ok(())
+}
+
+fn validate_layer(
+    layer: Option<&str>,
+    layer_clip: Option<LayerClip>,
+    layer_opacity: Option<f32>,
+) -> Result<(), GeometryError> {
+    if layer.is_some_and(|s| s.trim().is_empty())
+        || (layer.is_none() && (layer_clip.is_some() || layer_opacity.is_some()))
+    {
+        return Err(GeometryError { field: "layer" });
+    }
+    let opacity = layer_opacity.unwrap_or(1.0);
+    GeometryError::check((0.0..=1.0).contains(&opacity), "layer_opacity")?;
+    GeometryError::check(layer_clip.is_none_or(LayerClip::valid), "layer_clip")
 }

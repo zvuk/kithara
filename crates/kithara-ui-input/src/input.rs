@@ -1,4 +1,4 @@
-use kithara_ui_draw::{Pt, Rect};
+use kithara_ui_draw::{Pt, Rect, Transform};
 
 use super::{modifiers::Modifiers, pointer::PointerInput};
 
@@ -57,6 +57,10 @@ pub enum Key<'a> {
     PageDown,
     PageUp,
     Space,
+    /// The platform context-menu key.
+    ContextMenu,
+    /// The F10 function key.
+    F10,
     /// A key that types `text` in the active layout. Shortcuts match on
     /// `latin`: the typed character when it is one Latin-script character,
     /// otherwise the letter on the physical key.
@@ -136,14 +140,30 @@ impl Scroll {
 /// use host space, while a custom leaf receives its own local space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
+    excluded: bool,
     at: Option<Pt>,
     area: Rect,
 }
 
 impl Hit {
+    /// Input on a control but on no point: a key, or the loss of a hand.
+    pub const NOWHERE: Self = Self::new(
+        None,
+        Rect {
+            h: 0.0,
+            w: 0.0,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+
     #[must_use]
     pub const fn new(at: Option<Pt>, area: Rect) -> Self {
-        Self { at, area }
+        Self {
+            at,
+            area,
+            excluded: false,
+        }
     }
 
     #[must_use]
@@ -160,18 +180,47 @@ impl Hit {
         self.at
     }
 
+    /// Keep captured travel while excluding the point from initial picking.
+    #[must_use]
+    pub const fn exclude(mut self) -> Self {
+        self.excluded = true;
+        self
+    }
+
     /// The pointer, only while it is within the area.
     ///
     /// A recognizer that starts a gesture needs the position and needs it to
     /// be inside, so one call answers both and leaves no unreachable arm.
     #[must_use]
     pub fn inside(self) -> Option<Pt> {
-        self.at.filter(|point| self.area.contains(*point))
+        self.at
+            .filter(|point| !self.excluded && self.area.contains(*point))
     }
 
     #[must_use]
     pub fn over(self) -> bool {
         self.inside().is_some()
+    }
+
+    /// Maps the pointer through the inverse pose about the area origin.
+    #[must_use]
+    pub fn unapply(mut self, pose: Transform) -> Self {
+        if !pose.is_identity() {
+            let Rect { x, y, .. } = self.area;
+            self.at = self
+                .at
+                .and_then(|p| {
+                    pose.unapply(Pt {
+                        x: p.x - x,
+                        y: p.y - y,
+                    })
+                })
+                .map(|p| Pt {
+                    x: x + p.x,
+                    y: y + p.y,
+                });
+        }
+        self
     }
 
     #[must_use]

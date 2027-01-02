@@ -1,4 +1,4 @@
-use super::{BindingRef, ControlNode, Measure};
+use super::{BindingRef, ContextMenu, ControlNode, Measure};
 use crate::{ids::NodeId, size::SizeSpec};
 
 impl ControlNode {
@@ -63,6 +63,9 @@ impl ControlNode {
             | Self::Readout { read, write, .. }
             | Self::Chip { read, write, .. }
             | Self::Knob { read, write, .. }
+            | Self::BipolarKnob { read, write, .. }
+            | Self::DualRingKnob { read, write, .. }
+            | Self::RouteBar { read, write, .. }
             | Self::VuStereo { read, write, .. }
             | Self::VuVertical { read, write, .. } => (read.as_ref(), write.as_ref()),
             Self::PortalMap { read, .. } => (read.as_ref(), None),
@@ -118,6 +121,9 @@ impl ControlNode {
             | Self::Readout { id, .. }
             | Self::Chip { id, .. }
             | Self::Knob { id, .. }
+            | Self::BipolarKnob { id, .. }
+            | Self::DualRingKnob { id, .. }
+            | Self::RouteBar { id, .. }
             | Self::VuStereo { id, .. }
             | Self::VuVertical { id, .. } => Some(id),
             Self::Row { .. }
@@ -196,8 +202,22 @@ impl ControlNode {
             | Self::Readout { size, .. }
             | Self::Chip { size, .. }
             | Self::Knob { size, .. }
+            | Self::BipolarKnob { size, .. }
+            | Self::DualRingKnob { size, .. }
+            | Self::RouteBar { size, .. }
             | Self::VuStereo { size, .. }
             | Self::VuVertical { size, .. } => size.as_ref(),
+        }
+    }
+
+    pub(crate) const fn context(&self) -> Option<&ContextMenu> {
+        match self {
+            Self::Row { context, .. }
+            | Self::Column { context, .. }
+            | Self::Pressable { context, .. }
+            | Self::Crossfader { context, .. }
+            | Self::Knob { context, .. } => context.as_ref(),
+            _ => None,
         }
     }
 }

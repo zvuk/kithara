@@ -1,0 +1,148 @@
+id: arch.ignore-run-command
+language: Rust
+severity: error
+message: 'An ignored test must name its runner with #[ignore = "run: <command>"].'
+metadata:
+  scan_all: true
+utils:
+  comment:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+  attribute-body:
+    any:
+      - kind: attribute
+      - all:
+          - kind: token_tree
+          - regex: '^\['
+          - follows:
+              stopBy:
+                not:
+                  matches: comment
+              regex: '^#$'
+          - inside:
+              stopBy: end
+              any:
+                - kind: macro_definition
+                - kind: macro_invocation
+  run-command:
+    all:
+      - any:
+          - kind: string_literal
+          - kind: raw_string_literal
+      - regex: '^(?:r#*)?"run: [^"\s]'
+  flash-false:
+    all:
+      - kind: token_tree
+      - regex: |-
+          ^\(\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*false\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*\)$
+  flash-true:
+    all:
+      - kind: token_tree
+      - regex: |-
+          ^\(\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*true\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*\)$
+  real-clock-lane:
+    all:
+      - kind: token_tree
+      - regex: |-
+          ^\(\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*(?:flash|all\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*\(\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*(?:(?:flash|not\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*\([^()]*\))\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*,\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*)*flash\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*(?:,\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*(?:flash|not\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*\([^()]*\))\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*)*(?:,\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*)?\)\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*)\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*,
+  repeated-flash-flag:
+    all:
+      - kind: token_tree
+      - regex: |-
+          \bflash\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*\((?:(?:[^"/]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|/\*(?s:.*?)\*/|//[^\n]*|/(?:[^/*]|$)))*?\bflash\s*(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*\(
+  miri-emission:
+    all:
+      - matches: attribute-body
+      - regex: '^(?:\[\s*)?cfg_attr\(miri,\s*ignore\s*=\s*"not selected for Miri"\s*\)\s*\]?$'
+      - inside:
+          stopBy: end
+          kind: macro_invocation
+          regex: '^\s*parse_quote\s*!'
+rule:
+  any:
+    - all:
+        - matches: attribute-body
+        - regex: |-
+            ^(?:\[\s*)?(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*(?:r#)?ignore\b
+        - not:
+            has:
+              matches: run-command
+    - all:
+        - kind: identifier
+        - regex: '^(?:r#)?ignore$'
+        - inside:
+            kind: token_tree
+            any:
+              - inside:
+                  matches: attribute-body
+                  regex: |-
+                      ^(?:\[\s*)?(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*(?:r#)?cfg_attr\b
+              - follows:
+                  stopBy:
+                    not:
+                      matches: comment
+                  regex: '^(?:r#)?cfg_attr$'
+                  kind: identifier
+                  inside:
+                    stopBy: end
+                    matches: attribute-body
+                    regex: |-
+                        ^(?:\[\s*)?(?:(?:/\*(?s:.*?)\*/|//[^\n]*)\s*)*(?:r#)?cfg_attr\b
+        - follows:
+            stopBy:
+              not:
+                matches: comment
+            regex: '^,$'
+        - not:
+            inside:
+                stopBy: end
+                matches: miri-emission
+        - not:
+            precedes:
+              stopBy:
+                regex: '^,$'
+              matches: run-command
+    - all:
+        - kind: token_tree
+        - follows:
+            stopBy:
+              not:
+                matches: comment
+            kind: identifier
+            regex: '^(?:r#)?ignore$'
+        - inside:
+            stopBy: end
+            matches: attribute-body
+        - not:
+            has:
+              matches: run-command
+              follows:
+                stopBy: end
+                regex: '^,$'
+        - not:
+            all:
+              - matches: real-clock-lane
+              - inside:
+                  kind: token_tree
+                  all:
+                    - has:
+                        matches: flash-false
+                        follows:
+                          stopBy:
+                            not:
+                              matches: comment
+                          kind: identifier
+                          regex: '^flash$'
+                    - not:
+                        has:
+                          matches: flash-true
+                          follows:
+                            stopBy:
+                              not:
+                                matches: comment
+                            kind: identifier
+                            regex: '^flash$'
+                    - not:
+                        has:
+                          matches: repeated-flash-flag

@@ -1,4 +1,4 @@
-use std::task::Waker;
+use std::{num::NonZeroU32, task::Waker};
 
 use kithara_command::{
     Batch, Live, LiveError, Outcome, Participant, Port, Receipt, Rejection, SendError, Sender, Seq,
@@ -8,10 +8,10 @@ use kithara_effects::eq::{EqConfig, EqLayout};
 use kithara_render::{
     DispatcherCommand, DispatcherProtocol, LaneFrame, LaneId, LaneProtocol, LoadRequest,
     ServiceClass,
-    bridge::{DeckEvent, DeckPart, DeckProtocol, Slot},
+    bridge::{DeckEvent, DeckPart, DeckProtocol, Returned, Slot, SourceGeneration},
 };
 pub use kithara_signal::Bound;
-use kithara_signal::SessionFrame;
+use kithara_signal::{FrameCount, SessionFrame};
 
 use crate::{
     DeckEqChange, DeckFxChange, DeckMixSettings, DeckMixSettingsChange, DeckPass, InterruptionKind,
@@ -69,13 +69,16 @@ pub struct Outbox<'a> {
     dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
     group: Option<Group>,
     pass: Option<DeckPass<'a>>,
-    dispatches: Option<&'a mut Vec<Seq>>,
+    dispatches: Option<&'a mut Vec<(Seq, Option<LaneId>)>>,
     mix: Option<&'a mut Live<DeckMixSettings, DeckProtocol>>,
     session: Option<(&'a mut Option<u64>, &'a kithara_events::EventBus, u64)>,
+    generation: SourceGeneration,
+    last_sent: Option<&'a mut Option<Seq>>,
 }
 
 struct Group {
     at: When<SessionFrame>,
+    dispatch: When<SessionFrame>,
     basis: Vec<(Slot, Option<Seq>)>,
     parts: Vec<DeckPart>,
 }
@@ -97,12 +100,21 @@ impl<'a> Outbox<'a> {
             dispatches: None,
             mix: None,
             session: None,
+            generation: SourceGeneration::INITIAL,
+            last_sent: None,
         }
     }
 
     #[must_use]
     pub fn in_pass(mut self, pass: DeckPass<'a>) -> Self {
         self.pass = Some(pass);
+        self
+    }
+
+    /// Stamps source commands with the generation of the deck's active source.
+    #[must_use]
+    pub fn with_generation(mut self, generation: SourceGeneration) -> Self {
+        self.generation = generation;
         self
     }
 
@@ -147,13 +159,37 @@ impl<'a> Outbox<'a> {
         self
     }
 
-    pub fn track_dispatches(mut self, dispatches: &'a mut Vec<Seq>) -> Self {
+    /// Tracks every dispatcher operation this outbox admits and the last deck
+    /// sequence it sent, so an owner retires each of them exactly once.
+    #[must_use]
+    pub fn track_dispatches(
+        mut self,
+        dispatches: &'a mut Vec<(Seq, Option<LaneId>)>,
+        last_sent: &'a mut Option<Seq>,
+    ) -> Self {
         self.dispatches = Some(dispatches);
+        self.last_sent = Some(last_sent);
         self
     }
 }
 
 impl<'a> Outbox<'a> {
+    fn remember_deck(&mut self, seq: Seq) {
+        if let Some(last) = &mut self.last_sent {
+            **last = Some(seq);
+        }
+    }
+
+    fn send_deck(
+        &mut self,
+        when: When<SessionFrame>,
+        batch: Batch<DeckProtocol>,
+    ) -> Result<Seq, SendError<DeckProtocol>> {
+        let seq = self.deck.send(when, batch)?;
+        self.remember_deck(seq);
+        Ok(seq)
+    }
+
     /// Sends channel programs as one atomic batch on the observed mixer axis.
     /// # Errors
     /// Refuses unavailable parameters or output axes, late starts and full delivery.
@@ -215,7 +251,7 @@ impl<'a> Outbox<'a> {
         &mut self,
         pools: &kithara_bufpool::PoolRegion<S>,
         bands: &[crate::EqBandConfig],
-        rate: std::num::NonZeroU32,
+        rate: NonZeroU32,
     ) -> Result<Option<Seq>, PlayError>
     where
         S: kithara_bufpool::HasPool<f32>,
@@ -234,9 +270,9 @@ impl<'a> Outbox<'a> {
     pub fn fx(
         &mut self,
         at: When<SessionFrame>,
-        changes: Vec<DeckFxChange>,
+        changes: &[DeckFxChange],
     ) -> Result<Option<Seq>, PlayError> {
-        self.deck(at, changes.into_iter().map(DeckPart::Fx).collect())
+        self.deck(at, changes.iter().copied().map(DeckPart::Fx).collect())
     }
 
     pub fn mix(
@@ -248,7 +284,8 @@ impl<'a> Outbox<'a> {
         let mix = self.mix.as_mut().ok_or_else(|| {
             PlayError::Internal("deck mix change outside its owner's pass".into())
         })?;
-        mix.send(&mut *self.deck, at, change, DeckPart::Mix)
+        let seq = mix
+            .send(&mut *self.deck, at, change, DeckPart::Mix)
             .map_err(|error| match error {
                 LiveError::Invalid(never) => match never {},
                 LiveError::Send(SendError::Full(_)) => PlayError::Full("deck"),
@@ -256,7 +293,9 @@ impl<'a> Outbox<'a> {
                 LiveError::Send(SendError::Target(_)) => {
                     PlayError::Internal("a deck mix batch names a slot".into())
                 }
-            })
+            })?;
+        self.remember_deck(seq);
+        Ok(seq)
     }
 
     /// Starts a fresh deck meter window or disables metering on the next block.
@@ -264,7 +303,7 @@ impl<'a> Outbox<'a> {
     /// # Errors
     /// Returns the deck channel's admission refusal.
     pub fn set_output_meter_enabled(&mut self, enabled: bool) -> Result<Seq, PlayError> {
-        deck_sent(self.deck.send(
+        deck_sent(self.send_deck(
             When::Next,
             Batch {
                 basis: Vec::new(),
@@ -299,6 +338,25 @@ impl<'a> Outbox<'a> {
         let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
         let window = self.pass().ok_or(PlayError::Untimed)?.deck_delivery;
         self.deck(at, vec![DeckPart::ContinueSource { from, to, window }])?;
+        Ok(())
+    }
+
+    /// Fades the outgoing material before the current timed batch enters.
+    /// # Errors
+    /// Requires a timed group and an outgoing slot.
+    pub fn material_cut(&mut self, from: Slot) -> Result<(), PlayError> {
+        let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
+        let When::At(entry) = at else {
+            return Err(PlayError::Untimed);
+        };
+        let pass = self.pass().ok_or(PlayError::Untimed)?;
+        let rate = NonZeroU32::new(pass.output.sample_rate.output()).ok_or(PlayError::Untimed)?;
+        let frames =
+            FrameCount::for_seconds(kithara_render::bridge::protocol::MATERIAL_CUT_SECONDS, rate);
+        let dispatch = When::At(entry - frames);
+        self.check_when(dispatch)?;
+        self.group.as_mut().ok_or(PlayError::Untimed)?.dispatch = dispatch;
+        self.deck(at, vec![DeckPart::MaterialCut { from, entry }])?;
         Ok(())
     }
 
@@ -372,13 +430,15 @@ impl<'a> Outbox<'a> {
             group.parts.extend(parts);
             return Ok(None);
         }
+        let mut parts = parts;
+        guard_source(&mut parts, self.generation);
         let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
         for slot in parts.iter().flat_map(slots) {
             if !basis.iter().any(|&(named, _)| named == slot) {
                 basis.push((slot, projected(slot)));
             }
         }
-        deck_sent_owned(self.deck.send(
+        deck_sent_owned(self.send_deck(
             at,
             Batch {
                 basis,
@@ -394,13 +454,15 @@ impl<'a> Outbox<'a> {
                 "an end-marker operation cannot join a timed batch".into(),
             ));
         }
+        let mut parts = parts;
+        guard_source(&mut parts, self.generation);
         let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
         for slot in parts.iter().flat_map(slots) {
             if !basis.iter().any(|&(named, _)| named == slot) {
                 basis.push((slot, self.deck.basis(slot, When::Deferred)));
             }
         }
-        deck_sent(self.deck.send(
+        deck_sent(self.send_deck(
             When::Deferred,
             Batch {
                 basis,
@@ -410,6 +472,10 @@ impl<'a> Outbox<'a> {
     }
 
     fn dispatch(&mut self, command: DispatcherCommand<ResourceLoad>) -> Result<Seq, PlayError> {
+        let release = match &command {
+            DispatcherCommand::Release(lane) => Some(*lane),
+            _ => None,
+        };
         let batch = Batch {
             basis: Vec::new(),
             commands: vec![command],
@@ -422,7 +488,7 @@ impl<'a> Outbox<'a> {
                 SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
             })?;
         if let Some(dispatches) = &mut self.dispatches {
-            dispatches.push(seq);
+            dispatches.push((seq, release));
         }
         Ok(seq)
     }
@@ -495,13 +561,23 @@ impl<'a> Outbox<'a> {
             if !group.basis.iter().any(|entry| entry.0 == slot) {
                 group.basis.push(basis);
             }
+            if self.generation != SourceGeneration::INITIAL
+                && !group
+                    .parts
+                    .iter()
+                    .any(|part| matches!(part, DeckPart::SourceGuard(_)))
+            {
+                group.parts.push(DeckPart::SourceGuard(self.generation));
+            }
             return Ok(());
         }
-        deck_sent(self.deck.send(
+        let guard = (self.generation != SourceGeneration::INITIAL)
+            .then_some(DeckPart::SourceGuard(self.generation));
+        deck_sent(self.send_deck(
             When::Next,
             Batch {
                 basis: vec![basis],
-                commands: Vec::new(),
+                commands: guard.into_iter().collect(),
             },
         ))
         .map(drop)
@@ -544,6 +620,7 @@ impl<'a> Outbox<'a> {
         }
         self.group = Some(Group {
             at,
+            dispatch: at,
             basis: Vec::new(),
             parts: Vec::new(),
         });
@@ -553,18 +630,34 @@ impl<'a> Outbox<'a> {
             Ok(value) => value,
             Err(error) => return Err((error, group.map_or_else(Vec::new, |group| group.parts))),
         };
-        let Some(Group { at, basis, parts }) =
-            group.filter(|group| !group.parts.is_empty() || !group.basis.is_empty())
+        let Some(Group {
+            at,
+            dispatch,
+            basis,
+            mut parts,
+        }) = group.filter(|group| !group.parts.is_empty() || !group.basis.is_empty())
         else {
             return Ok((value, None));
         };
-        let seq = deck_sent_owned(self.deck.send(
-            at,
+        if dispatch != at
+            && basis
+                .iter()
+                .any(|&(slot, expected)| self.deck.basis(slot, dispatch) != expected)
+        {
+            return Err((PlayError::NotReady, parts));
+        }
+        guard_source(&mut parts, self.generation);
+        let seq = deck_sent_owned(self.send_deck(
+            dispatch,
             Batch {
                 basis,
                 commands: parts,
             },
-        ))?;
+        ))
+        .map_err(|(error, mut commands)| {
+            unguard_source(&mut commands);
+            (error, commands)
+        })?;
         Ok((value, Some(seq)))
     }
 
@@ -588,7 +681,8 @@ impl<'a> Outbox<'a> {
 
 pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
     let (first, second) = match *part {
-        DeckPart::Attach { slot, .. }
+        DeckPart::MaterialCut { from: slot, .. }
+        | DeckPart::Attach { slot, .. }
         | DeckPart::Detach { slot }
         | DeckPart::Start { slot, .. }
         | DeckPart::Stop { slot, .. }
@@ -605,9 +699,30 @@ pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
         | DeckPart::Fx(_)
         | DeckPart::Program { .. }
         | DeckPart::GainProgram { .. }
+        | DeckPart::SourceGuard(_)
+        | DeckPart::SwapSource { .. }
         | DeckPart::Returned(_) => (None, None),
     };
     first.into_iter().chain(second)
+}
+
+/// Fences a batch that changes source slots to `generation`, once the deck
+/// replaced its source.
+fn guard_source(parts: &mut Vec<DeckPart>, generation: SourceGeneration) {
+    if generation != SourceGeneration::INITIAL
+        && parts.iter().any(DeckPart::source_bound)
+        && !parts
+            .iter()
+            .any(|part| matches!(part, DeckPart::SourceGuard(_)))
+    {
+        parts.push(DeckPart::SourceGuard(generation));
+    }
+}
+
+fn unguard_source(parts: &mut Vec<DeckPart>) {
+    if matches!(parts.last(), Some(DeckPart::SourceGuard(_))) {
+        parts.pop();
+    }
 }
 
 fn deck_sent(sent: Result<Seq, SendError<DeckProtocol>>) -> Result<Seq, PlayError> {
@@ -678,8 +793,14 @@ impl TrackReceipt<'_> {
     #[must_use]
     pub fn names(&self, slot: Slot) -> bool {
         match self {
-            Self::Deck { batch, .. } => batch.basis.iter().any(|&(named, _)| named == slot)
-                || batch.commands.iter().any(|part| matches!(part, DeckPart::GainProgram { slot: named, .. } if *named == slot)),
+            Self::Deck { batch, .. } => {
+                batch.basis.iter().any(|&(named, _)| named == slot)
+                    || batch.commands.iter().any(|part| {
+                        matches!(part, DeckPart::GainProgram { slot: named, .. }
+                            | DeckPart::Returned(Returned::GainProgram { slot: named, .. })
+                            if *named == slot)
+                    })
+            }
             Self::Event(
                 DeckEvent::Ended { slot: named, .. }
                 | DeckEvent::Failed { slot: named, .. }

@@ -4,11 +4,11 @@ use kithara::{
     abr::AbrMode,
     analysis::MusicalKey,
     effects::GainDb,
-    host::{DeckId, OutputDeviceSnapshot, api::Tempo},
+    host::{DeckId, FxRackSnapshot, HostSettings, OutputDeviceInfo, OutputDeviceSnapshot},
     platform::sync::Arc,
     play::{
-        EngineLoadSnapshot, OfflineDownloadStatus, OfflinePinEntry, SignalPathSnapshot,
-        SourceProtocol, TrackSettings,
+        EngineLoadSnapshot, FilterKnob, OfflineDownloadStatus, OfflinePinEntry, RouteKnob,
+        SignalPathSnapshot, SourceProtocol, TrackSettings,
     },
     queue::{TrackEntry, TrackStatus},
 };
@@ -38,15 +38,21 @@ pub struct EngineSnapshot {
     pub(crate) broadcast: BroadcastPhase,
     pub(crate) recording: RecordingPhase,
     pub(crate) output_device: OutputDeviceSnapshot,
-    pub(crate) output_devices: Vec<kithara::host::OutputDeviceInfo>,
+    pub(crate) output_devices: Vec<OutputDeviceInfo>,
     pub(crate) eq_mode: EqMode,
     pub(crate) mix: MixState,
-    pub(crate) tempo: Tempo,
+    pub(crate) host_settings: HostSettings,
+    pub(crate) output_rate: u32,
+    pub(crate) fx: FxRackSnapshot,
+    /// The deepest limiter reduction of the last tick, in positive decibels.
+    pub(crate) limiter_reduction: f32,
     pub(crate) decks: Vec<DeckSnapshot>,
     pub(crate) track_facts: Arc<BTreeMap<String, TrackFacts>>,
     /// Durable offline entries and their projected status.
     pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
+    /// Applied commands whose host edit has no final outcome yet.
+    pub(crate) unsettled: Vec<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) remote_seq: u64,
 }
@@ -68,11 +74,15 @@ impl EngineSnapshot {
             output_devices: Vec::new(),
             eq_mode: EqMode::default(),
             mix: MixState::default(),
-            tempo: Tempo::DEFAULT,
+            host_settings: HostSettings::default(),
+            output_rate: 0,
+            fx: FxRackSnapshot::default(),
+            limiter_reduction: 0.0,
             decks: Vec::new(),
             track_facts: Arc::new(BTreeMap::new()),
             offline: Vec::new(),
             applied_seq: 0,
+            unsettled: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             remote_seq: 0,
         }
@@ -120,6 +130,9 @@ impl BroadcastPhase {
 #[derive(Clone)]
 pub(crate) struct DeckSnapshot {
     pub(crate) analysis: AnalysisView,
+    pub(crate) zero_positions: [f32; 4],
+    pub(crate) routes: [Option<RouteKnob>; 4],
+    pub(crate) filter: FilterKnob,
     pub(crate) eq_bands: Vec<GainDb>,
     pub(crate) stream: StreamView,
     pub(crate) track_name: String,
@@ -200,6 +213,9 @@ impl DeckSnapshot {
             id,
             letter,
             strip,
+            zero_positions: [0.0; 4],
+            routes: [None; 4],
+            filter: FilterKnob::DEFAULT,
             analysis: AnalysisView::new(state),
             eq_bands,
             stream: StreamView::new(state, catalogue),

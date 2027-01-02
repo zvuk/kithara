@@ -45,6 +45,9 @@
                     "options": "[\"@settings.audio.block.backend\", \"@settings.audio.block.64\", \"@settings.audio.block.128\", \"@settings.audio.block.256\", \"@settings.audio.block.512\", \"@settings.audio.block.1024\"]",
                 },
             ),
+            Include(id: "release", source: "number.kmodule.ron", with: { "key": "limiter.release_ms", "label": "@settings.audio.release", "unit": "ms" }),
+            Include(id: "lookahead", source: "number.kmodule.ron", with: { "key": "limiter.lookahead_ms", "label": "@settings.audio.lookahead", "unit": "ms" }),
+            Include(id: "split", source: "number.kmodule.ron", with: { "key": "app.recording_split_frames", "label": "@settings.audio.split", "unit": "frames" }),
         ],
     ),
 )

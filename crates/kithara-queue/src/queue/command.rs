@@ -3,10 +3,10 @@ use kithara_command::{Mailbox, Postbox, Seq, When};
 use kithara_config::LiveConfig;
 use kithara_events::TrackId;
 use kithara_play::{
-    DeckEqChange, DeckFxChange, DeckMixSettingsChange, EqBandConfig, GainDb, InterruptionKind,
-    LayoutRevision, Outbox, OutputSnapshot, PitchStep, PlayError, Player, Position, SeekBatch,
-    SourceFailure, Track, TrackCommand, TrackFactory, TrackSettings, TrackSettingsChange,
-    TrackStatus as PlayingStatus, WarpControlsChange,
+    DeckEqChange, DeckFxChange, DeckMixSettingsChange, DeckParameter, EqBandConfig, FxTarget,
+    GainDb, InterruptionKind, LayoutRevision, Outbox, OutputSnapshot, PitchStep, PlayError, Player,
+    Position, SeekBatch, SourceFailure, Track, TrackCommand, TrackFactory, TrackSettings,
+    TrackSettingsChange, TrackStatus as PlayingStatus, WarpControlsChange,
 };
 use kithara_signal::{SegmentId, SessionFrame};
 
@@ -14,7 +14,7 @@ use super::{
     Queue, Transition,
     slots::{LoadState, Role},
     transition::TransitionRequest,
-    types::{Placement, SeekPosition, TargetBound},
+    types::{MaterialEntry, Placement, SeekPosition, TargetBound},
 };
 #[cfg(feature = "sources")]
 use crate::loading::LoadReport;
@@ -23,8 +23,11 @@ use crate::{
     QueueSettingsChange, RepeatMode, TrackSource, TrackStatus,
 };
 
-pub(crate) type QueuePostbox<S> = Postbox<QueueCommand<S>, QueueError>;
-pub(super) type QueueMailbox<S> = Mailbox<QueueCommand<S>, QueueError>;
+/// The owner answers with the executor sequence, if the command has one.
+pub type QueueTicket = kithara_command::Ticket<QueueError, Option<Seq>>;
+
+pub(crate) type QueuePostbox<S> = Postbox<QueueCommand<S>, QueueError, Option<Seq>>;
+pub(crate) type QueueMailbox<S> = Mailbox<QueueCommand<S>, QueueError, Option<Seq>>;
 
 /// Queue commands resolved on the owner, using identities or an explicit ordinal.
 pub enum QueueCommand<S>
@@ -68,7 +71,13 @@ where
     Pause {
         at: When<SessionFrame>,
     },
+    /// Sets one entry position for the last replacement, or seeks the shown track.
     Seek {
+        to: Position,
+    },
+    /// Holds a seek only if the rows are unchanged and no receiver is shown.
+    SeekEmpty {
+        revision: u64,
         to: Position,
     },
     /// Rejects the seek if the shown track, receiver or segment changed.
@@ -128,6 +137,27 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         self.validate_command(&command)?;
+        let supersedes = matches!(
+            command,
+            QueueCommand::Select { .. }
+                | QueueCommand::Next { .. }
+                | QueueCommand::Previous(_)
+                | QueueCommand::Pause { .. }
+        );
+        let standing = self.target.map(|target| target.to);
+        let result = self.dispatch_command(command, output, out);
+        if supersedes && (result.is_ok() || self.target.map(|target| target.to) != standing) {
+            self.material.clear();
+        }
+        result
+    }
+
+    fn dispatch_command(
+        &mut self,
+        command: QueueCommand<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
         match command {
             #[cfg(feature = "sources")]
             QueueCommand::Load(report) => {
@@ -152,6 +182,9 @@ where
             | QueueCommand::SetEqKill { .. }
             | QueueCommand::SetEqLayout(_)
             | QueueCommand::ResetEq) => self.apply_queue_settings(command, out),
+            command @ (QueueCommand::Seek { .. }
+            | QueueCommand::SeekEmpty { .. }
+            | QueueCommand::SeekTrack { .. }) => self.apply_seek(&command, out),
             QueueCommand::Select { id, transition } => self.request_transition(
                 TransitionRequest {
                     id,
@@ -165,7 +198,7 @@ where
                 out,
             ),
             QueueCommand::ReplaceSource { id, source } => {
-                self.replace_current_source(id, source, output, out)
+                self.replace_source(id, source, output, out)
             }
             QueueCommand::Next { transition, at } => {
                 self.next_target(transition, AdvanceReason::UserNext, at, true, output, out)
@@ -189,40 +222,11 @@ where
             }
             QueueCommand::Play { at } => self.play_at(at, output, out),
             QueueCommand::Pause { at } => self.pause_at(at, out),
-            QueueCommand::Seek { to } => self.seek_to(to, out),
-            QueueCommand::SeekTrack {
-                item,
-                signal_origin,
-                segment,
-                to,
-            } => {
-                let shown = self.shown_index().and_then(|index| self.active.get(index));
-                if shown.is_none_or(|active| {
-                    active.item != item
-                        || active.signal_origin != signal_origin
-                        || active.track.snapshot().as_ref().segment != segment
-                }) {
-                    return Err(QueueError::NotReady(item));
-                }
-                self.seek_to(to, out)
-            }
             QueueCommand::ConfigureTrack(change, at) => self.configure_tracks(change, at, out),
             QueueCommand::StepPitch(step) => self.step_pitch(step, out),
-            QueueCommand::Fx { at, changes } => out.fx(at, changes).map_err(Into::into),
+            QueueCommand::Fx { at, changes } => self.apply_fx(at, &changes, out),
             QueueCommand::GainProgram { item, program } => {
-                let index = self
-                    .active
-                    .position(|active| {
-                        active.role != Role::Leaving
-                            && active.track.snapshot().as_ref().item == item
-                    })
-                    .ok_or(PlayError::NotReady)?;
-                self.active
-                    .get_mut(index)
-                    .ok_or(PlayError::NotReady)?
-                    .track
-                    .apply(TrackCommand::GainProgram(program), out)
-                    .map_err(Into::into)
+                self.apply_gain_program(item, program, out)
             }
             QueueCommand::DeckPrograms(programs) => out.deck_programs(programs).map_err(Into::into),
             QueueCommand::NotifyInterruption(kind) => {
@@ -230,6 +234,16 @@ where
                 Ok(None)
             }
         }
+    }
+
+    fn id_in_use(&self, id: TrackId, replacing: bool) -> bool {
+        self.tracks.records().iter().any(|entry| entry.id == id)
+            || self.has_queued_material(id)
+            || self.current == Some(id)
+                && (replacing
+                    || self.target.is_some()
+                    || self.pending_handover.is_some()
+                    || !self.material.is_empty())
     }
 
     pub(super) fn validate_command(&self, command: &QueueCommand<S>) -> Result<(), QueueError> {
@@ -243,11 +257,12 @@ where
         if let QueueCommand::Append { id, .. }
         | QueueCommand::Insert { id, .. }
         | QueueCommand::ReplaceAt { id, .. } = command
-            && self.tracks.records().iter().any(|entry| entry.id == *id)
+            && self.id_in_use(*id, matches!(command, QueueCommand::ReplaceAt { .. }))
         {
             return Err(QueueError::DuplicateTrackId(*id));
         }
         let id = match command {
+            QueueCommand::ReplaceSource { id, .. } if self.has_queued_material(*id) => None,
             QueueCommand::Select { id, .. }
             | QueueCommand::ReplaceSource { id, .. }
             | QueueCommand::Remove(id) => Some(*id),
@@ -270,6 +285,52 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    fn apply_fx(
+        &mut self,
+        at: When<SessionFrame>,
+        changes: &[DeckFxChange],
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let sent = out.fx(at, changes)?;
+        if let Some(seq) = sent {
+            self.deck
+                .pending
+                .extend(changes.iter().copied().filter_map(|change| {
+                    let DeckFxChange::Route { unit, .. } = change else {
+                        return None;
+                    };
+                    Some((
+                        seq,
+                        DeckParameter::Fx {
+                            unit,
+                            target: FxTarget::Route,
+                        },
+                    ))
+                }));
+        }
+        Ok(sent)
+    }
+
+    fn apply_gain_program(
+        &mut self,
+        item: TrackId,
+        program: kithara_play::SlotGainProgram,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let index = self
+            .active
+            .position(|active| {
+                active.role != Role::Leaving && active.track.snapshot().as_ref().item == item
+            })
+            .ok_or(PlayError::NotReady)?;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NotReady)?
+            .track
+            .apply(TrackCommand::GainProgram(program), out)
+            .map_err(Into::into)
+    }
+
     fn apply_items(
         &mut self,
         command: QueueCommand<S>,
@@ -336,7 +397,13 @@ where
                 Ok(None)
             }
             QueueCommand::SetRepeat(mode) => self.set_repeat_mode(mode, out),
-            QueueCommand::Mix(change, at) => out.mix(at, change).map(Some).map_err(Into::into),
+            QueueCommand::Mix(change, at) => {
+                let seq = out.mix(at, change)?;
+                if matches!(change, DeckMixSettingsChange::Filter(_)) {
+                    self.deck.pending.push((seq, DeckParameter::Filter));
+                }
+                Ok(Some(seq))
+            }
             QueueCommand::OutputMeter(registration) => {
                 self.register_output_meter(&registration, out);
                 Ok(None)
@@ -384,6 +451,24 @@ where
         }
         self.arm_initial_load(output, out);
         Ok(None)
+    }
+
+    fn replace_source(
+        &mut self,
+        id: TrackId,
+        source: TrackSource<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        if self.material_owner() == Some(id) {
+            if let Some(loader) = &self.loader {
+                loader.source_config(id, source.clone())?;
+            }
+            return self.queue_material(id, source, None);
+        }
+        self.start_material((id, MaterialEntry::Unbound), |queue| {
+            queue.replace_current_source(id, source, output, out)
+        })
     }
 
     fn set_repeat_mode(
@@ -523,20 +608,17 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         let change = TrackSettings::check(change)?;
-        let receivers: Vec<_> = self
-            .active
-            .indices(|active| active.role != Role::Leaving)
-            .into_iter()
-            .map(|index| {
-                let sounding = self.active.get(index).is_some_and(|active| {
-                    matches!(
-                        active.track.snapshot().as_ref().status,
-                        PlayingStatus::Playing { .. }
-                    )
-                });
-                (index, if sounding { at } else { When::Next })
-            })
-            .collect();
+        let mut receivers: Vec<(usize, When<SessionFrame>)> = Vec::with_capacity(self.active.len());
+        for (index, active) in self.active.iter().enumerate() {
+            if active.role == Role::Leaving {
+                continue;
+            }
+            let when = match active.track.snapshot().as_ref().status {
+                PlayingStatus::Playing { .. } => at,
+                _ => When::Next,
+            };
+            receivers.push((index, when));
+        }
         if matches!(at, When::At(_)) && !receivers.iter().any(|(_, when)| *when == at) {
             return Err(PlayError::Untimed.into());
         }
@@ -573,7 +655,7 @@ where
         at: When<SessionFrame>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if let Some(target) = self.target.as_mut().filter(|target| target.seated()) {
+        if let Some(target) = self.target.as_mut().filter(|target| target.awaits_seat()) {
             target.set_playing(false);
             return Ok(None);
         }
@@ -607,8 +689,12 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if self.target.is_some_and(|target| target.seated()) {
-            return self.play_seated_at(at);
+        self.check_material_play(at)?;
+        if self.target.is_some_and(|target| {
+            target.awaits_seat() || target.material.is_some() && self.current == Some(target.to)
+        }) {
+            self.play_seated_at(at)?;
+            return self.enter_armed(out).map_err(Into::into);
         }
         let requested = self
             .target
@@ -694,18 +780,25 @@ where
         gain_db: f32,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        let bands = self.deck.mixer.eq.bands();
+        let eq = &self.deck.mixer.eq;
+        let observed = eq.layout().ok_or(PlayError::NotReady)?;
+        let (layout, bands) = self
+            .deck
+            .pending_eq_layout
+            .filter(|(layout, _)| layout.scope() == observed.scope())
+            .unwrap_or_else(|| (observed, eq.bands()));
         if band >= bands {
             return Err(PlayError::EqBandOutOfRange { band, bands });
         }
         out.eq(vec![DeckEqChange::Gain {
             band,
+            layout,
             gain: GainDb::from(gain_db),
         }])
     }
 
     fn set_eq_layout(
-        &self,
+        &mut self,
         bands: &[EqBandConfig],
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
@@ -715,7 +808,10 @@ where
             });
         }
         let prep = self.config.prep.as_ref().ok_or(PlayError::NotReady)?;
-        out.eq_layout(prep.worker.pools(), bands, self.config.mixer.sample_rate())
+        let layout = self.deck.mixer.eq.layout().ok_or(PlayError::NotReady)?;
+        let sent = out.eq_layout(prep.worker.pools(), bands, self.config.mixer.sample_rate())?;
+        self.deck.pending_eq_layout = sent.map(|seq| (layout.after(seq), bands.len()));
+        Ok(sent)
     }
 
     fn step_pitch(
@@ -757,6 +853,50 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    fn apply_seek(
+        &mut self,
+        command: &QueueCommand<S>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        match *command {
+            QueueCommand::Seek { to } => {
+                if self.bind_material_seek(to, out)? {
+                    Ok(None)
+                } else {
+                    self.seek_to(to, out)
+                }
+            }
+            QueueCommand::SeekEmpty { revision, to } => {
+                if revision != self.tracks.revision()
+                    || self.shown_index().is_some()
+                    || self.material_owner().is_some()
+                {
+                    return Err(PlayError::NotReady.into());
+                }
+                self.seek_to(to, out)
+            }
+            QueueCommand::SeekTrack {
+                item,
+                signal_origin,
+                segment,
+                to,
+            } => {
+                let shown = self.shown_index().and_then(|index| self.active.get(index));
+                if self.material_owner().is_some()
+                    || shown.is_none_or(|active| {
+                        active.item != item
+                            || active.signal_origin != signal_origin
+                            || active.track.snapshot().as_ref().segment != segment
+                    })
+                {
+                    return Err(QueueError::NotReady(item));
+                }
+                self.seek_to(to, out)
+            }
+            _ => unreachable!("seek dispatch accepts only seek commands"),
+        }
+    }
+
     pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {
         let snapshot = track.snapshot();
         let snapshot = snapshot.as_ref();
@@ -773,22 +913,7 @@ where
         to: Position,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        let changing = self
-            .current
-            .filter(|id| self.tracks.is_changing_source(*id));
-        if let Some(id) = changing {
-            if self.pending_handover.is_some() {
-                return Err(QueueError::NotReady(id));
-            }
-            if self
-                .target
-                .is_some_and(|target| self.seat_in_flight(target))
-            {
-                return Err(QueueError::NotReady(id));
-            }
-        }
         let Some(index) = self.shown_index() else {
-            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         };
@@ -796,14 +921,12 @@ where
         if !matches!(self.held_position, Some(SeekPosition::Pending { .. }))
             && Self::holds_position(&active.track, to)
         {
-            self.yield_staged_source(changing, out)?;
             self.held_position = None;
             return Ok(None);
         }
         let item = active.item;
         let signal_origin = active.signal_origin;
         if matches!(active.load, Some(LoadState::Opening(_))) {
-            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Opening {
                 item,
                 signal_origin,
@@ -812,7 +935,6 @@ where
             return Ok(None);
         }
         let sent = active.track.seek(to, out)?;
-        self.yield_staged_source(changing, out)?;
         self.withdraw_auto(out)?;
         self.held_position = Some(SeekPosition::Pending {
             item,
@@ -822,20 +944,6 @@ where
             segment: None,
         });
         Ok(sent.map(SeekBatch::seq))
-    }
-
-    /// A staged source change gives way to a seek that reaches the sounding track.
-    /// A seek that sends nothing yields it at once.
-    /// A sent seek yields it only after acceptance, so refusal keeps the change staged.
-    fn yield_staged_source(
-        &mut self,
-        changing: Option<TrackId>,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), QueueError> {
-        if changing.is_some() {
-            self.cancel_target(out)?;
-        }
-        Ok(())
     }
 }
 

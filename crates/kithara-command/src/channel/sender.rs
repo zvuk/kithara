@@ -33,6 +33,7 @@ pub(super) struct Sent<P: Protocol> {
     pub(super) batch: Batch<P>,
     pub(super) seq: Seq,
     pub(super) when: When<P::Clock>,
+    pub(super) projection: When<P::Clock>,
     pub(super) publication: Option<crate::Participant>,
 }
 
@@ -203,6 +204,7 @@ impl<P: Protocol> Sender<P> {
         }
         let seq = self.next;
         let basis = batch.basis.clone();
+        let projected = P::projection_when(when, &batch.commands);
         let decision = publication
             .as_ref()
             .map(|participant| Arc::clone(participant.decision()));
@@ -210,11 +212,12 @@ impl<P: Protocol> Sender<P> {
             batch,
             seq,
             when,
+            projection: projected,
             publication,
         }) {
             return Err(SendError::Full(sent.batch));
         }
-        self.book.spend(when, seq, &basis, decision);
+        self.book.spend(projected, seq, &basis, decision);
         self.next = seq.next();
         Ok(seq)
     }

@@ -115,6 +115,16 @@ impl Config {
         self.document.app.clone()
     }
 
+    /// Limiter timing for the next host.
+    #[must_use]
+    pub fn limiter(&self) -> kithara::effects::LimiterConfig {
+        let timing = self.document.limiter;
+        kithara::effects::LimiterConfig::builder()
+            .release_ms(timing.release_ms)
+            .lookahead_ms(timing.lookahead_ms)
+            .build()
+    }
+
     /// The media-identity registry the asset store reads.
     #[must_use]
     pub fn asset_layouts(&self) -> AssetLayoutRegistry {
@@ -667,7 +677,7 @@ mod tests {
         let path = write(
             &dir,
             "ui-and-draw-pool",
-            "ui:\n  max_arena_bytes: 131072\ndraw_pool:\n  max_buffers: 4\n  command_capacity: 7\n",
+            "ui:\n  max_arena_bytes: 49152\ndraw_pool:\n  max_buffers: 4\n  command_capacity: 7\n",
         );
 
         let config = Config::load_with(Some(&path), None, &env).expect("the overlay loads");
@@ -675,7 +685,7 @@ mod tests {
             .ui()
             .unwrap_or_else(|error| panic!("the document's draw-pool limits must build: {error}"));
 
-        assert_eq!(ui.max_arena_bytes, 131_072);
+        assert_eq!(ui.max_arena_bytes, 49_152);
         assert_eq!(ui.draw_buffers.limits().max_buffers, 4);
         assert_eq!(ui.draw_buffers.limits().command_capacity, 7);
         assert_eq!(
@@ -849,6 +859,7 @@ mod tests {
             "named",
             concat!(
                 "app:\n  ui_package: /document/ui\n  sample_rate: 48000\n",
+                "  recording_split_frames: 96000\n",
                 "  palette:\n    accent: [10, 20, 30]\n",
             ),
             &[],
@@ -858,6 +869,7 @@ mod tests {
         assert_eq!(named.palette.accent, Rgb(10, 20, 30));
         assert_eq!(named.palette.bg, Palette::default().bg);
         assert_eq!(named.sample_rate, NonZeroU32::new(48_000));
+        assert_eq!(named.recording_split_frames, 96_000);
 
         let silent = assembled(&dir, "silent", "", &[], &shutdown);
         assert_eq!(silent.ui_package, Some(PathBuf::from("/shipped/ui")));

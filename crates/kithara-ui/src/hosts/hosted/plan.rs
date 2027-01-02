@@ -6,6 +6,7 @@ use std::{
 
 use num_traits::cast::AsPrimitive;
 
+use super::interaction::PressArt;
 use crate::{
     atoms::{
         bar::context::Context,
@@ -19,15 +20,19 @@ use crate::{
         wave::zoom_math::{window_bounds, zoom_for_wheel},
     },
     draw::{Pt, Rect},
-    engine::{Descriptor, KnobInput, Presses, ScrollConfig, Target},
+    engine::{Descriptor, Presses, ScrollConfig, Target},
     expand::{Binding, ControlSpec, drop_path},
-    hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index},
+    hosts::{
+        hosted::{SearchPlan, knob::KnobPlan},
+        model::derived,
+        picker::{Menu, PickerMenu, picker_selected_index},
+    },
     ids::InternId,
     interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
-    module::{FaderStyle, TableColumn, WaveStyle},
+    module::{FaderStyle, TableColumn, VuStereoStyle, WaveStyle},
     mount::{
         panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
-        scalar::knob::host::sample,
+        scalar::fader::host::sample as fader_sample,
     },
     render::{ReadValue, Skin, TableRow, TreeRow, Zoom, document::Ctx},
     shaping::TextContext,
@@ -68,6 +73,8 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
     },
     Activation {
         path: String,
+        art: Option<Box<PressArt>>,
+        policy: Option<crate::module::BoundPress>,
         presses: Presses,
     },
     /// A box that reports the pointer crossing into and out of it.
@@ -87,7 +94,7 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         /// alone answers hit-testing; the words are what the open menu draws,
         /// and the host that raises it has no other source for them.
         items: Vec<String>,
-        item_height: f32,
+        look: Rc<PickerMenu>,
         selected: Option<usize>,
         /// Where the strip put its closed face, as an offset from the strip's
         /// own corner. Both hosts hit-test and anchor the menu against the box
@@ -101,8 +108,9 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         path: String,
         style: FaderStyle,
         labelled: bool,
-        drag_step: Option<f64>,
-        wheel: Option<WheelStep>,
+        read: Option<Binding>,
+        current: Cell<Option<f32>>,
+        curve: Option<Box<crate::interact::CurvedScalar>>,
         metrics: crate::skin::FaderSkin,
     },
     Crossfader {
@@ -124,31 +132,6 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         zoom: Option<Binding>,
         window: Cell<HeroWindow>,
     },
-}
-
-/// A retained knob reads its current value and availability before input.
-#[derive(Clone)]
-pub(crate) struct KnobPlan {
-    path: String,
-    disabled: Option<Binding>,
-    read: Option<Binding>,
-    inert: Cell<bool>,
-    input: Cell<KnobInput>,
-}
-
-impl KnobPlan {
-    fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
-        let read = self.read.as_ref().and_then(|binding| ctx.read(binding));
-        let current = sample(read.as_ref());
-        if let Some(current) = current {
-            self.input.set(KnobInput {
-                current,
-                ..self.input.get()
-            });
-        }
-        let inert = current.is_none() || ctx.flag(self.disabled.as_ref());
-        self.inert.replace(inert) != inert
-    }
 }
 
 /// The stretch of a track a hero wave is showing, which is what a hand on it is
@@ -314,8 +297,20 @@ impl<S: HostedState> HostedControlPlan<S> {
     pub(crate) fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         match self {
             Self::Native { .. } => {}
-            Self::Activation { path, presses } => {
-                descriptors.push(Descriptor::pressable(path.clone(), *presses));
+            Self::Activation {
+                path,
+                presses,
+                policy,
+                art,
+            } => {
+                if art.as_ref().is_some_and(|a| a.inert.get()) {
+                    return;
+                }
+                descriptors.push(Descriptor::Activation {
+                    path: path.clone(),
+                    press: crate::engine::model::Press::Activate(*presses),
+                    policy: policy.clone(),
+                });
             }
             Self::Crossing { path } => descriptors.push(Descriptor::crossing(path.clone())),
             Self::Segmented { path, item_count } => {
@@ -333,24 +328,35 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Fader {
                 path,
                 style,
-                drag_step,
-                wheel,
+                metrics,
+                current,
+                curve,
                 ..
-            } => descriptors.push(Descriptor::fader(
-                path.clone(),
-                Hover::new(match style {
-                    FaderStyle::Default => CursorShape::Grab,
-                    FaderStyle::Volume => CursorShape::ResizeH,
-                }),
-                *drag_step,
-                *wheel,
-            )),
+            } => {
+                let Some(value) = current.get() else { return };
+                let path = path.clone();
+                let grab = Hover::new(CursorShape::Grab);
+                let step = metrics.step;
+                descriptors.push(match (curve, style) {
+                    (Some(spec), _) => Descriptor::Fader {
+                        path,
+                        drag_step: None,
+                        scalar: crate::interact::recognizers::Scalar::curved(grab, **spec, value),
+                    },
+                    (_, FaderStyle::Default) => Descriptor::fader(path, grab, Some(step), None),
+                    (_, FaderStyle::Volume) => {
+                        let wheel = WheelStep {
+                            value,
+                            step: step.as_(),
+                        };
+                        Descriptor::fader(path, Hover::new(CursorShape::ResizeH), None, Some(wheel))
+                    }
+                });
+            }
             Self::Crossfader { path } => {
                 descriptors.push(Descriptor::crossfader(path.clone()));
             }
-            Self::Knob(plan) => descriptors.extend(
-                (!plan.inert.get()).then(|| Descriptor::knob(plan.path.clone(), plan.input.get())),
-            ),
+            Self::Knob(plan) => plan.append_descriptors(descriptors),
             Self::StereoMeter { path } => {
                 descriptors.push(Descriptor::stereo_meter(path.clone()));
             }
@@ -374,6 +380,28 @@ impl<S: HostedState> HostedControlPlan<S> {
         }
     }
 
+    /// The list this control opens, for one that has it.
+    pub(crate) fn menu(&self) -> Option<Menu<'_>> {
+        match self {
+            Self::Picker {
+                path,
+                items,
+                look,
+                #[cfg(feature = "masonry")]
+                selected,
+                ..
+            } => Some(Menu {
+                items,
+                look,
+                path,
+                #[cfg(feature = "masonry")]
+                selected: *selected,
+            }),
+            Self::Knob(plan) => plan.menu(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn native(path: &str) -> Self {
         Self::Native { path: path.into() }
     }
@@ -391,7 +419,7 @@ impl<S: HostedState> HostedControlPlan<S> {
             | Self::VerticalVu { path }
             | Self::Wave { path }
             | Self::HeroWave { path, .. } => path,
-            Self::Knob(plan) => &plan.path,
+            Self::Knob(plan) => plan.path(),
             Self::Search(plan) => &plan.path,
             Self::Tree(plan) => &plan.path,
             Self::Table(plan) => &plan.path,
@@ -410,6 +438,18 @@ impl<S: HostedState> HostedControlPlan<S> {
                 window.set(HeroWindow::read(scope, zoom.as_ref(), ctx));
                 false
             }
+            Self::Activation { art: Some(art), .. } => {
+                let disabled = ctx.flag(art.disabled.as_ref());
+                if disabled {
+                    art.pressed.set(false);
+                }
+                art.inert.replace(disabled) != disabled
+            }
+            Self::Fader { read, current, .. } => {
+                let value = read.as_ref().and_then(|b| ctx.read(b));
+                let next = fader_sample(value.as_ref());
+                current.replace(next) != next
+            }
             Self::Knob(plan) => plan.reread(ctx),
             _ => false,
         }
@@ -424,14 +464,13 @@ impl<S: HostedState> HostedControlPlan<S> {
         cx: Resolving<'_>,
     ) -> Option<Self> {
         let Resolving { ctx, skin } = cx;
-        let skin = skin.at(path);
         match (spec, value) {
             (ControlSpec::Search, value) => {
                 let query = match value {
                     Some(ReadValue::Text(query)) => query,
                     _ => "",
                 };
-                let plan = SearchPlan::new(path, query, read, Resolving { skin, ctx });
+                let plan = SearchPlan::new(path, query, read, cx);
                 Some(Self::Search(Box::new(plan)))
             }
             (ControlSpec::Button { .. } | ControlSpec::SettingsButton, _)
@@ -444,6 +483,8 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Some(ReadValue::Bool(_)),
             ) => Some(Self::Activation {
                 path: path.to_owned(),
+                art: None,
+                policy: None,
                 presses: Presses {
                     keys: spec.takes_focus(),
                     ..Presses::default()
@@ -510,53 +551,26 @@ impl<S: HostedState> HostedControlPlan<S> {
                     path, &table, read, rows, cx,
                 ))))
             }
-            (ControlSpec::Fader { style, label }, Some(ReadValue::Scalar(value))) => {
-                let (drag_step, wheel) = match style {
-                    FaderStyle::Default => (Some(skin.fader.step), None),
-                    FaderStyle::Volume => (
-                        None,
-                        Some(WheelStep {
-                            value: value.clamp(0.0, 1.0).as_(),
-                            step: skin.fader.step.as_(),
-                        }),
-                    ),
-                };
-                Some(Self::Fader {
-                    drag_step,
-                    wheel,
-                    path: path.to_owned(),
-                    style: *style,
-                    labelled: label.is_some(),
-                    metrics: skin.fader,
-                })
-            }
+            (ControlSpec::Fader { style, label }, value) => Some(Self::Fader {
+                current: Cell::new(fader_sample(value.as_ref())),
+                read: read.cloned(),
+                curve: ctx.ui.curve(path).map(|(spec, _)| Box::new(spec)),
+                path: path.to_owned(),
+                style: *style,
+                labelled: label.is_some(),
+                metrics: skin.fader,
+            }),
             (ControlSpec::Crossfader { .. }, Some(ReadValue::Scalar(_))) => {
                 Some(Self::Crossfader {
                     path: path.to_owned(),
                 })
             }
             (
-                ControlSpec::Knob {
-                    disabled, resets, ..
+                ControlSpec::VuStereo {
+                    style: VuStereoStyle::Main,
                 },
-                value,
-            ) => {
-                let current = sample(value.as_ref());
-                Some(Self::Knob(KnobPlan {
-                    path: path.to_owned(),
-                    disabled: disabled.clone(),
-                    read: read.cloned(),
-                    inert: Cell::new(current.is_none() || ctx.flag(disabled.as_ref())),
-                    input: Cell::new(KnobInput {
-                        current: current.unwrap_or_default(),
-                        drag_range: skin.knob.drag_range,
-                        fine_drag: skin.knob.fine_drag,
-                        step: skin.knob.wheel_step,
-                        owner_resets: *resets,
-                    }),
-                }))
-            }
-            (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
+                Some(ReadValue::Stereo(_)),
+            ) => Some(Self::StereoMeter {
                 path: path.to_owned(),
             }),
             (ControlSpec::VuVertical { .. }, Some(ReadValue::Stereo(_))) => {
@@ -568,17 +582,33 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Some(wave_plan(path, *style, zoom.as_ref(), scope, ctx))
             }
             (ControlSpec::Spacer, _) => None,
-            _ => Some(Self::native(path)),
+            (_, value) => Some(
+                KnobPlan::resolved(path, spec, read, value, ctx, skin)
+                    .map_or_else(|| Self::native(path), Self::Knob),
+            ),
         }
     }
 
     pub(crate) fn target(&self, hit: Hit) -> Target<'_> {
         match self {
+            Self::Activation { art: Some(art), .. } if art.inert.get() => {
+                Target::new(self.path(), hit.exclude())
+            }
+            Self::Fader { current, .. } if current.get().is_none() => {
+                Target::new(self.path(), hit.exclude())
+            }
             Self::Native { .. } => Target::native(self.path(), hit),
-            Self::Knob(knob) if knob.inert.get() => Target::native(self.path(), hit),
+            Self::Knob(knob) if knob.is_inert() => Target::native(self.path(), hit),
             _ => Target::new(self.path(), hit),
         }
     }
+}
+
+pub(super) fn words(items: &[InternId], ctx: Ctx<'_, '_>) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| ctx.ui.resolve(*item).to_owned())
+        .collect()
 }
 
 fn tree_plan<S: HostedState>(
@@ -619,17 +649,14 @@ fn context_bar_plan<S: HostedState>(
     let scope_value = scope.and_then(|binding| ctx.read(binding));
     let selected = picker_selected_index(scope_value.as_ref(), scope_items.len());
     let mut text = TextContext::from(skin.text_resources.as_ref());
-    let items: Vec<String> = scope_items
-        .iter()
-        .map(|item| ctx.ui.resolve(*item).to_owned())
-        .collect();
+    let items = words(scope_items, ctx);
     let face = Context::new(skin).face_of(&mut text, items.iter().map(String::as_str));
     HostedControlPlan::Picker {
         items,
         selected,
         face,
         path: path.to_owned(),
-        item_height: skin.tree.scope_item_height,
+        look: Rc::new(PickerMenu::new(skin)),
     }
 }
 

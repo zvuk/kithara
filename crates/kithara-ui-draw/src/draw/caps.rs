@@ -98,6 +98,8 @@ impl From<&DrawList> for Needs {
 /// What a list asked for that its backend cannot draw.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum Unsupported {
+    #[error("keyed groups need try_present and frame acknowledgment")]
+    Group,
     #[error("this backend cannot scope drawing to a clip")]
     Clip,
     #[error("this backend cannot ramp a fill along a line")]

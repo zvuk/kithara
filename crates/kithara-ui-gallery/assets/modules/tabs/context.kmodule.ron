@@ -1,0 +1,35 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-context",
+    root: Column(
+        gap: 14.0,
+        pad: 14.0,
+        children: [
+            Text(id: "title", style: Section, label: "DRAWN CONTEXT MENU"),
+            Text(
+                id: "hint",
+                style: MicroLabel,
+                label: "RIGHT-CLICK THE ZONE TO OPEN THE MENU. PRESS OUTSIDE OR ESC TO DISMISS.",
+                size: (w: Fill, h: Fixed(24.0)),
+            ),
+            Column(
+                id: "zone",
+                context: (menu: "gallery-item", with: { "row": "1" }),
+                size: (w: Fill, h: Fill),
+                gap: 0.0,
+                pad: 16.0,
+                frame: (top: true, right: true, bottom: true, left: true),
+                background: BgPanel2,
+                children: [
+                    Text(
+                        id: "zone-label",
+                        style: Body,
+                        label: "CONTEXT ZONE",
+                        size: (w: Fill, h: Fill),
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

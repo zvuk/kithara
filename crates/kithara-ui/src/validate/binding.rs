@@ -90,6 +90,9 @@ pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
         | ControlNode::Crossfader { .. }
         | ControlNode::Fader { .. }
         | ControlNode::Knob { .. }
+        | ControlNode::BipolarKnob { .. }
+        | ControlNode::DualRingKnob { .. }
+        | ControlNode::RouteBar { .. }
         | ControlNode::Segmented { .. }
         | ControlNode::Vis { .. } => Some(ValueKind::Scalar),
         ControlNode::Bpm { .. } | ControlNode::Wave { .. } => Some(ValueKind::Waveform),

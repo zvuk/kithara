@@ -17,10 +17,10 @@ use crate::{
     size::SizeSpec,
 };
 
-pub(super) type Placements = BTreeMap<InternId, Transform>;
+pub(crate) type Placements = BTreeMap<InternId, Transform>;
 
 /// Collects one complete revision before the retained tree changes.
-pub(super) fn placements(ctx: Ctx<'_, '_>) -> Result<Placements, GeometryError> {
+pub(crate) fn placements(ctx: Ctx<'_, '_>) -> Result<Placements, GeometryError> {
     let mut poses = Poses::default();
     if ctx.ui.driven {
         let () = render(&ctx.ui.root, ctx, &mut poses);
@@ -36,6 +36,7 @@ struct Poses {
 
 impl Host for &mut Poses {
     type Output = ();
+    const TRANSFORMS_PRESS_CHILD: bool = true;
 
     fn control(
         &mut self,
@@ -58,13 +59,14 @@ impl Host for &mut Poses {
         transform: Transform,
         region: Option<&HitRegion>,
         _decorative: bool,
+        _hosted: Option<&ExpandedNode>,
     ) {
         if region.is_some() {
             self.placed.insert(path, transform);
         }
     }
 
-    fn hosted(&mut self, _node: &ExpandedNode, _child: Self::Output) {}
+    fn hosted(&mut self, _: &ExpandedNode, _: Self::Output, _: Transform) {}
 
     fn invalid_geometry(&mut self, (): (), error: GeometryError) {
         self.error = Some(error);
@@ -100,15 +102,24 @@ impl Host for &mut Poses {
 
     fn pressable(
         &mut self,
-        _path: InternId,
+        path: InternId,
         _presses: Presses,
         _owner: InputOwner,
         _child: Self::Output,
         _size: Option<SizeSpec>,
+        transform: Transform,
     ) {
+        self.placed.insert(path, transform);
     }
 
-    fn scroll(&mut self, _id: InternId, _child: Self::Output, _size: Option<SizeSpec>) {}
+    fn scroll(
+        &mut self,
+        _id: InternId,
+        _child: Self::Output,
+        _section: Option<[Self::Output; 2]>,
+        _size: Option<SizeSpec>,
+    ) {
+    }
 
     fn slot(&mut self, _children: Vec<GroupMount<Self::Output>>, _size: Option<SizeSpec>) {}
 

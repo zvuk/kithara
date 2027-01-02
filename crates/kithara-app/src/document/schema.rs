@@ -52,6 +52,7 @@ pub(crate) struct Document {
     pub(crate) file: FileConfigPatch,
     pub(crate) flush: FlushPolicyPatch,
     pub(crate) hls: HlsConfigPatch,
+    pub(crate) limiter: Limiter,
     pub(crate) net: NetOptionsPatch,
     pub(crate) play_worker: PlayWorkerConfigPatch,
     pub(crate) playlist: Playlist,
@@ -67,6 +68,13 @@ pub(crate) struct Document {
     pub(crate) ui: UiConfigPatch,
     pub(crate) worker: WorkerConfigPatch,
     pub(crate) warp: WarpConfigPatch,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Limiter {
+    pub(crate) release_ms: kithara::effects::ReleaseMs,
+    pub(crate) lookahead_ms: kithara::effects::LookaheadMs,
 }
 
 fn deserialize_app<'de, D>(deserializer: D) -> Result<AppConfigPatch, D::Error>

@@ -28,7 +28,7 @@ mod tests {
         draw::Pt,
         expand::{Binding, BindingKind, ControlSpec, ExpandedNode},
         lottie::builtin_artwork,
-        module::{ButtonStyle, ChromeStyle, IconName, Motion, Pose, WaveStyle},
+        module::{ButtonStyle, ChromeStyle, IconName, Motion, Pose, VuStereoStyle, WaveStyle},
         registry::SECONDS,
         render::{ControlAction, Ctx, ReadValue, Reads},
         source::SourceResolver,
@@ -223,13 +223,35 @@ mod tests {
     }
 
     #[kithara::test(timeout(Long))]
+    fn recorder_displays_the_demo_levels_without_a_volume_write() {
+        let ui = page("atoms");
+        let mut found = false;
+        each_control_site(&ui, &mut |path, spec, read, write| {
+            if path == "atoms/meters/recorder" {
+                assert!(matches!(
+                    spec,
+                    ControlSpec::VuStereo {
+                        style: VuStereoStyle::Recorder
+                    }
+                ));
+                assert_eq!(
+                    read.map(|binding| ui.resolve(binding.key)),
+                    Some("demo.levels")
+                );
+                assert!(write.is_none());
+                found = true;
+            }
+        });
+        assert!(found);
+    }
+
+    #[kithara::test(timeout(Long))]
     #[case::meters(
         "atoms",
         "meters",
         |path| path.contains("/meters/"),
         &[
             ("atoms/meters/stereo", "stereo-meter"),
-            ("atoms/meters/recorder", "stereo-meter"),
             ("atoms/meters/vertical-120", "vertical-vu"),
             ("atoms/meters/vertical-64", "vertical-vu"),
         ],
@@ -288,6 +310,42 @@ mod tests {
             ("faders/default", "fader"),
             ("faders/vertical", "vertical-vu"),
             ("faders/volume", "fader"),
+        ],
+    )]
+    #[case::routing(
+        "routing",
+        "routing",
+        |path| path.starts_with("routing/") && !path.contains("/two-") && !path.contains("/four-"),
+        &[
+            ("routing/controls/arc-alone", "knob"),
+            ("routing/controls/bar-disabled", "knob"),
+            ("routing/controls/bar-insert", "knob"),
+            ("routing/controls/bar-insert-full", "knob"),
+            ("routing/controls/bar-insert-zero", "knob"),
+            ("routing/controls/bar-off", "knob"),
+            ("routing/controls/bar-send", "knob"),
+            ("routing/controls/bar-send-zero", "knob"),
+            ("routing/controls/disabled", "knob"),
+            ("routing/controls/insert-full", "knob"),
+            ("routing/controls/insert-zero", "knob"),
+            ("routing/controls/live", "knob"),
+            ("routing/controls/menu-disabled", "route"),
+            ("routing/controls/menu-insert", "route"),
+            ("routing/controls/menu-insert-full", "route"),
+            ("routing/controls/menu-insert-zero", "route"),
+            ("routing/controls/menu-off", "route"),
+            ("routing/controls/menu-send", "route"),
+            ("routing/controls/menu-send-zero", "route"),
+            ("routing/controls/off", "knob"),
+            ("routing/controls/send-full", "knob"),
+            ("routing/controls/send-zero", "knob"),
+            ("routing/controls/step-disabled", "route"),
+            ("routing/controls/step-insert", "route"),
+            ("routing/controls/step-insert-full", "route"),
+            ("routing/controls/step-insert-zero", "route"),
+            ("routing/controls/step-off", "route"),
+            ("routing/controls/step-send", "route"),
+            ("routing/controls/step-send-zero", "route"),
         ],
     )]
     #[case::tree(
@@ -359,6 +417,7 @@ mod tests {
             ("gallery/chrome/item", "activation"),
             ("gallery/clock/item", "activation"),
             ("gallery/custom/item", "activation"),
+            ("gallery/context/item", "activation"),
             ("gallery/faders/item", "activation"),
             ("gallery/fill/item", "activation"),
             ("gallery/library2/item", "activation"),
@@ -371,6 +430,7 @@ mod tests {
             ("gallery/motion/item", "activation"),
             ("gallery/objects/item", "activation"),
             ("gallery/pivot/item", "activation"),
+            ("gallery/routing/item", "activation"),
             ("gallery/scene/item", "activation"),
             ("gallery/search/item", "activation"),
             ("gallery/settings/item", "activation"),
@@ -417,10 +477,15 @@ mod tests {
             ControlSpec::ContextBar { .. } => &["picker"],
             ControlSpec::Crossfader { .. } => &["crossfader"],
             ControlSpec::Fader { .. } => &["fader"],
-            ControlSpec::Knob { .. } => &["knob"],
+            ControlSpec::Knob { .. }
+            | ControlSpec::BipolarKnob { .. }
+            | ControlSpec::RouteBar { .. } => &["knob"],
+            ControlSpec::DualRingKnob { .. } => &["route"],
             ControlSpec::Segmented { .. } => &["segmented"],
             ControlSpec::Table { .. } => &["track-list"],
-            ControlSpec::VuStereo { .. } => &["stereo-meter"],
+            ControlSpec::VuStereo {
+                style: VuStereoStyle::Main,
+            } => &["stereo-meter"],
             ControlSpec::VuVertical { .. } => &["vertical-vu"],
             ControlSpec::Tree { .. } => &["scroll", "text-input"],
             ControlSpec::Search => &["text-input"],

@@ -9,11 +9,11 @@ use super::{
     super::{
         Queue,
         slots::{LoadState, Role},
-        types::{Target, TargetBound},
+        types::{MaterialEntry, Target, TargetBound},
     },
     request::{TransitionRequest, idle_preload},
 };
-use crate::{QueueError, TrackStatus};
+use crate::{AdvanceReason, QueueError, TrackStatus};
 
 impl<S, F> Queue<S, F>
 where
@@ -183,6 +183,19 @@ where
         Ok(())
     }
 
+    fn check_retarget(&mut self, request: TransitionRequest) -> Result<(), PlayError> {
+        if matches!(request.at, When::At(_)) {
+            if self.target.is_some_and(|target| target.material.is_some()) {
+                return Err(PlayError::NotReady);
+            }
+            self.refuse_exact_under_custody(request.id)
+        } else if request.playing {
+            self.check_material_play(request.at)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Rewrites the armed transition a request names again. An exact entry is
     /// admitted before the rewrite replaces anything: its refusal, or an entry
     /// that cannot proceed now, restores the transition as it stood. Replacing
@@ -206,12 +219,13 @@ where
         let withdrawn = self
             .pending_handover
             .is_some_and(|pending| pending.item == id);
-        if matches!(at, When::At(_)) {
-            self.refuse_exact_under_custody(id)?;
-        }
+        self.check_retarget(request)?;
         let replace_pending_manual =
             matches!(at, When::At(frame) if self.same_frame_pending_manual(id, frame));
-        if self.target.is_some_and(|target| target.auto) || replace_pending_manual {
+        if self.target.is_some_and(|target| target.auto)
+            || replace_pending_manual
+            || reason == AdvanceReason::RemovedCurrent && withdrawn
+        {
             self.withdraw_transition(out)?;
         }
         let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
@@ -228,6 +242,9 @@ where
         target.settings = settings;
         target.transition = transition;
         target.reason = reason;
+        target.material = target
+            .material
+            .or_else(|| MaterialEntry::for_reason(reason));
         let load = self
             .incoming_index(id)
             .and_then(|index| self.active.get(index))

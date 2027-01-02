@@ -185,7 +185,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "the deep-fuzz lane runs this as `just test fuzz-custody acceptance`"]
+    #[ignore = "run: just test run --lane=tooling --run-ignored=only '--narrow=package(=xtask) & test(=fuzz::custody::command::tests::fuzz_custody_fresh_consumer_replay)'"]
     fn fuzz_custody_fresh_consumer_replay() {
         acceptance::run(&crate::testing::workspace::root()).expect("custody acceptance");
     }

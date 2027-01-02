@@ -1,12 +1,13 @@
 use arc_swap::ArcSwap;
 use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
+use kithara_command::Seq;
 use kithara_events::{EventReceiver, EventSet, TrackId};
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{
-    DeckMixSettings, DeckMixerConfig, DeckSnapshot, EngineLoadSnapshot, LayoutRevision, PlayError,
-    Player, PlayerStatus, Position, SlotSnapshot, Track, TrackFactory, TrackSettings,
-    TrackSnapshot, TrackStatus as PlayingStatus, WarpControls,
+    DeckMixSettings, DeckMixerConfig, DeckParameter, DeckSnapshot, EngineLoadSnapshot, FxTarget,
+    LayoutRevision, ParameterSnapshot, PlayError, Player, PlayerStatus, Position, SlotSnapshot,
+    Track, TrackFactory, TrackSettings, TrackSnapshot, TrackStatus as PlayingStatus, WarpControls,
 };
 use kithara_signal::SessionFrame;
 
@@ -19,19 +20,23 @@ use crate::{
 
 #[derive(Clone)]
 pub(super) struct DeckObservation {
+    pub(super) pending: Vec<(Seq, DeckParameter)>,
     pub(super) mix: DeckMixSettings,
     pub(super) mixer: DeckSnapshot,
     pub(super) suspended: bool,
-    pub(super) meter_activation: Option<kithara_command::Seq>,
+    pub(super) meter_activation: Option<Seq>,
+    pub(super) pending_eq_layout: Option<(LayoutRevision, usize)>,
 }
 
 impl DeckObservation {
     pub(super) fn new(config: DeckMixerConfig) -> Self {
         Self {
+            pending: Vec::new(),
             mix: config.mix(),
             mixer: DeckSnapshot::new(config.slots(), config.eq_bands()),
             suspended: false,
             meter_activation: None,
+            pending_eq_layout: None,
         }
     }
 }
@@ -77,6 +82,46 @@ impl<S> QueueSnapshot<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(super) fn applied_rate(&self) -> f32 {
+        if self.deck.suspended {
+            return 0.0;
+        }
+        self.track
+            .as_ref()
+            .filter(|track| {
+                track.consumed_epoch.is_some()
+                    && matches!(track.status, PlayingStatus::Playing { .. })
+            })
+            .map_or(0.0, |track| track.speed)
+    }
+
+    /// True until the queue publishes a filter or route edit or its refusal.
+    #[must_use]
+    pub fn edit_pending(&self, seq: Seq) -> bool {
+        self.deck.pending.iter().any(|(edit, _)| *edit == seq)
+    }
+
+    /// The observed route, including its value and manual authority, if the unit exists.
+    #[must_use]
+    pub fn fx_route(&self, unit: usize) -> Option<ParameterSnapshot> {
+        self.deck.mixer.parameter(DeckParameter::Fx {
+            unit,
+            target: FxTarget::Route,
+        })
+    }
+
+    /// Mix settings applied by the deck's last receipt.
+    #[must_use]
+    pub const fn mix_settings(&self) -> DeckMixSettings {
+        self.deck.mix
+    }
+
+    fn position_seconds(&self) -> Option<f64> {
+        self.requested_position
+            .or_else(|| self.track.as_ref().map(|track| track.position))
+            .map(|position| position.as_secs_f64())
+    }
+
     /// Binds the seek to the voice shown in this snapshot.
     /// # Errors
     /// Returns an error if the media time is out of range or the receiver is absent.
@@ -90,27 +135,11 @@ where
                 segment: track.segment,
                 to,
             },
-            None => QueueCommand::Seek { to },
+            None => QueueCommand::SeekEmpty {
+                to,
+                revision: self.revision,
+            },
         })
-    }
-
-    fn position_seconds(&self) -> Option<f64> {
-        self.requested_position
-            .or_else(|| self.track.as_ref().map(|track| track.position))
-            .map(|position| position.as_secs_f64())
-    }
-
-    pub(super) fn applied_rate(&self) -> f32 {
-        if self.deck.suspended {
-            return 0.0;
-        }
-        self.track
-            .as_ref()
-            .filter(|track| {
-                track.consumed_epoch.is_some()
-                    && matches!(track.status, PlayingStatus::Playing { .. })
-            })
-            .map_or(0.0, |track| track.speed)
     }
 }
 
@@ -205,7 +234,9 @@ where
                 track.duration = self.tracks.known_duration(track.item, track.duration);
             }
         }
-        let requested_position = self.held_position.map(SeekPosition::target);
+        let requested_position = self
+            .material_position()
+            .or_else(|| self.held_position.map(SeekPosition::target));
         let slot = track
             .as_ref()
             .and_then(|track| track.slot)
@@ -355,12 +386,6 @@ where
         snapshot.rows.iter().position(|row| row.entry.id == id)
     }
 
-    /// True while the mixer fades out an outgoing track.
-    #[must_use]
-    pub fn is_crossfading(&self) -> bool {
-        self.view.read().crossfade_active
-    }
-
     /// The current receiver's track and `EventMeta::origin` after handover.
     #[must_use]
     pub fn current_signal_origin(&self) -> Option<(TrackId, u64)> {
@@ -402,6 +427,12 @@ where
         self.view.read().follows_host
     }
 
+    /// True while the mixer fades out an outgoing track.
+    #[must_use]
+    pub fn is_crossfading(&self) -> bool {
+        self.view.read().crossfade_active
+    }
+
     #[must_use]
     pub fn is_playing(&self) -> bool {
         let snapshot = self.view.read();
@@ -410,12 +441,6 @@ where
                 .track
                 .as_ref()
                 .is_some_and(|track| matches!(track.status, PlayingStatus::Playing { .. }))
-    }
-
-    /// Mix settings applied by the deck's last receipt.
-    #[must_use]
-    pub fn mix_settings(&self) -> DeckMixSettings {
-        self.view.read().deck.mix
     }
 
     pub(super) fn output_window(&self) -> Option<kithara_play::OutputMeterReport> {
@@ -553,6 +578,15 @@ where
             #[must_use]
             #[call(applied_rate)]
             pub fn rate(&self) -> f32;
+            /// True until the queue publishes a filter or route edit or its refusal.
+            #[must_use]
+            pub fn edit_pending(&self, seq: Seq) -> bool;
+            /// The observed route, including its value and manual authority, if the unit exists.
+            #[must_use]
+            pub fn fx_route(&self, unit: usize) -> Option<ParameterSnapshot>;
+            /// Mix settings applied by the deck's last receipt.
+            #[must_use]
+            pub fn mix_settings(&self) -> DeckMixSettings;
         }
         to self.view.read().rows {
             #[must_use]
@@ -808,5 +842,54 @@ mod tests {
             Some(180.0)
         );
         assert_eq!(queue.control().track_duration_seconds(other_id), None);
+    }
+
+    #[kithara::test]
+    fn snapshot_retains_pending_route_and_filter_across_later_publications() {
+        use kithara_command::mailbox;
+        use kithara_play::FilterKnob;
+        use kithara_render::bridge::FxSnapshot;
+
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
+        let (postbox, _mailbox) = mailbox::<(), ()>();
+        let first = postbox.post(()).expect("open").seq();
+        let second = postbox.post(()).expect("open").seq();
+        let low_pass = FilterKnob::checked(-0.45).expect("low pass");
+        let high_pass = FilterKnob::checked(0.65).expect("high pass");
+
+        let mut pending = (*queue.view.read()).clone();
+        pending.deck.pending = vec![
+            (
+                first,
+                DeckParameter::Fx {
+                    unit: 0,
+                    target: FxTarget::Route,
+                },
+            ),
+            (second, DeckParameter::Filter),
+        ];
+        pending.deck.mix = DeckMixSettings::builder().filter(low_pass).build();
+        queue.view.publish(pending);
+        let held = queue.control().snapshot();
+
+        let mut settled = (*held).clone();
+        settled.deck.pending.clear();
+        settled.deck.mixer.fx.push(FxSnapshot::default());
+        settled.deck.mix = DeckMixSettings::builder().filter(high_pass).build();
+        queue.view.publish(settled);
+
+        assert!(held.edit_pending(first));
+        assert!(held.edit_pending(second));
+        assert_eq!(held.fx_route(0), None);
+        assert_eq!(held.mix_settings().filter(), low_pass);
+
+        let latest = queue.control().snapshot();
+        assert!(!latest.edit_pending(first));
+        assert!(!latest.edit_pending(second));
+        assert_eq!(latest.fx_route(0), Some(ParameterSnapshot::default()));
+        assert_eq!(latest.mix_settings().filter(), high_pass);
     }
 }

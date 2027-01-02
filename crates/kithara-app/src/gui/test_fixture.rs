@@ -6,6 +6,10 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use kithara::{
     assets::StorageBackend,
     download::{Downloader, DownloaderConfig},
+    host::{
+        DEFAULT_MAX_SAMPLE_RATE, FxRackSnapshot, HostSettings, production_fx_rack,
+        production_master_fx,
+    },
     net::{HttpClient, NetOptions},
     platform::{
         CancelToken,
@@ -38,7 +42,7 @@ use crate::{
     config::{AppConfig, AppDrm},
     document::{Config, SettingsSource},
     engine::{EngineSnapshot, Envelope},
-    pools::{self, AppStore, AppWorker, PoolsSection},
+    pools::{self, AppPools, AppStore, AppWorker, PoolsSection},
     theme::Palette,
 };
 
@@ -69,6 +73,18 @@ pub(super) fn config(runtime: &Handle) -> AppConfig {
         .worker(worker)
         .store(store)
         .build()
+}
+
+pub(super) fn studio_rack() -> FxRackSnapshot {
+    let master = production_master_fx::<AppPools>();
+    let slots = master
+        .iter()
+        .map(|slot| (slot.parameters(), slot.choices()));
+    let rack = production_fx_rack::<AppPools>(
+        HostSettings::default().sample_rate(),
+        DEFAULT_MAX_SAMPLE_RATE,
+    );
+    FxRackSnapshot::new(rack.iter().map(|slot| slot.parameters()), slots)
 }
 
 pub(super) fn runtime() -> Runtime {
@@ -142,19 +158,25 @@ pub(super) fn mount(
 pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) -> Kithara {
     let (commands, _) = mpsc::unbounded_channel();
     let preferences = TempDir::new().expect("a private preferences directory");
+    let ui_wake = super::wake::UiWake::new();
     let boot = Boot {
-        ui: AppUi::new(package, &UiConfig::default(), runtime.clone()).expect("the UI compiles"),
+        ui: AppUi::new(
+            package,
+            &super::menu::prepared(&UiConfig::default()),
+            runtime.clone(),
+        )
+        .expect("the UI compiles"),
         snapshots: Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished())),
         library,
         #[cfg(not(target_arch = "wasm32"))]
-        picker: super::library::Explorer::registered(None, runtime.clone()).1,
+        picker: super::library::Explorer::registered(None, runtime.clone(), ui_wake.clone()).1,
         palette: Palette::default(),
         settings: settings(runtime, &preferences.path().join("preferences.yaml")),
         #[cfg(feature = "masonry")]
-        ui_config: UiConfig::default(),
+        ui_config: super::menu::prepared(&UiConfig::default()),
         commands,
         config_path: String::new(),
-        ui_wake: super::wake::UiWake::default(),
+        ui_wake,
     };
     Kithara::mounted(boot, Id::unique())
 }
@@ -221,15 +243,6 @@ impl Probe {
         })
     }
 
-    pub(super) fn registered(label: &'static str) -> (Registration, Rc<RefCell<Calls>>) {
-        let calls = Rc::new(RefCell::new(Calls::default()));
-        let told = Rc::clone(&calls);
-        let registration = super::library::listed(Self::ID, move |text| {
-            Ok(Box::new(Self::new(label, text, told)?))
-        });
-        (registration, calls)
-    }
-
     pub(super) fn faulted(
         label: &'static str,
         reason: kithara_app_library::SourceFault,
@@ -241,23 +254,32 @@ impl Probe {
             }))
         })
     }
+
+    pub(super) fn registered(label: &'static str) -> (Registration, Rc<RefCell<Calls>>) {
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let told = Rc::clone(&calls);
+        let registration = super::library::listed(Self::ID, move |text| {
+            Ok(Box::new(Self::new(label, text, told)?))
+        });
+        (registration, calls)
+    }
 }
 
 impl LibrarySource for Probe {
-    fn capabilities(&self) -> kithara_app_library::SourceCapabilities {
-        kithara_app_library::SourceCapabilities {
-            can_search: true,
-            offline_supported: true,
-            ..kithara_app_library::SourceCapabilities::default()
-        }
-    }
-
     fn analysis_key(&self, _row: usize) -> Option<&str> {
         None
     }
 
     fn branch(&self) -> &BranchNode {
         &self.branch
+    }
+
+    fn capabilities(&self) -> kithara_app_library::SourceCapabilities {
+        kithara_app_library::SourceCapabilities {
+            can_search: true,
+            offline_supported: true,
+            ..kithara_app_library::SourceCapabilities::default()
+        }
     }
 
     fn expand(&mut self, node: &str) {
@@ -394,9 +416,19 @@ pub(super) mod retained {
         writable: bool,
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
-        let (runtime, config) = super::runtime_and_config();
         let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
-        let (commands, _receiver) = mpsc::unbounded_channel();
+        studio_over(plugins, size, snapshots, (preferences, writable), check);
+    }
+
+    pub(in crate::gui) fn studio_over(
+        plugins: Vec<Registration>,
+        size: (u32, u32),
+        snapshots: Arc<ArcSwap<EngineSnapshot>>,
+        (preferences, writable): (&str, bool),
+        check: impl FnOnce(&mut Ui<'_, Studio>),
+    ) -> usize {
+        let (runtime, config) = super::runtime_and_config();
+        let (commands, receiver) = mpsc::unbounded_channel();
         let directory = TempDir::new().expect("a private preferences directory");
         let path = directory.path().join("preferences.yaml");
         fs::write(&path, preferences).expect("the preferences file");
@@ -417,9 +449,11 @@ pub(super) mod retained {
             settings,
         );
         let package = Rc::clone(&boot.ui.package);
+        let ui_config = boot.ui_config.clone();
         let mut ui = Ui::new(
             Studio::new(boot),
             Config::builder()
+                .settings(&ui_config)
                 .endpoints(package.registry())
                 .resolver(package.resolver())
                 .text(package.text())
@@ -429,6 +463,7 @@ pub(super) mod retained {
         )
         .unwrap_or_else(|error| panic!("the studio must mount: {error}"));
         check(&mut ui);
+        receiver.len()
     }
 
     pub(in crate::gui) fn tree_row(ui: &mut Ui<'_, Studio>, row: u8) -> Pt {
@@ -458,14 +493,16 @@ pub(super) mod retained {
         }
     }
 
-    pub(in crate::gui) fn press(ui: &mut Ui<'_, Studio>, path: &str) {
+    pub(in crate::gui) fn centre(ui: &mut Ui<'_, Studio>, path: &str) -> Pt {
         let at = laid(ui, path).unwrap_or_else(|| panic!("`{path}` must be laid out"));
-        click(
-            ui,
-            Pt {
-                x: at.x + at.w / 2.0,
-                y: at.y + at.h / 2.0,
-            },
-        );
+        Pt {
+            x: at.x + at.w / 2.0,
+            y: at.y + at.h / 2.0,
+        }
+    }
+
+    pub(in crate::gui) fn press(ui: &mut Ui<'_, Studio>, path: &str) {
+        let at = centre(ui, path);
+        click(ui, at);
     }
 }

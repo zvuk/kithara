@@ -14,6 +14,29 @@ use super::{
 };
 use crate::immediate::Immediate;
 
+#[kithara::test]
+#[case::wave(
+    r#"Wave(id:"control",read:Model(id:"demo.wave"),write:Parameter(id:"demo.seek"))"#,
+    Named::Press
+)]
+#[case::volume(r#"Fader(id:"control",size:(w:Fill,h:Fill),style:Volume,read:Parameter(id:"player.output.volume"),write:Parameter(id:"player.output.volume"))"#, Named::Wheel)]
+fn masked_stage_keeps_hosted_input(#[case] control: &str, #[case] gesture: Named) {
+    let skin = skin();
+    let play = |dx: f32| {
+        let root = format!(
+            r#"Stage(id:"stage",size:(w:Fill,h:Fill),children:[Object(id:"cover",transform:(position:({dx:?},0.)),hit_region:Disk(center:(120.,60.),radius:120.),child:{control})])"#
+        );
+        let doc = Fixture::new(&root).compiled();
+        let mut host = Immediate::mount(Census::new(&skin), &doc, &skin, (WIDTH, HEIGHT));
+        let x = 120. + dx;
+        assert!(played(gesture, &mut host, Pt { x, y: 60. }).took);
+        host.app().published().to_vec()
+    };
+    let events = play(0.);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events, play(30.));
+}
+
 const TRAVEL: f32 = 24.0;
 
 struct Retained<'a> {

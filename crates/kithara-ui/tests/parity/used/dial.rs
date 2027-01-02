@@ -1,13 +1,15 @@
-use std::cell::Cell;
+use std::{cell::Cell, sync::LazyLock};
 
 use iced::{
     keyboard::{
-        Key::Named as NamedKey,
+        Key::{Character, Named as NamedKey},
         Modifiers as IcedModifiers,
         key::{Code, Named},
     },
     mouse::{
+        self,
         Button::Right,
+        Cursor,
         Event::{ButtonPressed, ButtonReleased},
     },
 };
@@ -19,6 +21,7 @@ use kithara_ui::{
     builtin,
     draw::{Pt, Rect},
     error::UiDocError,
+    ids::SourceUri,
     interact::{
         Input, InputMethod, Key, MOUSE, Modifiers, PointerButton, PointerId, PointerInput,
         PointerPhase,
@@ -28,9 +31,10 @@ use kithara_ui::{
         EndpointDesc, MapEndpoints, ValueKind,
     },
     render::{ReadValue, Reads, ScalarRange, Skin, UiEvent, WriteValue},
-    skin::ColorRole,
+    skin::{ColorRole, parse_skin_over},
     source::MemResolver,
 };
+use num_traits::cast::AsPrimitive;
 
 use self::Act::{
     Blur, Commit, Disable, Hide, HoldEnter, Press, Release, Resize, Shift, Touch, Travel, Wheel,
@@ -43,23 +47,23 @@ use super::{
 use crate::immediate::Immediate;
 
 pub(super) const WINDOW: (u32, u32) = (120, 200);
-const WIDE: Act = Resize((240, 200));
+pub(super) const WIDE: Act = Resize((240, 200));
 const TURN: Act = Travel(0.0, 14.0);
-const DIAL: &str = "demo/dial";
+pub(super) const DIAL: &str = "demo/dial";
 pub(super) const MASTER: &str = r#"TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
 const TAB: &str = "demo/tab";
 pub(super) const MODULES: [&str; 2] = ["page", "app-bar"];
-const DOWN: Act = Act::Key(Key::ArrowDown, Named::ArrowDown, Code::ArrowDown);
+pub(super) const DOWN: Act = Act::Key(Key::ArrowDown, Named::ArrowDown, Code::ArrowDown);
 const KEYS: &[Act] = &[
     UP, RIGHT, DOWN, LEFT, HOME, DOWN, UP, END, UP, ENTER, UP, SPACE,
 ];
 const TITLE: &str = r#"hint: Model(id: "fixture.title")"#;
-const UP: Act = Act::Key(Key::ArrowUp, Named::ArrowUp, Code::ArrowUp);
-const LEFT: Act = Act::Key(Key::ArrowLeft, Named::ArrowLeft, Code::ArrowLeft);
+pub(super) const UP: Act = Act::Key(Key::ArrowUp, Named::ArrowUp, Code::ArrowUp);
+pub(super) const LEFT: Act = Act::Key(Key::ArrowLeft, Named::ArrowLeft, Code::ArrowLeft);
 const RIGHT: Act = Act::Key(Key::ArrowRight, Named::ArrowRight, Code::ArrowRight);
-const HOME: Act = Act::Key(Key::Home, Named::Home, Code::Home);
-const ESC: Act = Act::Key(Key::Escape, Named::Escape, Code::Escape);
-const END: Act = Act::Key(Key::End, Named::End, Code::End);
+pub(super) const HOME: Act = Act::Key(Key::Home, Named::Home, Code::Home);
+pub(super) const ESC: Act = Act::Key(Key::Escape, Named::Escape, Code::Escape);
+pub(super) const END: Act = Act::Key(Key::End, Named::End, Code::End);
 pub(super) const ENTER: Act = Act::Key(Key::Enter, Named::Enter, Code::Enter);
 pub(super) const SPACE: Act = Act::Key(Key::Space, Named::Space, Code::Space);
 
@@ -75,23 +79,30 @@ pub(super) enum Act {
     Wheel,
     Shift(bool),
     Key(Key<'static>, Named, Code),
+    Zero,
     Disable,
     Enable,
     Secondary,
     RightUp,
+    MiddleDown,
+    MiddleUp,
+    RightAgain,
+    Unnamed,
     Hide,
     Touch,
+    Finger(PointerPhase, f32),
 }
 
 pub(super) const CLICK: [Act; 2] = [Press, Release];
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Desk {
     value: f64,
     answer: Option<f64>,
     disabled: Cell<bool>,
     gone: Cell<bool>,
-    front: usize,
+    pub(super) front: usize,
+    skin: &'static Skin,
     pub(super) published: Vec<UiEvent>,
 }
 
@@ -99,7 +110,29 @@ impl Desk {
     pub(super) fn at(value: f64) -> Self {
         Self {
             value,
-            ..Self::default()
+            answer: None,
+            disabled: Cell::default(),
+            gone: Cell::default(),
+            front: 0,
+            skin: builtin::skin(),
+            published: Vec::new(),
+        }
+    }
+
+    pub(super) fn styled(value: f64) -> Self {
+        static SKIN: LazyLock<Skin> = LazyLock::new(|| {
+            let origin = SourceUri("dial.kskin.ron".to_owned());
+            let patch = r#"(schema: "kithara.skin", version: 1, id: "dial",
+            overrides: {"demo/dial": (bipolar_knob: (step: 0.25),
+                dual_ring_knob: (inner_disc_ratio: 0.9))})"#;
+            let doc = parse_skin_over(builtin::skin_doc(), patch, &origin)
+                .expect("the dial fixture must contain a valid skin override");
+            Skin::resolve(doc, builtin::text_doc(), &origin, &builtin::resolver())
+                .expect("the dial skin must resolve with the built-in assets")
+        });
+        Self {
+            skin: &SKIN,
+            ..Self::at(value)
         }
     }
 }
@@ -118,6 +151,7 @@ impl Reads for Desk {
             "fixture.dial" => (!self.gone.get()).then_some(ReadValue::Scalar(self.value)),
             "fixture.disabled" => Some(ReadValue::Bool(self.disabled.get())),
             "fixture.locked" => Some(ReadValue::Bool(self.value > 0.65)),
+            "fixture.mode" => Some(ReadValue::Scalar(self.front.as_())),
             "fixture.front0" => Some(ReadValue::Bool(self.front == 0)),
             "fixture.front1" => Some(ReadValue::Bool(self.front == 1)),
             "fixture.front2" => (!self.gone.get()).then_some(ReadValue::Bool(self.front == 2)),
@@ -141,7 +175,7 @@ impl App for Desk {
     }
 
     fn skin(&self) -> &Skin {
-        builtin::skin()
+        self.skin
     }
 
     fn update(&mut self, event: UiEvent) {
@@ -151,6 +185,7 @@ impl App for Desk {
                     self.value = self.answer.unwrap_or(*value);
                 }
                 ("fixture.reset", WriteValue::Trigger) => self.value = 0.975,
+                ("fixture.mode", WriteValue::Index(mode)) => self.front = *mode,
                 ("fixture.show0", WriteValue::Trigger) => self.front = 0,
                 ("fixture.show1", WriteValue::Trigger) => self.front = 1,
                 ("fixture.show2", WriteValue::Trigger) => self.front = 2,
@@ -161,7 +196,7 @@ impl App for Desk {
     }
 }
 
-fn endpoints() -> MapEndpoints {
+pub(super) fn endpoints() -> MapEndpoints {
     let mut endpoints = MapEndpoints::default();
     let mut add = |cat, id: &str, kind| endpoints.insert(cat, id, EndpointDesc::new(kind));
     for cat in [Model, Parameter] {
@@ -178,6 +213,9 @@ fn endpoints() -> MapEndpoints {
     for name in ["reset", "show0", "show1", "show2"] {
         add(Command, &format!("fixture.{name}"), ValueKind::Trigger);
     }
+    add(Model, "fixture.mode", ValueKind::Scalar);
+    add(Command, "fixture.mode", ValueKind::Index);
+    add(Command, "fixture.select", ValueKind::Index);
     add(Model, "fixture.title", ValueKind::Text);
     add(Parameter, "ui.preset", ValueKind::Text);
     endpoints
@@ -202,7 +240,7 @@ fn toward(origin: Pt, to: Pt) -> Act {
     Travel(to.x - origin.x, origin.y - to.y)
 }
 
-fn config<'a>(endpoints: &'a MapEndpoints, resolver: &'a MemResolver) -> Config<'a> {
+pub(super) fn config<'a>(endpoints: &'a MapEndpoints, resolver: &'a MemResolver) -> Config<'a> {
     Config::builder()
         .endpoints(endpoints)
         .resolver(resolver)
@@ -223,6 +261,7 @@ pub(super) fn retained<R>(
     let mut at = aim;
     for act in [Travel(0.0, 0.0)].iter().chain(acts) {
         play(&mut ui, &mut at, *act);
+        ui.scene().expect("the window draws after each act");
     }
     check(&mut ui, aim)
 }
@@ -234,25 +273,50 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
         modifiers,
         text: None,
     };
-    let button = matches!(act, Act::Secondary | Act::RightUp).then_some(PointerButton::Secondary);
+    let button = match act {
+        Act::Secondary | Act::RightUp => Some(PointerButton::Secondary),
+        Act::MiddleDown | Act::MiddleUp => Some(PointerButton::Auxiliary),
+        _ => None,
+    };
     let point = |id, phase, at| Input::Pointer(PointerInput::new(id, button, phase, Some(at), 1));
     match act {
-        Commit(text) => drop(ui.input(Input::InputMethod(InputMethod::Commit(text)))),
+        Commit(text) => {
+            let _ = ui.input(Input::InputMethod(InputMethod::Commit(text)));
+        }
         Blur => ui.blur(),
-        HoldEnter => drop(ui.input(down(Key::Enter))),
+        HoldEnter => {
+            let _ = ui.input(down(Key::Enter));
+        }
         Resize(size) => ui.resize(size, 1.0),
-        Press | Act::Secondary => drop(ui.input(point(MOUSE, PointerPhase::Down, *at))),
+        Press | Act::Secondary | Act::MiddleDown => {
+            let _ = ui.input(point(MOUSE, PointerPhase::Down, *at));
+        }
         Travel(across, up) => {
             *at = super::rack::pt(at.x + across, at.y - up);
             ui.input(point(MOUSE, PointerPhase::Move, *at));
         }
-        Release | Act::RightUp => drop(ui.input(point(MOUSE, PointerPhase::Up, *at))),
-        Wheel => drop(ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)))),
-        Shift(held) => drop(ui.input(Input::ModifiersChanged(Modifiers::new(
-            false, false, false, held,
-        )))),
+        Release | Act::RightUp | Act::MiddleUp => {
+            let _ = ui.input(point(MOUSE, PointerPhase::Up, *at));
+        }
+        Wheel => {
+            let _ = ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)));
+        }
+        Shift(held) => {
+            let _ = ui.input(Input::ModifiersChanged(Modifiers::new(
+                false, false, false, held,
+            )));
+        }
         Act::Key(key, ..) => {
             ui.input(down(key));
+            ui.input(Input::KeyReleased { key, modifiers });
+        }
+        Act::Zero => {
+            let key = Key::character("0", None);
+            ui.input(Input::KeyPressed {
+                key,
+                modifiers,
+                text: Some("0"),
+            });
             ui.input(Input::KeyReleased { key, modifiers });
         }
         Disable | Act::Enable | Hide => {
@@ -261,6 +325,20 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
                 _ => ui.app().disabled.set(matches!(act, Disable)),
             }
             ui.frame(Duration::ZERO);
+        }
+        Act::RightAgain | Act::Unnamed => {
+            let (button, clicks) = match act {
+                Act::Unnamed => (PointerButton::Other(6), 1),
+                _ => (PointerButton::Secondary, 2),
+            };
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                let input = PointerInput::new(MOUSE, Some(button), phase, Some(*at), clicks);
+                ui.input(Input::Pointer(input));
+            }
+        }
+        Act::Finger(phase, up) => {
+            at.y -= up;
+            ui.input(point(PointerId::finger(0), phase, *at));
         }
         Touch => {
             ui.input(point(PointerId::finger(0), PointerPhase::Down, *at));
@@ -277,7 +355,8 @@ pub(super) fn immediate<R>(
     check: impl FnOnce(&mut Immediate<'_, Desk>) -> R,
 ) -> R {
     let ui = compile_page(resolver, &endpoints()).expect("the desk must compile");
-    let mut host = Immediate::mount(desk, &ui, builtin::skin(), WINDOW);
+    let skin = desk.skin;
+    let mut host = Immediate::mount(desk, &ui, skin, WINDOW);
     let mut at = aim;
     host.hover_at(at);
     for act in acts {
@@ -299,10 +378,35 @@ pub(super) fn immediate<R>(
             Shift(true) => host.modifiers_at(at, IcedModifiers::SHIFT),
             Shift(false) => host.modifiers_at(at, IcedModifiers::empty()),
             Act::Key(_, named, code) => host.key_at(at, NamedKey(named), code),
+            Act::Zero => host.key_at(at, Character("0".into()), Code::Digit0),
             Act::RightUp => host.play(at.into(), &iced::Event::Mouse(ButtonReleased(Right))),
             Act::Secondary => host.play(at.into(), &iced::Event::Mouse(ButtonPressed(Right))),
+            Act::MiddleUp => host.play(
+                at.into(),
+                &iced::Event::Mouse(ButtonReleased(mouse::Button::Middle)),
+            ),
+            Act::MiddleDown => host.play(
+                at.into(),
+                &iced::Event::Mouse(ButtonPressed(mouse::Button::Middle)),
+            ),
+            Act::RightAgain | Act::Unnamed => {
+                let button = if matches!(act, Act::Unnamed) {
+                    mouse::Button::Other(6)
+                } else {
+                    Right
+                };
+                [ButtonPressed(button), ButtonReleased(button)]
+                    .into_iter()
+                    .fold(false, |took, event| {
+                        host.play(at.into(), &iced::Event::Mouse(event)) | took
+                    })
+            }
             Disable | Act::Enable => host.app().disabled.replace(matches!(act, Disable)),
             Hide => host.app().gone.replace(true),
+            Act::Finger(phase, up) => {
+                at.y -= up;
+                host.finger_at(0, phase, at)
+            }
             Touch => host.touch_at(at),
         };
     }
@@ -311,12 +415,41 @@ pub(super) fn immediate<R>(
 
 type Events = [(&'static str, Vec<UiEvent>); 2];
 
-fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[Act]) -> Events {
+pub(super) fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[Act]) -> Events {
     let (kept, aim) = retained(resolver, desk.clone(), path, acts, |ui, aim| {
         (ui.app().published.clone(), aim)
     });
     let rebuilt = immediate(resolver, desk, aim, acts, |h| h.app().published.clone());
     [("retained", kept), ("immediate", rebuilt)]
+}
+
+pub(super) fn painted(
+    resolver: &MemResolver,
+    path: &str,
+    acts: &[Act],
+    inks: [ColorRole; 2],
+) -> [Vec<ColorRole>; 2] {
+    let palette = &builtin::skin().palette;
+    let (kept, aim) = retained(resolver, Desk::at(0.5), path, acts, |ui, aim| {
+        let word = |ink| paint_color(palette[ink]).premultiply().to_rgba8().to_u32();
+        let scene = ui.scene().expect("the retained host draws");
+        let drawn = scene.encoding().draw_data.iter();
+        let kept = drawn.filter_map(|drawn| inks.into_iter().find(|ink| word(*ink) == *drawn));
+        (kept.collect(), aim)
+    });
+    let at = acts.iter().fold(aim, |at, act| match *act {
+        Travel(across, up) => super::rack::pt(at.x + across, at.y - up),
+        _ => at,
+    });
+    let rebuilt = immediate(resolver, Desk::at(0.5), aim, acts, |host| {
+        let drawn = host.quads_at(Cursor::Available(at.into())).into_iter();
+        let find = |drawn| {
+            inks.into_iter()
+                .find(|ink| iced::Background::Color(palette[*ink].into()) == drawn)
+        };
+        drawn.filter_map(|(.., drawn)| find(drawn)).collect()
+    });
+    [kept, rebuilt]
 }
 
 pub(super) fn rings(resolver: &MemResolver, path: &str, acts: &[Act]) -> [usize; 2] {
@@ -564,7 +697,7 @@ const KNOB: &str =
 const RESET_KNOB: &str = r#"Knob(id: "dial", read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))"#;
 const SPACER: &str = r#"Spacer(id: "wide", size: Some((w: Fill, h: Fixed(40.0))))"#;
 
-fn adaptive(module: &str, base: &str, wide: &str) -> MemResolver {
+pub(super) fn adaptive(module: &str, base: &str, wide: &str) -> MemResolver {
     let bank = r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)), base: {base}, steps: [(from: 180.0, node: {wide})])"#;
     let root = bank.replace("{base}", base).replace("{wide}", wide);
     documents(module, &root)
@@ -735,6 +868,24 @@ fn range_drag(#[case] doc: MemResolver, #[case] acts: &[Act], #[case] lows: &[f6
             let wrote = range(Some(event), "fixture.range", *low, 0.8);
             assert!(wrote, "{host}: {events:?}");
         }
+    }
+}
+
+#[kithara::test]
+#[case::unfocused(&[DOWN, ENTER], 0)]
+#[case::reset(&[Press, Release, ENTER, UP, SPACE], 3)]
+fn mixed_popover_keeps_command_focus(#[case] acts: &[Act], #[case] resets: usize) {
+    let menu = r#"Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start,
+        anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))),
+        content: Column(size: (w: Fixed(80.0), h: Shrink), gap: 0.0, children: [
+            Pressable(id: "a", press: Command(id: "fixture.show0"), button: (name: "A", active: Model(id: "fixture.front0")), child: Spacer(id: "first", size: Some((w: Fill, h: Fixed(24.0))))),
+            Pressable(id: "b", press: Command(id: "fixture.show1"), button: (name: "B", active: Model(id: "fixture.front1")), child: Spacer(id: "second", size: Some((w: Fill, h: Fixed(24.0))))),
+            Pressable(id: "reset", press: Command(id: "fixture.reset"), button: (name: "Reset"), child: Spacer(id: "face", size: Some((w: Fill, h: Fixed(24.0))))),
+        ]))"#;
+    for module in MODULES {
+        let doc = row(module, 0.0, 10.0, menu);
+        let expected = vec![trigger("fixture.reset"); resets];
+        check(&doc, "demo/face", acts, &expected);
     }
 }
 

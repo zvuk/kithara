@@ -401,7 +401,11 @@ fn grouped_mix_is_observed_after_the_deck_receipt(#[by_ref] worker_owner: &Worke
         &mut mixer,
         &mut loads,
         control.clone(),
-        |control| control.mix(When::Next, DeckMixSettingsChange::Muted(true)),
+        |control| {
+            control
+                .mix(When::Next, DeckMixSettingsChange::Muted(true))
+                .map(drop)
+        },
     );
     assert!(control.mix_settings().muted());
     assert_eq!(

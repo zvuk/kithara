@@ -4,6 +4,7 @@ mod handle;
 mod identity;
 mod state;
 
+pub(crate) use acquisition::DiscardCoverage;
 pub use acquisition::{AcquisitionResult, RawWriteHandle, ReadSide, WriteSide};
 pub(crate) use admission::WriteAdmission;
 pub use handle::{BaseReader, BaseWriter};

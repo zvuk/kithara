@@ -27,12 +27,22 @@ struct Grab {
     scale: f32,
 }
 
+/// Vertical origins for the three parts of a scroll with a final section.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Section {
+    pub(crate) leading: f32,
+    pub(crate) header: f32,
+    pub(crate) rows: f32,
+    pub(crate) clip: f32,
+}
+
 /// A bounded window over content taller than itself.
 ///
 /// The host owns the offset, not the document. The document declares the
 /// window, and layout determines how far content can travel. Both hosts keep one
 /// instance so wheel distance and scrollbar drawing match.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, fieldwork::Fieldwork)]
+#[fieldwork(opt_in)]
 pub(crate) struct Window {
     pub(super) snap: Option<Box<Alignment>>,
     pub(super) accum: f32,
@@ -40,21 +50,11 @@ pub(crate) struct Window {
     extent: f32,
     grab: Option<Grab>,
     moved: Option<Instant>,
+    #[field(get(copy, const_fn), vis = "pub(crate)")]
     pub(super) offset: f32,
 }
 
 impl Window {
-    #[cfg(feature = "masonry")]
-    pub(crate) fn for_remount(&self) -> Self {
-        let mut next = self.clone();
-        if let Some(id) = next.contact() {
-            let cancel = PointerInput::new(id, None, PointerPhase::Cancel, None, 0);
-            let _ = next.snap_input(Input::Pointer(cancel), None);
-        }
-        next.let_go();
-        next
-    }
-
     pub(crate) const fn new() -> Self {
         Self {
             snap: None,
@@ -82,6 +82,17 @@ impl Window {
         }
     }
 
+    #[cfg(feature = "masonry")]
+    pub(crate) fn for_remount(&self) -> Self {
+        let mut next = self.clone();
+        if let Some(id) = next.contact() {
+            let cancel = PointerInput::new(id, None, PointerPhase::Cancel, None, 0);
+            let _ = next.snap_input(Input::Pointer(cancel), None);
+        }
+        next.let_go();
+        next
+    }
+
     fn hold(&mut self, origin: f32, scale: f32) {
         self.grab = Some(Grab {
             origin,
@@ -106,6 +117,11 @@ impl Window {
         let travel = self.travel();
         let position = (travel > 0.0).then(|| (self.extent / self.content, self.offset / travel));
         bar.draw(bounds, position, self.thumb_use(over, Instant::now()), list);
+    }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn inherit_grab(&mut self, old: &mut Self) {
+        self.grab = old.grab.take();
     }
 
     fn key(&mut self, key: Key<'_>) -> Outcome<f32> {
@@ -223,6 +239,19 @@ impl Window {
         };
         self.hold(at.y, scale);
         outcome.with_ownership(PointerOwnership::Claim)
+    }
+
+    pub(crate) fn section(&mut self, heights: [f32; 3], extent: f32) -> Section {
+        let [before, height, rows] = heights;
+        let leading = -self.measured(before + height + rows, extent);
+        let origin = leading + before;
+        let header = origin.max(0.0).min(origin + rows);
+        Section {
+            leading,
+            header,
+            rows: origin + height,
+            clip: header + height,
+        }
     }
 
     /// Thumb use state: whether the pointer hovers over it and time since the

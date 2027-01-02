@@ -1,8 +1,8 @@
 use kithara_command::{Rejection, Seq, When};
 use kithara_host::{HostOwner, api::Tempo};
 use kithara_play::{
-    Bound, HostedDeck, PlayError, Player, Settled, Track, TrackClock, TrackCommand, TrackReceipt,
-    TrackStatus,
+    Bound, HostedDeck, PlayError, Player, Position, Settled, Track, TrackClock, TrackCommand,
+    TrackReceipt, TrackStatus,
 };
 use kithara_render::bridge::{DeckEvent, Slot};
 use kithara_signal::{FrameCount, SessionFrame};
@@ -12,11 +12,11 @@ use kithara_test_utils::{bufpool::TestPools, kithara};
 use super::{
     fixtures::{
         Command, Control, Deck, Rig, answer, deck, grid, load, position, provisional, sound,
-        sounding, synced, trajectory,
+        sounding, source_grid, synced, trajectory,
     },
     host_fixture::{host, register, tempo},
 };
-use crate::{LinkedPlayer, SyncStatus};
+use crate::{LinkedPlayer, SourceGrid, SyncStatus, TempoTrajectory, entry};
 
 fn pending(beat_frames: u32, cue: u32, start: i64) -> (Deck, Control, Rig, Seq, Seq) {
     let (mut deck, control) = deck(trajectory(120.0, 4));
@@ -428,4 +428,68 @@ fn output_demand_is_forwarded_through_link_decorators() {
     assert!(!HostedDeck::wants_output(&hosted));
     control.edit(|script| script.snapshot.pending_lane = true);
     assert!(HostedDeck::wants_output(&hosted));
+}
+
+fn stepped(anchor: i64, beats_per_minute: f64) -> TempoTrajectory {
+    let mut host = trajectory(120.0, 4);
+    host.push(
+        SessionFrame::new(anchor),
+        Tempo::new(beats_per_minute).expect("invariant: the fixture tempo is a positive rate"),
+    )
+    .expect("invariant: the step frame is free after the anchor");
+    host
+}
+
+fn phase(host: &TempoTrajectory, source: &SourceGrid, cue: Position, period: f64) -> f64 {
+    let rate = f64::from(host.sample_rate().get());
+    source
+        .beat_at_frame(cue.as_secs_f64() * rate)
+        .expect("invariant: the cue lies on the answered grid")
+        .rem_euclid(period)
+}
+
+fn launched(host: &TempoTrajectory, origin: f64, period: f64, start: SessionFrame) -> SessionFrame {
+    let window = start..SessionFrame::new(i64::MAX);
+    kithara_host::resolve_launch(host, origin, Some(period), window)
+        .unwrap_or_else(|reject| panic!("the window admits a launch: {reject}"))
+        .frame
+}
+
+#[kithara::test]
+fn launch_matches_link_entry() {
+    let plain = || source_grid(&grid(24_000, 0, None, 480_000));
+    let metered = || source_grid(&grid(24_000, 0, Some((4, 0)), 480_000));
+    let flat = || trajectory(120.0, 4);
+    let fast = || stepped(36_000, 150.0);
+    let slow = || stepped(36_000, 90.0);
+    let crossing = stepped(47_400, 150.0);
+    let cases = [
+        (flat(), plain(), 30_000, 1.0, false, 48_000, Some(54_000)),
+        (fast(), plain(), 48_000, 1.0, false, 36_000, Some(45_648)),
+        (crossing, plain(), 48_000, 1.0, false, 45_000, None),
+        (slow(), plain(), 48_000, 1.0, false, 36_000, Some(51_920)),
+        (slow(), plain(), 48_000, 1.0, false, 24_000, Some(24_000)),
+        (fast(), metered(), 48_000, 4.0, false, 36_000, Some(45_648)),
+        (flat(), plain(), 30_000, 1.0, true, 30_000, Some(30_000)),
+    ];
+    for (host, source, cue, period, before_cue, start, expected) in cases {
+        let (cue, start) = (position(cue), SessionFrame::new(start));
+        let cue_phase = phase(&host, &source, cue, period);
+        let origin = if before_cue {
+            cue_phase - period
+        } else {
+            cue_phase
+        };
+        let frame = launched(&host, origin, period, start);
+        let linked = entry(&host, &source, cue, Bound::AtOrAfter(start));
+        if let Some(expected) = expected {
+            let expected = SessionFrame::new(expected);
+            assert_eq!(linked, Some(expected));
+            assert_eq!(frame, expected);
+        } else {
+            assert_eq!(linked, Some(frame));
+            let bpm = host.tempo_at(frame).beats_per_minute();
+            assert!((120.0..150.0).contains(&bpm));
+        }
+    }
 }

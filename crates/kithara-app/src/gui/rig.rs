@@ -5,7 +5,10 @@ use iced::window::Id;
 #[cfg(feature = "broadcast")]
 use kithara::worker::{Worker, WorkerConfig};
 use kithara::{
-    host::{DeckId, HostConfig, HostOwned},
+    host::{
+        DEFAULT_MAX_SAMPLE_RATE, DeckId, FxRack, HostConfig, HostOwned, HostSettings,
+        production_fx_rack, production_master_fx,
+    },
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
@@ -33,7 +36,7 @@ use crate::{
     config::{AppBroadcastConfig, AppConfig},
     deck::{DeckSet, EqMode, mock},
     engine::{Engine, EngineSnapshot, Envelope},
-    pools::{AppHost, AppQueue, AppQueueControl},
+    pools::{AppHost, AppPools, AppQueue, AppQueueControl},
     state::{GridPost, StateController},
 };
 
@@ -230,6 +233,17 @@ impl Rig {
         self.message(Message::Tick);
     }
 
+    pub(crate) fn mastering() -> Self {
+        Self::offline_on(
+            production_master_fx(),
+            production_fx_rack(
+                HostSettings::default().sample_rate(),
+                DEFAULT_MAX_SAMPLE_RATE,
+            ),
+            |_| {},
+        )
+    }
+
     pub(crate) fn message(&mut self, message: Message) {
         assert_eq!(update(&mut self.ui, message).units(), 0);
     }
@@ -238,12 +252,18 @@ impl Rig {
         Self::offline_with(|_| {})
     }
 
-    pub(crate) fn offline_with(configure: impl FnOnce(&mut AppConfig)) -> Self {
+    fn offline_on(
+        master_fx: FxRack<AppPools>,
+        rack: FxRack<AppPools>,
+        configure: impl FnOnce(&mut AppConfig),
+    ) -> Self {
         let (runtime, mut config) = test_fixture::runtime_and_config();
         configure(&mut config);
         let host = crate::pools::host(
             HostConfig::offline(config.worker.pools().clone())
                 .max_block_frames(Self::DEVICE_BLOCK_FRAMES)
+                .master_fx(master_fx)
+                .fx_rack(rack)
                 .build(),
         )
         .expect("test host");
@@ -269,6 +289,10 @@ impl Rig {
 
         rig.states = states;
         rig
+    }
+
+    pub(crate) fn offline_with(configure: impl FnOnce(&mut AppConfig)) -> Self {
+        Self::offline_on(Vec::new(), Vec::new(), configure)
     }
 
     pub(crate) fn on_device(mut self) -> Self {

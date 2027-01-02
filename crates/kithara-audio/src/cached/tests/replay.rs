@@ -622,14 +622,16 @@ fn incompatible_mapping_revisions_discard_only_the_partial_page() {
 #[kithara::test]
 fn a_wider_generation_recalculates_its_window_before_a_resident_seek() {
     let scope = CancelScope::new(None);
-    let mut d1 = Decoder::with(16 * PAGE + 3, 1, 0., None);
-    d1.cursor = 9 * PAGE;
+    let d1 = Decoder {
+        cursor: 9 * PAGE,
+        ..Decoder::default()
+    };
     let mut seed = wrap(cache(&scope), d1);
     let spec = seed.spec();
-    seed.apply_discontinuity(SourceDiscontinuity::new(1, spec))
-        .unwrap();
+    seed.inner.revision = 1;
     drain(&mut seed, 1);
     let key = seed.key().clone();
+    assert_eq!(key.revision(), 1);
     let (_, cache): (_, AudioCache<_>) = seed.into();
     let d2 = Decoder {
         spec: AudioSpec::mono(spec.sample_rate),

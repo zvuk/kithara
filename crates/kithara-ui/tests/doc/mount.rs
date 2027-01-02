@@ -18,6 +18,7 @@ macro_rules! pass_through_mounts {
             _owner: ::kithara_ui::render::InputOwner,
             child: Self::Output,
             _size: Option<::kithara_ui::size::SizeSpec>,
+            _transform: ::kithara_ui::draw::Transform,
         ) -> Self::Output {
             child
         }
@@ -25,9 +26,11 @@ macro_rules! pass_through_mounts {
         fn scroll(
             &mut self,
             _id: ::kithara_ui::ids::InternId,
-            child: Self::Output,
+            mut child: Self::Output,
+            section: Option<[Self::Output; 2]>,
             _size: Option<::kithara_ui::size::SizeSpec>,
         ) -> Self::Output {
+            child.extend(section.into_iter().flatten().flatten());
             child
         }
 

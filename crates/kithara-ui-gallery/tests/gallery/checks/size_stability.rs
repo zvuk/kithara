@@ -20,7 +20,7 @@ use kithara_ui::{
     draw::Rect,
     expand::{Binding, ControlSpec, ExpandedNode, MeasureSpec},
     ids::InternId,
-    module::{ChromeStyle, ViewSet},
+    module::{ChromeStyle, ViewSet, VuStereoStyle},
     render::{Clock, Ctx, Published, ReadValue, Reads, tree},
     view::ViewState,
 };
@@ -165,7 +165,9 @@ impl Snapshot {
             ControlSpec::Knob { .. }
             | ControlSpec::Fader { .. }
             | ControlSpec::Crossfader { .. }
-            | ControlSpec::VuStereo { .. }
+            | ControlSpec::VuStereo {
+                style: VuStereoStyle::Main,
+            }
             | ControlSpec::VuVertical { .. } => {
                 self.drags.insert(path.to_owned());
             }
@@ -1074,6 +1076,10 @@ fn steps() -> &'static [Step<'static>] {
                 ("deck.stream.quality", Held::Text("AUTO")),
                 ("engine.latency", Held::Text("0.0 MS")),
                 ("engine.load", Held::Number(0.05)),
+                ("gallery.routing.position", Held::Number(0.0)),
+                ("gallery.routing.amount", Held::Number(0.0)),
+                ("gallery.routing.mode", Held::Number(0.0)),
+                ("gallery.routing.pressed", Held::Text("")),
                 ("pivot.master.label", Held::Text("60")),
                 ("pivot.range.max_label", Held::Text("8")),
                 ("pivot.range.min_label", Held::Text("1")),
@@ -1099,6 +1105,10 @@ fn steps() -> &'static [Step<'static>] {
                 ("deck.stream.quality", Held::Text("AUTO\u{b7}320k")),
                 ("engine.latency", Held::Text("100.0 MS")),
                 ("engine.load", Held::Number(1.00)),
+                ("gallery.routing.position", Held::Number(-1.0)),
+                ("gallery.routing.amount", Held::Number(1.0)),
+                ("gallery.routing.mode", Held::Number(2.0)),
+                ("gallery.routing.pressed", Held::Text("INSERT-ZERO")),
                 ("pivot.master.label", Held::Text("180.00")),
                 ("pivot.range.max_label", Held::Text("200")),
                 ("pivot.range.min_label", Held::Text("168")),

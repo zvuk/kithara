@@ -35,6 +35,7 @@ use super::{
     built::RootParts,
     leaf::DragProgram,
     node::{Node, mounted_text},
+    picker::pointing,
 };
 use crate::{
     atoms::bar::context::Context,
@@ -1687,6 +1688,10 @@ fn hosted_module_retains_its_engine_owned_knob_outside_the_control() {
         root.take_actions().is_empty(),
         "arming a relative knob must not flatten it into activation"
     );
+    let mut foreign = pointer_info();
+    foreign.pointer_id = PointerId::new(2);
+    root.handle_pointer_event(PointerEvent::Cancel(foreign))
+        .expect("foreign cancellation must preserve the captured knob");
     assert_eq!(
         root.handle_pointer_event(pointer_move(150.0, 43.0))
             .unwrap_or_else(|error| panic!("captured engine move must remain typed: {error}")),
@@ -1980,6 +1985,27 @@ fn leaf_owned_knob_uses_scalar_drag_wheel_reset_and_cursor() {
         Handled::No,
     );
     assert!(root.take_actions().is_empty());
+}
+
+#[kithara::test]
+fn a_secondary_click_preserves_a_pending_primary_double_click() {
+    let mut double = false;
+    let secondary = PointerButtonEvent {
+        state: pointer_state(10.0, 50.0, true),
+        button: Some(MasonryPointerButton::Secondary),
+        pointer: pointer_info(),
+    };
+    for (event, expected) in [
+        (pointer_down_with_count(10.0, 50.0, 2), PointerPhase::Down),
+        (PointerEvent::Down(secondary.clone()), PointerPhase::Down),
+        (PointerEvent::Up(secondary), PointerPhase::Up),
+        (pointer_up(10.0, 50.0), PointerPhase::DoubleClick),
+    ] {
+        let Some((Input::Pointer(pointer), _)) = pointing(&event, &mut double, 1.0) else {
+            panic!("expected a pointer event");
+        };
+        assert_eq!(pointer.phase, expected);
+    }
 }
 
 #[kithara::test]
@@ -2707,6 +2733,45 @@ fn a_retained_preset_press_release_is_painted_and_publishes_the_selected_name() 
             ControlAction::Text(builtin::PLAYER_PRESET.to_owned()),
         ))]
     );
+}
+
+#[kithara::test]
+fn the_mounted_status_dot_tracks_its_activity_flag() {
+    let reads = PagedReads::default();
+    let ui = fixture_ui(
+        "indicators",
+        r#"StatusDot(id: "fx", label: "FX",
+        active: Model(id: "ui.menu.open"), active_tone: Accent)"#,
+        &paged_registry(),
+    );
+    let mut root = paged_root(&ui, &reads);
+    let initial = root.redraw().unwrap().0.encoding().draw_data.clone();
+    reads.menu_open.set(true);
+    root.refresh(ctx(&ui, &reads));
+    assert_ne!(root.redraw().unwrap().0.encoding().draw_data, initial);
+}
+
+#[kithara::test]
+fn the_mounted_dock_switches_with_its_read_without_remounting_the_scroll() {
+    let reads = DrivenReads {
+        along: Cell::new(0.0),
+    };
+    let ui = fixture_ui(
+        "rack",
+        r#"Scroll(id: "stack", size: (w: Fill, h: Fill),
+        child: Adaptive(id: "dock", measure: Read(Model(id: "deck.view.zoom")),
+            base: Spacer(id: "first", size: (w: Fill, h: Fixed(30.0))),
+            steps: [(from: 1.0, node: Divider(id: "second", size: (w: Fill, h: Fixed(2.0))))]))"#,
+        &fixture_registry(),
+    );
+    let mut root = fixture_root(&ui, &reads, (224, 120));
+    let initial = root.redraw().unwrap().0.encoding().draw_data.clone();
+    reads.along.set(1.0);
+    root.refresh(ctx(&ui, &reads));
+    assert_ne!(root.redraw().unwrap().0.encoding().draw_data, initial);
+    reads.along.set(0.0);
+    root.refresh(ctx(&ui, &reads));
+    assert_eq!(root.redraw().unwrap().0.encoding().draw_data, initial);
 }
 
 #[kithara::test]
@@ -5202,8 +5267,10 @@ struct LimiterReads {
 impl Reads for LimiterReads {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
+            "amount" | "limiter.on" if self.missing => None,
+            "amount" => self.get("limiter.ceiling"),
+            "mode" => Some(ReadValue::Scalar(if self.protected { 1.0 } else { 0.0 })),
             "limiter.ceiling" => Some(ReadValue::Scalar(if self.protected { 0.5 } else { 0.975 })),
-            "limiter.on" if self.missing => None,
             "limiter.on" | "limiter.inert" => Some(ReadValue::Bool(self.protected)),
             "limiter.title" if self.protected => Some(ReadValue::Text("protected")),
             "limiter.title" => Some(ReadValue::Text("not protected")),
@@ -5231,6 +5298,54 @@ fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
             Some(format!("{:?} {name}: {}", node.role(), state.join(" ")))
         })
         .collect()
+}
+
+#[kithara::test]
+fn routing_reads_out_the_selected_mode_and_live_amount() {
+    use EndpointCategory::{Command, Model, Parameter};
+
+    let mut registry = FixtureRegistry::default();
+    for (category, id, kind) in [
+        (Model, "amount", ValueKind::Scalar),
+        (Parameter, "amount", ValueKind::Scalar),
+        (Model, "mode", ValueKind::Scalar),
+        (Command, "select", ValueKind::Index),
+    ] {
+        registry.insert(category, id, EndpointDesc::new(kind));
+    }
+    let bindings = r#"read: Model(id: "amount"), write: Parameter(id: "amount"),
+        mode: Model(id: "mode"), write_mode: Command(id: "select"), items: ["OFF", "SND"], off_index: Some(0)"#;
+    let ui = fixture_ui(
+        "gallery-knobs",
+        &format!(
+            r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            DualRingKnob(id: "dial", {bindings}), RouteBar(id: "bar", {bindings})])"#
+        ),
+        &registry,
+    );
+    let mut reads = LimiterReads::default();
+    let mut root = fixture_root(&ui, &reads, (240, 120));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .expect("access tree");
+    for (protected, missing, expected) in [
+        (false, false, Some("OFF 98%")),
+        (false, true, None),
+        (true, false, Some("SND 50%")),
+    ] {
+        reads.missing = missing;
+        reads.protected = protected;
+        root.refresh(ctx(&ui, &reads));
+        let tree = root.redraw().expect("frame").1.expect("access tree");
+        let values = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            expected.into_iter().cycle().take(2).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[kithara::test]

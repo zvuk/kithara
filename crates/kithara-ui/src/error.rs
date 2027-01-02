@@ -1,3 +1,4 @@
+use kithara_ui_input::{CurveError, PressError};
 use ron::error::SpannedError;
 use thiserror::Error;
 
@@ -6,6 +7,20 @@ use crate::{ids::SourceUri, layout::GeometryError};
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum UiDocError {
+    #[error("{origin}: {path}: {source}")]
+    Curve {
+        origin: SourceUri,
+        path: String,
+        source: CurveError,
+    },
+    #[error("{origin}: {path}: {source}")]
+    Press {
+        origin: SourceUri,
+        path: String,
+        source: PressError,
+    },
+    #[error("{origin}: invalid or ambiguous interaction target {path}")]
+    InteractionTarget { origin: SourceUri, path: String },
     #[error("{origin}: disabled at {path} requires art or graphical segments")]
     DisabledWithoutArt { origin: SourceUri, path: String },
     #[error("{origin}: one gesture at {path} has conflicting write targets")]
@@ -214,6 +229,20 @@ pub enum UiDocError {
         path: String,
         kind: String,
     },
+    /// A node declares a context menu the configuration does not name.
+    #[error("{origin}: {path} declares the unknown context menu {menu}")]
+    UnknownContextMenu {
+        origin: SourceUri,
+        path: String,
+        menu: String,
+    },
+    /// A node declares a long-press threshold that is not positive.
+    #[error("{origin}: {path} declares a context hold of {hold_ms} ms")]
+    InvalidContextHold {
+        origin: SourceUri,
+        path: String,
+        hold_ms: u64,
+    },
     #[error("{origin}: shader at {path}: {detail}")]
     Shader {
         origin: SourceUri,
@@ -350,6 +379,19 @@ pub enum UiDocError {
     InvalidContextScope { origin: SourceUri, path: String },
     #[error("{origin}: a Small Knob at {path} takes no label; write the caption beside it")]
     SmallKnobLabel { origin: SourceUri, path: String },
+    #[error("{origin}: control at {path} needs the binding {field}")]
+    MissingBinding {
+        origin: SourceUri,
+        path: String,
+        field: &'static str,
+    },
+    #[error("{origin}: control at {path}: {field} {detail}")]
+    InvalidModes {
+        origin: SourceUri,
+        path: String,
+        field: &'static str,
+        detail: String,
+    },
     #[error("{origin}: container at {path} declares write but has no id to address it by")]
     UnaddressedSurface { origin: SourceUri, path: String },
     #[error("{origin}: container at {path} declares entry, which needs a write and no reset")]
@@ -432,4 +474,11 @@ pub enum UiDocError {
         name: String,
         reason: String,
     },
+}
+
+impl UiDocError {
+    pub(crate) fn interaction_target(origin: &SourceUri, path: String) -> Self {
+        let origin = origin.clone();
+        Self::InteractionTarget { origin, path }
+    }
 }

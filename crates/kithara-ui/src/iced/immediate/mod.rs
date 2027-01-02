@@ -6,7 +6,7 @@ mod modal;
 mod preview;
 mod text;
 mod tree;
-mod viewport;
+pub(crate) mod viewport;
 mod wave;
 mod wheel;
 
@@ -22,6 +22,8 @@ pub(crate) use modal::Modal;
 pub use preview::LayoutPreview;
 pub(crate) use text::Text;
 pub(crate) use tree::{Tree, search_bar};
-pub(crate) use viewport::{Admission, Pressed, Viewport, blur_window, clipped, viewport_window};
+pub(crate) use viewport::{
+    Admission, Pressed, Viewport, blur_window, project_capture, viewport_window,
+};
 pub(crate) use wave::MiniWave;
 pub(crate) use wheel::WheelSurface;

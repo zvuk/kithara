@@ -2,7 +2,7 @@ use kithara::{
     events::TrackId,
     host::{DeckId, HostOwned},
     link::LinkedHostCommand,
-    platform::CancelToken,
+    platform::{CancelToken, sync::Arc},
     play::{CrossfadeLength, CrossfadeSettings, DeckMixSettingsChange, PlayError},
     queue::{QueueError, Transition},
 };
@@ -12,9 +12,10 @@ use tracing::{debug, error};
 use super::{DeckRecord, EqMode, record::EqModeChange};
 use crate::{
     config::AppConfig,
-    engine::DeckCmd,
+    engine::{DeckCmd, DeckSnapshot},
     mix::{MixState, MixStrip},
-    pools::{AppHost, AppQueue},
+    pools::{AppHost, AppQueue, AppQueueSnapshot},
+    signal::SignalOutputContext,
     state::{GridPost, StateController},
 };
 
@@ -255,20 +256,6 @@ impl DeckSet {
         true
     }
 
-    /// Sets the common output gain through the same admission transaction as the crossfader.
-    ///
-    /// # Errors
-    /// Returns [`QueueError`] when the gain is invalid or a deck refuses its level.
-    pub fn set_master_volume(&mut self, volume: f32) -> Result<(), QueueError> {
-        self.commit(
-            MixState {
-                group_master: volume,
-                ..self.mix
-            },
-            |record| record.strip,
-        )
-    }
-
     /// The deck's trim before its EQ, in decibels.
     ///
     /// # Errors
@@ -303,11 +290,23 @@ impl DeckSet {
         })
     }
 
+    pub(crate) fn snapshots(
+        &mut self,
+        deck_views: &[(DeckId, Arc<AppQueueSnapshot>)],
+        sig_out: &SignalOutputContext,
+    ) -> Vec<DeckSnapshot> {
+        self.records
+            .iter_mut()
+            .zip(deck_views)
+            .map(|(record, (_, view))| record.snapshot(view, sig_out.clone()))
+            .collect()
+    }
+
     fn toggle_sync(host: &AppHost, record: &mut DeckRecord) {
         let deck = record.id();
         let on = !record.shows_sync();
         match host.ask(LinkedHostCommand::Sync { deck, on }) {
-            Ok(()) => record.sync_landed(on),
+            Ok(_) => record.sync_landed(on),
             Err(error) => error!(%deck, on, %error, "sync refused"),
         }
     }

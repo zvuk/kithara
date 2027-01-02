@@ -241,6 +241,9 @@ impl SamplerControl {
 
     fn send(&mut self, when: When<SessionFrame>, envelope: Scheduled) -> Result<Seq, SubmitError> {
         self.retired.drain();
+        if self.scope.is_some() && envelope.commands.iter().any(bank_edit) {
+            return Err(SubmitError::Bank(self.unsent(envelope.commands)));
+        }
         if envelope.commands.len() > self.max_batch || self.available() == 0 {
             return Err(SubmitError::Full(self.unsent(envelope.commands)));
         }
@@ -333,6 +336,15 @@ impl SamplerControl {
         }
         self.retired.protect(&mut commands);
         commands
+    }
+}
+
+fn bank_edit(command: &Command) -> bool {
+    match command {
+        Command::Bind { .. } | Command::SetSlot { .. } => true,
+        #[cfg(feature = "dfd")]
+        Command::AttachTail { .. } => true,
+        _ => false,
     }
 }
 
@@ -443,6 +455,7 @@ impl BatchBuilder<'_> {
                 .control
                 .minted
                 .checked_add(1)
+                .filter(|serial| *serial < crate::consts::CYCLE_VOICE)
                 .ok_or(SubmitError::Exhausted)?;
             self.control.minted = next;
             start.voice = VoiceId {

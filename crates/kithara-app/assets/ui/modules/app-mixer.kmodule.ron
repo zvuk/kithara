@@ -2,43 +2,273 @@
     schema: "kithara.module",
     version: 1,
     id: "app-mixer",
-    root: Column(
+    root: Scroll(
+        id: "stack",
         size: (w: Fill, h: Fill),
-        children: [
-            Row(
-                id: "strips",
+        child: Column(
+            gap: 0.0,
+            pad: 0.0,
+            size: (w: Fill, h: Shrink),
+            children: [
+                Row(
+                    id: "strips",
+                    gap: 0.0,
+                    pad_x: 7.0,
+                    pad_y: 0.0,
+                    frame: (top: false, right: false, bottom: true, left: false),
+                    size: (w: Fill, h: Fixed(288.0)),
+                    children: [
+                        Row(
+                            id: "strips-a",
+                            size: (w: Fill, h: Fill),
+                            align: Center,
+                            background: BgPanel,
+                            gap: 0.0,
+                            pad_y: 0.0,
+                            pad_x: 0.0,
+                            children: [
+                                Include(
+                                    id: "a",
+                                    source: "app-strip.kmodule.ron",
+                                    with: { "deck": "a", "side": "left" },
+                                ),
+                            ],
+                        ),
+                        Divider(id: "between-strips", size: (w: Fixed(1.0), h: Fill)),
+                        Row(
+                            id: "strips-b",
+                            size: (w: Fill, h: Fill),
+                            align: Center,
+                            background: BgPanel2,
+                            gap: 0.0,
+                            pad_y: 0.0,
+                            pad_x: 0.0,
+                            children: [
+                                Include(
+                                    id: "b",
+                                    source: "app-strip.kmodule.ron",
+                                    with: { "deck": "b", "side": "right" },
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                Crossfader(
+                    id: "xfade",
+                    context: (menu: "reset", with: { "id": "mix.crossfader" }),
+                    size: (w: Fill, h: Fixed(64.0)),
+                    ticks: true,
+                    read: Parameter(id: "mix.crossfader"),
+                    write: Parameter(id: "mix.crossfader"),
+                    left: Some((
+                        deck: a,
+                        active: Telemetry(id: "deck.playback.playing", with: { "deck": "a" }),
+                    )),
+                    right: Some((
+                        deck: b,
+                        active: Telemetry(id: "deck.playback.playing", with: { "deck": "b" }),
+                    )),
+                ),
+                Divider(id: "separator", size: (w: Fill, h: Fixed(1.0))),
+                Row(
+                    id: "tabs",
+                    gap: 0.0,
+                    pad_x: 7.0,
+                    pad_y: 0.0,
+                    background: BgPanel2,
+                    size: (w: Fill, h: Fixed(28.0)),
+                    children: [
+                        Pressable(
+                            id: "tab0",
+                            press: Command(id: "rack.select", with: { "slot": "0" }),
+                            child: Row(
+                                size: (w: Fill, h: Fill),
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                active_frame_color: Accent,
+                                active: Telemetry(id: "rack.selected", with: { "slot": "0" }),
+                                children: [
+                                    Text(
+                                        id: "title0",
+                                        label: "REVERB",
+                                        style: MicroLabel,
+                                        align: Center,
+                                        size: (w: Fill, h: Fill),
+                                        active_color: Text,
+                                        active: Telemetry(id: "rack.selected", with: { "slot": "0" }),
+                                    ),
+                                ],
+                            ),
+                        ),
+                        Pressable(
+                            id: "tab1",
+                            press: Command(id: "rack.select", with: { "slot": "1" }),
+                            child: Row(
+                                size: (w: Fill, h: Fill),
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                active_frame_color: Accent,
+                                active: Telemetry(id: "rack.selected", with: { "slot": "1" }),
+                                children: [
+                                    Text(
+                                        id: "title1",
+                                        label: "DELAY",
+                                        style: MicroLabel,
+                                        align: Center,
+                                        size: (w: Fill, h: Fill),
+                                        active_color: Text,
+                                        active: Telemetry(id: "rack.selected", with: { "slot": "1" }),
+                                    ),
+                                ],
+                            ),
+                        ),
+                        Pressable(
+                            id: "tab2",
+                            press: Command(id: "rack.select", with: { "slot": "2" }),
+                            child: Row(
+                                size: (w: Fill, h: Fill),
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                active_frame_color: Accent,
+                                active: Telemetry(id: "rack.selected", with: { "slot": "2" }),
+                                children: [
+                                    Text(
+                                        id: "title2",
+                                        label: "CHORUS",
+                                        style: MicroLabel,
+                                        align: Center,
+                                        size: (w: Fill, h: Fill),
+                                        active_color: Text,
+                                        active: Telemetry(id: "rack.selected", with: { "slot": "2" }),
+                                    ),
+                                ],
+                            ),
+                        ),
+                        Pressable(
+                            id: "tab3",
+                            press: Command(id: "rack.select", with: { "slot": "3" }),
+                            child: Row(
+                                size: (w: Fill, h: Fill),
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                active_frame_color: Accent,
+                                active: Telemetry(id: "rack.selected", with: { "slot": "3" }),
+                                children: [
+                                    Text(
+                                        id: "title3",
+                                        label: "PHASER",
+                                        style: MicroLabel,
+                                        align: Center,
+                                        size: (w: Fill, h: Fill),
+                                        active_color: Text,
+                                        active: Telemetry(id: "rack.selected", with: { "slot": "3" }),
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+                Adaptive(
+                    id: "dock",
+                    measure: Read(Model(id: "rack.slot")),
+                    base: Include(id: "dock0", source: "app-mixer/reverb.kmodule.ron"),
+                    steps: [
+                        (from: 1.0, node: Include(id: "dock1", source: "app-mixer/delay.kmodule.ron")),
+                        (from: 2.0, node: Include(id: "dock2", source: "app-mixer/chorus.kmodule.ron")),
+                        (from: 3.0, node: Include(id: "dock3", source: "app-mixer/phaser.kmodule.ron")),
+                    ],
+                ),
+            ],
+        ),
+        section: Some((
+            header: Row(
+                id: "header",
                 gap: 0.0,
-                frame: (top: false, right: false, bottom: true, left: false),
-                size: (w: Fill, h: Fill),
+                pad_x: 7.0,
+                pad_y: 0.0,
+                frame: (top: true, right: false, bottom: true, left: false),
+                size: (w: Fill, h: Fixed(22.0)),
                 children: [
-                    Include(
-                        id: "a",
-                        source: "app-strip.kmodule.ron",
-                        with: { "deck": "a", "side": "left" },
+                    Row(
+                        id: "header-a",
+                        size: (w: Fill, h: Fill),
+                        align: Center,
+                        background: BgPanel,
+                        gap: 6.0,
+                        pad_y: 0.0,
+                        pad_x: 0.0,
+                        children: [
+                            Slot(id: "before-a", size: (w: Fill, h: Fill)),
+                            DeckTag(
+                                id: "deck-a",
+                                deck: a,
+                                size: (w: Fixed(28.0), h: Fill),
+                                active: Telemetry(id: "deck.playback.playing", with: { "deck": "a" }),
+                            ),
+                            StatusDot(
+                                id: "active-a",
+                                label: "FX",
+                                dot_size: 4.0,
+                                size: (w: Shrink, h: Fill),
+                                active_tone: Accent,
+                                active: Telemetry(id: "mixer.active", with: { "deck": "a" }),
+                            ),
+                            Slot(id: "after-a", size: (w: Fill, h: Fill)),
+                        ],
                     ),
-                    Divider(id: "between-strips", size: (w: Fixed(1.0), h: Fill)),
-                    Include(
-                        id: "b",
-                        source: "app-strip.kmodule.ron",
-                        with: { "deck": "b", "side": "right" },
+                    Divider(id: "between-header", size: (w: Fixed(1.0), h: Fill)),
+                    Row(
+                        id: "header-b",
+                        size: (w: Fill, h: Fill),
+                        align: Center,
+                        background: BgPanel2,
+                        gap: 6.0,
+                        pad_y: 0.0,
+                        pad_x: 0.0,
+                        children: [
+                            Slot(id: "before-b", size: (w: Fill, h: Fill)),
+                            DeckTag(
+                                id: "deck-b",
+                                deck: b,
+                                size: (w: Fixed(28.0), h: Fill),
+                                active: Telemetry(id: "deck.playback.playing", with: { "deck": "b" }),
+                            ),
+                            StatusDot(
+                                id: "active-b",
+                                label: "FX",
+                                dot_size: 4.0,
+                                size: (w: Shrink, h: Fill),
+                                active_tone: Accent,
+                                active: Telemetry(id: "mixer.active", with: { "deck": "b" }),
+                            ),
+                            Slot(id: "after-b", size: (w: Fill, h: Fill)),
+                        ],
                     ),
                 ],
             ),
-            Crossfader(
-                id: "xfade",
-                size: (w: Fill, h: Fixed(64.0)),
-                ticks: true,
-                read: Parameter(id: "mix.crossfader"),
-                write: Parameter(id: "mix.crossfader"),
-                left: Some((
-                    deck: a,
-                    active: Telemetry(id: "deck.playback.playing", with: { "deck": "a" }),
-                )),
-                right: Some((
-                    deck: b,
-                    active: Telemetry(id: "deck.playback.playing", with: { "deck": "b" }),
-                )),
+            rows: Column(
+                gap: 0.0,
+                pad: 0.0,
+                size: (w: Fill, h: Shrink),
+                children: [
+                    Include(
+                        id: "fx0",
+                        source: "app-mixer/row.kmodule.ron",
+                        with: { "slot": "0", "name": "REVERB", "number": "FX1" },
+                    ),
+                    Include(
+                        id: "fx1",
+                        source: "app-mixer/row.kmodule.ron",
+                        with: { "slot": "1", "name": "DELAY", "number": "FX2" },
+                    ),
+                    Include(
+                        id: "fx2",
+                        source: "app-mixer/row.kmodule.ron",
+                        with: { "slot": "2", "name": "CHORUS", "number": "FX3" },
+                    ),
+                    Include(
+                        id: "fx3",
+                        source: "app-mixer/row.kmodule.ron",
+                        with: { "slot": "3", "name": "PHASER", "number": "FX4" },
+                    ),
+                ],
             ),
-        ],
+        )),
     ),
 )

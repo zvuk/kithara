@@ -4,18 +4,12 @@ use kithara_ui_shaping::Elision;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    art::{Segment, StateArt},
-    binding::{BindingRef, HintSource},
-    color::ColorSource,
-    hit::HitRegion,
-    measure::{Measure, MeasureAxis, RowSide},
-    motion::{Motion, Pose},
-    style::{
-        ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,
-        TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
-        WindowControlsStyle,
-    },
+    AdaptiveStep, BindingRef, ButtonStyle, ChipStyle, ColorSource, ContextMenu, CrossfaderSide,
+    Deck, DeckSummaryStyle, DualRingSelector, FaderStyle, GlyphStyle, HintSource, HitRegion,
+    IconName, Include, KnobOrigin, KnobStyle, LayerClip, Magnet, Measure, MeasureAxis, Motion,
+    PopoverAlign, PopoverAt, PopoverDismiss, Pose, PressButton, RowSide, ScalarFormat, Segment,
+    StateArt, TabSide, TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle,
+    WaveStyle, WindowControlsStyle, node_parts,
 };
 use crate::{
     ids::NodeId,
@@ -25,75 +19,35 @@ use crate::{
     skin::{ColorRole, FontFamily, FontWeight},
 };
 
-const fn empty_items() -> Param<Vec<String>> {
-    Param::Fixed(Vec::new())
-}
-
-const fn default_framed() -> bool {
-    true
-}
-
-const fn centred() -> TextAlign {
-    TextAlign::Center
-}
-
-/// One side of a crossfader: the deck its tag names and the flags that tag reads.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct CrossfaderSide {
-    /// The deck this side names.
-    pub deck: Deck,
-    /// Binds the flag that names the tempo master.
-    #[serde(default)]
-    pub master: Option<BindingRef>,
-    /// Binds the flag that says the deck sounds; a false flag dims the tag.
-    #[serde(default)]
-    pub active: Option<BindingRef>,
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub enum ControlNode {
     Row {
-        #[serde(default)]
         id: Option<NodeId>,
-        #[serde(default)]
+        context: Option<ContextMenu>,
         side: Option<Param<RowSide>>,
-        #[serde(default)]
         size: Option<SizeSpec>,
         /// Measures the declared box on this axis and reveals the children
         /// whose threshold it reaches.
-        #[serde(default)]
         measure: Option<MeasureAxis>,
-        #[serde(default)]
         gap: Option<f32>,
         /// Where a child shorter than the row sits across it. Centred unless
         /// the document says otherwise, which is what every row said before
         /// this field existed.
-        #[serde(default = "centred")]
+        #[serde(default = "node_parts::centred")]
         align: TextAlign,
-        #[serde(default)]
         pad: Option<f32>,
         /// Per-axis override of `pad`.
-        #[serde(default)]
         pad_x: Option<f32>,
-        #[serde(default)]
         pad_y: Option<f32>,
         /// Hairlines on the requested sides; absent means no border.
-        #[serde(default)]
         frame: Option<FrameSides>,
         /// Fill behind the children; absent means transparent.
-        #[serde(default)]
         background: Option<ColorRole>,
-        #[serde(default)]
         background_alpha: Option<f32>,
-        #[serde(default)]
         active: Option<BindingRef>,
-        #[serde(default)]
         active_background: Option<ColorSource>,
-        #[serde(default)]
         frame_color: Option<ColorRole>,
         #[serde(default)]
         active_frame_color: Option<ColorRole>,
@@ -111,6 +65,7 @@ pub enum ControlNode {
     Column {
         #[serde(default)]
         id: Option<NodeId>,
+        context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,
         /// Measures the declared box on this axis and reveals the children
@@ -151,6 +106,8 @@ pub enum ControlNode {
     },
     Scroll {
         id: NodeId,
+        #[serde(default)]
+        section: Option<Box<node_parts::ScrollSection>>,
         #[serde(default)]
         size: Option<SizeSpec>,
         child: Box<Self>,
@@ -216,6 +173,7 @@ pub enum ControlNode {
     /// Makes its child a click target that publishes on this node's path.
     Pressable {
         id: NodeId,
+        context: Option<ContextMenu>,
         #[serde(default)]
         disabled: Option<BindingRef>,
         #[serde(default)]
@@ -238,11 +196,21 @@ pub enum ControlNode {
         /// Shown while the pointer rests on the target.
         #[serde(default)]
         hint: Option<HintSource>,
+        /// Fill behind the child while the pointer is over the target.
+        #[serde(default)]
+        hover_background: Option<ColorRole>,
         child: Box<Self>,
     },
     /// Poses its child in local space without changing its layout.
+    /// A keyed stage child can set a parent clip and group opacity.
     Object {
         id: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer_clip: Option<LayerClip>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer_opacity: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hit_region: Option<Box<HitRegion>>,
         #[serde(default)]
@@ -252,16 +220,10 @@ pub enum ControlNode {
         /// The pose at the far end of the track, if the object travels.
         #[serde(default)]
         to: Option<Pose>,
-        /// The scalar that says how far along the track the object is, `0.0`
-        /// at `transform` and `1.0` at `to`. One endpoint drives the whole
-        /// pose, which is the same scalar a sprite picks its frame by and a
-        /// Lottie reads its progress from.
+        /// One scalar drives the pose from `transform` at `0.0` to `to` at `1.0`.
         #[serde(default)]
         phase: Option<BindingRef>,
-        /// A duration, a curve, and a repeat, run off a clock endpoint. Use this
-        /// for an object whose document knows how it moves rather than being told
-        /// where it is. This resolves to the same scalar `phase` carries, so an
-        /// object declaring both is refused rather than ranked.
+        /// The clock drives the duration, curve, and repeat. Omit `phase` when set.
         #[serde(default)]
         motion: Option<Motion<BindingRef>>,
         child: Box<Self>,
@@ -291,11 +253,8 @@ pub enum ControlNode {
         child: Box<Self>,
     },
     /// Gives every child the whole box, in document order.
-    ///
-    /// Where a row or column decides *where* a child goes, this decides
-    /// nothing. Each child is offered the same box. An `Object` around the
-    /// child says where inside that box it lands. Free placement is the two
-    /// together, which is why neither of them needs to know about the other.
+    /// An `Object` positions its child. Paint tracks in list order.
+    /// `Stage(id:"deck", children:[Object(id:"card", layer:Some("art"), child:Text(id:"label"))])`.
     Stage {
         id: NodeId,
         #[serde(default)]
@@ -546,11 +505,12 @@ pub enum ControlNode {
         write: Option<BindingRef>,
         #[serde(default)]
         format: ScalarFormat,
-        #[serde(default = "default_framed")]
+        #[serde(default = "node_parts::default_framed")]
         framed: bool,
     },
     Crossfader {
         id: NodeId,
+        context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
@@ -705,7 +665,7 @@ pub enum ControlNode {
         columns_state: Option<BindingRef>,
         #[serde(default)]
         status: Option<BindingRef>,
-        #[serde(default = "default_framed")]
+        #[serde(default = "node_parts::default_framed")]
         footer: bool,
         #[serde(default)]
         padding_left: f32,
@@ -789,7 +749,7 @@ pub enum ControlNode {
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
-        #[serde(default = "empty_items")]
+        #[serde(default = "node_parts::empty_items")]
         items: Param<Vec<String>>,
         #[serde(default)]
         segments: Vec<Segment>,
@@ -888,6 +848,7 @@ pub enum ControlNode {
     },
     Knob {
         id: NodeId,
+        context: Option<ContextMenu>,
         #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
@@ -908,6 +869,92 @@ pub enum ControlNode {
         #[serde(default)]
         disabled: Option<BindingRef>,
         /// Shown while the pointer rests on the knob.
+        #[serde(default)]
+        hint: Option<HintSource>,
+    },
+    /// A dial of one position from -1 to 1. The two sides of its centre are two
+    /// actions, and the centre is neither.
+    BipolarKnob {
+        id: NodeId,
+        #[serde(default)]
+        size: Option<SizeSpec>,
+        #[serde(default)]
+        read: Option<BindingRef>,
+        #[serde(default)]
+        write: Option<BindingRef>,
+        /// Written when the hand goes down, before it moves.
+        #[serde(default)]
+        press: Option<BindingRef>,
+        #[serde(default)]
+        label: Option<String>,
+        /// Draw a dot before the label, lit while the position is not zero.
+        #[serde(default)]
+        dot: bool,
+        /// The names of the left side, the centre and the right side. `None`
+        /// keeps the arc alone.
+        #[serde(default = "node_parts::route_codes")]
+        codes: Option<[String; 3]>,
+        /// Binds the flag that makes the knob inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the knob.
+        #[serde(default)]
+        hint: Option<HintSource>,
+    },
+    /// A ring for an amount around a disc for a mode.
+    DualRingKnob {
+        id: NodeId,
+        #[serde(default)]
+        size: Option<SizeSpec>,
+        /// The amount from 0 to 1.
+        #[serde(default)]
+        read: Option<BindingRef>,
+        #[serde(default)]
+        write: Option<BindingRef>,
+        /// The index of the mode in `items`.
+        #[serde(default)]
+        mode: Option<BindingRef>,
+        #[serde(default)]
+        write_mode: Option<BindingRef>,
+        #[serde(default)]
+        selector: DualRingSelector,
+        /// Stands over the list of the menu.
+        #[serde(default)]
+        title: Option<String>,
+        items: Vec<String>,
+        /// The mode that keeps the amount as it stands.
+        #[serde(default)]
+        off_index: Option<usize>,
+        /// Binds the flag that makes the control inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the control.
+        #[serde(default)]
+        hint: Option<HintSource>,
+    },
+    /// A bar for an amount beside one button for each mode.
+    RouteBar {
+        id: NodeId,
+        #[serde(default)]
+        size: Option<SizeSpec>,
+        /// The amount from 0 to 1.
+        #[serde(default)]
+        read: Option<BindingRef>,
+        #[serde(default)]
+        write: Option<BindingRef>,
+        /// The index of the mode in `items`.
+        #[serde(default)]
+        mode: Option<BindingRef>,
+        #[serde(default)]
+        write_mode: Option<BindingRef>,
+        items: Vec<String>,
+        /// The mode that keeps the amount as it stands.
+        #[serde(default)]
+        off_index: Option<usize>,
+        /// Binds the flag that makes the control inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the control.
         #[serde(default)]
         hint: Option<HintSource>,
     },
@@ -936,44 +983,4 @@ pub enum ControlNode {
         #[serde(default)]
         style: VuVerticalStyle,
     },
-}
-
-/// The name and the state of a pressable that is a button. Only a host that
-/// builds an accessibility tree reads them.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct PressButton {
-    pub name: String,
-    /// Binds the flag that says the button is pressed in.
-    #[serde(default)]
-    pub active: Option<BindingRef>,
-}
-
-/// Slot item template. Its `content` slot receives the fill document.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct Include {
-    pub source: String,
-}
-
-/// Adaptive branch selected when the measured value reaches `from`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct AdaptiveStep {
-    pub node: ControlNode,
-    pub from: f32,
-}
-
-/// What a placement snaps onto while the pointer carries it.
-/// Targets are the named placements in its own stage.
-/// `within` states how close their centres must come before a target takes it.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct Magnet {
-    pub to: Vec<NodeId>,
-    pub within: f32,
 }

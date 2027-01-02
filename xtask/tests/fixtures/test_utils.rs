@@ -99,7 +99,7 @@ mod watchdog {
     }
 
     #[kithara::test(native, hang_timeout_secs(1), flash(false))]
-    #[ignore = "negative watchdog case; run only in a bounded child process"]
+    #[ignore = "run: just test test-utils"]
     fn hang_watchdog_fires() {
         hang_without_progress();
     }

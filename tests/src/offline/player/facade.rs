@@ -303,6 +303,7 @@ where
             control.mix(When::Next, DeckMixSettingsChange::Volume(volume.into()))
         })
         .await
+        .map(drop)
     }
 
     pub fn subscribe_underruns(&self) -> broadcast::Receiver<DeckEvent> {

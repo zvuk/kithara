@@ -73,7 +73,7 @@ fn decode(bytes: &[u8], caps: Limits) -> Result<(), kithara_pack::Error> {
     reader.finish().map(|_| ())
 }
 
-fn edit_header(bytes: &mut [u8], edit: impl FnOnce(&mut tar::Header)) {
+fn edit_header<F: FnOnce(&mut tar::Header)>(bytes: &mut [u8], edit: F) {
     let mut header = tar::Header::new_ustar();
     header.as_mut_bytes().copy_from_slice(&bytes[..512]);
     edit(&mut header);
@@ -153,7 +153,6 @@ fn rejects_duplicates_limits_short_long_and_failed_writes() {
         ));
     }
     let mut duplicate = bytes.clone();
-    // Both names have the same encoded length; keep the second header structurally valid.
     edit_header(&mut duplicate[1024..], |header| {
         header
             .set_path("manifest.json")

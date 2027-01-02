@@ -2,7 +2,7 @@ use super::binding::{BindingSide, match_inert, read_kind};
 use crate::{
     expand::ControlSite,
     interact::recognizers::Edge,
-    module::{BindingRef, ControlNode, WaveStyle},
+    module::{BindingRef, ControlNode, VuStereoStyle, WaveStyle},
     registry::ValueKind,
 };
 
@@ -63,6 +63,15 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
     {
         return Some((Gesture::Text, ValueKind::Text));
     }
+    if matches!(
+        control,
+        ControlNode::VuStereo {
+            style: VuStereoStyle::Recorder,
+            ..
+        }
+    ) {
+        return None;
+    }
     match_inert!(
         control => None,
         ControlNode::Bpm { .. }
@@ -92,6 +101,9 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
         ControlNode::Crossfader { .. }
         | ControlNode::Fader { .. }
         | ControlNode::Knob { .. }
+        | ControlNode::BipolarKnob { .. }
+        | ControlNode::DualRingKnob { .. }
+        | ControlNode::RouteBar { .. }
         | ControlNode::Vis { .. }
         | ControlNode::VuStereo { .. }
         | ControlNode::VuVertical { .. }
@@ -118,6 +130,7 @@ pub(super) fn read_slots(
         (site.query, Some(ValueKind::Text)),
         (site.color_read, Some(ValueKind::Color)),
         (site.scope, Some(ValueKind::Scalar)),
+        (site.mode, Some(ValueKind::Scalar)),
         (site.zoom, Some(ValueKind::Scalar)),
         (site.master, Some(ValueKind::Bool)),
         (site.active, Some(ValueKind::Bool)),
@@ -175,6 +188,20 @@ pub(crate) fn write_slots(site: ControlSite<'_>) -> Vec<WriteSlot<'_>> {
         (
             writes.double,
             Gesture::Double,
+            ValueKind::Trigger,
+            None,
+            BindingSide::Write,
+        ),
+        (
+            writes.mode,
+            Gesture::Index,
+            ValueKind::Index,
+            None,
+            BindingSide::Write,
+        ),
+        (
+            writes.press,
+            Gesture::Press,
             ValueKind::Trigger,
             None,
             BindingSide::Write,

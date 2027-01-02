@@ -1,0 +1,78 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-fx-row",
+    parameters: ["slot", "number", "name"],
+    root: Column(
+        gap: 0.0,
+        pad: 0.0,
+        size: (w: Fill, h: Shrink),
+        children: [
+            Pressable(
+                id: "label",
+                press: Command(id: "rack.select", with: { "slot": "$slot" }),
+                child: Row(
+                    size: (w: Fill, h: Fixed(16.0)),
+                    gap: 6.0,
+                    pad_x: 10.0,
+                    pad_y: 0.0,
+                    background: BgPanel2,
+                    frame: (top: false, right: false, bottom: true, left: false),
+                    frame_color: LineDim,
+                    children: [
+                        Text(id: "number", label: "$number", size: (w: Shrink, h: Fixed(10.0)), style: MicroLabel, active_color: Accent,
+                            active: Telemetry(id: "rack.selected", with: { "slot": "$slot" })),
+                        Text(id: "name", label: "$name", size: (w: Shrink, h: Fixed(10.0)), style: MicroLabel, active_color: Text,
+                            active: Telemetry(id: "rack.selected", with: { "slot": "$slot" })),
+                    ],
+                ),
+            ),
+            Row(
+                id: "cells",
+                gap: 0.0,
+                pad_x: 7.0,
+                pad_y: 0.0,
+                size: (w: Fill, h: Fixed(54.0)),
+                children: [
+                    Column(
+                        id: "cells-a",
+                        size: (w: Fill, h: Fill),
+                        align: Center,
+                        background: BgPanel,
+                        gap: 0.0,
+                        pad_y: 6.0,
+                        pad_x: 0.0,
+                        children: [
+                            BipolarKnob(
+                                id: "a",
+                                press: Command(id: "rack.select", with: { "slot": "$slot" }),
+                                read: Parameter(id: "mixer.route", with: { "deck": "a", "slot": "$slot" }),
+                                write: Parameter(id: "mixer.route", with: { "deck": "a", "slot": "$slot" }),
+                                disabled: Telemetry(id: "mixer.unavailable", with: { "deck": "a", "slot": "$slot" }),
+                            ),
+                        ],
+                    ),
+                    Divider(id: "between-cells", size: (w: Fixed(1.0), h: Fill)),
+                    Column(
+                        id: "cells-b",
+                        size: (w: Fill, h: Fill),
+                        align: Center,
+                        background: BgPanel2,
+                        gap: 0.0,
+                        pad_y: 6.0,
+                        pad_x: 0.0,
+                        children: [
+                            BipolarKnob(
+                                id: "b",
+                                press: Command(id: "rack.select", with: { "slot": "$slot" }),
+                                read: Parameter(id: "mixer.route", with: { "deck": "b", "slot": "$slot" }),
+                                write: Parameter(id: "mixer.route", with: { "deck": "b", "slot": "$slot" }),
+                                disabled: Telemetry(id: "mixer.unavailable", with: { "deck": "b", "slot": "$slot" }),
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

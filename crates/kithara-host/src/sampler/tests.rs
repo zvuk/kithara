@@ -8,7 +8,7 @@ use std::{
 
 use firewheel::{FirewheelConfig, node::NodeID};
 use kithara_bufpool::PoolRegion;
-use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
+use kithara_command::{Outcome, Rejection, Seq, When};
 use kithara_config::Configure;
 use kithara_effects::{Ceiling, LimiterConfig, LookaheadMs};
 use kithara_output::{
@@ -38,7 +38,8 @@ use ringbuf::{
 use super::{
     control::{HostedSampler, SamplerTarget},
     registration::{
-        SamplerError, SamplerOutputs, SamplerRegistration, SamplerSnapshot, SamplerState,
+        SamplerError, SamplerLink, SamplerOutputs, SamplerRegistration, SamplerSnapshot,
+        SamplerState,
     },
 };
 use crate::{
@@ -48,7 +49,8 @@ use crate::{
     session::{
         SessionError,
         context::GraphError,
-        graph::{abandon_scope, install_deck, install_sampler},
+        graph::{close_scope, install_deck, install_sampler, remove_deck},
+        protocol::HostTicket,
         state::{OutputPhase, ensure_ctx},
         tests::{
             graph::GraphSession,
@@ -130,10 +132,10 @@ fn immediate(control: &mut HostedSampler) -> Result<Seq, SamplerError> {
     batch.submit_next()
 }
 
-fn wait_for(ticket: Ticket<PlayError>) {
+fn wait_for(ticket: HostTicket) {
     assert!(matches!(
         ticket.wait_until(Instant::now() + Duration::from_secs(2)),
-        Ok(Ok(()))
+        Ok(Ok(None))
     ));
 }
 
@@ -1316,7 +1318,12 @@ fn failed_publication_while_live_stream_runs_retires_uninstalled_scope() {
         .expect("channel")
         .open(0)
         .expect("second scope");
-    abandon_scope(&mut graph, post_open_scope);
+    let state = &mut *graph;
+    close_scope(
+        &mut state.channel,
+        &mut state.abandoned_scopes,
+        post_open_scope,
+    );
     assert!(graph.channel.as_mut().expect("channel").open(0).is_err());
     live_frames(&mut graph, 192, 64);
     assert_master_sum(&reader.drain(64), 0.25);
@@ -1839,4 +1846,94 @@ fn replacement_refuses_a_retired_bus_id_without_emitting_pcm() {
         .expect("current");
     batch.submit_next().expect("live bus");
     assert_eq!(render(&mut host, 260..324), [0.05; 128]);
+}
+
+#[kithara::test(native)]
+fn unaccepted_registration_drops_bus_outputs_once() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let sampler = bus_bank(1, &[0.25]);
+    let bus = sampler.bus(0).expect("first bus");
+    let mut group = OutputGroup::new();
+    group.push(TapWitness {
+        calls: Arc::clone(&calls),
+        drops: Arc::clone(&drops),
+    });
+    let mut outputs = SamplerOutputs::new();
+    outputs.attach(bus, group).expect("bus output");
+    let (registration, control) = SamplerRegistration::prepare(
+        DeckId::allocate().expect("host"),
+        DeckId::allocate().expect("deck"),
+        sampler,
+        outputs,
+    )
+    .expect("prepared registration");
+    drop(registration);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    drop(control);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+}
+
+#[kithara::test(native)]
+fn sampler_retirement_retries_after_graph_credits_return() {
+    let limiter = LimiterConfig::builder()
+        .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
+        .build();
+    let (mut graph, mut reader) = live_graph_with(
+        64,
+        rate(),
+        limiter,
+        pools(),
+        NonZeroU16::new(128).expect("scopes"),
+    );
+    let (registration, mut control) = device_bank(graph.root.id(), rate());
+    install_sampler(&mut graph, registration).expect("victim installed");
+    let deck = graph.deck_nodes.last().expect("victim deck");
+    let id = deck.id;
+    let link = deck.sampler.as_ref().expect("sampler link");
+    let scope = link.scope();
+    link.retire();
+    let state = &mut *graph;
+    close_scope(&mut state.channel, &mut state.abandoned_scopes, scope);
+    for clock in [0, 64] {
+        live_frames(&mut graph, clock, 64);
+        let _ = reader.drain(64);
+    }
+    assert!(graph.ctx_mut().expect("context").quiescent());
+    let capacity = FirewheelConfig::default().channel_capacity;
+    for _ in 0..capacity {
+        let ctx = graph.ctx_mut().expect("context");
+        ctx.reserve().expect("graph credit");
+        ctx.update().expect("credit publication");
+    }
+    assert!(matches!(
+        graph.ctx_mut().expect("context").reserve(),
+        Err(GraphError::Full)
+    ));
+    remove_deck(&mut graph, id).expect("deferred retirement");
+    let retired = graph
+        .retired_decks
+        .iter()
+        .find(|retired| retired.deck.id == id)
+        .expect("retained retirement");
+    assert!(!retired.staged);
+    assert!(
+        retired
+            .deck
+            .sampler
+            .as_ref()
+            .is_some_and(SamplerLink::retired)
+    );
+    for clock in [128, 192, 256, 320] {
+        live_frames(&mut graph, clock, 64);
+        let _ = reader.drain(64);
+    }
+    assert!(
+        !graph
+            .retired_decks
+            .iter()
+            .any(|retired| retired.deck.id == id)
+    );
+    assert!(matches!(control.snapshot(), Err(SamplerError::Retired)));
 }

@@ -4,45 +4,44 @@ use serde::de::DeserializeOwned;
 
 use super::{
     super::{
-        BlockSpec, Budget, ButtonSpec, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
+        BlockSpec, Budget, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
         ExpandedModule, ExpandedNode, MagnetSpec, MeasureSpec, SlotWrites,
         binding_subst::{
             intern_binding, intern_module_text, intern_module_text_opt, intern_optional_binding,
-            intern_text, resolve_optional_param, resolve_param, substitute_binding,
+            resolve_optional_param, resolve_param, substitute_binding,
         },
         site::{ControlFields, ExtraBindingRefs, ExtraBindings, substituted},
-        spec::{control_spec, intern_hint},
+        spec::control_spec,
         structural::{expand_include, walk_child, walk_children},
     },
-    container::{expand_column, expand_row},
+    container::{context_zone, expand_column, expand_row, expand_scroll},
+    press::pressable_about,
     slot::expand_slot,
 };
-#[cfg(feature = "render")]
-use crate::expand::art::presentation;
 use crate::{
     error::UiDocError,
-    ids::{Interner, NodeId, SourceUri},
+    ids::{Interner, NodeId, SourceUri, control_route},
     module::{
-        AdaptiveStep, BindingRef, ControlNode, HitRegion, Magnet, Measure, Motion, PopoverAlign,
-        PopoverAt, PopoverDismiss, Pose, TableColumn,
+        AdaptiveStep, Behavior, BindingRef, ControlNode, HitRegion, Interaction, Magnet, Measure,
+        Motion, PopoverAlign, PopoverAt, PopoverDismiss, Pose, TableColumn,
     },
     param::Param,
     registry::EndpointRegistry,
     resolve::ModuleSet,
     shader::ShaderCache,
     size::SizeSpec,
+    skin::ColorRole,
     text::TextDoc,
     validate,
 };
+#[cfg(feature = "render")]
+use crate::{expand::art::presentation, ids::InternId};
 
 pub(in crate::expand) struct Context<'a> {
     pub(in crate::expand) set: &'a ModuleSet,
     pub(in crate::expand) text: &'a TextDoc,
     pub(in crate::expand) args: BTreeMap<String, String>,
     pub(in crate::expand) origin: SourceUri,
-    /// The module instance this expansion belongs to, which every include
-    /// under it shares. State a document keeps is named under it, so a close
-    /// button an included surface carries turns the flag its includer reads.
     pub(in crate::expand) instance: String,
     pub(in crate::expand) prefix: String,
     /// Fill mounted in the template `content` slot.
@@ -87,8 +86,6 @@ impl Context<'_> {
     }
 }
 
-/// Cross-cutting expansion state threaded through recursion, including the
-/// structural address used to preserve expanded include roots.
 pub(crate) struct Expander<'m, 'v> {
     pub(in crate::expand) interner: &'m mut Interner,
     pub(in crate::expand) shaders: &'m mut ShaderCache,
@@ -97,14 +94,14 @@ pub(crate) struct Expander<'m, 'v> {
     pub(in crate::expand) includes: Vec<ExpandedInclude>,
     pub(super) budget: &'m mut Budget,
     pub(super) visitor: &'m mut ControlVisitor<'v>,
+    declarations: BTreeMap<String, Option<Interaction>>,
+    contextual: bool,
+    pub(crate) interactions: BTreeMap<String, Behavior>,
     text: &'m TextDoc,
-    /// The surface whose content expands.
     surface: Option<Surface>,
     max_depth: usize,
 }
 
-/// A surface whose content expands: a popover with its open and close controls,
-/// or a modal.
 enum Surface {
     Popover(BindingRef, PopoverDismiss),
     Modal,
@@ -128,6 +125,9 @@ impl<'m, 'v> Expander<'m, 'v> {
             interner,
             text,
             visitor,
+            declarations: BTreeMap::new(),
+            contextual: false,
+            interactions: BTreeMap::new(),
             surface: None,
             address: Vec::new(),
             includes: Vec::new(),
@@ -211,6 +211,15 @@ impl<'m, 'v> Expander<'m, 'v> {
             _ => None,
         };
         let occurrence = (self.visitor)(ControlSite { shuts, ..site }, origin)?;
+        if let Some(declaration) = self.declarations.get_mut(site.path) {
+            let invalid = || UiDocError::interaction_target(origin, site.path.to_owned());
+            let interaction = declaration.take().ok_or_else(invalid)?;
+            let behavior = interaction.bind(site.control, origin, site.path)?;
+            let route = control_route(site.path, occurrence.unwrap_or_default());
+            if self.interactions.insert(route, behavior).is_some() {
+                return Err(invalid());
+            }
+        }
         Ok((occurrence, site.art_index(occurrence)))
     }
 }
@@ -254,7 +263,17 @@ pub(in crate::expand) fn expand_at<'a>(
         text: machine.text,
         origin: uri.clone(),
     };
-    walk(&context, &doc.root, depth, machine)
+    let outer = std::mem::take(&mut machine.declarations);
+    for (key, value) in &doc.interactions {
+        let path = child_path(&context.prefix, &NodeId(key.clone()));
+        machine.declarations.insert(path, Some(value.clone()));
+    }
+    let root = walk(&context, &doc.root, depth, machine)?;
+    let checked = std::mem::replace(&mut machine.declarations, outer);
+    if let Some((path, _)) = checked.into_iter().find(|(_, value)| value.is_some()) {
+        return Err(UiDocError::interaction_target(uri, path));
+    }
+    Ok(root)
 }
 
 pub(in crate::expand) fn child_path(prefix: &str, id: &NodeId) -> String {
@@ -324,7 +343,7 @@ fn finish_control(
             #[cfg(feature = "render")]
             art: art.as_ref(),
             #[cfg(feature = "render")]
-            artworks: artworks.each_ref().map(|name| name.as_deref()),
+            artworks: artworks.each_ref().map(Option::as_deref),
             read: read.as_ref(),
             write: write.as_ref(),
             columns_state: extra.columns_state,
@@ -333,6 +352,7 @@ fn finish_control(
             status: extra.status,
             query: extra.query,
             scope: extra.scope,
+            mode: extra.mode,
             zoom: extra.zoom,
             active: extra.active,
             master: extra.master,
@@ -350,6 +370,7 @@ fn finish_control(
             .interner
             .control_path(path, occurrence, &context.origin)?,
         id: machine.interner.intern(&fields.id.0, &context.origin)?,
+        context: context_zone(control.context(), context, path)?,
         size: fields.size,
         read: intern_optional_binding(machine.interner, read.as_ref(), &context.origin)?,
         write: intern_optional_binding(machine.interner, write.as_ref(), &context.origin)?,
@@ -385,15 +406,8 @@ fn expand_control(
     let Some(spec) = control_spec(context, control, &extra, &path, machine)? else {
         return walk(context, control, depth, machine);
     };
-    finish_control(
-        context,
-        control,
-        fields,
-        &path,
-        extra.as_refs(),
-        spec,
-        machine,
-    )
+    let bindings = extra.as_refs();
+    finish_control(context, control, fields, &path, bindings, spec, machine)
 }
 
 fn expand_adaptive(
@@ -481,7 +495,6 @@ fn expand_reveal(
     })
 }
 
-/// Refuses a surface of kind `inner` opening inside the surface being expanded.
 fn refuse_nested(
     context: &Context<'_>,
     path: &str,
@@ -532,6 +545,23 @@ fn expand_popover(
     machine.surface = Some(Surface::Popover(open.clone(), dismiss));
     let content = walk_child(context, content, 1, depth, machine);
     machine.surface = None;
+    let content = content?;
+    #[cfg(feature = "render")]
+    if dismiss == PopoverDismiss::OnAnyAction {
+        let mut rows: Vec<InternId> = Vec::new();
+        let count = content.choice_rows(|path, _| {
+            rows.push(path);
+            true
+        });
+        if count.is_some() {
+            for path in rows {
+                let behavior = machine.interactions.get_mut(machine.interner.route(path));
+                if let Some(Behavior::Press { choice, .. }) = behavior {
+                    *choice = true;
+                }
+            }
+        }
+    }
     Ok(ExpandedNode::Popover {
         at,
         align,
@@ -540,7 +570,7 @@ fn expand_popover(
             .control_path(&path, occurrence, &context.origin)?,
         open: intern_binding(machine.interner, &open, &context.origin)?,
         anchor: Box::new(anchor),
-        content: Box::new(content?),
+        content: Box::new(content),
     })
 }
 
@@ -584,6 +614,7 @@ struct Presses<'a> {
     secondary: Option<&'a BindingRef>,
     double: Option<&'a BindingRef>,
     name: Option<&'a str>,
+    hover_background: Option<ColorRole>,
 }
 
 impl Presses<'_> {
@@ -645,39 +676,28 @@ fn expand_pressable(
         },
         &context.origin,
     )?;
+    let (button, hint) = pressable_about(context, machine, declared.name, &extra, &path)?;
     Ok(ExpandedNode::Pressable {
         art,
         path: machine
             .interner
             .control_path(&path, occurrence, &context.origin)?,
+        context: context_zone(node.context(), context, &path)?,
         press: intern_binding(machine.interner, &press, &context.origin)?,
         secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
-        button: intern_button(context, machine, declared.name, active, &path)?,
-        hint: intern_hint(context, machine, extra.hint.as_ref(), &path)?,
+        button,
+        hint,
+        hover_background: declared.hover_background,
         child: boxed_child(context, child, depth, machine)?,
     })
 }
 
-fn intern_button(
-    context: &Context<'_>,
-    machine: &mut Expander<'_, '_>,
-    name: Option<&str>,
-    active: Option<&BindingRef>,
-    path: &str,
-) -> Result<Option<ButtonSpec>, UiDocError> {
-    name.map(|name| {
-        Ok(ButtonSpec {
-            active: intern_optional_binding(machine.interner, active, &context.origin)?,
-            name: intern_text(context, machine.interner, name, path, &context.origin)?,
-        })
-    })
-    .transpose()
-}
-
-/// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
+    layer: Option<&'a str>,
+    layer_clip: Option<crate::module::LayerClip>,
+    layer_opacity: Option<f32>,
     hit_region: Option<&'a HitRegion>,
     decorative: bool,
     pose: &'a Pose,
@@ -686,8 +706,6 @@ struct Track<'a> {
     to: Option<&'a Pose>,
 }
 
-/// The pose survives expansion rather than being folded into the control, so
-/// the render pass can move it between frames from whatever drives it.
 fn expand_object(
     context: &Context<'_>,
     node: &ControlNode,
@@ -717,6 +735,12 @@ fn expand_object(
         None => (driver, None),
     };
     Ok(ExpandedNode::Object {
+        layer: track
+            .layer
+            .map(|key| machine.interner.intern(key, &context.origin))
+            .transpose()?,
+        layer_clip: track.layer_clip.map(Into::into),
+        layer_opacity: track.layer_opacity,
         path: machine.interner.intern(&path, &context.origin)?,
         hit_region: track.hit_region.cloned().map(Box::new),
         decorative: track.decorative,
@@ -728,7 +752,6 @@ fn expand_object(
     })
 }
 
-/// A placement keeps its point, endpoints, and magnet through expansion.
 /// Position resolves per frame, and the owning stage resolves which placements
 /// accept it.
 fn expand_placed(
@@ -792,24 +815,6 @@ fn intern_magnet(
     })
 }
 
-fn expand_scroll(
-    context: &Context<'_>,
-    id: &NodeId,
-    size: Option<SizeSpec>,
-    child: &ControlNode,
-    depth: usize,
-    machine: &mut Expander<'_, '_>,
-) -> Result<ExpandedNode, UiDocError> {
-    machine.budget.charge(&context.origin)?;
-    Ok(ExpandedNode::Scroll {
-        id: machine
-            .interner
-            .intern(&child_path(&context.prefix, id), &context.origin)?,
-        size,
-        child: Box::new(walk(context, child, depth, machine)?),
-    })
-}
-
 fn expand_stage(
     context: &Context<'_>,
     id: &NodeId,
@@ -821,7 +826,9 @@ fn expand_stage(
     machine.budget.charge(&context.origin)?;
     Ok(ExpandedNode::Stage {
         size,
-        id: machine.interner.intern(&id.0, &context.origin)?,
+        id: machine
+            .interner
+            .intern(&child_path(&context.prefix, id), &context.origin)?,
         children: walk_children(context, children, depth, machine)?,
     })
 }
@@ -832,12 +839,33 @@ pub(in crate::expand) fn walk(
     depth: usize,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ExpandedNode, UiDocError> {
-    match node {
+    let outer = machine.contextual;
+    machine.contextual |= node.context().is_some();
+    if machine.contextual
+        && let ControlNode::Pressable { id, double, .. } = node
+    {
+        machine
+            .declarations
+            .entry(child_path(&context.prefix, id))
+            .or_insert_with(|| Some(super::press::contextual(double.is_some())));
+    }
+    let result = match node {
         row @ ControlNode::Row { .. } => expand_row(context, row, depth, machine),
         column @ ControlNode::Column { .. } => expand_column(context, column, depth, machine),
-        ControlNode::Scroll { id, size, child } => {
-            expand_scroll(context, id, *size, child, depth, machine)
-        }
+        ControlNode::Scroll {
+            id,
+            size,
+            child,
+            section,
+        } => expand_scroll(
+            context,
+            id,
+            *size,
+            child,
+            section.as_deref(),
+            depth,
+            machine,
+        ),
         ControlNode::Stage { id, size, children } => {
             expand_stage(context, id, *size, children, depth, machine)
         }
@@ -878,16 +906,9 @@ pub(in crate::expand) fn walk(
             anchor,
             content,
         } => {
+            let declared = (open, *at, *align, *dismiss);
             let subtrees = (anchor.as_ref(), content.as_ref());
-            expand_popover(
-                context,
-                node,
-                id,
-                (open, *at, *align, *dismiss),
-                subtrees,
-                depth,
-                machine,
-            )
+            expand_popover(context, node, id, declared, subtrees, depth, machine)
         }
         ControlNode::Modal {
             id,
@@ -902,6 +923,7 @@ pub(in crate::expand) fn walk(
             secondary,
             double,
             button,
+            hover_background,
             child,
             ..
         } => {
@@ -911,11 +933,15 @@ pub(in crate::expand) fn walk(
                 secondary: secondary.as_ref(),
                 double: double.as_ref(),
                 name: button.as_ref().map(|button| button.name.as_str()),
+                hover_background: *hover_background,
             };
             expand_pressable(context, node, id, &declared, child, depth, machine)
         }
         ControlNode::Object {
             id,
+            layer,
+            layer_clip,
+            layer_opacity,
             hit_region,
             decorative,
             transform,
@@ -928,6 +954,9 @@ pub(in crate::expand) fn walk(
             node,
             id,
             Track {
+                layer: layer.as_deref(),
+                layer_clip: *layer_clip,
+                layer_opacity: *layer_opacity,
                 hit_region: hit_region.as_deref(),
                 decorative: *decorative,
                 pose: transform,
@@ -948,5 +977,7 @@ pub(in crate::expand) fn walk(
             };
             expand_control(context, control, id, depth, machine)
         }
-    }
+    };
+    machine.contextual = outer;
+    result
 }

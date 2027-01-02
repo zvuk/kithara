@@ -1,7 +1,9 @@
+use kithara_platform::time::Duration;
 use kithara_ui::{
     app::{App, RunError, Ui},
+    menu::Menu,
     module::ViewSet,
-    render::{Reads, Skin, UiEvent},
+    render::{ContextRequest, Reads, Skin, UiEvent},
     view::ViewState,
 };
 
@@ -57,10 +59,17 @@ impl App for Gallery {
         }
     }
 
+    fn context_menu(&self, request: &ContextRequest) -> Option<Menu> {
+        demo::drawn_menu(&request.menu, &request.scope)
+    }
+
     delegate::delegate! {
         to self.reads {
             fn skin(&self) -> &Skin;
             fn tick(&mut self);
+            #[expr($.then_some(Duration::ZERO))]
+            #[call(feeds)]
+            fn next_wake(&self)->Option<Duration>;
         }
     }
 }
@@ -148,6 +157,7 @@ mod tests {
             .resolver(&resolver)
             .text(builtin::text_doc())
             .kinds(&kinds)
+            .settings(custom::config())
             .build();
         let size = (
             num_traits::cast::AsPrimitive::<u32>::as_(1100.0 * scale),
@@ -208,6 +218,7 @@ mod fills {
                 .resolver(&resolver)
                 .text(builtin::text_doc())
                 .kinds(&kinds)
+                .settings(custom::config())
                 .build();
             let mut ui = Ui::new(Gallery::default(), config, (width, height), scale)
                 .unwrap_or_else(|error| panic!("the gallery must mount at {scale}x: {error}"));
