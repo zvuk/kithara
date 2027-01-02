@@ -1425,3 +1425,47 @@ async fn read_analysis_preserves_time_only_json_bounds_and_unscored_camelot_key(
     assert!(got.is_complete());
     assert!(got.active_bounds().is_none());
 }
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_disk_cache_does_not_expose_signed_url_query_parameters(
+    temp_dir: TestTempDir,
+) {
+    let expected = analysis_with_grid_and_key();
+    let served = Served::new(json_document(&expected).into_bytes()).await;
+    let mut signed = served.url();
+    signed.set_query(Some("token=super-secret-sig"));
+
+    let config = track(audio(), disk_store(&temp_dir));
+    let got = config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Url {
+                url: signed,
+                format: AnalysisFormat::Json,
+                headers: None,
+            },
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: signed analysis URL reads");
+    assert_eq!(got.revision(), expected.revision());
+
+    let mut stack = vec![temp_dir.path().to_path_buf()];
+    let mut cached_files = 0usize;
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("BUG: read cache dir") {
+            let path = entry.expect("BUG: dir entry").path();
+            let display = path.to_string_lossy();
+            assert!(
+                !display.contains("super-secret-sig") && !display.contains("token="),
+                "signed query parameter leaked into cache path: {display}"
+            );
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                cached_files += 1;
+            }
+        }
+    }
+    assert!(cached_files > 0, "expected cached analysis file on disk");
+}

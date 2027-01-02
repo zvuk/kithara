@@ -61,8 +61,12 @@ where
 {
     let mut normalized = url.clone();
     normalized.set_fragment(None);
+    let discriminator = match format {
+        AnalysisFormat::Binary => "analysis-bin",
+        AnalysisFormat::Json => "analysis-json",
+    };
     let source = AssetSource::Remote {
-        discriminator: None,
+        discriminator: Some(discriminator.to_owned()),
         url: normalized.clone(),
     };
     let scope =
@@ -74,15 +78,8 @@ where
                 src: url.to_string(),
                 reason: error.to_string(),
             })?;
-    let resource = AssetResource::Named {
-        namespace: match format {
-            AnalysisFormat::Binary => "analysis-bin".to_owned(),
-            AnalysisFormat::Json => "analysis-json".to_owned(),
-        },
-        name: normalized.as_str().to_owned(),
-    };
     scope
-        .key(&resource)
+        .key(&AssetResource::Url(normalized))
         .map_err(|error| ArtifactLoadError::Fetch {
             kind: TrackAnalysis::KIND,
             src: url.to_string(),

@@ -95,8 +95,8 @@ JSON/binary data. `ArtifactFetch::read_analysis` decodes strictly by declared
 format without fallback probing and caches URL documents in the track's asset
 store keyed by URL and format. A stored document is read without the network,
 and a missing one is downloaded once and kept only when it reads. A stored
-document that no longer reads is removed and downloaded again. Concurrent reads
-share one download.
+document that no longer reads is removed so a subsequent read downloads it
+again. Concurrent reads share one download.
 
 `ArtifactState` is what a track knows of the document. `ResourcePrep` binds the
 worker, session geometry, and Warp policy and creates a `ResourceLoad`; direct
