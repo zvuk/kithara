@@ -1,6 +1,8 @@
 use std::{
     collections::BTreeMap,
-    env, fs, io,
+    env,
+    fmt::Write as _,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -30,6 +32,153 @@ const QUEUE_REAL_SOURCES: [&str; 5] = [
     "library_flac_48k_zvuk_122881119",
 ];
 const STATUS_NOT_RUN: &str = "not run";
+
+fn sha256_schedule(block: &[u8]) -> [u32; 64] {
+    let mut schedule = [0_u32; 64];
+    for (word, chunk) in schedule[..16].iter_mut().zip(block.chunks_exact(4)) {
+        *word = u32::from_be_bytes(chunk.try_into().expect("4-byte SHA-256 word"));
+    }
+    for i in 16..64 {
+        let s0 = schedule[i - 15].rotate_right(7)
+            ^ schedule[i - 15].rotate_right(18)
+            ^ (schedule[i - 15] >> 3);
+        let s1 = schedule[i - 2].rotate_right(17)
+            ^ schedule[i - 2].rotate_right(19)
+            ^ (schedule[i - 2] >> 10);
+        schedule[i] = schedule[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(schedule[i - 7])
+            .wrapping_add(s1);
+    }
+    schedule
+}
+
+fn sha256_compress(hash: &mut [u32; 8], block: &[u8]) {
+    const ROUND_KEYS: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+    let schedule = sha256_schedule(block);
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *hash;
+    for (&round_key, &word) in ROUND_KEYS.iter().zip(&schedule) {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(round_key)
+            .wrapping_add(word);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    for (slot, delta) in hash.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+        *slot = slot.wrapping_add(delta);
+    }
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    const INITIAL: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+    let bit_len = u64::try_from(data.len())
+        .expect("input length fits u64")
+        .checked_mul(8)
+        .expect("input bit length fits u64");
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    let mut hash = INITIAL;
+    for block in padded.chunks_exact(64) {
+        sha256_compress(&mut hash, block);
+    }
+    let mut out = String::with_capacity(64);
+    for word in hash {
+        write!(&mut out, "{word:08x}").expect("hex formatting succeeds");
+    }
+    out
+}
 
 #[derive(Serialize)]
 struct DeckIdentity {
@@ -688,6 +837,9 @@ fn validate_pop_master_pcm(pop_root: &Path, host: &Value) -> Option<(Vec<f32>, u
         return None;
     }
     let bytes = fs::read(pcm_path).ok()?;
+    if sha256_hex(&bytes) != hash {
+        return None;
+    }
     let (chunks, remainder) = bytes.as_chunks::<4>();
     if !remainder.is_empty() {
         return None;
@@ -703,93 +855,159 @@ fn validate_pop_master_pcm(pop_root: &Path, host: &Value) -> Option<(Vec<f32>, u
     Some((samples, sample_rate, channels, hash.to_owned()))
 }
 
+fn failed_pop_row(
+    cohort: String,
+    engine: String,
+    inputs: Vec<String>,
+    reason: &str,
+) -> CorpusReceiptRow {
+    CorpusReceiptRow {
+        reason: Some(reason.to_owned()),
+        wav_path: None,
+        cohort,
+        corpus: "external_licensed".to_owned(),
+        engine,
+        listening_status: STATUS_NOT_RUN.to_owned(),
+        numeric_verdict: "failed".to_owned(),
+        status: "failed".to_owned(),
+        inputs,
+    }
+}
+
+fn publish_pop_pair_wav(
+    output_root: &Path,
+    case_id: &str,
+    sample_rate: u32,
+    channels: u16,
+    samples: &[f32],
+    manifest: &Value,
+) -> io::Result<PathBuf> {
+    let frame_count = u64::try_from(samples.len() / usize::from(channels))
+        .map_err(|_| io::Error::other("frame count overflow"))?;
+    let set = AudioArtifactSet::new(output_root, case_id, sample_rate, channels)?;
+    let mut recording = set.recording("mix", Some(frame_count))?;
+    recording.push(samples).map_err(io::Error::other)?;
+    let wav_reader = AudioArtifactSet::finish(recording)?;
+    let wav_path = audio_artifact_path(&wav_reader)?;
+    let mut full_manifest = manifest.clone();
+    full_manifest["wav_path"] = json!(wav_path);
+    let manifest_reader = set.write_manifest(&full_manifest)?;
+    let manifest_path = audio_artifact_path(&manifest_reader)?;
+    set.append_index(&manifest_path, Some(&wav_path), None)?;
+    Ok(wav_path)
+}
+
+fn non_captured_pop_row(
+    cohort: String,
+    engine: String,
+    inputs: Vec<String>,
+    host: &Value,
+    verdict: String,
+) -> CorpusReceiptRow {
+    let host_status = host["status"].as_str().unwrap_or(STATUS_NOT_RUN);
+    CorpusReceiptRow {
+        reason: host["reason"].as_str().map(str::to_owned),
+        wav_path: None,
+        cohort,
+        corpus: "external_licensed".to_owned(),
+        engine,
+        listening_status: STATUS_NOT_RUN.to_owned(),
+        numeric_verdict: if host_status == STATUS_NOT_RUN {
+            STATUS_NOT_RUN.to_owned()
+        } else {
+            verdict
+        },
+        status: host_status.to_owned(),
+        inputs,
+    }
+}
+
 fn render_pop_pair_row(
     output_root: &Path,
     pop_root: &Path,
     split: &str,
+    corpus_tracks: &BTreeMap<String, (String, String)>,
     pair: &Value,
-) -> Option<CorpusReceiptRow> {
-    let from = pair["from"].as_str()?;
-    let to = pair["to"].as_str()?;
-    let mode = pair["mode"].as_str()?;
+) -> CorpusReceiptRow {
+    let from = pair["from"].as_str().unwrap_or("unknown");
+    let to = pair["to"].as_str().unwrap_or("unknown");
+    let mode = pair["mode"].as_str().unwrap_or("unknown");
     let host = &pair["host"];
     let decoder = host["decoder_backend"].as_str().unwrap_or("unknown");
     let engine = format!("OfflineHostRender Signalsmith ({decoder})");
     let cohort = format!("validation-pop-mixing-matrix:{split}:{from}->{to}:{mode}");
     let inputs = vec![from.to_owned(), to.to_owned()];
+
+    let pair_matches_corpus = corpus_tracks
+        .get(from)
+        .zip(corpus_tracks.get(to))
+        .is_some_and(|((split_a, sha_a), (split_b, sha_b))| {
+            split_a == split && split_b == split && pair["audio_sha256"] == json!([sha_a, sha_b])
+        });
+    if !pair_matches_corpus {
+        return failed_pop_row(
+            cohort,
+            engine,
+            inputs,
+            "pair does not match corpus split or audio_sha256",
+        );
+    }
+
     let verdict = pair["pcm"]["status"]
         .as_str()
         .unwrap_or("indeterminate")
         .to_owned();
 
     if host["status"] != "captured" {
-        let host_status = host["status"].as_str().unwrap_or(STATUS_NOT_RUN);
-        return Some(CorpusReceiptRow {
-            reason: host["reason"].as_str().map(str::to_owned),
-            wav_path: None,
-            cohort,
-            corpus: "external_licensed".to_owned(),
-            engine,
-            listening_status: STATUS_NOT_RUN.to_owned(),
-            numeric_verdict: if host_status == STATUS_NOT_RUN {
-                STATUS_NOT_RUN.to_owned()
-            } else {
-                verdict
-            },
-            status: host_status.to_owned(),
-            inputs,
-        });
+        return non_captured_pop_row(cohort, engine, inputs, host, verdict);
     }
 
     let Some((samples, sample_rate, channels, hash)) = validate_pop_master_pcm(pop_root, host)
     else {
-        return Some(CorpusReceiptRow {
-            reason: Some("invalid or missing captured Master PCM".to_owned()),
-            wav_path: None,
+        return failed_pop_row(
             cohort,
-            corpus: "external_licensed".to_owned(),
             engine,
-            listening_status: STATUS_NOT_RUN.to_owned(),
-            numeric_verdict: "failed".to_owned(),
-            status: "failed".to_owned(),
             inputs,
-        });
+            "invalid, missing, or digest-mismatched Master PCM",
+        );
     };
 
     let case_id = format!("pop-licensed-{split}-{from}-{to}-{mode}");
-    let frame_count = u64::try_from(samples.len() / usize::from(channels)).ok()?;
-    let set = AudioArtifactSet::new(output_root, &case_id, sample_rate, channels).ok()?;
-    let mut recording = set.recording("mix", Some(frame_count)).ok()?;
-    recording.push(&samples).ok()?;
-    let wav_reader = AudioArtifactSet::finish(recording).ok()?;
-    let wav_path = audio_artifact_path(&wav_reader).ok()?;
-    let manifest_reader = set
-        .write_manifest(&json!({
-            "case_id": case_id,
-            "cohort": cohort,
-            "engine": engine,
-            "inputs": inputs,
-            "pcm_sha256": hash,
-            "numeric_verdict": verdict,
-            "listening_status": LISTENING_AWAITING_REVIEW,
-            "wav_path": wav_path,
-        }))
-        .ok()?;
-    let manifest_path = audio_artifact_path(&manifest_reader).ok()?;
-    set.append_index(&manifest_path, Some(&wav_path), None)
-        .ok()?;
-
-    Some(CorpusReceiptRow {
-        reason: None,
-        wav_path: Some(wav_path),
-        cohort,
-        corpus: "external_licensed".to_owned(),
-        engine,
-        listening_status: LISTENING_AWAITING_REVIEW.to_owned(),
-        numeric_verdict: verdict,
-        status: "rendered".to_owned(),
-        inputs,
-    })
+    let manifest = json!({
+        "case_id": case_id,
+        "cohort": cohort,
+        "engine": engine,
+        "inputs": inputs,
+        "pcm_sha256": hash,
+        "numeric_verdict": verdict,
+        "listening_status": LISTENING_AWAITING_REVIEW,
+    });
+    match publish_pop_pair_wav(
+        output_root,
+        &case_id,
+        sample_rate,
+        channels,
+        &samples,
+        &manifest,
+    ) {
+        Ok(wav_path) => CorpusReceiptRow {
+            reason: None,
+            wav_path: Some(wav_path),
+            cohort,
+            corpus: "external_licensed".to_owned(),
+            engine,
+            listening_status: LISTENING_AWAITING_REVIEW.to_owned(),
+            numeric_verdict: verdict,
+            status: "rendered".to_owned(),
+            inputs,
+        },
+        Err(_) => failed_pop_row(
+            cohort,
+            engine,
+            inputs,
+            "failed to publish Pop listening WAV",
+        ),
+    }
 }
 
 fn scored_pop_report_paths(pop_root: &Path) -> Vec<PathBuf> {
@@ -811,6 +1029,27 @@ fn scored_pop_report_paths(pop_root: &Path) -> Vec<PathBuf> {
     paths
 }
 
+type CorpusTracks = BTreeMap<String, (String, String)>;
+
+fn load_pop_corpus_tracks(root: &Path) -> Option<(String, Vec<String>, CorpusTracks)> {
+    let corpus_bytes = fs::read(root.join("corpus.json")).ok()?;
+    let corpus_sha256 = sha256_hex(&corpus_bytes);
+    let manifest: Value = serde_json::from_slice(&corpus_bytes).unwrap_or(Value::Null);
+    let mut corpus_tracks = BTreeMap::new();
+    let mut ids = Vec::new();
+    for track in manifest["tracks"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(split), Some(sha256)) = (
+            track["id"].as_str(),
+            track["split"].as_str(),
+            track["sha256"].as_str(),
+        ) {
+            ids.push(id.to_owned());
+            corpus_tracks.insert(id.to_owned(), (split.to_owned(), sha256.to_owned()));
+        }
+    }
+    Some((corpus_sha256, ids, corpus_tracks))
+}
+
 fn evaluate_licensed_pop_rows(
     output_root: &Path,
     pop_root: Option<&Path>,
@@ -827,16 +1066,14 @@ fn evaluate_licensed_pop_rows(
             "KITHARA_POP_ROOT absent",
         )];
     };
-    let manifest: Value = fs::read(root.join("corpus.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null);
-    let ids: Vec<String> = manifest["tracks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|track| track["id"].as_str().map(str::to_owned))
-        .collect();
+    let Some((corpus_sha256, ids, corpus_tracks)) = load_pop_corpus_tracks(root) else {
+        return vec![not_run_row(
+            "validation-pop-mixing-matrix",
+            "external_licensed",
+            default_inputs,
+            "KITHARA_POP_ROOT absent",
+        )];
+    };
     if ids.is_empty() {
         return vec![not_run_row(
             "validation-pop-mixing-matrix",
@@ -870,12 +1107,24 @@ fn evaluate_licensed_pop_rows(
         let Ok(report) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
-        let split = report["split"].as_str().unwrap_or("unknown");
+        let Some(split) = report["split"]
+            .as_str()
+            .filter(|split| matches!(*split, "dev" | "heldout"))
+        else {
+            continue;
+        };
+        if report["corpus_sha256"].as_str() != Some(corpus_sha256.as_str()) {
+            continue;
+        }
         if let Some(pairs) = report["pairs"].as_array() {
             for pair in pairs {
-                if let Some(row) = render_pop_pair_row(output_root, root, split, pair) {
-                    rows.push(row);
-                }
+                rows.push(render_pop_pair_row(
+                    output_root,
+                    root,
+                    split,
+                    &corpus_tracks,
+                    pair,
+                ));
             }
         }
     }
@@ -1292,14 +1541,16 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     assert_eq!(captured.wav_path.as_deref(), Some(wav_path.as_path()));
 }
 
-fn scored_pop_fixture(hash: &str) -> Value {
+fn scored_pop_fixture(corpus_sha256: &str, hash: &str, track_hashes: [&str; 3]) -> Value {
     json!({
+        "corpus_sha256": corpus_sha256,
         "split": "dev",
         "pairs": [
             {
                 "from": "101",
                 "to": "102",
                 "mode": "next",
+                "audio_sha256": [track_hashes[0], track_hashes[1]],
                 "host": {
                     "status": "captured",
                     "sample_rate": 48_000,
@@ -1317,6 +1568,7 @@ fn scored_pop_fixture(hash: &str) -> Value {
                 "from": "102",
                 "to": "103",
                 "mode": "natural",
+                "audio_sha256": [track_hashes[1], track_hashes[2]],
                 "host": {
                     "status": "not run",
                     "reason": "missing final grid"
@@ -1325,6 +1577,40 @@ fn scored_pop_fixture(hash: &str) -> Value {
             }
         ]
     })
+}
+
+#[kithara::test(native)]
+fn real_music_phase_sha256_matches_fips_180_4_vectors() {
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+fn setup_synthetic_pop_corpus(temp: &TestTempDir) -> (PathBuf, String, [String; 3]) {
+    let pop_dir = temp.path().join("pop-corpus");
+    fs::create_dir_all(&pop_dir).expect("create synthetic pop dir");
+    let track_hashes = [
+        sha256_hex(b"audio-101"),
+        sha256_hex(b"audio-102"),
+        sha256_hex(b"audio-103"),
+    ];
+    let corpus_bytes = serde_json::to_vec(&json!({
+        "tracks": [
+            {"id": "101", "split": "dev", "sha256": track_hashes[0]},
+            {"id": "102", "split": "dev", "sha256": track_hashes[1]},
+            {"id": "103", "split": "dev", "sha256": track_hashes[2]}
+        ]
+    }))
+    .expect("serialize synthetic corpus");
+    let corpus_sha = sha256_hex(&corpus_bytes);
+    fs::write(pop_dir.join("corpus.json"), &corpus_bytes).expect("write synthetic corpus");
+    fs::write(pop_dir.join("101.mp3"), b"audio-101").expect("write track 101");
+    (pop_dir, corpus_sha, track_hashes)
 }
 
 #[kithara::test(native)]
@@ -1337,21 +1623,14 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
     assert_eq!(absent.len(), 1);
     assert_eq!(absent[0].status, STATUS_NOT_RUN);
 
-    let pop_dir = temp.path().join("pop-corpus");
-    fs::create_dir_all(&pop_dir).expect("create synthetic pop dir");
-    fs::write(
-        pop_dir.join("corpus.json"),
-        br#"{"tracks":[{"id":"101"},{"id":"102"},{"id":"103"}]}"#,
-    )
-    .expect("write synthetic corpus");
-    fs::write(pop_dir.join("101.mp3"), b"audio").expect("write track 101");
+    let (pop_dir, corpus_sha, track_hashes) = setup_synthetic_pop_corpus(&temp);
     assert_eq!(
         evaluate_licensed_pop_rows(&output_root, Some(&pop_dir))[0].status,
         "incomplete"
     );
 
-    fs::write(pop_dir.join("102.mp3"), b"audio").expect("write track 102");
-    fs::write(pop_dir.join("103.mp3"), b"audio").expect("write track 103");
+    fs::write(pop_dir.join("102.mp3"), b"audio-102").expect("write track 102");
+    fs::write(pop_dir.join("103.mp3"), b"audio-103").expect("write track 103");
     assert_eq!(
         evaluate_licensed_pop_rows(&output_root, Some(&pop_dir))[0].status,
         "corpus_present_awaiting_capture"
@@ -1362,11 +1641,37 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
         .iter()
         .flat_map(|sample| sample.to_le_bytes())
         .collect();
-    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    fs::write(pop_dir.join(format!("{hash}.f32le")), &pcm_bytes).expect("write pop f32le");
+    let hash = sha256_hex(&pcm_bytes);
+    let pcm_path = pop_dir.join(format!("{hash}.f32le"));
+    fs::write(&pcm_path, &pcm_bytes).expect("write pop f32le");
+
+    let track_refs = [
+        track_hashes[0].as_str(),
+        track_hashes[1].as_str(),
+        track_hashes[2].as_str(),
+    ];
+    let stale_report = pop_dir.join("stale-dev.scored.json");
     fs::write(
-        pop_dir.join("run1-dev.scored.json"),
-        serde_json::to_vec(&scored_pop_fixture(hash)).expect("serialize scored report"),
+        &stale_report,
+        serde_json::to_vec(&scored_pop_fixture(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            &hash,
+            track_refs,
+        ))
+        .expect("serialize stale report"),
+    )
+    .expect("write stale report");
+    assert_eq!(
+        evaluate_licensed_pop_rows(&output_root, Some(&pop_dir))[0].status,
+        "corpus_present_awaiting_capture"
+    );
+    fs::remove_file(&stale_report).expect("remove stale report");
+
+    let report_path = pop_dir.join("run1-dev.scored.json");
+    fs::write(
+        &report_path,
+        serde_json::to_vec(&scored_pop_fixture(&corpus_sha, &hash, track_refs))
+            .expect("serialize scored report"),
     )
     .expect("write scored report");
 
@@ -1397,4 +1702,12 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
     assert_eq!(second.listening_status, STATUS_NOT_RUN);
     assert_eq!(second.inputs, ["102", "103"]);
     assert!(second.wav_path.is_none());
+
+    let mut tampered = pcm_bytes;
+    tampered[0] ^= 0x01;
+    fs::write(&pcm_path, &tampered).expect("write same-size tampered PCM");
+    let tampered_rows = evaluate_licensed_pop_rows(&output_root, Some(&pop_dir));
+    assert_eq!(tampered_rows[0].status, "failed");
+    assert_eq!(tampered_rows[0].numeric_verdict, "failed");
+    assert!(tampered_rows[0].wav_path.is_none());
 }
