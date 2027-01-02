@@ -48,11 +48,8 @@ where
         };
         self.navigation.insert(id, self.current);
         self.announce(QueueEvent::TrackAdded { id, index });
-        #[cfg(feature = "sources")]
-        {
-            self.read_analysis(id);
-            self.read_beat_grid(id);
-        }
+        self.read_analysis(id);
+        self.read_beat_grid(id);
     }
 
     pub(super) fn arm_initial_load(
@@ -591,6 +588,9 @@ where
         }
     }
 
+    #[cfg(not(feature = "sources"))]
+    pub(super) fn read_analysis(&mut self, _id: TrackId) {}
+
     #[cfg(feature = "sources")]
     fn read_beat_grid(&mut self, id: TrackId) {
         let Some(read) = self.tracks.begin_beat_grid(id, &self.shutdown) else {
@@ -607,6 +607,9 @@ where
                 .place_beat_grid(id, number, Err(error.to_string()));
         }
     }
+
+    #[cfg(not(feature = "sources"))]
+    fn read_beat_grid(&mut self, _id: TrackId) {}
 }
 
 impl<S, F> Queue<S, F>

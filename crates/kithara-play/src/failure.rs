@@ -206,10 +206,17 @@ fn classify_report(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceF
     if let Some(failure) = link.downcast_ref::<TrackFailureKind>() {
         return classify_track_failure(failure);
     }
-    #[cfg(feature = "sources")]
-    if link.is::<DrmError>() {
-        return Some((Priority::Drm, SourceFailureKind::DrmKeyRefused));
-    }
+    classify_drm_link(link)
+}
+
+#[cfg(feature = "sources")]
+fn classify_drm_link(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
+    link.is::<DrmError>()
+        .then_some((Priority::Drm, SourceFailureKind::DrmKeyRefused))
+}
+
+#[cfg(not(feature = "sources"))]
+fn classify_drm_link(_link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
     None
 }
 
@@ -217,9 +224,8 @@ fn classify_cause(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFa
     if let Some(net) = link.downcast_ref::<NetError>() {
         return Some(classify_net(net));
     }
-    #[cfg(feature = "sources")]
-    if let Some(hls) = link.downcast_ref::<HlsError>() {
-        return classify_hls(hls);
+    if let Some(hls) = classify_hls_link(link) {
+        return Some(hls);
     }
     if let Some(source) = link.downcast_ref::<StreamSourceError>() {
         return classify_source(source);
@@ -230,6 +236,16 @@ fn classify_cause(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFa
     if let Some(StorageError::Cancelled) = link.downcast_ref::<StorageError>() {
         return Some((Priority::Cancelled, SourceFailureKind::Cancelled));
     }
+    None
+}
+
+#[cfg(feature = "sources")]
+fn classify_hls_link(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
+    link.downcast_ref::<HlsError>().and_then(classify_hls)
+}
+
+#[cfg(not(feature = "sources"))]
+fn classify_hls_link(_link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
     None
 }
 

@@ -565,10 +565,7 @@ where
         let Some(record) = self.record_mut(id) else {
             return;
         };
-        #[cfg(feature = "sources")]
-        {
-            record.protocol = load.protocol();
-        }
+        set_load_protocol(record, &load);
         record.load = Some(load);
         if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             self.set_status(id, TrackStatus::Loading);
@@ -779,10 +776,7 @@ where
             return false;
         };
         drop(record.load.take());
-        #[cfg(feature = "sources")]
-        {
-            record.protocol = change.previous_protocol;
-        }
+        restore_protocol(record, &change);
         self.set_status(id, change.previous_status);
         true
     }
@@ -853,6 +847,36 @@ where
             pub(crate) fn status(&self, id: TrackId) -> Option<&TrackStatus>;
         }
     }
+}
+
+#[cfg(feature = "sources")]
+fn set_load_protocol<S>(record: &mut TrackRecord<S>, load: &TrackLoad)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    record.protocol = load.protocol();
+}
+
+#[cfg(not(feature = "sources"))]
+fn set_load_protocol<S>(_record: &mut TrackRecord<S>, _load: &TrackLoad)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+}
+
+#[cfg(feature = "sources")]
+fn restore_protocol<S>(record: &mut TrackRecord<S>, change: &SourceChange<S>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    record.protocol = change.previous_protocol;
+}
+
+#[cfg(not(feature = "sources"))]
+fn restore_protocol<S>(_record: &mut TrackRecord<S>, _change: &SourceChange<S>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
 }
 
 /// The failure a queue error describes.
