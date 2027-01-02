@@ -61,7 +61,6 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
     {
         let boundary =
             ElasticBoundary::resolve(T::FORMAT, SampleFormat::F32, config.precision_policy())?;
-        let pools = config.pools().clone();
         let inner = build_inner(config)?;
         let capabilities = inner.capabilities().with_boundary(boundary);
         let lat = capabilities.latency();
@@ -83,9 +82,9 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
         Ok(Self {
             capabilities,
             inner,
-            source_scratch: prepare_scratch(&pools, src)?,
-            output_scratch: prepare_scratch(&pools, out)?,
-            prime_scratch: prepare_scratch(&pools, prime_samples)?,
+            source_scratch: prepare_scratch(config.pools(), src)?,
+            output_scratch: prepare_scratch(config.pools(), out)?,
+            prime_scratch: prepare_scratch(config.pools(), prime_samples)?,
             _sample: PhantomData,
         })
     }

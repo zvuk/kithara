@@ -95,7 +95,10 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         let idx = self
             .pages
             .partition_point(|p| p.meta().frame_range().end <= target);
-        let page = self.pages.get(idx).ok_or(prep_err("source not resident"))?;
+        let page = self
+            .pages
+            .get(idx)
+            .ok_or_else(|| prep_err("source not resident"))?;
         let range = page.meta().frame_range();
         if !range.contains(&target) {
             return Err(prep_err("source not resident"));
@@ -105,7 +108,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         page.samples()
             .map_err(|_| ElasticError::SampleConversion)?
             .subslice(start..ovf(start.checked_add(ch))?)
-            .ok_or(prep_err("frame exceeds page slice"))
+            .ok_or_else(|| prep_err("frame exceeds page slice"))
     }
     delegate::delegate! {
         to self.pages {
@@ -257,7 +260,7 @@ fn mapped_meta(
     Ok(AudioChunkInfo {
         spec,
         frames: frames_u32,
-        frame_offset: cast(start_num / den.get())?,
+        frame_offset: cast(start_num / den)?,
         timestamp: ovf(span.position_at(0))?,
         end_timestamp: ovf(span.position_at(frames_u64))?,
         source_span: Some(span),
@@ -620,7 +623,7 @@ where
         }
         caps.rate_envelope()
             .largest_request_at(self.speed, src, out)
-            .map(|r| r.output_frames())
+            .map(ElasticRequest::output_frames)
             .ok_or(ElasticError::InvalidRate(self.speed))
     }
     fn plan_packet(
@@ -715,7 +718,10 @@ where
         if self.speed <= 0.0 {
             return Err(ElasticError::InvalidRate(self.speed));
         }
-        let mut el = self.elastic.take().ok_or(prep_err("engine unavailable"))?;
+        let mut el = self
+            .elastic
+            .take()
+            .ok_or_else(|| prep_err("engine unavailable"))?;
         let res = (|| {
             let caps = el.engine.capabilities();
             if !caps.rate_envelope().contains_rate(self.speed) {

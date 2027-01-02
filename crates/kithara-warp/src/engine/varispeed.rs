@@ -39,11 +39,13 @@ impl<T, B: DerefMut<Target = [T]>> DerefMut for BoundedPlane<B> {
     }
 }
 
+type PlaneSet<T> = SmallVec<[BoundedPlane<<<T as GlideSample>::Output as PoolKey>::Buffer>; 8]>;
+
 pub(crate) struct VarispeedElastic<T: GlideSample + ElasticSample = f32> {
     capabilities: ElasticCapabilities,
     resampler: GlideResampler<T>,
-    input: SmallVec<[BoundedPlane<<T::Output as PoolKey>::Buffer>; 8]>,
-    output: SmallVec<[BoundedPlane<<T::Output as PoolKey>::Buffer>; 8]>,
+    input: PlaneSet<T>,
+    output: PlaneSet<T>,
 }
 
 impl<T: GlideSample + ElasticSample> VarispeedElastic<T> {
