@@ -145,114 +145,154 @@ impl Sections {
         include_raw_beats: bool,
     ) -> Result<(), BlobError> {
         analysis.validate_archive()?;
-        let tags = analysis.fingerprint();
-        if fields.contains(JsonFields::GRID) {
-            write_tagged(out, 1, tags.beat(), analysis.grid(), |grid, out| {
-                let mut writer = Writer::new(out);
-                writer.write_bool(analysis.grid_confidence().is_some());
-                if let Some(confidence) = analysis.grid_confidence() {
-                    writer.write_f32(confidence);
-                }
-                serde_json::to_writer(out, grid).map_err(|_| BlobError::Corrupt)
-            })?;
-        }
-        if fields.contains(JsonFields::KEY) {
-            write_tagged(out, 2, tags.key(), analysis.key(), |key, out| {
-                let mut writer = Writer::new(out);
-                writer.write_u8(key.key().tonic.semitone());
-                writer.write_bool(key.key().mode == Mode::Minor);
-                writer.write_f32(key.strength());
-                Ok(())
-            })?;
-        }
-        if fields.contains(JsonFields::ENERGY) {
-            write_tagged(out, 3, tags.energy(), analysis.energy(), |energy, out| {
-                energy.write_section(out)
-            })?;
-        }
-        if fields.contains(JsonFields::LOUDNESS) {
-            write_tagged(
-                out,
-                4,
-                tags.loudness(),
-                analysis.loudness(),
-                |value, out| {
-                    value.write_section(out);
-                    Ok(())
-                },
-            )?;
-        }
-        if fields.contains(JsonFields::BOUNDS) {
-            write_tagged(
-                out,
-                5,
-                tags.bounds(),
-                analysis.active_bounds(),
-                |value, out| {
-                    value.write_section(out);
-                    Ok(())
-                },
-            )?;
-        }
-        if fields.contains(JsonFields::WAVEFORM) {
-            write_tagged(
-                out,
-                6,
-                tags.waveform(),
-                analysis.waveform(),
-                |waveform, out| {
-                    waveform.write_to(out);
-                    Ok(())
-                },
-            )?;
-        }
-        if fields.contains(JsonFields::GRID)
-            && include_raw_beats
-            && let Some(beat) = analysis.beat()
-        {
-            write_tagged(out, 7, tags.beat(), Some(beat), |beat, out| {
-                let mut writer = Writer::new(out);
-                writer.write_bool(beat.state() == BeatState::Final);
-                write_ranges(
-                    &mut writer,
-                    beat.unanalysed().len(),
-                    beat.unanalysed().iter(),
-                );
-                beat.artifact().write_to(out);
-                Ok(())
-            })?;
-            let has_evidence = beat.evidence().is_some_and(|e| !e.is_empty());
-            if has_evidence || beat.observations().is_some() {
-                write_tagged(
-                    out,
-                    consts::BEAT_EVIDENCE_TLV,
-                    tags.beat(),
-                    Some(beat),
-                    |beat, out| {
-                        write_beat_evidence(beat.evidence(), beat.observations(), out);
-                        Ok(())
-                    },
-                )?;
-            }
-        }
-        if fields.contains(JsonFields::LOUDNESS) {
-            write_tagged(
-                out,
-                WeightedLoudness::TLV,
-                tags.weighted_loudness(),
-                analysis.weighted_loudness(),
-                WeightedLoudness::write_section,
-            )?;
-            write_tagged(
-                out,
-                LocalPeakRms::TLV,
-                tags.local_peak_rms(),
-                analysis.local_peak_rms(),
-                LocalPeakRms::write_section,
-            )?;
-        }
-        Ok(())
+        write_core_sections(out, analysis, fields)?;
+        write_media_sections(out, analysis, fields)?;
+        write_beat_sections(out, analysis, fields, include_raw_beats)?;
+        write_loudness_sections(out, analysis, fields)
     }
+}
+
+fn write_core_sections(
+    out: &mut Vec<u8>,
+    analysis: &TrackAnalysis,
+    fields: JsonFields,
+) -> Result<(), BlobError> {
+    let tags = analysis.fingerprint();
+    if fields.contains(JsonFields::GRID) {
+        write_tagged(out, 1, tags.beat(), analysis.grid(), |grid, out| {
+            let mut writer = Writer::new(out);
+            writer.write_bool(analysis.grid_confidence().is_some());
+            if let Some(confidence) = analysis.grid_confidence() {
+                writer.write_f32(confidence);
+            }
+            serde_json::to_writer(out, grid).map_err(|_| BlobError::Corrupt)
+        })?;
+    }
+    if fields.contains(JsonFields::KEY) {
+        write_tagged(out, 2, tags.key(), analysis.key(), |key, out| {
+            let mut writer = Writer::new(out);
+            writer.write_u8(key.key().tonic.semitone());
+            writer.write_bool(key.key().mode == Mode::Minor);
+            writer.write_f32(key.strength());
+            Ok(())
+        })?;
+    }
+    if fields.contains(JsonFields::ENERGY) {
+        write_tagged(out, 3, tags.energy(), analysis.energy(), |energy, out| {
+            energy.write_section(out)
+        })?;
+    }
+    Ok(())
+}
+
+fn write_media_sections(
+    out: &mut Vec<u8>,
+    analysis: &TrackAnalysis,
+    fields: JsonFields,
+) -> Result<(), BlobError> {
+    let tags = analysis.fingerprint();
+    if fields.contains(JsonFields::LOUDNESS) {
+        write_tagged(
+            out,
+            4,
+            tags.loudness(),
+            analysis.loudness(),
+            |value, out| {
+                value.write_section(out);
+                Ok(())
+            },
+        )?;
+    }
+    if fields.contains(JsonFields::BOUNDS) {
+        write_tagged(
+            out,
+            5,
+            tags.bounds(),
+            analysis.active_bounds(),
+            |value, out| {
+                value.write_section(out);
+                Ok(())
+            },
+        )?;
+    }
+    if fields.contains(JsonFields::WAVEFORM) {
+        write_tagged(
+            out,
+            6,
+            tags.waveform(),
+            analysis.waveform(),
+            |waveform, out| {
+                waveform.write_to(out);
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn write_beat_sections(
+    out: &mut Vec<u8>,
+    analysis: &TrackAnalysis,
+    fields: JsonFields,
+    include_raw_beats: bool,
+) -> Result<(), BlobError> {
+    let tags = analysis.fingerprint();
+    if !fields.contains(JsonFields::GRID) || !include_raw_beats {
+        return Ok(());
+    }
+    let Some(beat) = analysis.beat() else {
+        return Ok(());
+    };
+    write_tagged(out, 7, tags.beat(), Some(beat), |beat, out| {
+        let mut writer = Writer::new(out);
+        writer.write_bool(beat.state() == BeatState::Final);
+        write_ranges(
+            &mut writer,
+            beat.unanalysed().len(),
+            beat.unanalysed().iter(),
+        );
+        beat.artifact().write_to(out);
+        Ok(())
+    })?;
+    let has_evidence = beat.evidence().is_some_and(|e| !e.is_empty());
+    if has_evidence || beat.observations().is_some() {
+        write_tagged(
+            out,
+            consts::BEAT_EVIDENCE_TLV,
+            tags.beat(),
+            Some(beat),
+            |beat, out| {
+                write_beat_evidence(beat.evidence(), beat.observations(), out);
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn write_loudness_sections(
+    out: &mut Vec<u8>,
+    analysis: &TrackAnalysis,
+    fields: JsonFields,
+) -> Result<(), BlobError> {
+    if !fields.contains(JsonFields::LOUDNESS) {
+        return Ok(());
+    }
+    let tags = analysis.fingerprint();
+    write_tagged(
+        out,
+        WeightedLoudness::TLV,
+        tags.weighted_loudness(),
+        analysis.weighted_loudness(),
+        WeightedLoudness::write_section,
+    )?;
+    write_tagged(
+        out,
+        LocalPeakRms::TLV,
+        tags.local_peak_rms(),
+        analysis.local_peak_rms(),
+        LocalPeakRms::write_section,
+    )
 }
 
 fn read_tagged<'a>(reader: &mut Reader<'a>) -> Result<(Option<String>, &'a [u8]), BlobError> {

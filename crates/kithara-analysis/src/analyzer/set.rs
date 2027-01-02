@@ -263,15 +263,6 @@ where
         Ok(detector)
     }
 
-    /// Set the crossover boundaries and band layout (four or five bands) of the
-    /// shared window pass; waveform columns and energy bands both follow it.
-    #[must_use]
-    #[cfg(feature = "analysis-waveform")]
-    pub const fn with_analysis_params(mut self, params: AnalysisParams) -> Self {
-        self.params = params;
-        self
-    }
-
     #[must_use]
     pub fn with_beat(self) -> Self
     where
@@ -310,9 +301,45 @@ where
         builder
     }
 
+    #[must_use]
+    pub const fn with_key(self) -> Self {
+        let mut builder = self;
+        builder.key = true;
+        builder
+    }
+}
+
+#[cfg(feature = "analysis-waveform")]
+impl<B, S> AnalyzerBuilder<B, S>
+where
+    B: ResamplerBackend,
+    S: HasPool<f32> + Send + Sync + 'static,
+{
+    /// Set the crossover boundaries and band layout (four or five bands) of the
+    /// shared window pass; waveform columns and energy bands both follow it.
+    #[must_use]
+    pub const fn with_analysis_params(mut self, params: AnalysisParams) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Enable waveform analysis, folding this many native windows per bucket.
+    #[must_use]
+    pub const fn with_waveform(self, fold: NonZeroU32) -> Self {
+        let mut builder = self;
+        builder.waveform = Some(fold);
+        builder
+    }
+}
+
+#[cfg(feature = "analysis-energy")]
+impl<B, S> AnalyzerBuilder<B, S>
+where
+    B: ResamplerBackend,
+    S: HasPool<f32> + Send + Sync + 'static,
+{
     /// Enable energy analysis at four native windows per frame, about 250 ms.
     #[must_use]
-    #[cfg(feature = "analysis-energy")]
     pub const fn with_energy(self) -> Self {
         self.with_energy_windows(NonZeroU32::MIN.saturating_add(3))
     }
@@ -320,7 +347,6 @@ where
     /// Enable energy analysis with this many native LR4 windows per energy frame.
     /// Four windows give a 256 ms step at 48 kHz; one or two give finer resolution.
     #[must_use]
-    #[cfg(feature = "analysis-energy")]
     pub const fn with_energy_windows(mut self, windows: NonZeroU32) -> Self {
         self.energy = Some(windows);
         self.energy_step_ms = None;
@@ -330,50 +356,37 @@ where
     /// Enable energy analysis targeting `step_ms`, snapped per track to the
     /// nearest positive multiple of the source rate's native LR4 window body.
     #[must_use]
-    #[cfg(feature = "analysis-energy")]
     pub const fn with_energy_step_ms(mut self, step_ms: NonZeroU32) -> Self {
         self.energy = None;
         self.energy_step_ms = Some(step_ms);
         self
     }
+}
 
+#[cfg(feature = "analysis-loudness")]
+impl<B, S> AnalyzerBuilder<B, S>
+where
+    B: ResamplerBackend,
+    S: HasPool<f32> + Send + Sync + 'static,
+{
     /// Enable active bounds without requesting a loudness summary.
     #[must_use]
-    #[cfg(feature = "analysis-loudness")]
     pub const fn with_bounds(mut self) -> Self {
         self.bounds = true;
         self
     }
 
-    #[must_use]
-    pub const fn with_key(self) -> Self {
-        let mut builder = self;
-        builder.key = true;
-        builder
-    }
-
     /// Enable the ITU-R BS.1770-4 / EBU R128 loudness summary: integrated
     /// loudness, 4x oversampled true peak and loudness range.
     #[must_use]
-    #[cfg(feature = "analysis-loudness")]
     pub const fn with_loudness(mut self) -> Self {
         self.loudness = true;
         self
     }
 
-    /// Enable waveform analysis, folding this many native windows per bucket.
-    #[must_use]
-    #[cfg(feature = "analysis-waveform")]
-    pub const fn with_waveform(self, fold: NonZeroU32) -> Self {
-        let mut builder = self;
-        builder.waveform = Some(fold);
-        builder
-    }
-
     /// Enable unweighted half-second blocks at four times the source rate.
     /// Requires known media zero. Source gaps stay unavailable until filled.
     #[must_use]
-    #[cfg(feature = "analysis-loudness")]
     pub const fn with_local_peak_rms(mut self) -> Self {
         self.local_peak_rms = true;
         self
@@ -383,7 +396,6 @@ where
     /// The pass admits contiguous source frames from media zero and uses the
     /// existing loudness state for both gated and un-gated measurements.
     #[must_use]
-    #[cfg(feature = "analysis-loudness")]
     pub fn with_weighted_loudness(mut self, preparation: crate::WeightedPreparation) -> Self {
         self.loudness = true;
         self.weighted_loudness = Some(preparation);

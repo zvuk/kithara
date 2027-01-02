@@ -1,6 +1,7 @@
-use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::HashMap, num::NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
+use kithara_platform::sync::Arc;
 use rten::{Model as RtenGraph, NodeId, ThreadPool, ValueOrView, ValueView};
 use rten_tensor::{AsView, Layout};
 use smallvec::SmallVec;
