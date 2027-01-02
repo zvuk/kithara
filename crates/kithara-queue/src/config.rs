@@ -1,11 +1,15 @@
 use std::num::NonZeroUsize;
 
+#[cfg(feature = "sources")]
 use kithara_assets::AssetStore;
 use kithara_bufpool::HasPool;
 use kithara_config::Config;
 use kithara_derive::Patch;
+#[cfg(feature = "sources")]
 use kithara_download::Downloader;
-use kithara_platform::{CancelToken, time::Duration, tokio::runtime::Handle as RuntimeHandle};
+#[cfg(feature = "sources")]
+use kithara_platform::tokio::runtime::Handle as RuntimeHandle;
+use kithara_platform::{CancelToken, time::Duration};
 use kithara_play::{
     CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError, DeckMixerConfig,
     DeckMixerConfigPatch, DeckMixerConfigPatchError, PlayerFactory, ResourcePrep, TrackFactory,
@@ -14,9 +18,7 @@ use kithara_play::{
 
 use crate::{ActionAtItemEnd, PlaybackOrder, consts};
 
-/// What a [`Queue`](crate::Queue) runs with that changes while it runs. The
-/// queue runs both fields itself; a change at a session frame is refused
-/// as untimed.
+/// Live queue settings. The queue applies changes without a session timestamp.
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(default, fields(value, get(copy)), patch(fallible))]
 pub struct QueueSettings {
@@ -26,11 +28,7 @@ pub struct QueueSettings {
     gapless: bool,
 }
 
-/// The one parameter a [`Queue`](crate::Queue) is built from.
-///
-/// [`TrackSource::Uri`](crate::TrackSource::Uri) resources share this queue's
-/// store and downloader. A caller-supplied [`ResourceConfig`](kithara_play::ResourceConfig)
-/// retains its own store and downloader.
+/// Configuration for one queue and its track factory.
 #[derive(Patch, Config)]
 #[config(debug, builder(start_fn(name = with_factory), state_mod(vis = "pub")), fields(value))]
 #[patch(fallible)]
@@ -72,9 +70,11 @@ where
     #[config(skip = "injected cancellation resource", patch(skip), debug(skip))]
     pub(crate) cancel: Option<CancelToken>,
 
+    #[cfg(feature = "sources")]
     #[config(skip = "injected asset store", patch(skip), debug(skip))]
     pub(crate) store: Option<AssetStore<S>>,
 
+    #[cfg(feature = "sources")]
     #[config(skip = "injected downloader", patch(skip), debug(skip))]
     pub(crate) downloader: Option<Downloader>,
 
@@ -85,6 +85,7 @@ where
     #[config(sdk, builder(default = consts::DEFAULT_MAX_CONCURRENT_LOADS))]
     pub(crate) max_concurrent_loads: NonZeroUsize,
 
+    #[cfg(feature = "sources")]
     /// Runtime the tasks beside each load run on: the cover read and the
     /// slow-transfer watch. `None` takes the runtime current where the queue
     /// is built; a queue built outside one with none passed fails every load
@@ -186,8 +187,6 @@ mod document_tests {
     fn a_document_sets_the_load_cap_and_leaves_the_history_size() {
         let patch: QueueConfigPatch =
             serde_yaml_ng::from_str("max_concurrent_loads: 5\n").expect("the document types");
-        // Seeded off the crate default so a merge that reset every unnamed
-        // field could not pass this by coincidence.
         let mut config = config();
         config.max_history_size = 37;
 
@@ -204,8 +203,6 @@ mod document_tests {
     fn a_document_sets_the_order_and_leaves_the_history_size() {
         let patch: QueueConfigPatch =
             serde_yaml_ng::from_str("playback_order: Shuffle\n").expect("the document types");
-        // Seeded off the crate default so a merge that reset every unnamed
-        // field could not pass this by coincidence.
         let mut config = config();
         config.max_history_size = 37;
 

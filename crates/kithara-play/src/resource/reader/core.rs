@@ -6,30 +6,24 @@ use std::{
 
 use delegate::delegate;
 use futures::future::{Either, select};
-use kithara_audio::{
-    Audio, AudioObserver, AudioReadError, AudioReader, ChunkOutcome, ReadOutcome, ResamplerBackend,
-    SeekOutcome,
-};
-use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_audio::{AudioReadError, AudioReader, ChunkOutcome, ReadOutcome, SeekOutcome};
+use kithara_bufpool::HasPool;
 use kithara_command::{Inbox, Sender};
 use kithara_config::bon::Builder;
 use kithara_decode::{DecodeError, TrackMetadata};
 use kithara_events::{EventBus, EventReceiver, EventSet};
-use kithara_hls::Hls;
-use kithara_platform::{
-    CancelToken, CancelWakerGuard, maybe_send::BoxFuture, sync::Arc, time::Duration,
-    tokio::sync::watch,
-};
+#[cfg(feature = "sources")]
+use kithara_platform::tokio::sync::watch;
+use kithara_platform::{CancelToken, maybe_send::BoxFuture, sync::Arc, time::Duration};
 use kithara_render::{
-    LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, StreamWake, TrackConfig,
+    LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, TrackConfig,
 };
 use kithara_signal::{AudioSpec, FrameCount};
 use tracing::warn;
 
-use super::super::{
-    ResourceConfig, ResourceLane,
-    source::{ResolvedSource, SourceProtocol, resolve_source},
-};
+use super::super::ResourceLane;
+#[cfg(feature = "sources")]
+use super::super::source::SourceProtocol;
 use crate::{PlayError, PlayWorker};
 
 #[derive(Debug, thiserror::Error)]
@@ -53,14 +47,6 @@ pub struct ResourceMetadata {
     pub has_protected_content: bool,
     /// Explicit source liveness, independent of an unknown duration.
     pub is_live: bool,
-}
-
-struct ProbeWake;
-
-impl kithara_stream::WorkerWake for ProbeWake {
-    fn defer(&self) {}
-
-    fn wake(&self) {}
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -89,127 +75,12 @@ impl Resource {
         }
     }
 
-    /// Opens a decoded source for direct pulls by the dispatcher owning `wake`.
-    ///
-    /// # Errors
-    /// Returns source detection, configuration, or decoder initialization failures.
-    pub async fn open<S, B>(
-        mut config: ResourceConfig<S, B>,
-        wake: kithara_worker::Wake,
-        pools: PoolRegion<S>,
-    ) -> Result<Self, DecodeError>
-    where
-        B: Default + ResamplerBackend,
-        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    {
-        let src: Arc<str> = Arc::from(config.src.to_string());
-        let source_type = resolve_source(&mut config).await?;
-        let wake: Arc<dyn kithara_stream::WorkerWake> = Arc::new(StreamWake::new(wake));
-        Ok(match source_type {
-            ResolvedSource::File {
-                src: source,
-                response,
-            } => {
-                config.src = source;
-                Self::from_reader(
-                    Audio::prepare(config.build_file_config(None, response), wake, pools).await?,
-                    Some(src),
-                )
-            }
-            ResolvedSource::Hls { url, playlist } => {
-                config.src = super::super::ResourceSrc::Url(url);
-                Self::from_reader(
-                    Audio::prepare(
-                        config.build_hls_config(pools.clone(), None, playlist)?,
-                        wake,
-                        pools,
-                    )
-                    .await?,
-                    Some(src),
-                )
-            }
-        })
-    }
-
-    /// Opens a decoded source and prepares its first input under `cancel`.
-    ///
-    /// # Errors
-    /// Returns [`ResourceOpenError::Cancelled`] when `cancel` is already
-    /// cancelled, open failures as [`ResourceOpenError::Open`], and preload
-    /// failures as [`ResourceOpenError::Preload`].
-    pub async fn open_preloaded<S, B>(
-        mut config: ResourceConfig<S, B>,
-        cancel: &CancelToken,
-        wake: kithara_worker::Wake,
-        pools: PoolRegion<S>,
-    ) -> Result<Self, ResourceOpenError>
-    where
-        B: Default + ResamplerBackend,
-        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    {
-        if cancel.is_cancelled() {
-            return Err(ResourceOpenError::Cancelled);
-        }
-        config.set_cancel(cancel.child());
-        let mut resource = Self::open(config, wake, pools).await?;
-        resource.preload().await?;
-        Ok(resource)
-    }
-
     /// Prepares input on the reader's owning thread without a producer gate.
     ///
     /// # Errors
     /// Returns the reader's source or decoder failure.
     pub async fn preload(&mut self) -> Result<(), AudioReadError> {
         self.reader.preload()
-    }
-
-    /// Resolves duration and encryption metadata without attaching a lane or
-    /// starting playback.
-    ///
-    /// # Errors
-    /// Returns source detection, configuration, playlist, or decoder setup failures.
-    pub async fn probe_metadata<S, B>(
-        mut config: ResourceConfig<S, B>,
-        pools: PoolRegion<S>,
-    ) -> Result<ResourceMetadata, DecodeError>
-    where
-        B: Default + ResamplerBackend,
-        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    {
-        match resolve_source(&mut config).await? {
-            ResolvedSource::Hls { url, playlist } => {
-                config.src = super::super::ResourceSrc::Url(url);
-                let hls_config = config.build_hls_stream_config(pools, playlist)?;
-                let metadata =
-                    Hls::probe_metadata(hls_config)
-                        .await
-                        .map_err(|error| DecodeError::Io {
-                            source: std::io::Error::other(error),
-                        })?;
-                Ok(ResourceMetadata {
-                    metadata: TrackMetadata::default(),
-                    duration: metadata.duration,
-                    has_protected_content: metadata.has_protected_content,
-                    is_live: metadata.is_live,
-                })
-            }
-            ResolvedSource::File { src, response } => {
-                config.src = src;
-                let audio = Audio::prepare(
-                    config.build_file_config(None, response),
-                    Arc::new(ProbeWake),
-                    pools,
-                )
-                .await?;
-                Ok(ResourceMetadata {
-                    metadata: audio.metadata().clone(),
-                    duration: audio.duration(),
-                    has_protected_content: false,
-                    is_live: false,
-                })
-            }
-        }
     }
 
     #[must_use]
@@ -254,12 +125,12 @@ impl Debug for Resource {
     }
 }
 
-type ResourceOpen = Result<(OpenedTrack, ResourceLane, FrameCount), LoadRefusal>;
+pub type ResourceOpen = Result<(OpenedTrack, ResourceLane, FrameCount), LoadRefusal>;
 type LaneChannel = (Sender<LaneProtocol>, Inbox<LaneProtocol>);
 type ResourceOpener =
     dyn FnOnce(Duration, LaneStart, Inbox<LaneProtocol>) -> BoxFuture<'static, ResourceOpen> + Send;
 
-pub(super) fn geometry(
+fn geometry(
     warp: &kithara_warp::WarpConfig,
     audio_buffer_chunks: NonZeroUsize,
 ) -> Result<FrameCount, PlayError> {
@@ -280,11 +151,12 @@ pub(crate) struct LaneGeometry {
 }
 
 pub struct ResourceLoad {
-    pub(super) opener: Box<ResourceOpener>,
-    pub(super) channel: Box<dyn Fn() -> LaneChannel + Send>,
-    pub(super) protocol: watch::Receiver<Option<SourceProtocol>>,
-    pub(super) cancel: Option<CancelToken>,
-    pub(super) geometry: Result<LaneGeometry, PlayError>,
+    opener: Box<ResourceOpener>,
+    channel: Box<dyn Fn() -> LaneChannel + Send>,
+    #[cfg(feature = "sources")]
+    pub(super) protocol: Option<watch::Receiver<Option<SourceProtocol>>>,
+    cancel: Option<CancelToken>,
+    geometry: Result<LaneGeometry, PlayError>,
 }
 
 impl Debug for ResourceLoad {
@@ -296,14 +168,44 @@ impl Debug for ResourceLoad {
 }
 
 impl ResourceLoad {
-    fn config_geometry(
-        track: &TrackConfig,
-        rate: Option<NonZeroU32>,
-    ) -> Result<LaneGeometry, PlayError> {
+    /// Bind an opener to the worker that owns its lane channel and buffer geometry.
+    /// The opener receives the same worker and track settings at dispatch time.
+    #[must_use]
+    pub fn from_opener<S, F>(
+        worker: PlayWorker<S>,
+        track: TrackConfig,
+        rate: NonZeroU32,
+        cancel: Option<CancelToken>,
+        open: F,
+    ) -> Self
+    where
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+        F: FnOnce(
+                PlayWorker<S>,
+                TrackConfig,
+                Duration,
+                LaneStart,
+                Inbox<LaneProtocol>,
+            ) -> BoxFuture<'static, ResourceOpen>
+            + Send
+            + 'static,
+    {
+        let geometry = Self::config_geometry(&track, rate);
+        let channel_worker = worker.clone();
+        Self {
+            opener: Box::new(move |position, start, inbox| {
+                open(worker, track, position, start, inbox)
+            }),
+            channel: Box::new(move || channel_worker.lane_channel()),
+            #[cfg(feature = "sources")]
+            protocol: None,
+            cancel,
+            geometry,
+        }
+    }
+
+    fn config_geometry(track: &TrackConfig, rate: NonZeroU32) -> Result<LaneGeometry, PlayError> {
         let ring_depth = geometry(track.warp(), track.audio_buffer_chunks())?;
-        let rate = rate.ok_or_else(|| {
-            PlayError::Internal("lane geometry requires the prepared host sample rate".into())
-        })?;
         Ok(LaneGeometry {
             ring_depth,
             declick: track.declick_frames(rate),
@@ -314,79 +216,8 @@ impl ResourceLoad {
         (self.channel)()
     }
 
-    #[must_use]
-    pub fn protocol(&self) -> watch::Receiver<Option<SourceProtocol>> {
-        self.protocol.clone()
-    }
-
     pub(crate) fn lane_geometry(&self) -> Result<LaneGeometry, PlayError> {
         self.geometry.clone()
-    }
-
-    #[must_use]
-    pub(in crate::resource) fn prepared<S, B>(
-        config: ResourceConfig<S, B>,
-        track: TrackConfig,
-        worker: PlayWorker<S>,
-        observer: Box<dyn AudioObserver>,
-        cancel_link: Option<CancelWakerGuard>,
-    ) -> Self
-    where
-        B: Default + ResamplerBackend,
-        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    {
-        let geometry = Self::config_geometry(&track, config.host_sample_rate);
-        let channel_worker = worker.clone();
-        let cancel = config.cancel.clone();
-        let (protocol_tx, protocol) = watch::channel(SourceProtocol::initial(&config.src));
-        Self {
-            opener: Box::new(move |position, start, inbox| {
-                Box::pin(async move {
-                    let src: Arc<str> = Arc::from(config.src.to_string());
-                    let mut config = config;
-                    let source_type = resolve_source(&mut config).await?;
-                    let resolved_protocol = match &source_type {
-                        ResolvedSource::File { .. } => SourceProtocol::File,
-                        ResolvedSource::Hls { .. } => SourceProtocol::Hls,
-                    };
-                    let _ = protocol_tx.send(Some(resolved_protocol));
-                    let cancel = config.cancel.clone();
-                    let (opened, lane, latency) = match source_type {
-                        ResolvedSource::File { src, response } => {
-                            config.src = src;
-                            let audio = config.build_file_config(Some(observer), response);
-                            let (opened, lane, latency) =
-                                worker.load(audio, track, position, start, inbox).await?;
-                            (
-                                opened,
-                                ResourceLane::new(lane, cancel, cancel_link),
-                                latency,
-                            )
-                        }
-                        ResolvedSource::Hls { url, playlist } => {
-                            config.src = super::super::ResourceSrc::Url(url);
-                            let audio = config.build_hls_config(
-                                worker.pools().clone(),
-                                Some(observer),
-                                playlist,
-                            )?;
-                            let (opened, lane, latency) =
-                                worker.load(audio, track, position, start, inbox).await?;
-                            (
-                                opened,
-                                ResourceLane::new(lane, cancel, cancel_link),
-                                latency,
-                            )
-                        }
-                    };
-                    Ok((OpenedTrack::new(opened, src), lane, latency))
-                })
-            }),
-            channel: Box::new(move || channel_worker.lane_channel()),
-            protocol,
-            cancel,
-            geometry,
-        }
     }
 }
 
@@ -408,7 +239,9 @@ impl Debug for OpenedTrack {
 }
 
 impl OpenedTrack {
-    pub(super) fn new(opened: OpenedPcm, src: Arc<str>) -> Self {
+    /// Associate the opened PCM and its source identity.
+    #[must_use]
+    pub fn new(opened: OpenedPcm, src: Arc<str>) -> Self {
         Self {
             pcm: Box::new(opened.receiver),
             src,
@@ -429,6 +262,9 @@ impl Open for ResourceLoad {
         start: LaneStart,
         inbox: Inbox<LaneProtocol>,
     ) -> Result<(OpenedTrack, ResourceLane, FrameCount), LoadRefusal> {
+        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Err(LoadRefusal::Cancelled);
+        }
         let open = (self.opener)(position, start, inbox);
         match self.cancel {
             None => open.await,
@@ -492,7 +328,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        PlayWorker, PlayWorkerConfig, ResourceSrc, consts,
+        PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc, consts,
         test_pools::{TestPools, pools},
     };
 
@@ -561,6 +397,31 @@ mod tests {
         assert_eq!(pcm.next_chunk_info().expect("admitted packet").frames, 8);
     }
 
+    #[kithara::test(tokio)]
+    async fn caller_opener_receives_the_dispatched_position_without_source_resolution() {
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        let position = Duration::from_secs(3);
+        let load = ResourceLoad::from_opener(
+            worker,
+            TrackConfig::default(),
+            crate::mock::SAMPLE_RATE,
+            None,
+            move |_, _, requested, _, _| {
+                Box::pin(async move {
+                    assert_eq!(requested, position);
+                    Err(LoadRefusal::NoRuntime)
+                })
+            },
+        );
+        assert!(load.lane_geometry().is_ok());
+        let (_sender, inbox) = load.lane_channel();
+        let start = crate::TrackSettings::default().lane_start();
+        assert!(matches!(
+            load.open(position, start, inbox).await,
+            Err(LoadRefusal::NoRuntime)
+        ));
+    }
+
     #[kithara::test]
     fn a_load_requires_its_worker_separately_from_source_inputs() {
         let config: ResourceConfig<TestPools> = ResourceConfig::for_src(
@@ -601,7 +462,6 @@ mod tests {
                 .build();
         let wake = kithara_worker::Wake::default();
         let resource = {
-            // WHY: The fixture's disk open must consume real time before the watchdog expires.
             let _real_io = kithara_platform::flash::real_io();
             hang_tick!("direct resource awaits its source open".to_owned());
             kithara_platform::time::timeout(
@@ -624,8 +484,6 @@ mod tests {
                     hang_reset!();
                 }
                 ChunkOutcome::Pending { .. } => {
-                    // WHY: the source reads on real threads and wakes the
-                    // reader's owner once the bytes it waits for land.
                     let _real_io = kithara_platform::flash::real_io();
                     let wake = wake.clone();
                     let budget = __hang_detector.remaining();
@@ -1003,7 +861,6 @@ mod tests {
             .build()
             .lane_start();
         let (opened, lane, _) = {
-            // WHY: The decoder reads the fixture on a real thread outside Flash's task count.
             let _real_io = kithara_platform::flash::real_io();
             hang_tick!(format!("warped fixture {src} awaits its source"));
             let (opened, lane, _latency) = kithara_platform::time::timeout(
@@ -1368,17 +1225,11 @@ mod tests {
         assert_eq!(snapshot.slots[1].state, SlotState::Playing);
     }
 
-    /// Pin (W3 Task 3.3 (b)): dropping `Resource` mid-session cancels the whole
-    /// per-track subtree, not only `Audio`. Both the inner stream (File/Hls) and
-    /// `Audio` config take `T.child()` from the same token `T`.
-    /// So `Audio::Drop` alone leaves the stream-side fetch loops running.
-    /// `Resource::Drop` must cancel `T` to stop the stream subtree
-    /// (modelled here by `stream_sub`).
     #[kithara::test(native)]
     fn drop_cancels_whole_per_track_subtree_not_just_audio() {
         let track = CancelToken::never();
-        let stream_sub = track.child(); // File/Hls subtree F = T.child()
-        let audio_sub = track.child(); // Audio subtree A = T.child()
+        let stream_sub = track.child();
+        let audio_sub = track.child();
 
         let resource = ResourceLane::new(EofReader::default(), Some(track.clone()), None);
 

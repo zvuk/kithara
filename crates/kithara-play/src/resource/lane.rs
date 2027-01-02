@@ -12,11 +12,15 @@ pub struct ResourceLane {
 }
 
 impl ResourceLane {
-    pub(crate) fn new(
-        lane: impl LaneTask,
+    /// Retain the lane and its cancellation link until dispatcher release.
+    pub fn new<L>(
+        lane: L,
         cancel: Option<CancelToken>,
         cancel_link: Option<CancelWakerGuard>,
-    ) -> Self {
+    ) -> Self
+    where
+        L: LaneTask,
+    {
         Self {
             task: Box::new(lane),
             cancel,

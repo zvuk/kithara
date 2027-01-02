@@ -39,10 +39,10 @@ webcodecs = ["kithara-play/webcodecs"]
 fdk-aac = ["kithara-play/fdk-aac"]
 resample-glide = ["kithara-play/resample-glide"]
 resample-rubato = ["kithara-play/resample-rubato"]
-stretch-signalsmith = ["kithara-play/stretch-signalsmith"]
-stretch-bungee = ["kithara-play/stretch-bungee"]
-stretch-glide = ["kithara-play/stretch-glide"]
-stretch-identity = ["kithara-play/stretch-identity"]
+stretch-signalsmith = ["kithara-render/stretch-signalsmith"]
+stretch-bungee = ["kithara-render/stretch-bungee"]
+stretch-glide = ["kithara-render/stretch-glide"]
+stretch-identity = ["kithara-render/stretch-identity"]
 usdt = ["kithara-effects/usdt", "kithara-play/usdt", "kithara-test-utils/usdt"]
 
 [dependencies]
@@ -105,7 +105,7 @@ kithara-effects = { workspace = true }
 kithara-fixture-media = { workspace = true, default-features = false }
 kithara-host = { workspace = true, default-features = false, features = ["mock", "offline"] }
 kithara-play = { workspace = true, default-features = false, features = ["mock"] }
-kithara-queue = { workspace = true, default-features = false }
+kithara-queue = { workspace = true, default-features = false, features = ["sources"] }
 kithara-test-fixtures = { workspace = true, default-features = false }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock", "subscriber"] }
 wasm-bindgen-test = { workspace = true }

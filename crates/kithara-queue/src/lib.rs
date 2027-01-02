@@ -18,6 +18,7 @@ pub use error::QueueError;
 pub use event::{AdvanceReason, ItemEvent, QueueEvent, QueueRepeatMode, TrackStatus};
 pub use kithara_events::TrackId;
 pub use kithara_play::{CrossfadeCurve, CrossfadeEnvelope, CrossfadeLength, CrossfadeSettings};
+#[cfg(feature = "sources")]
 #[doc(hidden)]
 pub use loading::LoadReport;
 pub use navigation::{ActionAtItemEnd, NavigationState, PlaybackOrder, RepeatMode};

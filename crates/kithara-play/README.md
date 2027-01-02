@@ -24,7 +24,8 @@ track. A player plays once it is inserted into a `kithara-host` Host.
 ```rust
 use kithara_assets::AssetStore;
 use kithara_audio::{AudioReader, ChunkOutcome};
-use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolSlot};
+use kithara_bufpool::{OverallBudget, PoolConfig, PoolSlot};
+use kithara_derive::Pool;
 use kithara_platform::tokio::{runtime::Builder, task::yield_now};
 use kithara_play::{Resource, ResourceConfig, ResourceSrc};
 use kithara_worker::Wake;
@@ -74,6 +75,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `client-reqwest` (default), `client-wreq`, `tls-rustls` (default),
   `tls-native` - HTTP and TLS.
 - `mock` - test helpers in `kithara_play::mock` (also enables the audio, render, and stream mocks).
+
+### Source assembly
+
+The `sources` feature adds file and HLS opening, offline downloads, and DRM policy.
+The default and `stretch-*` profiles include `sources`.
+For native contracts only, disable defaults and select `render-identity`,
+`symphonia`, `client-reqwest`, and `tls-rustls`. The render stack requires
+a decoder and an HTTP backend. Use `ResourceLoad::from_opener` to submit
+a caller-owned stream. The dispatcher supplies the worker, track settings,
+position, lane start, and inbox to the opener.
 
 ## Integration
 

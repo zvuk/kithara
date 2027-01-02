@@ -1,20 +1,45 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
+use kithara_audio::AudioObserver;
+#[cfg(feature = "sources")]
 use kithara_audio::{
-    AudioDecoderConfig, AudioObserver, DecoderResamplerSettings, ResamplerBackend, ResamplerOptions,
+    AudioDecoderConfig, DecoderResamplerSettings, ResamplerBackend, ResamplerOptions,
 };
 use kithara_bufpool::HasPool;
-use kithara_config::bon::Builder;
+use kithara_command::Inbox;
+use kithara_config::{Patch, bon::Builder};
 use kithara_decode::GaplessMode;
-use kithara_derive::Patch;
 use kithara_events::EventBus;
-use kithara_platform::{CancelScope, CancelToken, sync::Arc};
-use kithara_render::{TrackConfig, TrackConfigPatch, rt::BufferGeometryError};
+use kithara_platform::{
+    CancelScope, CancelToken, maybe_send::BoxFuture, sync::Arc, time::Duration,
+};
+use kithara_render::{
+    LaneProtocol, LaneStart, TrackConfig, TrackConfigPatch, rt::BufferGeometryError,
+};
 use kithara_warp::{WarpConfig, WarpConfigPatch};
 
-use crate::{
-    EngineLoad, OutputSnapshot, PlayError, PlayWorker, ResourceLoad, resource::ResourceConfig,
-};
+#[cfg(feature = "sources")]
+use crate::ResourceConfig;
+use crate::{EngineLoad, OutputSnapshot, PlayError, PlayWorker, ResourceLoad, ResourceOpen};
+
+/// Inputs for one dispatch. The opener must bind the lane to this cancellation token.
+#[non_exhaustive]
+pub struct OpenRequest<S> {
+    pub worker: PlayWorker<S>,
+    pub track: TrackConfig,
+    pub rate: NonZeroU32,
+    pub position: Duration,
+    pub start: LaneStart,
+    pub inbox: Inbox<LaneProtocol>,
+    pub bus: EventBus,
+    pub cancel: CancelToken,
+    pub observer: Box<dyn AudioObserver>,
+}
+
+fn output_rate(output: &OutputSnapshot) -> Result<NonZeroU32, PlayError> {
+    NonZeroU32::new(output.sample_rate.output())
+        .ok_or_else(|| PlayError::Internal("the host sample rate must be positive".into()))
+}
 
 /// What every track a deck loads opens with: the worker it renders on, the
 /// deck's own playback policy.
@@ -51,6 +76,47 @@ impl<S> ResourcePrep<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    /// Bind one caller opener to the deck geometry and a fresh track scope.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid output rate or buffer geometry.
+    pub fn prepare_opener<F>(
+        &self,
+        output: &OutputSnapshot,
+        bus: EventBus,
+        observer: Box<dyn AudioObserver>,
+        open: F,
+    ) -> Result<(ResourceLoad, CancelToken), PlayError>
+    where
+        F: FnOnce(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + 'static,
+    {
+        let rate = output_rate(output)?;
+        let track = self.geometry(output, None, None)?;
+        let cancel = CancelScope::new(self.cancel.clone()).token();
+        let token = cancel.clone();
+        let load = ResourceLoad::from_opener(
+            self.worker.clone(),
+            track,
+            rate,
+            Some(cancel.clone()),
+            move |worker, track, position, start, inbox| {
+                open(OpenRequest {
+                    worker,
+                    track,
+                    rate,
+                    position,
+                    start,
+                    inbox,
+                    bus,
+                    cancel,
+                    observer,
+                })
+            },
+        );
+        Ok((load, token))
+    }
+
+    #[cfg(feature = "sources")]
     /// Binds source inputs to the deck's worker and playback policy.
     /// The returned inputs share the load's cancellation scope and event bus
     /// so artifacts and owner observations follow the same track lifetime.
@@ -99,9 +165,11 @@ where
             .build();
         config.bus = bus;
         config.cancel = Some(cancel);
-        config.host_sample_rate = NonZeroU32::new(output.sample_rate.output());
+        let rate = output_rate(output)?;
+        config.host_sample_rate = Some(rate);
         let load = ResourceLoad::prepared(
             config.clone(),
+            rate,
             track,
             self.worker.clone(),
             observer,
@@ -110,10 +178,20 @@ where
         Ok((config, load))
     }
 
+    #[cfg(feature = "sources")]
     fn track_config<B: Default>(
         &self,
         config: &ResourceConfig<S, B>,
         output: &OutputSnapshot,
+    ) -> Result<TrackConfig, PlayError> {
+        self.geometry(output, config.preload_chunks, config.audio_buffer_chunks)
+    }
+
+    fn geometry(
+        &self,
+        output: &OutputSnapshot,
+        preload_chunks: Option<NonZeroUsize>,
+        audio_buffer_chunks: Option<NonZeroUsize>,
     ) -> Result<TrackConfig, PlayError> {
         let mut warp = self.warp.clone();
         if warp.render_quantum_frames().is_none()
@@ -135,10 +213,10 @@ where
         let (preload_chunks, audio_buffer_chunks) = match (derived, self.response_budget_frames) {
             (Some((preload, ring)), Some(_)) => (Some(preload), Some(ring)),
             (Some((preload, ring)), None) => (
-                config.preload_chunks.or(Some(preload)),
-                config.audio_buffer_chunks.or(Some(ring)),
+                preload_chunks.or(Some(preload)),
+                audio_buffer_chunks.or(Some(ring)),
             ),
-            (None, _) => (config.preload_chunks, config.audio_buffer_chunks),
+            (None, _) => (preload_chunks, audio_buffer_chunks),
         };
         let mut track = TrackConfig::builder()
             .block_on_underrun(self.block_on_underrun)

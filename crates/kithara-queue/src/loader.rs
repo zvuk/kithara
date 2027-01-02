@@ -1,441 +1,459 @@
 use std::error::Error as StdError;
 
-use kithara_analysis::TrackAnalysis;
-use kithara_assets::AssetStore;
-use kithara_audio::AudioObserver;
-use kithara_bufpool::HasPool;
-use kithara_download::{Downloader, DownloaderEvent};
-use kithara_events::{Envelope, EventBus, EventReceiver, RecvError, ScopeLabel, TrackId};
-use kithara_platform::{
-    CancelToken,
-    sync::Arc,
-    tokio,
-    tokio::{runtime::Handle as RuntimeHandle, sync::watch, task::spawn_on},
-};
-use kithara_play::{
-    ArtifactLoadError, Cover, LoadRefusal, OutputSnapshot, ResourceConfig, ResourceLoad,
-    ResourcePrep, ResourceSrc, SourceFailureKind, SourceProtocol, find_net_cause,
-};
-use tracing::{debug, warn};
+use kithara_play::{LoadRefusal, SourceFailureKind, find_net_cause};
 
-use crate::{
-    error::QueueError,
-    loading::{AnalysisRead, BeatGridRead, LoadReport, TrackLoad},
-    queue::{QueueCommand, QueuePostbox},
-    track::TrackSource,
-};
+#[cfg(feature = "sources")]
+mod sources {
+    use kithara_analysis::TrackAnalysis;
+    use kithara_assets::AssetStore;
+    use kithara_audio::AudioObserver;
+    use kithara_bufpool::HasPool;
+    use kithara_download::{Downloader, DownloaderEvent};
+    use kithara_events::{Envelope, EventBus, EventReceiver, RecvError, ScopeLabel, TrackId};
+    use kithara_platform::{
+        CancelToken,
+        sync::Arc,
+        tokio,
+        tokio::{runtime::Handle as RuntimeHandle, sync::watch, task::spawn_on},
+    };
+    use kithara_play::{
+        ArtifactLoadError, Cover, OutputSnapshot, ResourceConfig, ResourceLoad, ResourcePrep,
+        ResourceSrc, SourceProtocol,
+    };
+    use tracing::{debug, warn};
 
-struct CoverRead<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    config: ResourceConfig<S>,
-    cover: ResourceSrc,
-    id: TrackId,
-    token: CancelToken,
-}
+    use crate::{
+        error::QueueError,
+        loading::{AnalysisRead, BeatGridRead, LoadReport, TrackLoad},
+        queue::{QueueCommand, QueuePostbox},
+        track::TrackSource,
+    };
 
-enum LoadJob<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    Analysis(Box<AnalysisRead<S>>),
-    BeatGrid(Box<BeatGridRead<S>>),
-    Cover(Box<CoverRead<S>>),
-    Protocol {
+    struct CoverRead<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        config: ResourceConfig<S>,
+        cover: ResourceSrc,
         id: TrackId,
-        protocol: watch::Receiver<Option<SourceProtocol>>,
-        watch: CancelToken,
-    },
-    Slow {
-        events: EventReceiver<DownloaderEvent>,
-        id: TrackId,
-        watch: CancelToken,
-    },
-}
+        token: CancelToken,
+    }
 
-pub(crate) struct Loader<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    pub(crate) prefetch: crate::queue::prefetch::PrefetchCoordinator<S>,
-    prep: ResourcePrep<S>,
-    store: AssetStore<S>,
-    downloader: Option<Downloader>,
-    runtime: Option<RuntimeHandle>,
-    postbox: QueuePostbox<S>,
-}
+    enum LoadJob<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        Analysis(Box<AnalysisRead<S>>),
+        BeatGrid(Box<BeatGridRead<S>>),
+        Cover(Box<CoverRead<S>>),
+        Protocol {
+            id: TrackId,
+            protocol: watch::Receiver<Option<SourceProtocol>>,
+            watch: CancelToken,
+        },
+        Slow {
+            events: EventReceiver<DownloaderEvent>,
+            id: TrackId,
+            watch: CancelToken,
+        },
+    }
 
-impl<S> Loader<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    pub(crate) fn new(
-        prep: ResourcePrep<S>,
-        store: AssetStore<S>,
+    pub(crate) struct Loader<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        pub(crate) prefetch: crate::queue::prefetch::PrefetchCoordinator<S>,
+        pub(super) prep: ResourcePrep<S>,
+        pub(super) store: AssetStore<S>,
         downloader: Option<Downloader>,
         runtime: Option<RuntimeHandle>,
         postbox: QueuePostbox<S>,
-    ) -> Self {
-        let prefetch =
-            crate::queue::prefetch::PrefetchCoordinator::new(prep.cancel.clone(), runtime.clone());
-        Self {
-            prefetch,
-            prep,
-            store,
-            downloader,
-            runtime,
-            postbox,
-        }
     }
 
-    /// Read a track's analysis document beside everything the queue does
-    /// with the track, under the read's own token, and report the answer to
-    /// the queue. No load or play waits for it, and a failed read is logged
-    /// and reported as failed: nothing is read in its place.
-    ///
-    /// # Errors
-    /// [`QueueError::NoRuntime`] when the loader has no runtime to read on.
-    pub(crate) fn read_analysis(&self, read: AnalysisRead<S>) -> Result<(), QueueError> {
-        let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
-        self.spawn_job(runtime, LoadJob::Analysis(Box::new(read)));
-        Ok(())
-    }
-
-    pub(crate) fn read_beat_grid(&self, read: BeatGridRead<S>) -> Result<(), QueueError> {
-        let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
-        self.spawn_job(runtime, LoadJob::BeatGrid(Box::new(read)));
-        Ok(())
-    }
-
-    fn spawn_job(&self, runtime: &RuntimeHandle, job: LoadJob<S>) {
-        drop(spawn_on(runtime, run_job(job, self.postbox.clone())));
-    }
-}
-
-impl<S> Loader<S>
-where
-    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-{
-    pub(crate) fn prefetch_target(
-        &self,
-        id: TrackId,
-        source: TrackSource<S>,
-    ) -> Option<crate::queue::prefetch::PrefetchTarget<S>> {
-        let config = self.source_config(id, source).ok()?;
-        let store = config.store().clone();
-        let key = config.prefetch_key()?;
-        Some(crate::queue::prefetch::PrefetchTarget { key, store, config })
-    }
-
-    /// Scope each load under the supplied bus or the queue bus.
-    pub(crate) fn prepare_source(
-        &self,
-        id: TrackId,
-        source: TrackSource<S>,
-        output: &OutputSnapshot,
-        observer: Box<dyn AudioObserver>,
-    ) -> Result<(ResourceConfig<S>, ResourceLoad), QueueError> {
-        let config = self.source_config(id, source)?;
-        self.prep
-            .prepare(config, output, observer)
-            .map_err(QueueError::from)
-    }
-
-    fn read_cover(
-        &self,
-        runtime: &RuntimeHandle,
-        id: TrackId,
-        config: &ResourceConfig<S>,
-        load: &TrackLoad,
-    ) {
-        let Some(cover) = config.artwork().cloned() else {
-            return;
-        };
-        self.spawn_job(
-            runtime,
-            LoadJob::Cover(Box::new(CoverRead {
-                config: config.clone(),
-                cover,
-                id,
-                token: load.token().clone(),
-            })),
-        );
-    }
-
-    pub(crate) fn source_config(
-        &self,
-        id: TrackId,
-        source: TrackSource<S>,
-    ) -> Result<ResourceConfig<S>, QueueError> {
-        let mut config = match source {
-            TrackSource::Uri(url) => {
-                let src = ResourceSrc::parse(&url)
-                    .map_err(|e| QueueError::InvalidUrl(format!("{url}: {e}")))?;
-                ResourceConfig::for_src(src)
-                    .store(self.store.clone())
-                    .maybe_downloader(self.downloader.clone())
-                    .build()
+    impl<S> Loader<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        pub(crate) fn new(
+            prep: ResourcePrep<S>,
+            store: AssetStore<S>,
+            downloader: Option<Downloader>,
+            runtime: Option<RuntimeHandle>,
+            postbox: QueuePostbox<S>,
+        ) -> Self {
+            let prefetch = crate::queue::prefetch::PrefetchCoordinator::new(
+                prep.cancel.clone(),
+                runtime.clone(),
+            );
+            Self {
+                prefetch,
+                prep,
+                store,
+                downloader,
+                runtime,
+                postbox,
             }
-            TrackSource::Config(boxed) => *boxed,
-        };
-        let bus = config
-            .bus()
-            .unwrap_or(&self.prep.bus)
-            .scoped_labeled(ScopeLabel {
-                track: Some(id),
-                ..ScopeLabel::default()
-            });
-        config.set_bus(bus);
-        Ok(config)
-    }
-
-    pub(crate) fn start(
-        &self,
-        id: TrackId,
-        source: TrackSource<S>,
-        observer: Box<dyn AudioObserver>,
-        output: &OutputSnapshot,
-    ) -> Result<(ResourceLoad, TrackLoad, u64), QueueError> {
-        let (config, item) = self.prepare_source(id, source, output, observer)?;
-        let load = TrackLoad::new(&config)?;
-        let bus = config.bus().ok_or_else(|| {
-            QueueError::Resource("resource config missing per-track bus".to_owned())
-        })?;
-        let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
-        self.read_cover(runtime, id, &config, &load);
-        self.watch_for_slow_transfer(runtime, id, bus, &load);
-        self.watch_for_protocol(runtime, id, item.protocol(), &load);
-        Ok((item, load, bus.id()))
-    }
-
-    fn watch_for_protocol(
-        &self,
-        runtime: &RuntimeHandle,
-        id: TrackId,
-        protocol: watch::Receiver<Option<SourceProtocol>>,
-        load: &TrackLoad,
-    ) {
-        if protocol.borrow().is_some() {
-            return;
         }
-        self.spawn_job(
-            runtime,
+
+        /// Read a track's analysis document beside everything the queue does
+        /// with the track, under the read's own token, and report the answer to
+        /// the queue. No load or play waits for it, and a failed read is logged
+        /// and reported as failed: nothing is read in its place.
+        ///
+        /// # Errors
+        /// [`QueueError::NoRuntime`] when the loader has no runtime to read on.
+        pub(crate) fn read_analysis(&self, read: AnalysisRead<S>) -> Result<(), QueueError> {
+            let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
+            self.spawn_job(runtime, LoadJob::Analysis(Box::new(read)));
+            Ok(())
+        }
+
+        pub(crate) fn read_beat_grid(&self, read: BeatGridRead<S>) -> Result<(), QueueError> {
+            let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
+            self.spawn_job(runtime, LoadJob::BeatGrid(Box::new(read)));
+            Ok(())
+        }
+
+        fn spawn_job(&self, runtime: &RuntimeHandle, job: LoadJob<S>) {
+            drop(spawn_on(runtime, run_job(job, self.postbox.clone())));
+        }
+    }
+
+    impl<S> Loader<S>
+    where
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    {
+        pub(crate) fn prefetch_target(
+            &self,
+            id: TrackId,
+            source: TrackSource<S>,
+        ) -> Option<crate::queue::prefetch::PrefetchTarget<S>> {
+            if matches!(source, TrackSource::Opener { .. }) {
+                return None;
+            }
+            let config = self.source_config(id, source).ok()?;
+            let store = config.store().clone();
+            let key = config.prefetch_key()?;
+            Some(crate::queue::prefetch::PrefetchTarget { key, store, config })
+        }
+
+        /// Scope each load under the supplied bus or the queue bus.
+        pub(crate) fn prepare_source(
+            &self,
+            id: TrackId,
+            source: TrackSource<S>,
+            output: &OutputSnapshot,
+            observer: Box<dyn AudioObserver>,
+        ) -> Result<(ResourceConfig<S>, ResourceLoad), QueueError> {
+            let config = self.source_config(id, source)?;
+            self.prep
+                .prepare(config, output, observer)
+                .map_err(QueueError::from)
+        }
+
+        fn read_cover(
+            &self,
+            runtime: &RuntimeHandle,
+            id: TrackId,
+            config: &ResourceConfig<S>,
+            load: &TrackLoad,
+        ) {
+            let Some(cover) = config.artwork().cloned() else {
+                return;
+            };
+            self.spawn_job(
+                runtime,
+                LoadJob::Cover(Box::new(CoverRead {
+                    config: config.clone(),
+                    cover,
+                    id,
+                    token: load.token().clone(),
+                })),
+            );
+        }
+
+        pub(crate) fn source_config(
+            &self,
+            id: TrackId,
+            source: TrackSource<S>,
+        ) -> Result<ResourceConfig<S>, QueueError> {
+            let mut config = match source {
+                TrackSource::Uri(url) => {
+                    let src = ResourceSrc::parse(&url)
+                        .map_err(|e| QueueError::InvalidUrl(format!("{url}: {e}")))?;
+                    ResourceConfig::for_src(src)
+                        .store(self.store.clone())
+                        .maybe_downloader(self.downloader.clone())
+                        .build()
+                }
+                TrackSource::Config(boxed) => *boxed,
+                TrackSource::Opener { .. } => {
+                    return Err(QueueError::Resource(
+                        "caller opener has no URL config".into(),
+                    ));
+                }
+            };
+            let bus = config
+                .bus()
+                .unwrap_or(&self.prep.bus)
+                .scoped_labeled(ScopeLabel {
+                    track: Some(id),
+                    ..ScopeLabel::default()
+                });
+            config.set_bus(bus);
+            Ok(config)
+        }
+
+        pub(crate) fn start(
+            &self,
+            id: TrackId,
+            source: TrackSource<S>,
+            observer: Box<dyn AudioObserver>,
+            output: &OutputSnapshot,
+        ) -> Result<(ResourceLoad, TrackLoad, u64), QueueError> {
+            let (config, item) = self.prepare_source(id, source, output, observer)?;
+            let load = TrackLoad::new(&config)?;
+            let bus = config.bus().ok_or_else(|| {
+                QueueError::Resource("resource config missing per-track bus".to_owned())
+            })?;
+            let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
+            self.read_cover(runtime, id, &config, &load);
+            self.watch_for_slow_transfer(runtime, id, bus, &load);
+            self.watch_for_protocol(runtime, id, item.protocol(), &load);
+            Ok((item, load, bus.id()))
+        }
+
+        fn watch_for_protocol(
+            &self,
+            runtime: &RuntimeHandle,
+            id: TrackId,
+            protocol: watch::Receiver<Option<SourceProtocol>>,
+            load: &TrackLoad,
+        ) {
+            if protocol.borrow().is_some() {
+                return;
+            }
+            self.spawn_job(
+                runtime,
+                LoadJob::Protocol {
+                    id,
+                    protocol,
+                    watch: load.watch().clone(),
+                },
+            );
+        }
+
+        /// Watch the load's bus for its first slow transfer. The watch
+        /// subscribes here, before the load is sent, so no `LoadSlow` slips past
+        /// it, and ends with the load.
+        fn watch_for_slow_transfer(
+            &self,
+            runtime: &RuntimeHandle,
+            id: TrackId,
+            bus: &EventBus,
+            load: &TrackLoad,
+        ) {
+            self.spawn_job(
+                runtime,
+                LoadJob::Slow {
+                    events: bus.subscribe(),
+                    id,
+                    watch: load.watch().clone(),
+                },
+            );
+        }
+    }
+
+    async fn run_job<S>(job: LoadJob<S>, postbox: QueuePostbox<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        match job {
+            LoadJob::Analysis(read) => run_analysis(*read, postbox).await,
+            LoadJob::BeatGrid(read) => run_beat_grid(*read, postbox).await,
+            LoadJob::Cover(read) => run_cover(*read, postbox).await,
             LoadJob::Protocol {
                 id,
                 protocol,
-                watch: load.watch().clone(),
-            },
-        );
+                watch,
+            } => protocol_resolution(id, watch, protocol, postbox).await,
+            LoadJob::Slow { events, id, watch } => slow_transfer(id, watch, events, postbox).await,
+        }
     }
 
-    /// Watch the load's bus for its first slow transfer. The watch
-    /// subscribes here, before the load is sent, so no `LoadSlow` slips past
-    /// it, and ends with the load.
-    fn watch_for_slow_transfer(
-        &self,
-        runtime: &RuntimeHandle,
-        id: TrackId,
-        bus: &EventBus,
-        load: &TrackLoad,
-    ) {
-        self.spawn_job(
-            runtime,
-            LoadJob::Slow {
-                events: bus.subscribe(),
-                id,
-                watch: load.watch().clone(),
-            },
-        );
-    }
-}
-
-async fn run_job<S>(job: LoadJob<S>, postbox: QueuePostbox<S>)
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    match job {
-        LoadJob::Analysis(read) => run_analysis(*read, postbox).await,
-        LoadJob::BeatGrid(read) => run_beat_grid(*read, postbox).await,
-        LoadJob::Cover(read) => run_cover(*read, postbox).await,
-        LoadJob::Protocol {
-            id,
-            protocol,
-            watch,
-        } => protocol_resolution(id, watch, protocol, postbox).await,
-        LoadJob::Slow { events, id, watch } => slow_transfer(id, watch, events, postbox).await,
-    }
-}
-
-async fn run_analysis<S>(read: AnalysisRead<S>, postbox: QueuePostbox<S>)
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    let AnalysisRead {
-        id,
-        number,
-        token,
-        config,
-        request,
-    } = read;
-    let analysis = match config
-        .artifact_fetch()
-        .read::<TrackAnalysis>(&request, &token)
-        .await
+    async fn run_analysis<S>(read: AnalysisRead<S>, postbox: QueuePostbox<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
     {
-        Ok(analysis) => Some(Arc::new(analysis)),
-        Err(error @ ArtifactLoadError::Cancelled { .. }) => {
-            debug!(?id, %error, "the track's analysis read was cancelled");
-            None
-        }
-        Err(error) => {
-            warn!(?id, %error, "the track's analysis document was not read");
-            None
-        }
-    };
-    report(
-        &postbox,
-        LoadReport::Analysis {
+        let AnalysisRead {
             id,
-            read: number,
-            analysis,
-        },
-    );
-}
-
-async fn run_beat_grid<S>(read: BeatGridRead<S>, postbox: QueuePostbox<S>)
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    let grid = read
-        .config
-        .artifact_fetch()
-        .beat_grid(&read.source, &read.token)
-        .await
-        .map_err(|error| error.to_string());
-    if read.token.is_cancelled() {
-        return;
-    }
-    report(
-        &postbox,
-        LoadReport::BeatGrid {
-            id: read.id,
-            read: read.number,
-            grid: grid.map(Arc::new),
-        },
-    );
-}
-
-async fn run_cover<S>(read: CoverRead<S>, postbox: QueuePostbox<S>)
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    let CoverRead {
-        config,
-        cover,
-        id,
-        token,
-    } = read;
-    match config.artifact_fetch().load::<Cover>(&cover).await {
-        Ok(cover) => report(
+            number,
+            token,
+            config,
+            request,
+        } = read;
+        let analysis = match config
+            .artifact_fetch()
+            .read::<TrackAnalysis>(&request, &token)
+            .await
+        {
+            Ok(analysis) => Some(Arc::new(analysis)),
+            Err(error @ ArtifactLoadError::Cancelled { .. }) => {
+                debug!(?id, %error, "the track's analysis read was cancelled");
+                None
+            }
+            Err(error) => {
+                warn!(?id, %error, "the track's analysis document was not read");
+                None
+            }
+        };
+        report(
             &postbox,
-            LoadReport::Cover {
+            LoadReport::Analysis {
                 id,
-                load: token,
-                cover: Arc::new(cover.into()),
+                read: number,
+                analysis,
             },
-        ),
-        Err(ArtifactLoadError::Cancelled { .. }) => {}
-        Err(error) => warn!(?id, %error, "the track's cover never arrived"),
+        );
     }
-}
 
-fn report<S>(postbox: &QueuePostbox<S>, report: LoadReport)
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    if postbox.post(QueueCommand::Load(report)).is_err() {
-        debug!("the queue is gone: dropping a load's report");
-    }
-}
-
-async fn protocol_resolution<S>(
-    id: TrackId,
-    watch: CancelToken,
-    mut protocol: watch::Receiver<Option<SourceProtocol>>,
-    postbox: QueuePostbox<S>,
-) where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    let resolved = async {
-        loop {
-            if let Some(resolved) = *protocol.borrow_and_update() {
-                report(
-                    &postbox,
-                    LoadReport::Protocol {
-                        id,
-                        watch: watch.clone(),
-                        protocol: resolved,
-                    },
-                );
-                return;
-            }
-            if protocol.changed().await.is_err() {
-                return;
-            }
+    async fn run_beat_grid<S>(read: BeatGridRead<S>, postbox: QueuePostbox<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let grid = read
+            .config
+            .artifact_fetch()
+            .beat_grid(&read.source, &read.token)
+            .await
+            .map_err(|error| error.to_string());
+        if read.token.is_cancelled() {
+            return;
         }
-    };
-    tokio::select! {
-        biased;
-        () = watch.cancelled() => {}
-        () = resolved => {}
+        report(
+            &postbox,
+            LoadReport::BeatGrid {
+                id: read.id,
+                read: read.number,
+                grid: grid.map(Arc::new),
+            },
+        );
     }
-}
 
-/// Report the first [`DownloaderEvent::LoadSlow`] `events` delivers to the
-/// queue, which turns the track [`TrackStatus::Slow`](crate::TrackStatus::Slow),
-/// unless `watch` ends first. A quiet bus is a load still in flight, so the
-/// watch waits as long as the load lives. A `Lagged` bus dropped the oldest
-/// envelopes and keeps delivering, so the watch survives the gap; only
-/// `Closed` ends it.
-async fn slow_transfer<S>(
-    id: TrackId,
-    watch: CancelToken,
-    mut events: EventReceiver<DownloaderEvent>,
-    postbox: QueuePostbox<S>,
-) where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    let slow = async {
-        let mut reported = false;
-        loop {
-            match events.recv().await {
-                Ok(Envelope {
-                    event: DownloaderEvent::LoadSlow { .. },
-                    ..
-                }) => {
-                    if !reported {
-                        report(
-                            &postbox,
-                            LoadReport::Slow {
-                                id,
-                                watch: watch.clone(),
-                            },
-                        );
-                        reported = true;
-                    }
+    async fn run_cover<S>(read: CoverRead<S>, postbox: QueuePostbox<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let CoverRead {
+            config,
+            cover,
+            id,
+            token,
+        } = read;
+        match config.artifact_fetch().load::<Cover>(&cover).await {
+            Ok(cover) => report(
+                &postbox,
+                LoadReport::Cover {
+                    id,
+                    load: token,
+                    cover: Arc::new(cover.into()),
+                },
+            ),
+            Err(ArtifactLoadError::Cancelled { .. }) => {}
+            Err(error) => warn!(?id, %error, "the track's cover never arrived"),
+        }
+    }
+
+    fn report<S>(postbox: &QueuePostbox<S>, report: LoadReport)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        if postbox.post(QueueCommand::Load(report)).is_err() {
+            debug!("the queue is gone: dropping a load's report");
+        }
+    }
+
+    async fn protocol_resolution<S>(
+        id: TrackId,
+        watch: CancelToken,
+        mut protocol: watch::Receiver<Option<SourceProtocol>>,
+        postbox: QueuePostbox<S>,
+    ) where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let resolved = async {
+            loop {
+                if let Some(resolved) = *protocol.borrow_and_update() {
+                    report(
+                        &postbox,
+                        LoadReport::Protocol {
+                            id,
+                            watch: watch.clone(),
+                            protocol: resolved,
+                        },
+                    );
+                    return;
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return,
+                if protocol.changed().await.is_err() {
+                    return;
+                }
             }
+        };
+        tokio::select! {
+            biased;
+            () = watch.cancelled() => {}
+            () = resolved => {}
         }
-    };
-    tokio::select! {
-        biased;
-        () = watch.cancelled() => {}
-        () = slow => {},
+    }
+
+    /// Report the first [`DownloaderEvent::LoadSlow`] `events` delivers to the
+    /// queue, which turns the track [`TrackStatus::Slow`](crate::TrackStatus::Slow),
+    /// unless `watch` ends first. A quiet bus is a load still in flight, so the
+    /// watch waits as long as the load lives. A `Lagged` bus dropped the oldest
+    /// envelopes and keeps delivering, so the watch survives the gap; only
+    /// `Closed` ends it.
+    pub(super) async fn slow_transfer<S>(
+        id: TrackId,
+        watch: CancelToken,
+        mut events: EventReceiver<DownloaderEvent>,
+        postbox: QueuePostbox<S>,
+    ) where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let slow = async {
+            let mut reported = false;
+            loop {
+                match events.recv().await {
+                    Ok(Envelope {
+                        event: DownloaderEvent::LoadSlow { .. },
+                        ..
+                    }) => {
+                        if !reported {
+                            report(
+                                &postbox,
+                                LoadReport::Slow {
+                                    id,
+                                    watch: watch.clone(),
+                                },
+                            );
+                            reported = true;
+                        }
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            () = watch.cancelled() => {}
+            () = slow => {},
+        }
     }
 }
+
+#[cfg(feature = "sources")]
+pub(crate) use sources::Loader;
 
 /// Whether to retry a refused open as it stands.
 /// Returns `true` only for a network cause that a later ask can answer.
@@ -475,23 +493,33 @@ mod tests {
         task::{Context, Waker},
     };
 
-    use kithara_assets::StorageBackend;
-    use kithara_audio::AudioObserverSlot;
+    use kithara_assets::{AssetStore, StorageBackend};
+    use kithara_audio::{AudioObserver, AudioObserverSlot};
     use kithara_command::{ChannelConfig, answering_mailbox, channel};
-    use kithara_download::RequestId;
+    use kithara_download::{DownloaderEvent, RequestId};
+    use kithara_events::{EventBus, TrackId};
     use kithara_net::{Headers, NetError};
-    use kithara_platform::time::{Duration, WallInstant, sleep, timeout};
-    use kithara_play::{ArtifactRequest, PlayWorker, PlayWorkerConfig, mock};
+    use kithara_platform::{
+        CancelToken,
+        time::{Duration, WallInstant, sleep, timeout},
+        tokio::runtime::Handle as RuntimeHandle,
+    };
+    use kithara_play::{
+        ArtifactRequest, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceLoad, ResourcePrep,
+        ResourceSrc, mock,
+    };
     use kithara_render::{LaneProtocol, LaneStart, Open};
     use kithara_test_utils::{TestTempDir, kithara, temp_dir};
     use kithara_worker::Worker;
 
-    use super::*;
+    use super::{LoadRefusal, Loader, asks_again, can_answer_later, sources::slow_transfer};
     use crate::{
         QueueEvent, TrackStatus,
-        queue::{QueueMailbox, WorkerOwner, worker_owner},
+        error::QueueError,
+        loading::TrackLoad,
+        queue::{QueueCommand, QueueMailbox, WorkerOwner, worker_owner},
         test_pools::{TestPools, pools},
-        track::{TrackRecord, Tracks},
+        track::{TrackRecord, TrackSource, Tracks},
     };
 
     fn fixture(worker: &Worker) -> (Loader<TestPools>, QueueMailbox<TestPools>) {

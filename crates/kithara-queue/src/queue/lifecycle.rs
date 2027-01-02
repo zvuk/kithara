@@ -1,10 +1,11 @@
+use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
 use kithara_command::{Seq, When};
-use kithara_events::TrackId;
+use kithara_events::{ScopeLabel, TrackId};
 use kithara_platform::time::Duration;
 use kithara_play::{
-    Outbox, OutputSnapshot, PlayError, Player, PlayerConfig, Position, Slot, Track, TrackCommand,
-    TrackFactory, TrackStatus as PlayingStatus,
+    Outbox, OutputSnapshot, PlayError, Player, PlayerConfig, Position, ResourceLoad, Slot, Track,
+    TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
 };
 use tracing::warn;
 
@@ -18,7 +19,7 @@ use super::{
 };
 use crate::{
     AdvanceReason, NavigationState, QueueError, QueueEvent, TrackSource, TrackStatus, consts,
-    track::TrackRecord,
+    loading::TrackLoad, track::TrackRecord,
 };
 
 impl<S, F> Queue<S, F>
@@ -494,17 +495,8 @@ where
             slot,
             settings,
         })?;
-        let loader = self
-            .loader
-            .as_ref()
-            .ok_or_else(|| PlayError::InvalidConfiguration {
-                reason: "a hosted queue requires resource preparation".into(),
-            })?;
         let output = output.ok_or(PlayError::NotReady)?;
-        if let Some(target) = loader.prefetch_target(id, source.clone()) {
-            loader.prefetch.take_over(&target.key);
-        }
-        let (item, load, signal_origin) = loader.start(id, source, observer, output)?;
+        let (item, load, signal_origin) = self.start_load(id, source, observer, output)?;
         let seq = track.apply(TrackCommand::Load { item, position }, out)?;
         self.tracks.begin_load(id, load);
         Ok(Parked {
@@ -521,9 +513,48 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Commit `id`'s staged source. A source with another analysis request
-    /// drops the old read and starts its own; the same request keeps the
-    /// state the track has.
+    fn start_load(
+        &self,
+        id: TrackId,
+        source: TrackSource<S>,
+        observer: Box<dyn AudioObserver>,
+        output: &OutputSnapshot,
+    ) -> Result<(ResourceLoad, TrackLoad, u64), QueueError> {
+        match source {
+            TrackSource::Opener { open, .. } => {
+                let prep = self.config.prep.as_ref().ok_or(PlayError::NotReady)?;
+                let bus = prep.bus.scoped_labeled(ScopeLabel {
+                    track: Some(id),
+                    ..ScopeLabel::default()
+                });
+                let origin = bus.id();
+                let (item, token) =
+                    prep.prepare_opener(output, bus, observer, move |request| open(request))?;
+                Ok((item, TrackLoad::from(token), origin))
+            }
+            #[cfg(feature = "sources")]
+            source => {
+                let loader =
+                    self.loader
+                        .as_ref()
+                        .ok_or_else(|| PlayError::InvalidConfiguration {
+                            reason: "a hosted queue requires resource preparation".into(),
+                        })?;
+                if let Some(target) = loader.prefetch_target(id, source.clone()) {
+                    loader.prefetch.take_over(&target.key);
+                }
+                loader.start(id, source, observer, output)
+            }
+        }
+    }
+
+    #[cfg(not(feature = "sources"))]
+    pub(super) fn commit_staged_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
+        self.tracks.commit_source(id, duration)
+    }
+
+    /// Restart only the reads whose requests changed with the source.
+    #[cfg(feature = "sources")]
     pub(super) fn commit_staged_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
         let request = self.tracks.analysis_request(id);
         let grid = self.tracks.beat_grid_request(id);
@@ -537,6 +568,7 @@ where
         changed
     }
 
+    #[cfg(feature = "sources")]
     pub(super) fn read_analysis(&mut self, id: TrackId) {
         let Some(read) = self.tracks.begin_analysis(id, &self.shutdown) else {
             return;
@@ -553,6 +585,10 @@ where
         }
     }
 
+    #[cfg(not(feature = "sources"))]
+    pub(super) fn read_analysis(&mut self, _id: TrackId) {}
+
+    #[cfg(feature = "sources")]
     fn read_beat_grid(&mut self, id: TrackId) {
         let Some(read) = self.tracks.begin_beat_grid(id, &self.shutdown) else {
             return;
@@ -568,6 +604,9 @@ where
                 .place_beat_grid(id, number, Err(error.to_string()));
         }
     }
+
+    #[cfg(not(feature = "sources"))]
+    fn read_beat_grid(&mut self, _id: TrackId) {}
 }
 
 impl<S, F> Queue<S, F>
@@ -680,6 +719,7 @@ where
         }
     }
 
+    #[cfg(feature = "sources")]
     fn update_prefetch(&mut self) {
         let ids = self.track_ids();
         let mut cursor = self.navigation_cursor();
@@ -720,6 +760,9 @@ where
         loader.prefetch.release(&active_keys);
         loader.prefetch.update(targets);
     }
+
+    #[cfg(not(feature = "sources"))]
+    fn update_prefetch(&mut self) {}
 
     #[kithara_test_utils::kithara::hang_watchdog]
     pub(super) fn pump_loads(&mut self, output: Option<&OutputSnapshot>, out: &mut Outbox<'_>) {
@@ -773,12 +816,8 @@ where
             .tracks
             .observer(id)
             .ok_or(QueueError::UnknownTrackId(id))?;
-        let loader = self.loader.as_ref().ok_or(PlayError::NotReady)?;
         let output = output.ok_or(PlayError::NotReady)?;
-        if let Some(target) = loader.prefetch_target(id, source.clone()) {
-            loader.prefetch.take_over(&target.key);
-        }
-        let (item, load, signal_origin) = loader.start(id, source, observer, output)?;
+        let (item, load, signal_origin) = self.start_load(id, source, observer, output)?;
         let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
         let seq = active
             .track
@@ -1509,9 +1548,6 @@ mod analysis_tests {
         }
     }
 
-    /// Analysis documents served for the life of the server.
-    /// `/a`, `/b`, and `/c` return revisions 1, 2, and 3 immediately.
-    /// `/held` returns revision 9 once released; `/missing` returns an error.
     struct Served {
         server: TestHttpServer,
         seen: Arc<Mutex<Vec<&'static str>>>,

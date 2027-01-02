@@ -6,9 +6,6 @@ use std::{
 
 use kithara_audio::{DecodeErrorKind, TrackFailureKind};
 use kithara_decode::DecodeError;
-use kithara_drm::DrmError;
-use kithara_file::FileError;
-use kithara_hls::{HlsError, HlsFailure, RegisteredKeyAuth};
 use kithara_net::NetError;
 use kithara_render::{LoadRefusal, bridge::PlaybackFault};
 use kithara_storage::StorageError;
@@ -58,7 +55,8 @@ pub enum SourceFailureKind {
 #[display("{detail}")]
 pub struct SourceFailure {
     /// Safe registered-key authentication facts, when the chain carries them.
-    pub drm_auth: Option<RegisteredKeyAuth>,
+    #[cfg(feature = "sources")]
+    pub drm_auth: Option<sources::RegisteredKeyAuth>,
     pub kind: SourceFailureKind,
     pub detail: String,
 }
@@ -89,14 +87,18 @@ impl SourceFailure {
         if let Some(classified) = classified_in_chain(error) {
             return classified.clone();
         }
-        let mut failure = Self::new(SourceFailureKind::classify(error), error.to_string());
-        failure.drm_auth = registered_key_auth_in_chain(error);
-        failure
+        Self {
+            #[cfg(feature = "sources")]
+            drm_auth: sources::registered_key_auth_in_chain(error),
+            kind: SourceFailureKind::classify(error),
+            detail: error.to_string(),
+        }
     }
 
     #[must_use]
     pub fn new<D: Into<String>>(kind: SourceFailureKind, detail: D) -> Self {
         Self {
+            #[cfg(feature = "sources")]
             drm_auth: None,
             kind,
             detail: detail.into(),
@@ -131,15 +133,6 @@ fn classified_in_chain<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e So
     chain(error).find_map(|link| match link.downcast_ref::<PlayError>() {
         Some(PlayError::ItemFailed(failure)) => Some(failure),
         _ => None,
-    })
-}
-
-/// Registered-key authentication facts the chain already carries as a typed cause.
-fn registered_key_auth_in_chain(error: &(dyn StdError + 'static)) -> Option<RegisteredKeyAuth> {
-    chain(error).find_map(|link| {
-        link.downcast_ref::<HlsError>()
-            .and_then(HlsError::registered_key_auth)
-            .cloned()
     })
 }
 
@@ -197,16 +190,15 @@ fn classify_report(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceF
     if let Some(failure) = link.downcast_ref::<TrackFailureKind>() {
         return classify_track_failure(failure);
     }
-    link.downcast_ref::<DrmError>()
-        .map(|_| (Priority::Drm, SourceFailureKind::DrmKeyRefused))
+    sources::classify_drm_link(link)
 }
 
 fn classify_cause(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
     if let Some(net) = link.downcast_ref::<NetError>() {
         return Some(classify_net(net));
     }
-    if let Some(hls) = link.downcast_ref::<HlsError>() {
-        return classify_hls(hls);
+    if let Some(hls) = sources::classify_hls_link(link) {
+        return Some(hls);
     }
     if let Some(source) = link.downcast_ref::<StreamSourceError>() {
         return classify_source(source);
@@ -218,24 +210,6 @@ fn classify_cause(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFa
         return Some((Priority::Cancelled, SourceFailureKind::Cancelled));
     }
     None
-}
-
-fn classify_hls(hls: &HlsError) -> Option<(Priority, SourceFailureKind)> {
-    match hls {
-        HlsError::Cancelled => Some((Priority::Cancelled, SourceFailureKind::Cancelled)),
-        HlsError::KeyProcessing(_) => Some((Priority::Drm, SourceFailureKind::DrmKeyRefused)),
-        HlsError::PlaylistParse(_) => Some(cause(SourceFailureKind::UnsupportedMedia)),
-        HlsError::VariantNotFound(_)
-        | HlsError::SegmentNotFound(_)
-        | HlsError::SegmentUnavailable => Some(cause(SourceFailureKind::Unavailable)),
-        HlsError::Timeout(_) => Some(cause(SourceFailureKind::TransientNetwork)),
-        HlsError::InvalidUrl(_) => Some(cause(SourceFailureKind::Other)),
-        HlsError::Net(_)
-        | HlsError::RegisteredKeyAuth { .. }
-        | HlsError::Assets(_)
-        | HlsError::Storage(_)
-        | HlsError::WaitBudgetExceeded => None,
-    }
 }
 
 fn classify_decode(decode: &DecodeError) -> Option<(Priority, SourceFailureKind)> {
@@ -394,32 +368,107 @@ impl From<PlaybackFault> for SourceFailure {
     }
 }
 
-impl From<&FileError> for SourceFailure {
-    fn from(error: &FileError) -> Self {
-        let kind = match error {
-            FileError::Decode(_) => SourceFailureKind::UnsupportedMedia,
-            FileError::Io(io) => io.cause.as_deref().map_or(SourceFailureKind::Other, |net| {
-                SourceFailureKind::classify(net)
-            }),
-            FileError::Other(_) => SourceFailureKind::Other,
-        };
-        Self::new(kind, error.to_string())
+#[cfg(feature = "sources")]
+mod sources {
+    use std::error::Error as StdError;
+
+    use kithara_drm::DrmError;
+    use kithara_file::FileError;
+    pub(super) use kithara_hls::RegisteredKeyAuth;
+    use kithara_hls::{HlsError, HlsFailure};
+
+    use super::{Priority, SourceFailure, SourceFailureKind, cause, chain};
+
+    /// Registered-key authentication facts the chain already carries as a typed cause.
+    pub(super) fn registered_key_auth_in_chain(
+        error: &(dyn StdError + 'static),
+    ) -> Option<RegisteredKeyAuth> {
+        chain(error).find_map(|link| {
+            link.downcast_ref::<HlsError>()
+                .and_then(HlsError::registered_key_auth)
+                .cloned()
+        })
+    }
+
+    pub(super) fn classify_drm_link(
+        link: &(dyn StdError + 'static),
+    ) -> Option<(Priority, SourceFailureKind)> {
+        link.is::<DrmError>()
+            .then_some((Priority::Drm, SourceFailureKind::DrmKeyRefused))
+    }
+
+    pub(super) fn classify_hls_link(
+        link: &(dyn StdError + 'static),
+    ) -> Option<(Priority, SourceFailureKind)> {
+        link.downcast_ref::<HlsError>().and_then(classify_hls)
+    }
+
+    fn classify_hls(hls: &HlsError) -> Option<(Priority, SourceFailureKind)> {
+        match hls {
+            HlsError::Cancelled => Some((Priority::Cancelled, SourceFailureKind::Cancelled)),
+            HlsError::KeyProcessing(_) => Some((Priority::Drm, SourceFailureKind::DrmKeyRefused)),
+            HlsError::PlaylistParse(_) => Some(cause(SourceFailureKind::UnsupportedMedia)),
+            HlsError::VariantNotFound(_)
+            | HlsError::SegmentNotFound(_)
+            | HlsError::SegmentUnavailable => Some(cause(SourceFailureKind::Unavailable)),
+            HlsError::Timeout(_) => Some(cause(SourceFailureKind::TransientNetwork)),
+            HlsError::InvalidUrl(_) => Some(cause(SourceFailureKind::Other)),
+            HlsError::Net(_)
+            | HlsError::RegisteredKeyAuth { .. }
+            | HlsError::Assets(_)
+            | HlsError::Storage(_)
+            | HlsError::WaitBudgetExceeded => None,
+        }
+    }
+
+    impl From<&FileError> for SourceFailure {
+        fn from(error: &FileError) -> Self {
+            let kind = match error {
+                FileError::Decode(_) => SourceFailureKind::UnsupportedMedia,
+                FileError::Io(io) => io.cause.as_deref().map_or(SourceFailureKind::Other, |net| {
+                    SourceFailureKind::classify(net)
+                }),
+                FileError::Other(_) => SourceFailureKind::Other,
+            };
+            Self::new(kind, error.to_string())
+        }
+    }
+
+    impl From<&HlsFailure> for SourceFailure {
+        fn from(error: &HlsFailure) -> Self {
+            let kind = match error {
+                HlsFailure::Playlist(_) | HlsFailure::Codec(_) => {
+                    SourceFailureKind::UnsupportedMedia
+                }
+                HlsFailure::Decryption(_) => SourceFailureKind::DrmKeyRefused,
+                HlsFailure::Other(other) => other
+                    .cause
+                    .as_deref()
+                    .map_or(SourceFailureKind::Other, |net| {
+                        SourceFailureKind::classify(net)
+                    }),
+            };
+            Self::new(kind, error.to_string())
+        }
     }
 }
 
-impl From<&HlsFailure> for SourceFailure {
-    fn from(error: &HlsFailure) -> Self {
-        let kind = match error {
-            HlsFailure::Playlist(_) | HlsFailure::Codec(_) => SourceFailureKind::UnsupportedMedia,
-            HlsFailure::Decryption(_) => SourceFailureKind::DrmKeyRefused,
-            HlsFailure::Other(other) => other
-                .cause
-                .as_deref()
-                .map_or(SourceFailureKind::Other, |net| {
-                    SourceFailureKind::classify(net)
-                }),
-        };
-        Self::new(kind, error.to_string())
+#[cfg(not(feature = "sources"))]
+mod sources {
+    use std::error::Error as StdError;
+
+    use super::{Priority, SourceFailureKind};
+
+    pub(super) fn classify_drm_link(
+        _link: &(dyn StdError + 'static),
+    ) -> Option<(Priority, SourceFailureKind)> {
+        None
+    }
+
+    pub(super) fn classify_hls_link(
+        _link: &(dyn StdError + 'static),
+    ) -> Option<(Priority, SourceFailureKind)> {
+        None
     }
 }
 
@@ -427,9 +476,13 @@ impl From<&HlsFailure> for SourceFailure {
 mod tests {
     use std::{io::ErrorKind, num::NonZeroU16};
 
-    use SourceFailureKind::*;
-    use kithara_file::FileIoError;
-    use kithara_hls::OtherFailure;
+    use SourceFailureKind::{
+        AuthExpired, Cancelled, DrmKeyRefused, Forbidden, Offline, Other, RateLimited,
+        TransientNetwork, Unavailable, UnsupportedMedia, UnsupportedRange,
+    };
+    use kithara_drm::DrmError;
+    use kithara_file::{FileError, FileIoError};
+    use kithara_hls::{HlsError, HlsFailure, OtherFailure, RegisteredKeyAuth};
     use kithara_stream::AudioCodec;
     use kithara_test_utils::kithara;
 
@@ -608,9 +661,6 @@ mod tests {
         ]);
     }
 
-    /// Registered DRM key fetch keeps HTTP and transport faults as typed
-    /// network causes. Those causes classify from the status and variant.
-    /// Processor failure stays a DRM refusal.
     #[kithara::test]
     fn registered_key_fetch_transient_causes_keep_retry_metadata() {
         assert_kinds([

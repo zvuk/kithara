@@ -14,7 +14,7 @@ use super::{
     super::{
         PlaybackResamplerBackend, ResourceConfig, ResourceLane, SourceType, source::decode_error,
     },
-    core::{LaneGeometry, OpenedTrack, ResourceLoad, geometry},
+    core::{OpenedTrack, ResourceLoad},
 };
 use crate::PlayWorker;
 
@@ -44,7 +44,6 @@ where
     Ok(track)
 }
 
-/// Opens an explicit source configuration through the real dispatcher and lane.
 pub fn track_load<T, B, S, L, F>(
     (audio, config): (AudioConfig<T, B>, TrackConfig),
     src: Arc<str>,
@@ -69,14 +68,12 @@ where
         + Send
         + 'static,
 {
-    let geometry =
-        geometry(config.warp(), config.audio_buffer_chunks()).map(|ring_depth| LaneGeometry {
-            ring_depth,
-            declick: config.declick_frames(sample_rate),
-        });
-    let channel_worker = worker.clone();
-    ResourceLoad {
-        opener: Box::new(move |position, start, inbox| {
+    ResourceLoad::from_opener(
+        worker,
+        config,
+        sample_rate,
+        None,
+        move |worker, config, position, start, inbox| {
             Box::pin(async move {
                 let cancel = audio.cancel().cloned();
                 let (opened, lane, latency) =
@@ -84,10 +81,6 @@ where
                 let opened = OpenedTrack::new(opened, src);
                 Ok((opened, ResourceLane::new(lane, cancel, None), latency))
             })
-        }),
-        channel: Box::new(move || channel_worker.lane_channel()),
-        protocol: kithara_platform::tokio::sync::watch::channel(None).1,
-        cancel: None,
-        geometry,
-    }
+        },
+    )
 }

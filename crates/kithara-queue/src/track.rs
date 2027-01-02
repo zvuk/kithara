@@ -1,30 +1,24 @@
 use std::{collections::BTreeMap, vec};
 
-use kithara_analysis::TrackAnalysis;
 use kithara_audio::{AudioObserver, AudioObserverSlot};
-use kithara_beat::BeatGridModel;
 use kithara_bufpool::HasPool;
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
-use kithara_platform::{CancelToken, sync::Arc, time::Duration};
-use kithara_play::{
-    ArtifactRequest, ArtifactState, BeatGridSource, Position, ResourceConfig, ResourceSrc,
-    SourceFailure, SourceProtocol,
-};
+use kithara_platform::{maybe_send::BoxFuture, sync::Arc, time::Duration};
+use kithara_play::{OpenRequest, Position, ResourceOpen, SourceFailure};
 use tracing::debug;
 
 use crate::{
     error::QueueError,
     event::{QueueEvent, TrackStatus},
-    loading::{AnalysisRead, ArtifactClaim, BeatGridRead, LoadReport, TrackLoad},
+    loading::TrackLoad,
 };
 
 #[derive(Debug, Clone, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct TrackEntry {
-    /// Canonical source location: a normalized URL or a file path.
-    /// `None` only for a non-UTF-8 file path.
+    /// The URL or path when the source has a UTF-8 location.
     pub url: Option<String>,
     pub name: String,
     pub search_text: String,
@@ -32,16 +26,20 @@ pub struct TrackEntry {
     /// The cover read from the source's artwork becomes its artwork.
     #[field(get)]
     metadata: TrackMetadata,
+    #[cfg(feature = "sources")]
     #[field(get)]
-    analysis: ArtifactState<TrackAnalysis>,
+    analysis: sources::TrackAnalysisState,
+    #[cfg(feature = "sources")]
     #[field(get)]
-    beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
+    beat_grid: sources::BeatGridSlot,
+    #[cfg(feature = "sources")]
     pub beat_grid_requested: bool,
     pub id: TrackId,
     pub status: TrackStatus,
     pub source_changing: bool,
     pub source_failed: bool,
-    pub protocol: Option<SourceProtocol>,
+    #[cfg(feature = "sources")]
+    pub protocol: sources::ProtocolSlot,
 }
 
 fn search_text(metadata: &TrackMetadata, name: &str) -> String {
@@ -64,80 +62,40 @@ fn search_text(metadata: &TrackMetadata, name: &str) -> String {
     .to_lowercase()
 }
 
-/// Cloneable input to [`QueueControl::append`](crate::QueueControl::append) and [`QueueControl::insert`](crate::QueueControl::insert).
-/// Uri builds from queue templates; Config preserves caller fields such as DRM, headers and format hints.
-/// Cloning lets the queue load a track again each time it plays, without caller reconstruction.
-#[derive(derive_more::From)]
+type Opener<S> = dyn Fn(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + Sync;
+
+/// Each selection can open the same track again.
+#[cfg_attr(feature = "sources", derive(derive_more::From))]
 #[non_exhaustive]
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
 pub enum TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Load from URL / path. Queue fills in defaults from `QueueConfig`.
+    Opener {
+        name: Arc<str>,
+        open: Arc<Opener<S>>,
+    },
+    #[cfg(feature = "sources")]
     #[from]
     Uri(String),
-    /// Caller-assembled resource config (for example DRM and headers). Boxed because
-    /// [`ResourceConfig`] is ~100 bytes larger than the `Uri` variant.
+    #[cfg(feature = "sources")]
     #[from]
-    Config(Box<ResourceConfig<S>>),
+    Config(Box<sources::ResourceConfig<S>>),
 }
 
 impl<S> TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
-        match self {
-            Self::Config(config) => config.analysis(),
-            Self::Uri(_) => None,
-        }
-    }
-
-    pub(crate) fn beat_grid(&self) -> Option<&BeatGridSource> {
-        match self {
-            Self::Config(config) => config.beat_grid(),
-            Self::Uri(_) => None,
-        }
-    }
-
     pub(crate) fn metadata(&self) -> Option<&TrackMetadata> {
-        match self {
-            Self::Config(config) => config.metadata(),
-            Self::Uri(_) => None,
-        }
+        sources::metadata(self)
     }
 
-    /// Canonical source location: the string for [`TrackSource::Uri`], the
-    /// config's URL or file path for [`TrackSource::Config`]. `None` only
-    /// for a non-UTF-8 file path.
+    /// The URL or path when the source has a UTF-8 location.
     #[must_use]
     pub fn uri(&self) -> Option<&str> {
-        match self {
-            Self::Uri(s) => Some(s),
-            Self::Config(cfg) => match cfg.source() {
-                ResourceSrc::Url(url) => Some(url.as_str()),
-                ResourceSrc::Path(path) => path.to_str(),
-            },
-        }
-    }
-}
-
-impl<S> From<&str> for TrackSource<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    fn from(s: &str) -> Self {
-        Self::Uri(s.to_string())
-    }
-}
-
-impl<S> From<ResourceConfig<S>> for TrackSource<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
-    fn from(c: ResourceConfig<S>) -> Self {
-        Self::Config(Box::new(c))
+        sources::uri(self)
     }
 }
 
@@ -152,15 +110,11 @@ where
     pub(crate) name: String,
     search_text: String,
     pub(crate) metadata: TrackMetadata,
-    analysis: ArtifactState<TrackAnalysis>,
-    analysis_read: Option<ArtifactClaim>,
-    beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
-    beat_grid_read: Option<ArtifactClaim>,
+    sources: sources::RecordSources,
     pub(crate) id: TrackId,
     pub(crate) source: TrackSource<S>,
     source_change: Option<SourceChange<S>>,
     source_failed: bool,
-    protocol: Option<SourceProtocol>,
     logical_duration: Option<Duration>,
     pub(crate) initial_position: Position,
     pub(crate) status: TrackStatus,
@@ -184,16 +138,12 @@ where
             name,
             search_text,
             metadata,
-            analysis: ArtifactState::NotRequested,
-            analysis_read: None,
-            beat_grid: None,
-            beat_grid_read: None,
+            sources: sources::RecordSources::default(),
             url: source.uri().map(str::to_string),
             status: TrackStatus::Pending,
             source,
             source_change: None,
             source_failed: false,
-            protocol: None,
             logical_duration: None,
             initial_position,
             load: None,
@@ -202,23 +152,7 @@ where
     }
 
     pub(crate) fn entry(&self) -> TrackEntry {
-        TrackEntry {
-            id: self.id,
-            name: self.name.clone(),
-            search_text: self.search_text.clone(),
-            metadata: self.metadata.clone(),
-            analysis: self.analysis.clone(),
-            beat_grid: self.beat_grid.clone(),
-            beat_grid_requested: self.source.beat_grid().is_some(),
-            url: self.url.clone(),
-            status: self.status.clone(),
-            source_changing: self.source_change.is_some(),
-            source_failed: self.source_failed,
-            protocol: self
-                .source_change
-                .as_ref()
-                .map_or(self.protocol, |change| change.previous_protocol),
-        }
+        sources::build_entry(self)
     }
 
     fn load_cancelled(&self) -> bool {
@@ -235,7 +169,7 @@ where
     source: TrackSource<S>,
     position: Position,
     previous_status: TrackStatus,
-    previous_protocol: Option<SourceProtocol>,
+    previous_protocol: sources::ProtocolSlot,
 }
 
 pub(crate) struct TrackRow<S>
@@ -263,7 +197,7 @@ where
 {
     #[field(get, vis = "pub(crate)", copy)]
     revision: u64,
-    artifact_reads: u64,
+    artifact_reads: sources::ArtifactReads,
     total_nanos: u128,
     durations: BTreeMap<Duration, usize>,
     events: Vec<QueueEvent>,
@@ -325,180 +259,6 @@ where
         self.durations.clear();
     }
 
-    pub(crate) fn apply_report(&mut self, report: LoadReport) {
-        match report {
-            LoadReport::Slow { id, watch } => {
-                if !watch.is_cancelled() {
-                    self.set_status(id, TrackStatus::Slow);
-                }
-            }
-            LoadReport::Protocol {
-                id,
-                watch,
-                protocol,
-            } => {
-                if !watch.is_cancelled()
-                    && let Some(record) = self.record_mut(id)
-                    && record.protocol != Some(protocol)
-                {
-                    record.protocol = Some(protocol);
-                    self.events.push(QueueEvent::TrackProtocolChanged { id });
-                }
-            }
-            LoadReport::Cover { id, load, cover } => self.place_cover(id, &load, cover),
-            LoadReport::Analysis { id, read, analysis } => {
-                self.place_analysis(id, read, analysis);
-            }
-            LoadReport::BeatGrid { id, read, grid } => self.place_beat_grid(id, read, grid),
-        }
-    }
-
-    /// Begin `id`'s analysis read for the request its source carries now,
-    /// under a child of `master`. The read the track held is cancelled; a
-    /// source without a request leaves the track not requested. A change of
-    /// state records [`QueueEvent::TrackAnalysisChanged`].
-    pub(crate) fn begin_analysis(
-        &mut self,
-        id: TrackId,
-        master: &CancelToken,
-    ) -> Option<AnalysisRead<S>> {
-        self.artifact_reads += 1;
-        let number = self.artifact_reads;
-        let record = self.record_mut(id)?;
-        drop(record.analysis_read.take());
-        let read = match &record.source {
-            TrackSource::Config(config) => config.analysis().map(|request| AnalysisRead {
-                id,
-                number,
-                token: master.child(),
-                config: (**config).clone(),
-                request: request.clone(),
-            }),
-            TrackSource::Uri(_) => None,
-        };
-        let state = match &read {
-            Some(read) => {
-                record.analysis_read = Some(ArtifactClaim::new(read.token.clone(), number));
-                ArtifactState::Loading
-            }
-            None => ArtifactState::NotRequested,
-        };
-        let changed = !matches!(
-            (&record.analysis, &state),
-            (ArtifactState::Loading, ArtifactState::Loading)
-                | (ArtifactState::NotRequested, ArtifactState::NotRequested)
-        );
-        record.analysis = state;
-        if changed {
-            self.events.push(QueueEvent::TrackAnalysisChanged { id });
-        }
-        read
-    }
-
-    pub(crate) fn begin_beat_grid(
-        &mut self,
-        id: TrackId,
-        master: &CancelToken,
-    ) -> Option<BeatGridRead<S>> {
-        self.artifact_reads += 1;
-        let number = self.artifact_reads;
-        let record = self.record_mut(id)?;
-        let previous = record.beat_grid_read.take();
-        let requested_before = previous.is_some() || record.beat_grid.is_some();
-        drop(previous);
-        record.beat_grid = None;
-        let read = match &record.source {
-            TrackSource::Config(config) => config.beat_grid().map(|source| BeatGridRead {
-                id,
-                number,
-                token: master.child(),
-                config: (**config).clone(),
-                source: source.clone(),
-            }),
-            TrackSource::Uri(_) => None,
-        };
-        if let Some(read) = &read {
-            record.beat_grid_read = Some(ArtifactClaim::new(read.token.clone(), number));
-        }
-        if requested_before || read.is_some() {
-            self.events.push(QueueEvent::TrackBeatGridChanged { id });
-        }
-        read
-    }
-
-    /// Place `id`'s analysis result `read` and record [`QueueEvent::TrackAnalysisChanged`].
-    /// Drops the answer if the track was removed or its request changed.
-    pub(crate) fn place_analysis(
-        &mut self,
-        id: TrackId,
-        read: u64,
-        analysis: Option<Arc<TrackAnalysis>>,
-    ) {
-        let Some(record) = self.record_mut(id) else {
-            return;
-        };
-        if !record
-            .analysis_read
-            .as_ref()
-            .is_some_and(|claim| claim.holds(read))
-        {
-            return;
-        }
-        record.analysis = analysis.map_or(ArtifactState::Failed, ArtifactState::Ready);
-        self.events.push(QueueEvent::TrackAnalysisChanged { id });
-    }
-
-    pub(crate) fn place_beat_grid(
-        &mut self,
-        id: TrackId,
-        read: u64,
-        grid: Result<Arc<BeatGridModel>, String>,
-    ) {
-        let Some(record) = self.record_mut(id) else {
-            return;
-        };
-        if !record
-            .beat_grid_read
-            .as_ref()
-            .is_some_and(|claim| claim.holds(read))
-        {
-            return;
-        }
-        record.beat_grid = Some(grid);
-        self.events.push(QueueEvent::TrackBeatGridChanged { id });
-    }
-
-    /// Place the cover a load read for `id` and record
-    /// [`QueueEvent::TrackMetadataChanged`], unless that load's token `load`
-    /// is cancelled: a superseded load's cover is dropped.
-    pub(crate) fn place_cover(&mut self, id: TrackId, load: &CancelToken, cover: Arc<Vec<u8>>) {
-        if load.is_cancelled() {
-            return;
-        }
-        let Some(record) = self.record_mut(id) else {
-            return;
-        };
-        record.metadata.artwork = Some(cover);
-        record.metadata.artwork_mime = None;
-        self.events.push(QueueEvent::TrackMetadataChanged { id });
-    }
-
-    delegate::delegate! {
-        to self {
-            #[expr($.and_then(|record| record.source.analysis().cloned()))]
-            #[call(find)]
-            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
-            #[expr($?.source.beat_grid().cloned())]
-            #[call(find)]
-            pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;
-        }
-    }
-}
-
-impl<S> Tracks<S>
-where
-    S: HasPool<u8> + Send + Sync + 'static,
-{
     #[cfg(test)]
     pub(crate) fn attach_observer(&self, id: TrackId, observer: Box<dyn AudioObserver>) {
         if let Some(record) = self.find(id) {
@@ -510,34 +270,18 @@ where
         let Some(record) = self.record_mut(id) else {
             return;
         };
-        record.protocol = load.protocol();
+        sources::set_load_protocol(record, &load);
         record.load = Some(load);
         if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             self.set_status(id, TrackStatus::Loading);
         }
     }
 
-    /// Cancel every live load and analysis read: the queue closed, and
-    /// nothing it loads or reads is wanted any more. A track whose read was
-    /// still loading ends failed for its analysis, and that is recorded.
     pub(crate) fn cancel_loads(&mut self) {
-        let mut grids_changed = false;
-        for record in &mut self.records {
-            if let Some(read) = record.beat_grid_read.take() {
-                drop(read);
-                if record.beat_grid.is_none() {
-                    record.beat_grid = Some(Err(
-                        "the queue closed before the beat grid arrived".to_owned()
-                    ));
-                    self.events
-                        .push(QueueEvent::TrackBeatGridChanged { id: record.id });
-                    grids_changed = true;
-                }
-            }
-        }
-        if grids_changed {
-            self.revision += 1;
-        }
+        sources::cancel_loads(self);
+    }
+
+    fn cancel_pending(&mut self) {
         let loading: Vec<TrackId> = self
             .records
             .iter()
@@ -546,19 +290,6 @@ where
             .collect();
         for id in loading {
             self.set_status(id, TrackStatus::Cancelled);
-        }
-        let reading: Vec<TrackId> = self
-            .records
-            .iter()
-            .filter(|record| matches!(record.analysis, ArtifactState::Loading))
-            .map(|record| record.id)
-            .collect();
-        for id in reading {
-            if let Some(record) = self.record_mut(id) {
-                drop(record.analysis_read.take());
-                record.analysis = ArtifactState::Failed;
-            }
-            self.events.push(QueueEvent::TrackAnalysisChanged { id });
         }
     }
 
@@ -713,7 +444,7 @@ where
             return false;
         };
         drop(record.load.take());
-        record.protocol = change.previous_protocol;
+        sources::restore_protocol(record, &change);
         self.set_status(id, change.previous_status);
         true
     }
@@ -764,7 +495,7 @@ where
             source,
             position,
             previous_status: record.status.clone(),
-            previous_protocol: record.protocol,
+            previous_protocol: sources::current_protocol(record),
         });
         record.source_failed = false;
         Ok(())
@@ -785,6 +516,442 @@ where
     }
 }
 
+#[cfg(feature = "sources")]
+mod sources {
+    use kithara_analysis::TrackAnalysis;
+    use kithara_beat::BeatGridModel;
+    use kithara_bufpool::HasPool;
+    use kithara_decode::TrackMetadata;
+    use kithara_events::TrackId;
+    use kithara_platform::{CancelToken, sync::Arc};
+    pub(super) use kithara_play::ResourceConfig;
+    use kithara_play::{
+        ArtifactRequest, ArtifactState, BeatGridSource, ResourceSrc, SourceProtocol,
+    };
+
+    use super::{SourceChange, TrackEntry, TrackRecord, TrackSource, Tracks};
+    use crate::{
+        event::{QueueEvent, TrackStatus},
+        loading::{AnalysisRead, ArtifactClaim, BeatGridRead, LoadReport, TrackLoad},
+    };
+
+    pub(super) type ArtifactReads = u64;
+    pub(super) type BeatGridSlot = Option<Result<Arc<BeatGridModel>, String>>;
+    pub(super) type ProtocolSlot = Option<SourceProtocol>;
+    pub(super) type TrackAnalysisState = ArtifactState<TrackAnalysis>;
+
+    pub(super) struct RecordSources {
+        analysis: ArtifactState<TrackAnalysis>,
+        analysis_read: Option<ArtifactClaim>,
+        beat_grid: BeatGridSlot,
+        beat_grid_read: Option<ArtifactClaim>,
+        protocol: ProtocolSlot,
+    }
+
+    impl Default for RecordSources {
+        fn default() -> Self {
+            Self {
+                analysis: ArtifactState::NotRequested,
+                analysis_read: None,
+                beat_grid: None,
+                beat_grid_read: None,
+                protocol: None,
+            }
+        }
+    }
+
+    pub(super) fn metadata<S>(source: &TrackSource<S>) -> Option<&TrackMetadata>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        match source {
+            TrackSource::Config(config) => config.metadata(),
+            TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
+        }
+    }
+
+    pub(super) fn uri<S>(source: &TrackSource<S>) -> Option<&str>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        match source {
+            TrackSource::Opener { .. } => None,
+            TrackSource::Uri(s) => Some(s),
+            TrackSource::Config(cfg) => match cfg.source() {
+                ResourceSrc::Url(url) => Some(url.as_str()),
+                ResourceSrc::Path(path) => path.to_str(),
+            },
+        }
+    }
+
+    pub(super) fn build_entry<S>(record: &TrackRecord<S>) -> TrackEntry
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        TrackEntry {
+            id: record.id,
+            name: record.name.clone(),
+            search_text: record.search_text.clone(),
+            metadata: record.metadata.clone(),
+            analysis: record.sources.analysis.clone(),
+            beat_grid: record.sources.beat_grid.clone(),
+            beat_grid_requested: record.source.beat_grid().is_some(),
+            url: record.url.clone(),
+            status: record.status.clone(),
+            source_changing: record.source_change.is_some(),
+            source_failed: record.source_failed,
+            protocol: record
+                .source_change
+                .as_ref()
+                .map_or(record.sources.protocol, |change| change.previous_protocol),
+        }
+    }
+
+    pub(super) fn current_protocol<S>(record: &TrackRecord<S>) -> ProtocolSlot
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        record.sources.protocol
+    }
+
+    pub(super) fn set_load_protocol<S>(record: &mut TrackRecord<S>, load: &TrackLoad)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        record.sources.protocol = load.protocol();
+    }
+
+    pub(super) fn restore_protocol<S>(record: &mut TrackRecord<S>, change: &SourceChange<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        record.sources.protocol = change.previous_protocol;
+    }
+
+    pub(super) fn cancel_loads<S>(tracks: &mut Tracks<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        let mut grids_changed = false;
+        for record in &mut tracks.records {
+            if let Some(read) = record.sources.beat_grid_read.take() {
+                drop(read);
+                if record.sources.beat_grid.is_none() {
+                    record.sources.beat_grid = Some(Err(
+                        "the queue closed before the beat grid arrived".to_owned(),
+                    ));
+                    tracks
+                        .events
+                        .push(QueueEvent::TrackBeatGridChanged { id: record.id });
+                    grids_changed = true;
+                }
+            }
+        }
+        if grids_changed {
+            tracks.revision += 1;
+        }
+        tracks.cancel_pending();
+        let reading: Vec<TrackId> = tracks
+            .records
+            .iter()
+            .filter(|record| matches!(record.sources.analysis, ArtifactState::Loading))
+            .map(|record| record.id)
+            .collect();
+        for id in reading {
+            if let Some(record) = tracks.record_mut(id) {
+                drop(record.sources.analysis_read.take());
+                record.sources.analysis = ArtifactState::Failed;
+            }
+            tracks.events.push(QueueEvent::TrackAnalysisChanged { id });
+        }
+    }
+
+    impl<S> TrackSource<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
+            match self {
+                Self::Config(config) => config.analysis(),
+                Self::Uri(_) | Self::Opener { .. } => None,
+            }
+        }
+
+        pub(crate) fn beat_grid(&self) -> Option<&BeatGridSource> {
+            match self {
+                Self::Config(config) => config.beat_grid(),
+                Self::Uri(_) | Self::Opener { .. } => None,
+            }
+        }
+    }
+
+    impl<S> From<&str> for TrackSource<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        fn from(s: &str) -> Self {
+            Self::Uri(s.to_string())
+        }
+    }
+
+    impl<S> From<ResourceConfig<S>> for TrackSource<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        fn from(c: ResourceConfig<S>) -> Self {
+            Self::Config(Box::new(c))
+        }
+    }
+
+    impl<S> Tracks<S>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        pub(crate) fn apply_report(&mut self, report: LoadReport) {
+            match report {
+                LoadReport::Slow { id, watch } => {
+                    if !watch.is_cancelled() {
+                        self.set_status(id, TrackStatus::Slow);
+                    }
+                }
+                LoadReport::Protocol {
+                    id,
+                    watch,
+                    protocol,
+                } => {
+                    if !watch.is_cancelled()
+                        && let Some(record) = self.record_mut(id)
+                        && record.sources.protocol != Some(protocol)
+                    {
+                        record.sources.protocol = Some(protocol);
+                        self.events.push(QueueEvent::TrackProtocolChanged { id });
+                    }
+                }
+                LoadReport::Cover { id, load, cover } => self.place_cover(id, &load, cover),
+                LoadReport::Analysis { id, read, analysis } => {
+                    self.place_analysis(id, read, analysis);
+                }
+                LoadReport::BeatGrid { id, read, grid } => self.place_beat_grid(id, read, grid),
+            }
+        }
+
+        /// Begin `id`'s analysis read for the request its source carries now,
+        /// under a child of `master`. The read the track held is cancelled; a
+        /// source without a request leaves the track not requested. A change of
+        /// state records [`QueueEvent::TrackAnalysisChanged`].
+        pub(crate) fn begin_analysis(
+            &mut self,
+            id: TrackId,
+            master: &CancelToken,
+        ) -> Option<AnalysisRead<S>> {
+            self.artifact_reads += 1;
+            let number = self.artifact_reads;
+            let record = self.record_mut(id)?;
+            drop(record.sources.analysis_read.take());
+            let read = match &record.source {
+                TrackSource::Config(config) => config.analysis().map(|request| AnalysisRead {
+                    id,
+                    number,
+                    token: master.child(),
+                    config: (**config).clone(),
+                    request: request.clone(),
+                }),
+                TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
+            };
+            let state = match &read {
+                Some(read) => {
+                    record.sources.analysis_read =
+                        Some(ArtifactClaim::new(read.token.clone(), number));
+                    ArtifactState::Loading
+                }
+                None => ArtifactState::NotRequested,
+            };
+            let changed = !matches!(
+                (&record.sources.analysis, &state),
+                (ArtifactState::Loading, ArtifactState::Loading)
+                    | (ArtifactState::NotRequested, ArtifactState::NotRequested)
+            );
+            record.sources.analysis = state;
+            if changed {
+                self.events.push(QueueEvent::TrackAnalysisChanged { id });
+            }
+            read
+        }
+
+        pub(crate) fn begin_beat_grid(
+            &mut self,
+            id: TrackId,
+            master: &CancelToken,
+        ) -> Option<BeatGridRead<S>> {
+            self.artifact_reads += 1;
+            let number = self.artifact_reads;
+            let record = self.record_mut(id)?;
+            let previous = record.sources.beat_grid_read.take();
+            let requested_before = previous.is_some() || record.sources.beat_grid.is_some();
+            drop(previous);
+            record.sources.beat_grid = None;
+            let read = match &record.source {
+                TrackSource::Config(config) => config.beat_grid().map(|source| BeatGridRead {
+                    id,
+                    number,
+                    token: master.child(),
+                    config: (**config).clone(),
+                    source: source.clone(),
+                }),
+                TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
+            };
+            if let Some(read) = &read {
+                record.sources.beat_grid_read =
+                    Some(ArtifactClaim::new(read.token.clone(), number));
+            }
+            if requested_before || read.is_some() {
+                self.events.push(QueueEvent::TrackBeatGridChanged { id });
+            }
+            read
+        }
+
+        /// Place `id`'s analysis result `read` and record [`QueueEvent::TrackAnalysisChanged`].
+        /// Drops the answer if the track was removed or its request changed.
+        pub(crate) fn place_analysis(
+            &mut self,
+            id: TrackId,
+            read: u64,
+            analysis: Option<Arc<TrackAnalysis>>,
+        ) {
+            let Some(record) = self.record_mut(id) else {
+                return;
+            };
+            if !record
+                .sources
+                .analysis_read
+                .as_ref()
+                .is_some_and(|claim| claim.holds(read))
+            {
+                return;
+            }
+            record.sources.analysis = analysis.map_or(ArtifactState::Failed, ArtifactState::Ready);
+            self.events.push(QueueEvent::TrackAnalysisChanged { id });
+        }
+
+        pub(crate) fn place_beat_grid(
+            &mut self,
+            id: TrackId,
+            read: u64,
+            grid: Result<Arc<BeatGridModel>, String>,
+        ) {
+            let Some(record) = self.record_mut(id) else {
+                return;
+            };
+            if !record
+                .sources
+                .beat_grid_read
+                .as_ref()
+                .is_some_and(|claim| claim.holds(read))
+            {
+                return;
+            }
+            record.sources.beat_grid = Some(grid);
+            self.events.push(QueueEvent::TrackBeatGridChanged { id });
+        }
+
+        /// Place the cover a load read for `id` and record
+        /// [`QueueEvent::TrackMetadataChanged`], unless that load's token `load`
+        /// is cancelled: a superseded load's cover is dropped.
+        pub(crate) fn place_cover(&mut self, id: TrackId, load: &CancelToken, cover: Arc<Vec<u8>>) {
+            if load.is_cancelled() {
+                return;
+            }
+            let Some(record) = self.record_mut(id) else {
+                return;
+            };
+            record.metadata.artwork = Some(cover);
+            record.metadata.artwork_mime = None;
+            self.events.push(QueueEvent::TrackMetadataChanged { id });
+        }
+
+        delegate::delegate! {
+            to self {
+                #[expr($.and_then(|record| record.source.analysis().cloned()))]
+                #[call(find)]
+                pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
+                #[expr($?.source.beat_grid().cloned())]
+                #[call(find)]
+                pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "sources"))]
+mod sources {
+    use kithara_bufpool::HasPool;
+    use kithara_decode::TrackMetadata;
+
+    use super::{SourceChange, TrackEntry, TrackRecord, TrackSource, Tracks};
+    use crate::loading::TrackLoad;
+
+    pub(super) type ArtifactReads = ();
+    pub(super) type ProtocolSlot = ();
+
+    #[derive(Default)]
+    pub(super) struct RecordSources;
+
+    pub(super) fn metadata<S>(_source: &TrackSource<S>) -> Option<&TrackMetadata>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        None
+    }
+
+    pub(super) fn uri<S>(_source: &TrackSource<S>) -> Option<&str>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        None
+    }
+
+    pub(super) fn build_entry<S>(record: &TrackRecord<S>) -> TrackEntry
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        TrackEntry {
+            id: record.id,
+            name: record.name.clone(),
+            search_text: record.search_text.clone(),
+            metadata: record.metadata.clone(),
+            url: record.url.clone(),
+            status: record.status.clone(),
+            source_changing: record.source_change.is_some(),
+            source_failed: record.source_failed,
+        }
+    }
+
+    pub(super) fn current_protocol<S>(_record: &TrackRecord<S>) -> ProtocolSlot
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+    }
+
+    pub(super) fn set_load_protocol<S>(_record: &mut TrackRecord<S>, _load: &TrackLoad)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+    }
+
+    pub(super) fn restore_protocol<S>(_record: &mut TrackRecord<S>, _change: &SourceChange<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+    }
+
+    pub(super) fn cancel_loads<S>(tracks: &mut Tracks<S>)
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        tracks.cancel_pending();
+    }
+}
+
 /// The failure a queue error describes.
 /// [`QueueError::Play`] is transparent, so the classifier inspects the play error itself.
 /// A failure already classified by the engine stays unchanged.
@@ -799,17 +966,22 @@ pub(crate) fn failure_of(error: &QueueError) -> SourceFailure {
 mod tests {
     use kithara_assets::AssetStore;
     use kithara_audio::{AudioObserveError, AudioObserver};
-    use kithara_platform::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+    use kithara_platform::{
+        CancelToken,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
-    use kithara_play::{PlayError, SourceFailureKind};
+    use kithara_play::{
+        BeatGridSource, PlayError, ResourceConfig, ResourceSrc, SourceFailureKind, SourceProtocol,
+    };
     use kithara_signal::{AudioChunk, AudioChunkInfo};
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::{
-        loading::tests::config,
+        loading::{LoadReport, tests::config},
         test_pools::{TestPools, pools, sample_buffer},
     };
 

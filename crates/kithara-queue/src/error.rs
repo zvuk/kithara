@@ -1,7 +1,7 @@
 use kithara_events::TrackId;
 use kithara_play::PlayError;
 
-/// Errors from the [`Queue`](crate::Queue) orchestration layer.
+/// Errors from the `Queue` orchestration layer.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum QueueError {

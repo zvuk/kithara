@@ -11,47 +11,57 @@ categories = ["multimedia::audio"]
 
 [features]
 default = ["symphonia", "resample-rubato", "stretch-signalsmith", "client-reqwest", "tls-rustls"]
+sources = [
+    "dep:kithara-analysis",
+    "dep:kithara-assets",
+    "dep:kithara-beat",
+    "dep:kithara-download",
+    "dep:kithara-drm",
+    "dep:kithara-file",
+    "dep:kithara-hls",
+    "dep:kithara-source",
+]
 # HTTP backend forwarding to every kithara-net-reaching dep.
 client-reqwest = [
     "kithara-net/client-reqwest",
-    "kithara-download/client-reqwest",
-    "kithara-source/client-reqwest",
+    "kithara-download?/client-reqwest",
+    "kithara-source?/client-reqwest",
     "kithara-stream/client-reqwest",
-    "kithara-file/client-reqwest",
-    "kithara-hls/client-reqwest",
+    "kithara-file?/client-reqwest",
+    "kithara-hls?/client-reqwest",
     "kithara-audio/client-reqwest",
     "kithara-decode/client-reqwest",
     "kithara-abr/client-reqwest",
 ]
 client-wreq = [
     "kithara-net/client-wreq",
-    "kithara-download/client-wreq",
-    "kithara-source/client-wreq",
+    "kithara-download?/client-wreq",
+    "kithara-source?/client-wreq",
     "kithara-stream/client-wreq",
-    "kithara-file/client-wreq",
-    "kithara-hls/client-wreq",
+    "kithara-file?/client-wreq",
+    "kithara-hls?/client-wreq",
     "kithara-audio/client-wreq",
     "kithara-decode/client-wreq",
     "kithara-abr/client-wreq",
 ]
 tls-rustls = [
     "kithara-net/tls-rustls",
-    "kithara-download/tls-rustls",
-    "kithara-source/tls-rustls",
+    "kithara-download?/tls-rustls",
+    "kithara-source?/tls-rustls",
     "kithara-stream/tls-rustls",
-    "kithara-file/tls-rustls",
-    "kithara-hls/tls-rustls",
+    "kithara-file?/tls-rustls",
+    "kithara-hls?/tls-rustls",
     "kithara-audio/tls-rustls",
     "kithara-decode/tls-rustls",
     "kithara-abr/tls-rustls",
 ]
 tls-native = [
     "kithara-net/tls-native",
-    "kithara-download/tls-native",
-    "kithara-source/tls-native",
+    "kithara-download?/tls-native",
+    "kithara-source?/tls-native",
     "kithara-stream/tls-native",
-    "kithara-file/tls-native",
-    "kithara-hls/tls-native",
+    "kithara-file?/tls-native",
+    "kithara-hls?/tls-native",
     "kithara-audio/tls-native",
     "kithara-decode/tls-native",
     "kithara-abr/tls-native",
@@ -67,40 +77,42 @@ webcodecs = ["kithara-audio/webcodecs", "kithara-decode/webcodecs"]
 fdk-aac = ["kithara-audio/fdk-aac", "kithara-decode/fdk-aac"]
 resample-glide = ["kithara-audio/resample-glide", "kithara-decode/resample-glide"]
 resample-rubato = ["kithara-audio/resample-rubato", "kithara-decode/resample-rubato"]
-stretch-signalsmith = ["kithara-render/stretch-signalsmith", "kithara-warp/stretch-signalsmith"]
-stretch-bungee = ["kithara-render/stretch-bungee", "kithara-warp/stretch-bungee"]
-stretch-glide = ["kithara-render/stretch-glide", "kithara-warp/stretch-glide"]
-stretch-identity = ["kithara-render/stretch-identity", "kithara-warp/stretch-identity"]
+# SDK stretch profiles include openers on all targets, including Android.
+# A contract consumer can select identity rendering without source assembly.
+render-identity = ["kithara-render/stretch-identity"]
+stretch-signalsmith = ["sources", "kithara-render/stretch-signalsmith", "kithara-warp/stretch-signalsmith"]
+stretch-bungee = ["sources", "kithara-render/stretch-bungee", "kithara-warp/stretch-bungee"]
+stretch-glide = ["sources", "kithara-render/stretch-glide", "kithara-warp/stretch-glide"]
+stretch-identity = ["sources", "kithara-render/stretch-identity", "kithara-warp/stretch-identity"]
 usdt = ["kithara-effects/usdt", "kithara-render/usdt", "kithara-test-utils/usdt", "kithara-warp/usdt"]
 flash = ["kithara-platform/flash", "kithara-test-utils/flash"]
-mock = ["kithara-audio/mock", "kithara-render/mock", "kithara-stream/mock", "dep:kithara-encode"]
+mock = ["sources", "kithara-audio/mock", "kithara-render/mock", "kithara-stream/mock", "dep:kithara-encode"]
 no-block = ["kithara-platform/no-block", "kithara-test-utils/no-block"]
 
 [dependencies]
 kithara-abr = { workspace = true, default-features = false }
 # The analysis document reader only: no analyzer feature is enabled here.
-kithara-analysis = { workspace = true }
-kithara-assets = { workspace = true }
+kithara-analysis = { workspace = true, optional = true }
+kithara-assets = { workspace = true, optional = true }
 # Kithara sub-crates
 kithara-audio = { workspace = true, default-features = false }
-kithara-beat = { workspace = true }
+kithara-beat = { workspace = true, optional = true }
 kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
 kithara-decode = { workspace = true, default-features = false }
-kithara-derive = { workspace = true, features = ["built-default", "patch", "ranged"] }
-kithara-download = { workspace = true, default-features = false }
-kithara-drm = { workspace = true }
+kithara-download = { workspace = true, optional = true, default-features = false }
+kithara-drm = { workspace = true, optional = true }
 kithara-effects = { workspace = true }
 kithara-encode = { workspace = true, optional = true, default-features = false }
 kithara-events = { workspace = true }
-kithara-file = { workspace = true, default-features = false }
-kithara-hls = { workspace = true, default-features = false }
+kithara-file = { workspace = true, optional = true, default-features = false }
+kithara-hls = { workspace = true, optional = true, default-features = false }
 kithara-net = { workspace = true, default-features = false }
 kithara-platform = { workspace = true }
 kithara-render = { workspace = true }
 kithara-signal = { workspace = true }
-kithara-source = { workspace = true }
+kithara-source = { workspace = true, optional = true }
 kithara-storage = { workspace = true }
 kithara-stream = { workspace = true, default-features = false }
 kithara-sync = { workspace = true }
@@ -138,6 +150,7 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 [dev-dependencies]
 kithara-audio = { workspace = true, features = ["usdt", "mock"] }
 kithara-bufpool = { workspace = true }
+kithara-derive = { workspace = true, features = ["pool"] }
 kithara-dsp = { workspace = true }
 kithara-play = { path = ".", default-features = false, features = ["mock", "usdt"] }
 kithara-test-fixtures = { workspace = true, default-features = false }
