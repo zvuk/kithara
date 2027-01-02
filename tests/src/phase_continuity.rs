@@ -3,6 +3,7 @@
 use std::f64::consts::{PI, TAU};
 
 use kithara::{
+    abr::AbrHandle,
     audio::{AudioControl, AudioRead, AudioSession, ChunkOutcome},
     events::EventBus,
     platform::{
@@ -501,7 +502,7 @@ where
             }
             let frames_this_read = chunk_frames(&chunk, chan, &label);
             let switch_pending = pending_target.is_some_and(|target| {
-                abr.as_ref().and_then(|h| h.current_variant_index()) != Some(target)
+                abr.as_ref().and_then(AbrHandle::current_variant_index) != Some(target)
             });
             if let Some(p) = pace {
                 consumer_pace(p).await;
