@@ -20,7 +20,7 @@ use super::{binary, json_file, json_line};
 use crate::{
     Args, Batch,
     analysis::{Engine, jobs},
-    input::{self, Artifact, Track, json_fields},
+    input::{Artifact, Track, json_fields},
 };
 
 fn publication() -> AnalysisProgress {
@@ -350,7 +350,7 @@ async fn silence_has_a_null_key_and_the_key_fingerprint() {
         &json_line(
             &batch.tracks[0],
             &result,
-            input::json_fields(&batch.args.artifacts),
+            json_fields(&batch.args.artifacts),
         )
         .expect("encode"),
     )
