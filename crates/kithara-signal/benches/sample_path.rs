@@ -1,5 +1,3 @@
-use std::hint::black_box;
-
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_bufpool::{HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, VecKey};
 use kithara_sample::RawLayoutRepr;
@@ -49,7 +47,7 @@ impl SamplePath {
     }
 
     fn buffers(&mut self) -> (InterleavedView<'_>, &mut [f32]) {
-        let view = InterleavedView::new(black_box(&self.raw), self.spec, self.frames)
+        let view = InterleavedView::new(std::hint::black_box(&self.raw), self.spec, self.frames)
             .expect("stereo fixture")
             .range(1..self.frames.get())
             .expect("retained frames");
@@ -63,7 +61,7 @@ impl SamplePath {
             SampleSliceMut::<f32, Finite>::try_from_raw_mut(scratch).expect("finite scratch");
         dst.copy_from(samples).expect("matching length");
         dst.checked_scale(0.5).expect("finite scale");
-        black_box(dst.as_raw().iter().copied().sum::<f32>());
+        std::hint::black_box(dst.as_raw().iter().copied().sum::<f32>());
     }
 
     fn raw_checked_ctrl(&mut self) {
@@ -77,7 +75,7 @@ impl SamplePath {
         for (dst, &x) in scratch.iter_mut().zip(samples) {
             *dst = x * 0.5;
         }
-        black_box(scratch.iter().copied().sum::<f32>());
+        std::hint::black_box(scratch.iter().copied().sum::<f32>());
     }
 
     fn raw_sanitize_ctrl(&mut self) {
@@ -86,7 +84,7 @@ impl SamplePath {
         for (dst, &x) in scratch.iter_mut().zip(samples) {
             *dst = sanitize_sample(x) * 0.5;
         }
-        black_box(scratch.iter().copied().sum::<f32>());
+        std::hint::black_box(scratch.iter().copied().sum::<f32>());
     }
 }
 
@@ -180,9 +178,9 @@ where
     }
 
     fn first_admission(&self) {
-        black_box(
+        std::hint::black_box(
             Interleaved::<T>::try_from_raw(
-                black_box(self.raw),
+                std::hint::black_box(self.raw),
                 self.admitted.spec(),
                 self.admitted.frames(),
             )
@@ -191,15 +189,15 @@ where
     }
 
     fn admitted_range(&self) {
-        black_box(
-            black_box(self.admitted)
+        std::hint::black_box(
+            std::hint::black_box(self.admitted)
                 .range(1..self.admitted.frames().get())
                 .expect("range"),
         );
     }
 
     fn raw_range(&self) {
-        black_box(&black_box(self.raw)[2..self.admitted.frames().get() * 2]);
+        std::hint::black_box(&std::hint::black_box(self.raw)[2..self.admitted.frames().get() * 2]);
     }
 
     fn active_trim(&mut self) {
@@ -214,7 +212,7 @@ where
         self.recycled.clear();
         self.recycled
             .resize(self.raw.len(), T::to_raw(T::EQUILIBRIUM));
-        black_box(self.recycled.as_slice());
+        std::hint::black_box(self.recycled.as_slice());
     }
 
     fn recycled_capacity(&mut self) {
@@ -222,19 +220,19 @@ where
         self.planar
             .extend_frames(self.admitted.frames())
             .expect("recycled frames");
-        black_box(self.planar.as_samples());
+        std::hint::black_box(self.planar.as_samples());
     }
 }
 
 fn trim<T: SampleRepr>(chunk: &mut Chunk<T>) {
     chunk.trim_start(FrameCount::new(1)).expect("trim");
-    black_box(chunk);
+    std::hint::black_box(chunk);
 }
 
 fn compact<T: Copy>(samples: &mut Vec<T>) {
     samples.copy_within(2.., 0);
     samples.truncate(samples.len() - 2);
-    black_box(samples);
+    std::hint::black_box(samples);
 }
 
 fn storage_path<T: RawLayoutRepr>(c: &mut Criterion, name: &str, prepare: fn(usize) -> Storage<T>)
@@ -322,19 +320,13 @@ fn case_id(group: &str, operation: &str, frames: usize) -> BenchmarkId {
 
 struct Setup;
 
-macro_rules! probe {
-    ($id:ident $run:ident, $state:ty, $group:literal, $op:ident, $size:tt) => {
+macro_rules! probe_setup {
+    ($id:ident $run:ident, $state:ty) => {
         impl Setup {
             fn $run() -> Box<$state> {
                 let frames = $id.benchmark_name().parse().expect("fixture frames");
                 Box::new(<$state>::prepare(frames))
             }
-        }
-
-        #[metabench::benchmark($id, concat!($group, "/", stringify!($op)), $size, gungraun_setup = Setup::$run)]
-        fn $run(mut input: Box<$state>) -> Box<$state> {
-            input.as_mut().$op();
-            input
         }
     };
 }
@@ -344,9 +336,9 @@ macro_rules! matrix {
         $($op:ident => $id64:ident $run64:ident, $id256:ident $run256:ident, $id1024:ident $run1024:ident;)+
     })+) => {
         $($(
-            probe!($id64 $run64, $state, $group, $op, "64");
-            probe!($id256 $run256, $state, $group, $op, "256");
-            probe!($id1024 $run1024, $state, $group, $op, "1024");
+            probe_setup!($id64 $run64, $state);
+            probe_setup!($id256 $run256, $state);
+            probe_setup!($id1024 $run1024, $state);
         )+)+
         const PROBES: &[metabench::BenchmarkIdentity] = &[$($($id64, $id256, $id1024,)+)+];
         metabench::main!(
@@ -494,4 +486,1570 @@ formats! {
         raw_recycled_capacity => U64_RESIZE_64 u64_resize_64, U64_RESIZE_256 u64_resize_256, U64_RESIZE_1024 u64_resize_1024;
         recycled_capacity => U64_REUSE_64 u64_reuse_64, U64_REUSE_256 u64_reuse_256, U64_REUSE_1024 u64_reuse_1024;
     }
+}
+
+#[metabench::benchmark(TYPED_64, "signal_sample_path/typed_path", "64", gungraun_setup = Setup::typed_64)]
+fn typed_64(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().typed_path();
+    input
+}
+
+#[metabench::benchmark(TYPED_256, "signal_sample_path/typed_path", "256", gungraun_setup = Setup::typed_256)]
+fn typed_256(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().typed_path();
+    input
+}
+
+#[metabench::benchmark(TYPED_1024, "signal_sample_path/typed_path", "1024", gungraun_setup = Setup::typed_1024)]
+fn typed_1024(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().typed_path();
+    input
+}
+
+#[metabench::benchmark(CHECKED_64, "signal_sample_path/raw_checked_ctrl", "64", gungraun_setup = Setup::checked_64)]
+fn checked_64(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().raw_checked_ctrl();
+    input
+}
+
+#[metabench::benchmark(CHECKED_256, "signal_sample_path/raw_checked_ctrl", "256", gungraun_setup = Setup::checked_256)]
+fn checked_256(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().raw_checked_ctrl();
+    input
+}
+
+#[metabench::benchmark(CHECKED_1024, "signal_sample_path/raw_checked_ctrl", "1024", gungraun_setup = Setup::checked_1024)]
+fn checked_1024(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().raw_checked_ctrl();
+    input
+}
+
+#[metabench::benchmark(SANITIZE_64, "signal_sample_path/raw_sanitize_ctrl", "64", gungraun_setup = Setup::sanitize_64)]
+fn sanitize_64(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().raw_sanitize_ctrl();
+    input
+}
+
+#[metabench::benchmark(SANITIZE_256, "signal_sample_path/raw_sanitize_ctrl", "256", gungraun_setup = Setup::sanitize_256)]
+fn sanitize_256(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().raw_sanitize_ctrl();
+    input
+}
+
+#[metabench::benchmark(SANITIZE_1024, "signal_sample_path/raw_sanitize_ctrl", "1024", gungraun_setup = Setup::sanitize_1024)]
+fn sanitize_1024(mut input: Box<SamplePath>) -> Box<SamplePath> {
+    input.as_mut().raw_sanitize_ctrl();
+    input
+}
+
+#[metabench::benchmark(F32_ADMIT_64, "signal_storage/f32/first_admission", "64", gungraun_setup = Setup::f32_admit_64)]
+fn f32_admit_64(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(F32_ADMIT_256, "signal_storage/f32/first_admission", "256", gungraun_setup = Setup::f32_admit_256)]
+fn f32_admit_256(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(F32_ADMIT_1024, "signal_storage/f32/first_admission", "1024", gungraun_setup = Setup::f32_admit_1024)]
+fn f32_admit_1024(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(F32_RANGE_64, "signal_storage/f32/admitted_range", "64", gungraun_setup = Setup::f32_range_64)]
+fn f32_range_64(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(F32_RANGE_256, "signal_storage/f32/admitted_range", "256", gungraun_setup = Setup::f32_range_256)]
+fn f32_range_256(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(F32_RANGE_1024, "signal_storage/f32/admitted_range", "1024", gungraun_setup = Setup::f32_range_1024)]
+fn f32_range_1024(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(F32_RAW_64, "signal_storage/f32/raw_range", "64", gungraun_setup = Setup::f32_raw_64)]
+fn f32_raw_64(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(F32_RAW_256, "signal_storage/f32/raw_range", "256", gungraun_setup = Setup::f32_raw_256)]
+fn f32_raw_256(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(F32_RAW_1024, "signal_storage/f32/raw_range", "1024", gungraun_setup = Setup::f32_raw_1024)]
+fn f32_raw_1024(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(F32_TRIM_64, "signal_storage/f32/active_trim", "64", gungraun_setup = Setup::f32_trim_64)]
+fn f32_trim_64(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(F32_TRIM_256, "signal_storage/f32/active_trim", "256", gungraun_setup = Setup::f32_trim_256)]
+fn f32_trim_256(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(F32_TRIM_1024, "signal_storage/f32/active_trim", "1024", gungraun_setup = Setup::f32_trim_1024)]
+fn f32_trim_1024(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(F32_COMPACT_64, "signal_storage/f32/raw_compact_trim", "64", gungraun_setup = Setup::f32_compact_64)]
+fn f32_compact_64(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(F32_COMPACT_256, "signal_storage/f32/raw_compact_trim", "256", gungraun_setup = Setup::f32_compact_256)]
+fn f32_compact_256(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(F32_COMPACT_1024, "signal_storage/f32/raw_compact_trim", "1024", gungraun_setup = Setup::f32_compact_1024)]
+fn f32_compact_1024(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(F32_RESIZE_64, "signal_storage/f32/raw_recycled_capacity", "64", gungraun_setup = Setup::f32_resize_64)]
+fn f32_resize_64(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F32_RESIZE_256, "signal_storage/f32/raw_recycled_capacity", "256", gungraun_setup = Setup::f32_resize_256)]
+fn f32_resize_256(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F32_RESIZE_1024, "signal_storage/f32/raw_recycled_capacity", "1024", gungraun_setup = Setup::f32_resize_1024)]
+fn f32_resize_1024(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F32_REUSE_64, "signal_storage/f32/recycled_capacity", "64", gungraun_setup = Setup::f32_reuse_64)]
+fn f32_reuse_64(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F32_REUSE_256, "signal_storage/f32/recycled_capacity", "256", gungraun_setup = Setup::f32_reuse_256)]
+fn f32_reuse_256(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F32_REUSE_1024, "signal_storage/f32/recycled_capacity", "1024", gungraun_setup = Setup::f32_reuse_1024)]
+fn f32_reuse_1024(mut input: Box<Storage<f32>>) -> Box<Storage<f32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F64_ADMIT_64, "signal_storage/f64/first_admission", "64", gungraun_setup = Setup::f64_admit_64)]
+fn f64_admit_64(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(F64_ADMIT_256, "signal_storage/f64/first_admission", "256", gungraun_setup = Setup::f64_admit_256)]
+fn f64_admit_256(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(F64_ADMIT_1024, "signal_storage/f64/first_admission", "1024", gungraun_setup = Setup::f64_admit_1024)]
+fn f64_admit_1024(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(F64_RANGE_64, "signal_storage/f64/admitted_range", "64", gungraun_setup = Setup::f64_range_64)]
+fn f64_range_64(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(F64_RANGE_256, "signal_storage/f64/admitted_range", "256", gungraun_setup = Setup::f64_range_256)]
+fn f64_range_256(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(F64_RANGE_1024, "signal_storage/f64/admitted_range", "1024", gungraun_setup = Setup::f64_range_1024)]
+fn f64_range_1024(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(F64_RAW_64, "signal_storage/f64/raw_range", "64", gungraun_setup = Setup::f64_raw_64)]
+fn f64_raw_64(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(F64_RAW_256, "signal_storage/f64/raw_range", "256", gungraun_setup = Setup::f64_raw_256)]
+fn f64_raw_256(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(F64_RAW_1024, "signal_storage/f64/raw_range", "1024", gungraun_setup = Setup::f64_raw_1024)]
+fn f64_raw_1024(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(F64_TRIM_64, "signal_storage/f64/active_trim", "64", gungraun_setup = Setup::f64_trim_64)]
+fn f64_trim_64(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(F64_TRIM_256, "signal_storage/f64/active_trim", "256", gungraun_setup = Setup::f64_trim_256)]
+fn f64_trim_256(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(F64_TRIM_1024, "signal_storage/f64/active_trim", "1024", gungraun_setup = Setup::f64_trim_1024)]
+fn f64_trim_1024(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(F64_COMPACT_64, "signal_storage/f64/raw_compact_trim", "64", gungraun_setup = Setup::f64_compact_64)]
+fn f64_compact_64(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(F64_COMPACT_256, "signal_storage/f64/raw_compact_trim", "256", gungraun_setup = Setup::f64_compact_256)]
+fn f64_compact_256(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(F64_COMPACT_1024, "signal_storage/f64/raw_compact_trim", "1024", gungraun_setup = Setup::f64_compact_1024)]
+fn f64_compact_1024(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(F64_RESIZE_64, "signal_storage/f64/raw_recycled_capacity", "64", gungraun_setup = Setup::f64_resize_64)]
+fn f64_resize_64(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F64_RESIZE_256, "signal_storage/f64/raw_recycled_capacity", "256", gungraun_setup = Setup::f64_resize_256)]
+fn f64_resize_256(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F64_RESIZE_1024, "signal_storage/f64/raw_recycled_capacity", "1024", gungraun_setup = Setup::f64_resize_1024)]
+fn f64_resize_1024(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F64_REUSE_64, "signal_storage/f64/recycled_capacity", "64", gungraun_setup = Setup::f64_reuse_64)]
+fn f64_reuse_64(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F64_REUSE_256, "signal_storage/f64/recycled_capacity", "256", gungraun_setup = Setup::f64_reuse_256)]
+fn f64_reuse_256(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(F64_REUSE_1024, "signal_storage/f64/recycled_capacity", "1024", gungraun_setup = Setup::f64_reuse_1024)]
+fn f64_reuse_1024(mut input: Box<Storage<f64>>) -> Box<Storage<f64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I8_ADMIT_64, "signal_storage/i8/first_admission", "64", gungraun_setup = Setup::i8_admit_64)]
+fn i8_admit_64(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I8_ADMIT_256, "signal_storage/i8/first_admission", "256", gungraun_setup = Setup::i8_admit_256)]
+fn i8_admit_256(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I8_ADMIT_1024, "signal_storage/i8/first_admission", "1024", gungraun_setup = Setup::i8_admit_1024)]
+fn i8_admit_1024(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I8_RANGE_64, "signal_storage/i8/admitted_range", "64", gungraun_setup = Setup::i8_range_64)]
+fn i8_range_64(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I8_RANGE_256, "signal_storage/i8/admitted_range", "256", gungraun_setup = Setup::i8_range_256)]
+fn i8_range_256(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I8_RANGE_1024, "signal_storage/i8/admitted_range", "1024", gungraun_setup = Setup::i8_range_1024)]
+fn i8_range_1024(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I8_RAW_64, "signal_storage/i8/raw_range", "64", gungraun_setup = Setup::i8_raw_64)]
+fn i8_raw_64(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I8_RAW_256, "signal_storage/i8/raw_range", "256", gungraun_setup = Setup::i8_raw_256)]
+fn i8_raw_256(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I8_RAW_1024, "signal_storage/i8/raw_range", "1024", gungraun_setup = Setup::i8_raw_1024)]
+fn i8_raw_1024(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I8_TRIM_64, "signal_storage/i8/active_trim", "64", gungraun_setup = Setup::i8_trim_64)]
+fn i8_trim_64(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I8_TRIM_256, "signal_storage/i8/active_trim", "256", gungraun_setup = Setup::i8_trim_256)]
+fn i8_trim_256(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I8_TRIM_1024, "signal_storage/i8/active_trim", "1024", gungraun_setup = Setup::i8_trim_1024)]
+fn i8_trim_1024(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I8_COMPACT_64, "signal_storage/i8/raw_compact_trim", "64", gungraun_setup = Setup::i8_compact_64)]
+fn i8_compact_64(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I8_COMPACT_256, "signal_storage/i8/raw_compact_trim", "256", gungraun_setup = Setup::i8_compact_256)]
+fn i8_compact_256(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I8_COMPACT_1024, "signal_storage/i8/raw_compact_trim", "1024", gungraun_setup = Setup::i8_compact_1024)]
+fn i8_compact_1024(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I8_RESIZE_64, "signal_storage/i8/raw_recycled_capacity", "64", gungraun_setup = Setup::i8_resize_64)]
+fn i8_resize_64(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I8_RESIZE_256, "signal_storage/i8/raw_recycled_capacity", "256", gungraun_setup = Setup::i8_resize_256)]
+fn i8_resize_256(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I8_RESIZE_1024, "signal_storage/i8/raw_recycled_capacity", "1024", gungraun_setup = Setup::i8_resize_1024)]
+fn i8_resize_1024(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I8_REUSE_64, "signal_storage/i8/recycled_capacity", "64", gungraun_setup = Setup::i8_reuse_64)]
+fn i8_reuse_64(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I8_REUSE_256, "signal_storage/i8/recycled_capacity", "256", gungraun_setup = Setup::i8_reuse_256)]
+fn i8_reuse_256(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I8_REUSE_1024, "signal_storage/i8/recycled_capacity", "1024", gungraun_setup = Setup::i8_reuse_1024)]
+fn i8_reuse_1024(mut input: Box<Storage<i8>>) -> Box<Storage<i8>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U8_ADMIT_64, "signal_storage/u8/first_admission", "64", gungraun_setup = Setup::u8_admit_64)]
+fn u8_admit_64(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U8_ADMIT_256, "signal_storage/u8/first_admission", "256", gungraun_setup = Setup::u8_admit_256)]
+fn u8_admit_256(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U8_ADMIT_1024, "signal_storage/u8/first_admission", "1024", gungraun_setup = Setup::u8_admit_1024)]
+fn u8_admit_1024(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U8_RANGE_64, "signal_storage/u8/admitted_range", "64", gungraun_setup = Setup::u8_range_64)]
+fn u8_range_64(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U8_RANGE_256, "signal_storage/u8/admitted_range", "256", gungraun_setup = Setup::u8_range_256)]
+fn u8_range_256(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U8_RANGE_1024, "signal_storage/u8/admitted_range", "1024", gungraun_setup = Setup::u8_range_1024)]
+fn u8_range_1024(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U8_RAW_64, "signal_storage/u8/raw_range", "64", gungraun_setup = Setup::u8_raw_64)]
+fn u8_raw_64(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U8_RAW_256, "signal_storage/u8/raw_range", "256", gungraun_setup = Setup::u8_raw_256)]
+fn u8_raw_256(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U8_RAW_1024, "signal_storage/u8/raw_range", "1024", gungraun_setup = Setup::u8_raw_1024)]
+fn u8_raw_1024(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U8_TRIM_64, "signal_storage/u8/active_trim", "64", gungraun_setup = Setup::u8_trim_64)]
+fn u8_trim_64(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U8_TRIM_256, "signal_storage/u8/active_trim", "256", gungraun_setup = Setup::u8_trim_256)]
+fn u8_trim_256(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U8_TRIM_1024, "signal_storage/u8/active_trim", "1024", gungraun_setup = Setup::u8_trim_1024)]
+fn u8_trim_1024(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U8_COMPACT_64, "signal_storage/u8/raw_compact_trim", "64", gungraun_setup = Setup::u8_compact_64)]
+fn u8_compact_64(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U8_COMPACT_256, "signal_storage/u8/raw_compact_trim", "256", gungraun_setup = Setup::u8_compact_256)]
+fn u8_compact_256(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U8_COMPACT_1024, "signal_storage/u8/raw_compact_trim", "1024", gungraun_setup = Setup::u8_compact_1024)]
+fn u8_compact_1024(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U8_RESIZE_64, "signal_storage/u8/raw_recycled_capacity", "64", gungraun_setup = Setup::u8_resize_64)]
+fn u8_resize_64(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U8_RESIZE_256, "signal_storage/u8/raw_recycled_capacity", "256", gungraun_setup = Setup::u8_resize_256)]
+fn u8_resize_256(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U8_RESIZE_1024, "signal_storage/u8/raw_recycled_capacity", "1024", gungraun_setup = Setup::u8_resize_1024)]
+fn u8_resize_1024(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U8_REUSE_64, "signal_storage/u8/recycled_capacity", "64", gungraun_setup = Setup::u8_reuse_64)]
+fn u8_reuse_64(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U8_REUSE_256, "signal_storage/u8/recycled_capacity", "256", gungraun_setup = Setup::u8_reuse_256)]
+fn u8_reuse_256(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U8_REUSE_1024, "signal_storage/u8/recycled_capacity", "1024", gungraun_setup = Setup::u8_reuse_1024)]
+fn u8_reuse_1024(mut input: Box<Storage<u8>>) -> Box<Storage<u8>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I16_ADMIT_64, "signal_storage/i16/first_admission", "64", gungraun_setup = Setup::i16_admit_64)]
+fn i16_admit_64(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I16_ADMIT_256, "signal_storage/i16/first_admission", "256", gungraun_setup = Setup::i16_admit_256)]
+fn i16_admit_256(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I16_ADMIT_1024, "signal_storage/i16/first_admission", "1024", gungraun_setup = Setup::i16_admit_1024)]
+fn i16_admit_1024(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I16_RANGE_64, "signal_storage/i16/admitted_range", "64", gungraun_setup = Setup::i16_range_64)]
+fn i16_range_64(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I16_RANGE_256, "signal_storage/i16/admitted_range", "256", gungraun_setup = Setup::i16_range_256)]
+fn i16_range_256(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I16_RANGE_1024, "signal_storage/i16/admitted_range", "1024", gungraun_setup = Setup::i16_range_1024)]
+fn i16_range_1024(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I16_RAW_64, "signal_storage/i16/raw_range", "64", gungraun_setup = Setup::i16_raw_64)]
+fn i16_raw_64(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I16_RAW_256, "signal_storage/i16/raw_range", "256", gungraun_setup = Setup::i16_raw_256)]
+fn i16_raw_256(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I16_RAW_1024, "signal_storage/i16/raw_range", "1024", gungraun_setup = Setup::i16_raw_1024)]
+fn i16_raw_1024(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I16_TRIM_64, "signal_storage/i16/active_trim", "64", gungraun_setup = Setup::i16_trim_64)]
+fn i16_trim_64(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I16_TRIM_256, "signal_storage/i16/active_trim", "256", gungraun_setup = Setup::i16_trim_256)]
+fn i16_trim_256(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I16_TRIM_1024, "signal_storage/i16/active_trim", "1024", gungraun_setup = Setup::i16_trim_1024)]
+fn i16_trim_1024(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I16_COMPACT_64, "signal_storage/i16/raw_compact_trim", "64", gungraun_setup = Setup::i16_compact_64)]
+fn i16_compact_64(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I16_COMPACT_256, "signal_storage/i16/raw_compact_trim", "256", gungraun_setup = Setup::i16_compact_256)]
+fn i16_compact_256(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I16_COMPACT_1024, "signal_storage/i16/raw_compact_trim", "1024", gungraun_setup = Setup::i16_compact_1024)]
+fn i16_compact_1024(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I16_RESIZE_64, "signal_storage/i16/raw_recycled_capacity", "64", gungraun_setup = Setup::i16_resize_64)]
+fn i16_resize_64(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I16_RESIZE_256, "signal_storage/i16/raw_recycled_capacity", "256", gungraun_setup = Setup::i16_resize_256)]
+fn i16_resize_256(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I16_RESIZE_1024, "signal_storage/i16/raw_recycled_capacity", "1024", gungraun_setup = Setup::i16_resize_1024)]
+fn i16_resize_1024(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I16_REUSE_64, "signal_storage/i16/recycled_capacity", "64", gungraun_setup = Setup::i16_reuse_64)]
+fn i16_reuse_64(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I16_REUSE_256, "signal_storage/i16/recycled_capacity", "256", gungraun_setup = Setup::i16_reuse_256)]
+fn i16_reuse_256(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I16_REUSE_1024, "signal_storage/i16/recycled_capacity", "1024", gungraun_setup = Setup::i16_reuse_1024)]
+fn i16_reuse_1024(mut input: Box<Storage<i16>>) -> Box<Storage<i16>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U16_ADMIT_64, "signal_storage/u16/first_admission", "64", gungraun_setup = Setup::u16_admit_64)]
+fn u16_admit_64(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U16_ADMIT_256, "signal_storage/u16/first_admission", "256", gungraun_setup = Setup::u16_admit_256)]
+fn u16_admit_256(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U16_ADMIT_1024, "signal_storage/u16/first_admission", "1024", gungraun_setup = Setup::u16_admit_1024)]
+fn u16_admit_1024(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U16_RANGE_64, "signal_storage/u16/admitted_range", "64", gungraun_setup = Setup::u16_range_64)]
+fn u16_range_64(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U16_RANGE_256, "signal_storage/u16/admitted_range", "256", gungraun_setup = Setup::u16_range_256)]
+fn u16_range_256(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U16_RANGE_1024, "signal_storage/u16/admitted_range", "1024", gungraun_setup = Setup::u16_range_1024)]
+fn u16_range_1024(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U16_RAW_64, "signal_storage/u16/raw_range", "64", gungraun_setup = Setup::u16_raw_64)]
+fn u16_raw_64(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U16_RAW_256, "signal_storage/u16/raw_range", "256", gungraun_setup = Setup::u16_raw_256)]
+fn u16_raw_256(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U16_RAW_1024, "signal_storage/u16/raw_range", "1024", gungraun_setup = Setup::u16_raw_1024)]
+fn u16_raw_1024(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U16_TRIM_64, "signal_storage/u16/active_trim", "64", gungraun_setup = Setup::u16_trim_64)]
+fn u16_trim_64(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U16_TRIM_256, "signal_storage/u16/active_trim", "256", gungraun_setup = Setup::u16_trim_256)]
+fn u16_trim_256(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U16_TRIM_1024, "signal_storage/u16/active_trim", "1024", gungraun_setup = Setup::u16_trim_1024)]
+fn u16_trim_1024(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U16_COMPACT_64, "signal_storage/u16/raw_compact_trim", "64", gungraun_setup = Setup::u16_compact_64)]
+fn u16_compact_64(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U16_COMPACT_256, "signal_storage/u16/raw_compact_trim", "256", gungraun_setup = Setup::u16_compact_256)]
+fn u16_compact_256(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U16_COMPACT_1024, "signal_storage/u16/raw_compact_trim", "1024", gungraun_setup = Setup::u16_compact_1024)]
+fn u16_compact_1024(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U16_RESIZE_64, "signal_storage/u16/raw_recycled_capacity", "64", gungraun_setup = Setup::u16_resize_64)]
+fn u16_resize_64(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U16_RESIZE_256, "signal_storage/u16/raw_recycled_capacity", "256", gungraun_setup = Setup::u16_resize_256)]
+fn u16_resize_256(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U16_RESIZE_1024, "signal_storage/u16/raw_recycled_capacity", "1024", gungraun_setup = Setup::u16_resize_1024)]
+fn u16_resize_1024(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U16_REUSE_64, "signal_storage/u16/recycled_capacity", "64", gungraun_setup = Setup::u16_reuse_64)]
+fn u16_reuse_64(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U16_REUSE_256, "signal_storage/u16/recycled_capacity", "256", gungraun_setup = Setup::u16_reuse_256)]
+fn u16_reuse_256(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U16_REUSE_1024, "signal_storage/u16/recycled_capacity", "1024", gungraun_setup = Setup::u16_reuse_1024)]
+fn u16_reuse_1024(mut input: Box<Storage<u16>>) -> Box<Storage<u16>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I24_ADMIT_64, "signal_storage/i24/first_admission", "64", gungraun_setup = Setup::i24_admit_64)]
+fn i24_admit_64(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I24_ADMIT_256, "signal_storage/i24/first_admission", "256", gungraun_setup = Setup::i24_admit_256)]
+fn i24_admit_256(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I24_ADMIT_1024, "signal_storage/i24/first_admission", "1024", gungraun_setup = Setup::i24_admit_1024)]
+fn i24_admit_1024(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I24_RANGE_64, "signal_storage/i24/admitted_range", "64", gungraun_setup = Setup::i24_range_64)]
+fn i24_range_64(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I24_RANGE_256, "signal_storage/i24/admitted_range", "256", gungraun_setup = Setup::i24_range_256)]
+fn i24_range_256(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I24_RANGE_1024, "signal_storage/i24/admitted_range", "1024", gungraun_setup = Setup::i24_range_1024)]
+fn i24_range_1024(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I24_RAW_64, "signal_storage/i24/raw_range", "64", gungraun_setup = Setup::i24_raw_64)]
+fn i24_raw_64(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I24_RAW_256, "signal_storage/i24/raw_range", "256", gungraun_setup = Setup::i24_raw_256)]
+fn i24_raw_256(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I24_RAW_1024, "signal_storage/i24/raw_range", "1024", gungraun_setup = Setup::i24_raw_1024)]
+fn i24_raw_1024(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I24_TRIM_64, "signal_storage/i24/active_trim", "64", gungraun_setup = Setup::i24_trim_64)]
+fn i24_trim_64(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I24_TRIM_256, "signal_storage/i24/active_trim", "256", gungraun_setup = Setup::i24_trim_256)]
+fn i24_trim_256(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I24_TRIM_1024, "signal_storage/i24/active_trim", "1024", gungraun_setup = Setup::i24_trim_1024)]
+fn i24_trim_1024(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I24_COMPACT_64, "signal_storage/i24/raw_compact_trim", "64", gungraun_setup = Setup::i24_compact_64)]
+fn i24_compact_64(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I24_COMPACT_256, "signal_storage/i24/raw_compact_trim", "256", gungraun_setup = Setup::i24_compact_256)]
+fn i24_compact_256(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I24_COMPACT_1024, "signal_storage/i24/raw_compact_trim", "1024", gungraun_setup = Setup::i24_compact_1024)]
+fn i24_compact_1024(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I24_RESIZE_64, "signal_storage/i24/raw_recycled_capacity", "64", gungraun_setup = Setup::i24_resize_64)]
+fn i24_resize_64(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I24_RESIZE_256, "signal_storage/i24/raw_recycled_capacity", "256", gungraun_setup = Setup::i24_resize_256)]
+fn i24_resize_256(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I24_RESIZE_1024, "signal_storage/i24/raw_recycled_capacity", "1024", gungraun_setup = Setup::i24_resize_1024)]
+fn i24_resize_1024(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I24_REUSE_64, "signal_storage/i24/recycled_capacity", "64", gungraun_setup = Setup::i24_reuse_64)]
+fn i24_reuse_64(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I24_REUSE_256, "signal_storage/i24/recycled_capacity", "256", gungraun_setup = Setup::i24_reuse_256)]
+fn i24_reuse_256(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I24_REUSE_1024, "signal_storage/i24/recycled_capacity", "1024", gungraun_setup = Setup::i24_reuse_1024)]
+fn i24_reuse_1024(mut input: Box<Storage<I24>>) -> Box<Storage<I24>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U24_ADMIT_64, "signal_storage/u24/first_admission", "64", gungraun_setup = Setup::u24_admit_64)]
+fn u24_admit_64(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U24_ADMIT_256, "signal_storage/u24/first_admission", "256", gungraun_setup = Setup::u24_admit_256)]
+fn u24_admit_256(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U24_ADMIT_1024, "signal_storage/u24/first_admission", "1024", gungraun_setup = Setup::u24_admit_1024)]
+fn u24_admit_1024(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U24_RANGE_64, "signal_storage/u24/admitted_range", "64", gungraun_setup = Setup::u24_range_64)]
+fn u24_range_64(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U24_RANGE_256, "signal_storage/u24/admitted_range", "256", gungraun_setup = Setup::u24_range_256)]
+fn u24_range_256(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U24_RANGE_1024, "signal_storage/u24/admitted_range", "1024", gungraun_setup = Setup::u24_range_1024)]
+fn u24_range_1024(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U24_RAW_64, "signal_storage/u24/raw_range", "64", gungraun_setup = Setup::u24_raw_64)]
+fn u24_raw_64(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U24_RAW_256, "signal_storage/u24/raw_range", "256", gungraun_setup = Setup::u24_raw_256)]
+fn u24_raw_256(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U24_RAW_1024, "signal_storage/u24/raw_range", "1024", gungraun_setup = Setup::u24_raw_1024)]
+fn u24_raw_1024(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U24_TRIM_64, "signal_storage/u24/active_trim", "64", gungraun_setup = Setup::u24_trim_64)]
+fn u24_trim_64(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U24_TRIM_256, "signal_storage/u24/active_trim", "256", gungraun_setup = Setup::u24_trim_256)]
+fn u24_trim_256(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U24_TRIM_1024, "signal_storage/u24/active_trim", "1024", gungraun_setup = Setup::u24_trim_1024)]
+fn u24_trim_1024(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U24_COMPACT_64, "signal_storage/u24/raw_compact_trim", "64", gungraun_setup = Setup::u24_compact_64)]
+fn u24_compact_64(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U24_COMPACT_256, "signal_storage/u24/raw_compact_trim", "256", gungraun_setup = Setup::u24_compact_256)]
+fn u24_compact_256(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U24_COMPACT_1024, "signal_storage/u24/raw_compact_trim", "1024", gungraun_setup = Setup::u24_compact_1024)]
+fn u24_compact_1024(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U24_RESIZE_64, "signal_storage/u24/raw_recycled_capacity", "64", gungraun_setup = Setup::u24_resize_64)]
+fn u24_resize_64(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U24_RESIZE_256, "signal_storage/u24/raw_recycled_capacity", "256", gungraun_setup = Setup::u24_resize_256)]
+fn u24_resize_256(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U24_RESIZE_1024, "signal_storage/u24/raw_recycled_capacity", "1024", gungraun_setup = Setup::u24_resize_1024)]
+fn u24_resize_1024(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U24_REUSE_64, "signal_storage/u24/recycled_capacity", "64", gungraun_setup = Setup::u24_reuse_64)]
+fn u24_reuse_64(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U24_REUSE_256, "signal_storage/u24/recycled_capacity", "256", gungraun_setup = Setup::u24_reuse_256)]
+fn u24_reuse_256(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U24_REUSE_1024, "signal_storage/u24/recycled_capacity", "1024", gungraun_setup = Setup::u24_reuse_1024)]
+fn u24_reuse_1024(mut input: Box<Storage<U24>>) -> Box<Storage<U24>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I32_ADMIT_64, "signal_storage/i32/first_admission", "64", gungraun_setup = Setup::i32_admit_64)]
+fn i32_admit_64(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I32_ADMIT_256, "signal_storage/i32/first_admission", "256", gungraun_setup = Setup::i32_admit_256)]
+fn i32_admit_256(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I32_ADMIT_1024, "signal_storage/i32/first_admission", "1024", gungraun_setup = Setup::i32_admit_1024)]
+fn i32_admit_1024(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I32_RANGE_64, "signal_storage/i32/admitted_range", "64", gungraun_setup = Setup::i32_range_64)]
+fn i32_range_64(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I32_RANGE_256, "signal_storage/i32/admitted_range", "256", gungraun_setup = Setup::i32_range_256)]
+fn i32_range_256(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I32_RANGE_1024, "signal_storage/i32/admitted_range", "1024", gungraun_setup = Setup::i32_range_1024)]
+fn i32_range_1024(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I32_RAW_64, "signal_storage/i32/raw_range", "64", gungraun_setup = Setup::i32_raw_64)]
+fn i32_raw_64(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I32_RAW_256, "signal_storage/i32/raw_range", "256", gungraun_setup = Setup::i32_raw_256)]
+fn i32_raw_256(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I32_RAW_1024, "signal_storage/i32/raw_range", "1024", gungraun_setup = Setup::i32_raw_1024)]
+fn i32_raw_1024(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I32_TRIM_64, "signal_storage/i32/active_trim", "64", gungraun_setup = Setup::i32_trim_64)]
+fn i32_trim_64(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I32_TRIM_256, "signal_storage/i32/active_trim", "256", gungraun_setup = Setup::i32_trim_256)]
+fn i32_trim_256(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I32_TRIM_1024, "signal_storage/i32/active_trim", "1024", gungraun_setup = Setup::i32_trim_1024)]
+fn i32_trim_1024(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I32_COMPACT_64, "signal_storage/i32/raw_compact_trim", "64", gungraun_setup = Setup::i32_compact_64)]
+fn i32_compact_64(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I32_COMPACT_256, "signal_storage/i32/raw_compact_trim", "256", gungraun_setup = Setup::i32_compact_256)]
+fn i32_compact_256(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I32_COMPACT_1024, "signal_storage/i32/raw_compact_trim", "1024", gungraun_setup = Setup::i32_compact_1024)]
+fn i32_compact_1024(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I32_RESIZE_64, "signal_storage/i32/raw_recycled_capacity", "64", gungraun_setup = Setup::i32_resize_64)]
+fn i32_resize_64(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I32_RESIZE_256, "signal_storage/i32/raw_recycled_capacity", "256", gungraun_setup = Setup::i32_resize_256)]
+fn i32_resize_256(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I32_RESIZE_1024, "signal_storage/i32/raw_recycled_capacity", "1024", gungraun_setup = Setup::i32_resize_1024)]
+fn i32_resize_1024(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I32_REUSE_64, "signal_storage/i32/recycled_capacity", "64", gungraun_setup = Setup::i32_reuse_64)]
+fn i32_reuse_64(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I32_REUSE_256, "signal_storage/i32/recycled_capacity", "256", gungraun_setup = Setup::i32_reuse_256)]
+fn i32_reuse_256(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I32_REUSE_1024, "signal_storage/i32/recycled_capacity", "1024", gungraun_setup = Setup::i32_reuse_1024)]
+fn i32_reuse_1024(mut input: Box<Storage<i32>>) -> Box<Storage<i32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U32_ADMIT_64, "signal_storage/u32/first_admission", "64", gungraun_setup = Setup::u32_admit_64)]
+fn u32_admit_64(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U32_ADMIT_256, "signal_storage/u32/first_admission", "256", gungraun_setup = Setup::u32_admit_256)]
+fn u32_admit_256(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U32_ADMIT_1024, "signal_storage/u32/first_admission", "1024", gungraun_setup = Setup::u32_admit_1024)]
+fn u32_admit_1024(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U32_RANGE_64, "signal_storage/u32/admitted_range", "64", gungraun_setup = Setup::u32_range_64)]
+fn u32_range_64(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U32_RANGE_256, "signal_storage/u32/admitted_range", "256", gungraun_setup = Setup::u32_range_256)]
+fn u32_range_256(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U32_RANGE_1024, "signal_storage/u32/admitted_range", "1024", gungraun_setup = Setup::u32_range_1024)]
+fn u32_range_1024(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U32_RAW_64, "signal_storage/u32/raw_range", "64", gungraun_setup = Setup::u32_raw_64)]
+fn u32_raw_64(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U32_RAW_256, "signal_storage/u32/raw_range", "256", gungraun_setup = Setup::u32_raw_256)]
+fn u32_raw_256(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U32_RAW_1024, "signal_storage/u32/raw_range", "1024", gungraun_setup = Setup::u32_raw_1024)]
+fn u32_raw_1024(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U32_TRIM_64, "signal_storage/u32/active_trim", "64", gungraun_setup = Setup::u32_trim_64)]
+fn u32_trim_64(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U32_TRIM_256, "signal_storage/u32/active_trim", "256", gungraun_setup = Setup::u32_trim_256)]
+fn u32_trim_256(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U32_TRIM_1024, "signal_storage/u32/active_trim", "1024", gungraun_setup = Setup::u32_trim_1024)]
+fn u32_trim_1024(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U32_COMPACT_64, "signal_storage/u32/raw_compact_trim", "64", gungraun_setup = Setup::u32_compact_64)]
+fn u32_compact_64(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U32_COMPACT_256, "signal_storage/u32/raw_compact_trim", "256", gungraun_setup = Setup::u32_compact_256)]
+fn u32_compact_256(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U32_COMPACT_1024, "signal_storage/u32/raw_compact_trim", "1024", gungraun_setup = Setup::u32_compact_1024)]
+fn u32_compact_1024(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U32_RESIZE_64, "signal_storage/u32/raw_recycled_capacity", "64", gungraun_setup = Setup::u32_resize_64)]
+fn u32_resize_64(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U32_RESIZE_256, "signal_storage/u32/raw_recycled_capacity", "256", gungraun_setup = Setup::u32_resize_256)]
+fn u32_resize_256(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U32_RESIZE_1024, "signal_storage/u32/raw_recycled_capacity", "1024", gungraun_setup = Setup::u32_resize_1024)]
+fn u32_resize_1024(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U32_REUSE_64, "signal_storage/u32/recycled_capacity", "64", gungraun_setup = Setup::u32_reuse_64)]
+fn u32_reuse_64(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U32_REUSE_256, "signal_storage/u32/recycled_capacity", "256", gungraun_setup = Setup::u32_reuse_256)]
+fn u32_reuse_256(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U32_REUSE_1024, "signal_storage/u32/recycled_capacity", "1024", gungraun_setup = Setup::u32_reuse_1024)]
+fn u32_reuse_1024(mut input: Box<Storage<u32>>) -> Box<Storage<u32>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I64_ADMIT_64, "signal_storage/i64/first_admission", "64", gungraun_setup = Setup::i64_admit_64)]
+fn i64_admit_64(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I64_ADMIT_256, "signal_storage/i64/first_admission", "256", gungraun_setup = Setup::i64_admit_256)]
+fn i64_admit_256(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I64_ADMIT_1024, "signal_storage/i64/first_admission", "1024", gungraun_setup = Setup::i64_admit_1024)]
+fn i64_admit_1024(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(I64_RANGE_64, "signal_storage/i64/admitted_range", "64", gungraun_setup = Setup::i64_range_64)]
+fn i64_range_64(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I64_RANGE_256, "signal_storage/i64/admitted_range", "256", gungraun_setup = Setup::i64_range_256)]
+fn i64_range_256(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I64_RANGE_1024, "signal_storage/i64/admitted_range", "1024", gungraun_setup = Setup::i64_range_1024)]
+fn i64_range_1024(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(I64_RAW_64, "signal_storage/i64/raw_range", "64", gungraun_setup = Setup::i64_raw_64)]
+fn i64_raw_64(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I64_RAW_256, "signal_storage/i64/raw_range", "256", gungraun_setup = Setup::i64_raw_256)]
+fn i64_raw_256(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I64_RAW_1024, "signal_storage/i64/raw_range", "1024", gungraun_setup = Setup::i64_raw_1024)]
+fn i64_raw_1024(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(I64_TRIM_64, "signal_storage/i64/active_trim", "64", gungraun_setup = Setup::i64_trim_64)]
+fn i64_trim_64(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I64_TRIM_256, "signal_storage/i64/active_trim", "256", gungraun_setup = Setup::i64_trim_256)]
+fn i64_trim_256(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I64_TRIM_1024, "signal_storage/i64/active_trim", "1024", gungraun_setup = Setup::i64_trim_1024)]
+fn i64_trim_1024(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(I64_COMPACT_64, "signal_storage/i64/raw_compact_trim", "64", gungraun_setup = Setup::i64_compact_64)]
+fn i64_compact_64(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I64_COMPACT_256, "signal_storage/i64/raw_compact_trim", "256", gungraun_setup = Setup::i64_compact_256)]
+fn i64_compact_256(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I64_COMPACT_1024, "signal_storage/i64/raw_compact_trim", "1024", gungraun_setup = Setup::i64_compact_1024)]
+fn i64_compact_1024(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(I64_RESIZE_64, "signal_storage/i64/raw_recycled_capacity", "64", gungraun_setup = Setup::i64_resize_64)]
+fn i64_resize_64(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I64_RESIZE_256, "signal_storage/i64/raw_recycled_capacity", "256", gungraun_setup = Setup::i64_resize_256)]
+fn i64_resize_256(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I64_RESIZE_1024, "signal_storage/i64/raw_recycled_capacity", "1024", gungraun_setup = Setup::i64_resize_1024)]
+fn i64_resize_1024(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I64_REUSE_64, "signal_storage/i64/recycled_capacity", "64", gungraun_setup = Setup::i64_reuse_64)]
+fn i64_reuse_64(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I64_REUSE_256, "signal_storage/i64/recycled_capacity", "256", gungraun_setup = Setup::i64_reuse_256)]
+fn i64_reuse_256(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(I64_REUSE_1024, "signal_storage/i64/recycled_capacity", "1024", gungraun_setup = Setup::i64_reuse_1024)]
+fn i64_reuse_1024(mut input: Box<Storage<i64>>) -> Box<Storage<i64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U64_ADMIT_64, "signal_storage/u64/first_admission", "64", gungraun_setup = Setup::u64_admit_64)]
+fn u64_admit_64(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U64_ADMIT_256, "signal_storage/u64/first_admission", "256", gungraun_setup = Setup::u64_admit_256)]
+fn u64_admit_256(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U64_ADMIT_1024, "signal_storage/u64/first_admission", "1024", gungraun_setup = Setup::u64_admit_1024)]
+fn u64_admit_1024(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().first_admission();
+    input
+}
+
+#[metabench::benchmark(U64_RANGE_64, "signal_storage/u64/admitted_range", "64", gungraun_setup = Setup::u64_range_64)]
+fn u64_range_64(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U64_RANGE_256, "signal_storage/u64/admitted_range", "256", gungraun_setup = Setup::u64_range_256)]
+fn u64_range_256(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U64_RANGE_1024, "signal_storage/u64/admitted_range", "1024", gungraun_setup = Setup::u64_range_1024)]
+fn u64_range_1024(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().admitted_range();
+    input
+}
+
+#[metabench::benchmark(U64_RAW_64, "signal_storage/u64/raw_range", "64", gungraun_setup = Setup::u64_raw_64)]
+fn u64_raw_64(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U64_RAW_256, "signal_storage/u64/raw_range", "256", gungraun_setup = Setup::u64_raw_256)]
+fn u64_raw_256(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U64_RAW_1024, "signal_storage/u64/raw_range", "1024", gungraun_setup = Setup::u64_raw_1024)]
+fn u64_raw_1024(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_range();
+    input
+}
+
+#[metabench::benchmark(U64_TRIM_64, "signal_storage/u64/active_trim", "64", gungraun_setup = Setup::u64_trim_64)]
+fn u64_trim_64(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U64_TRIM_256, "signal_storage/u64/active_trim", "256", gungraun_setup = Setup::u64_trim_256)]
+fn u64_trim_256(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U64_TRIM_1024, "signal_storage/u64/active_trim", "1024", gungraun_setup = Setup::u64_trim_1024)]
+fn u64_trim_1024(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().active_trim();
+    input
+}
+
+#[metabench::benchmark(U64_COMPACT_64, "signal_storage/u64/raw_compact_trim", "64", gungraun_setup = Setup::u64_compact_64)]
+fn u64_compact_64(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U64_COMPACT_256, "signal_storage/u64/raw_compact_trim", "256", gungraun_setup = Setup::u64_compact_256)]
+fn u64_compact_256(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U64_COMPACT_1024, "signal_storage/u64/raw_compact_trim", "1024", gungraun_setup = Setup::u64_compact_1024)]
+fn u64_compact_1024(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_compact_trim();
+    input
+}
+
+#[metabench::benchmark(U64_RESIZE_64, "signal_storage/u64/raw_recycled_capacity", "64", gungraun_setup = Setup::u64_resize_64)]
+fn u64_resize_64(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U64_RESIZE_256, "signal_storage/u64/raw_recycled_capacity", "256", gungraun_setup = Setup::u64_resize_256)]
+fn u64_resize_256(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U64_RESIZE_1024, "signal_storage/u64/raw_recycled_capacity", "1024", gungraun_setup = Setup::u64_resize_1024)]
+fn u64_resize_1024(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().raw_recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U64_REUSE_64, "signal_storage/u64/recycled_capacity", "64", gungraun_setup = Setup::u64_reuse_64)]
+fn u64_reuse_64(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U64_REUSE_256, "signal_storage/u64/recycled_capacity", "256", gungraun_setup = Setup::u64_reuse_256)]
+fn u64_reuse_256(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().recycled_capacity();
+    input
+}
+
+#[metabench::benchmark(U64_REUSE_1024, "signal_storage/u64/recycled_capacity", "1024", gungraun_setup = Setup::u64_reuse_1024)]
+fn u64_reuse_1024(mut input: Box<Storage<u64>>) -> Box<Storage<u64>> {
+    input.as_mut().recycled_capacity();
+    input
 }
