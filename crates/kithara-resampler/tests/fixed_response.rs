@@ -363,7 +363,7 @@ fn check_rubato_mono_partitions() {
             let (block, next) = rest.split_at(size.min(rest.len()));
             stream
                 .push(block.iter().copied(), |samples| {
-                    out.extend_from_slice(samples)
+                    out.extend_from_slice(samples);
                 })
                 .expect("push");
             rest = next;

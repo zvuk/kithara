@@ -357,7 +357,7 @@ mod tests {
         }
 
         fn dither_state<R: SampleRepr>(&self) -> BackendDither {
-            self.dither.unwrap_or_else(|| match R::DOMAIN {
+            self.dither.unwrap_or(match R::DOMAIN {
                 SampleDomain::Float => BackendDither::Disabled,
                 SampleDomain::SignedInt | SampleDomain::UnsignedInt => BackendDither::Unverified,
             })
