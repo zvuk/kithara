@@ -263,23 +263,30 @@ struct ProbeFixture {
 }
 
 impl ProbeFixture {
-    fn assert_occlusion_cycle(&self, ui: &mut Ui<'_, ConsumerApp>) {
+    fn assert_occlusion_cycle(&self, ui: &mut Ui<'_, ConsumerApp>, route: Route) {
         let first = self.profile.states[0];
         ui.set_insets(first.safe, first.keyboard)
             .unwrap_or_else(|error| panic!("restore first inset: {error}"));
         present(ui);
-        let before = self.trace.borrow().len();
+        let before_trace = self.trace.borrow().len();
+        let before_actions = ui.app().actions.len();
+        let before_values = ui.app().values.len();
         let at = window_point(self.profile, first, 50.0, 50.0);
+        let moved = window_point(self.profile, first, 70.0, 50.0);
         assert_eq!(send(ui, PointerPhase::Down, at), Handled::Yes);
+        assert_eq!(ui.app().actions.len(), before_actions + 1);
+        assert_eq!(ui.app().actions[before_actions], "fixture.disk");
         ui.set_insets(first.safe, self.profile.occluded)
             .unwrap_or_else(|error| panic!("occlude viewport: {error}"));
-        assert_eq!(
-            &self.trace.borrow()[before..],
-            &[
-                ("disk", PointerPhase::Down, Some(Pt { x: 50.0, y: 50.0 })),
-                ("disk", PointerPhase::Cancel, None),
-            ]
-        );
+        if route == Route::Retained {
+            assert_eq!(
+                &self.trace.borrow()[before_trace..],
+                &[
+                    ("disk", PointerPhase::Down, Some(Pt { x: 50.0, y: 50.0 })),
+                    ("disk", PointerPhase::Cancel, None),
+                ]
+            );
+        }
         present(ui);
         assert_eq!(
             ui.layout_geometry().viewport,
@@ -290,16 +297,33 @@ impl ProbeFixture {
                 h: 0.0,
             }
         );
+        assert_eq!(send(ui, PointerPhase::Move, moved), Handled::No);
         assert_eq!(send(ui, PointerPhase::Down, at), Handled::No);
         assert!(!ui.needs_frame());
         ui.set_insets(first.safe, first.keyboard)
             .unwrap_or_else(|error| panic!("restore after occlusion: {error}"));
         present(ui);
-        send(ui, PointerPhase::Up, at);
-        assert_eq!(self.trace.borrow().len(), before + 2);
+        assert_eq!(send(ui, PointerPhase::Up, at), Handled::No);
+        if route == Route::Retained {
+            assert_eq!(
+                send(ui, PointerPhase::Move, Pt { x: 4.0, y: 4.0 }),
+                Handled::No
+            );
+            assert_eq!(self.trace.borrow().len(), before_trace + 2);
+        } else {
+            send(ui, PointerPhase::Move, moved);
+            assert_eq!(ui.app().values.len(), before_values + 1);
+        }
+        assert_eq!(ui.app().actions.len(), before_actions + 1);
         assert_eq!(send(ui, PointerPhase::Down, at), Handled::Yes);
-        send(ui, PointerPhase::Up, at);
-        assert_eq!(self.trace.borrow().len(), before + 4);
+        assert_eq!(send(ui, PointerPhase::Up, at), Handled::Yes);
+        assert_eq!(ui.app().actions.len(), before_actions + 2);
+        assert_eq!(ui.app().actions[before_actions + 1], "fixture.disk");
+        if route == Route::Retained {
+            assert_eq!(self.trace.borrow().len(), before_trace + 4);
+        } else {
+            assert_eq!(ui.app().values.len(), before_values + 2);
+        }
         present(ui);
         assert!(!ui.needs_frame());
     }
@@ -600,9 +624,7 @@ fn both_routes_match_across_profiles_scales_and_insets(#[case] profile: Profile)
                     &mut retained_by_state[state_idx],
                 );
             }
-            if route == Route::Retained {
-                fixture.assert_occlusion_cycle(&mut ui);
-            }
+            fixture.assert_occlusion_cycle(&mut ui, route);
         }
     }
 }
@@ -612,6 +634,7 @@ fn captured_drag_crosses_hole_and_clip_without_retargeting_on_both_routes() {
     let inset = BASIC.states[0];
     let start = window_point(BASIC, inset, 20.0, 20.0);
     let hole = window_point(BASIC, inset, 50.0, 50.0);
+    let after = window_point(BASIC, inset, 80.0, 20.0);
     let outside = Pt { x: 4.0, y: 4.0 };
     for scale in [2_u32, 4] {
         for route in [Route::Retained, Route::EngineHorizontal] {
@@ -619,25 +642,43 @@ fn captured_drag_crosses_hole_and_clip_without_retargeting_on_both_routes() {
             let mut ui = fixture.mount(scale, inset);
             assert_eq!(send(&mut ui, PointerPhase::Down, start), Handled::Yes);
             assert_eq!(send(&mut ui, PointerPhase::Move, hole), Handled::Yes);
-            send(&mut ui, PointerPhase::Up, outside);
+            assert_eq!(send(&mut ui, PointerPhase::Up, outside), Handled::Yes);
             match route {
                 Route::Retained => {
-                    let trace = fixture.trace.borrow();
-                    assert_eq!(trace.len(), 3);
-                    for ((id, phase, _), expected) in
-                        trace
-                            .iter()
-                            .zip([PointerPhase::Down, PointerPhase::Move, PointerPhase::Up])
+                    assert_eq!(send(&mut ui, PointerPhase::Move, outside), Handled::No);
                     {
-                        assert_eq!((*id, *phase), ("path", expected));
+                        let trace = fixture.trace.borrow();
+                        assert_eq!(trace.len(), 3);
+                        for ((id, phase, _), expected) in trace.iter().zip([
+                            PointerPhase::Down,
+                            PointerPhase::Move,
+                            PointerPhase::Up,
+                        ]) {
+                            assert_eq!((*id, *phase), ("path", expected));
+                        }
+                        assert_close(trace[1].2.expect("missing captured move point"), 50.0, 50.0);
                     }
-                    assert_close(trace[1].2.expect("missing captured move point"), 50.0, 50.0);
+                    assert_eq!(send(&mut ui, PointerPhase::Down, hole), Handled::Yes);
+                    assert_eq!(send(&mut ui, PointerPhase::Up, hole), Handled::Yes);
+                    let trace = fixture.trace.borrow();
+                    assert_eq!(trace.len(), 5);
+                    assert_eq!((trace[3].0, trace[3].1), ("disk", PointerPhase::Down));
+                    assert_eq!((trace[4].0, trace[4].1), ("disk", PointerPhase::Up));
                 }
                 Route::EngineHorizontal => {
+                    send(&mut ui, PointerPhase::Move, after);
                     assert_eq!(ui.app().actions, ["fixture.path", "fixture.path"]);
                     assert_eq!(ui.app().values.len(), 2);
                     assert!((ui.app().values[0] - 0.2).abs() < 0.0001);
                     assert!((ui.app().values[1] - 0.5).abs() < 0.0001);
+                    assert_eq!(send(&mut ui, PointerPhase::Down, hole), Handled::Yes);
+                    assert_eq!(send(&mut ui, PointerPhase::Up, hole), Handled::Yes);
+                    assert_eq!(
+                        ui.app().actions,
+                        ["fixture.path", "fixture.path", "fixture.disk"]
+                    );
+                    assert_eq!(ui.app().values.len(), 3);
+                    assert!((ui.app().values[2] - 0.5).abs() < 0.0001);
                 }
                 Route::EngineVertical => {}
             }
