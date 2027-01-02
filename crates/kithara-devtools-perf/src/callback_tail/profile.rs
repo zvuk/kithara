@@ -1,7 +1,7 @@
 use std::{
     env,
-    fs::{self, File},
-    io::{BufReader, ErrorKind, Read as _},
+    fs::{self},
+    io::{BufReader, ErrorKind},
     path::{Path, PathBuf},
     process::ExitStatus,
     time::{Duration, Instant},
@@ -21,8 +21,8 @@ use tempfile::TempDir;
 use super::{
     collector::{
         CallbackTailCollector, dtrace_recorder_error, dtrace_script, dtrace_word,
-        parse_dtrace_drops, parse_dtrace_events_bounded, render_markdown, run_verdict_controls,
-        verify_event_log,
+        parse_dtrace_drops, parse_dtrace_events_bounded, read_bounded_event_log,
+        read_event_log_bounded, render_markdown, run_verdict_controls, verify_event_log,
     },
     model::{
         CallbackTailObservation, CallbackTailReport, CollectionMethod, CollectionProvenance,
@@ -185,8 +185,7 @@ pub fn run(args: &CallbackTailArgs, root: &Path) -> Result<()> {
             diagnostics,
             intervals,
         } => {
-            let text = fs::read_to_string(log)
-                .with_context(|| format!("read event log {}", log.display()))?;
+            let text = read_event_log_bounded(log, consts::MAX_EVENT_LOG_BYTES)?;
             let diag = fs::read_to_string(diagnostics)
                 .with_context(|| format!("read dtrace diagnostics {}", diagnostics.display()))?;
             verify_event_log(&text, &diag, *intervals)?;
@@ -402,18 +401,6 @@ pub(super) fn native_build_args() -> Vec<String> {
         "--message-format=json".to_owned(),
         "--quiet".to_owned(),
     ]
-}
-
-fn read_bounded_event_log(ev_log: &Path, max_bytes: u64) -> Result<(String, bool)> {
-    let file = File::open(ev_log)?;
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Ok((String::new(), true));
-    }
-    let text = String::from_utf8(buf).context("decode dtrace event log as UTF-8")?;
-    Ok((text, false))
 }
 
 pub(super) fn feed_dtrace_events(

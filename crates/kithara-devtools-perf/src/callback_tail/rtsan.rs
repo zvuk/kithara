@@ -19,7 +19,7 @@ use kithara_devtools_context::common::process::{
 use super::{
     collector::{
         dtrace_recorder_error, dtrace_script, dtrace_word, parse_dtrace_drops, parse_dtrace_events,
-        verify_event_log,
+        read_event_log_bounded, verify_event_log,
     },
     model::RawProbeEvent,
 };
@@ -633,7 +633,7 @@ pub(super) fn attributed_allocation(stdout: &str, stderr: &str) -> bool {
 }
 
 pub(super) fn read_event_log(path: &Path) -> Result<String> {
-    fs::read_to_string(path).with_context(|| format!("read event log {}", path.display()))
+    read_event_log_bounded(path, consts::MAX_EVENT_LOG_BYTES)
 }
 
 /// Checks `KTH_CB` interval count, geometry, stream binding, and ordering.

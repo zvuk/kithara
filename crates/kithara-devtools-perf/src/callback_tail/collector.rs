@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{collections::BTreeMap, fmt::Write as _, fs::File, io::Read as _, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -587,6 +587,29 @@ pub(super) fn dtrace_recorder_error(diagnostics: &str) -> Option<&'static str> {
             .copied()
             .find(|marker| line.contains(*marker))
     })
+}
+
+pub(super) fn read_bounded_event_log(path: &Path, max_bytes: u64) -> Result<(String, bool)> {
+    let file = File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Ok((String::new(), true));
+    }
+    let text = String::from_utf8(buf).context("decode dtrace event log as UTF-8")?;
+    Ok((text, false))
+}
+
+pub(super) fn read_event_log_bounded(path: &Path, max_bytes: u64) -> Result<String> {
+    let (text, overflow) = read_bounded_event_log(path, max_bytes)
+        .with_context(|| format!("read event log {}", path.display()))?;
+    ensure!(
+        !overflow,
+        "event log {} exceeded {max_bytes}-byte bound",
+        path.display()
+    );
+    Ok(text)
 }
 
 pub(super) fn parse_dtrace_events_bounded(

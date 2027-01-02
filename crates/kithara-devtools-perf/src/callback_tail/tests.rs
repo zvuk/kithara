@@ -23,7 +23,8 @@ mod callback_tail_verdict_controls {
             collector::{
                 CallbackTailCollector, ControlCase, dtrace_recorder_error, dtrace_script,
                 dtrace_word, evaluate_verdict, parse_dtrace_drops, parse_dtrace_line,
-                render_markdown, run_control_batch, run_verdict_controls, verify_event_log,
+                read_event_log_bounded, render_markdown, run_control_batch, run_verdict_controls,
+                verify_event_log,
             },
             model::{
                 CallbackTailReport, CollectionLoss, CollectionMethod as M, CollectionProvenance,
@@ -1068,6 +1069,7 @@ mod callback_tail_verdict_controls {
             r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":1,"clipped":0,"peak":0.25,"pcm_ok":true,"error":null}"#,
             r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":1,"peak":0.25,"pcm_ok":true,"error":null}"#,
             r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":0,"peak":0.0,"pcm_ok":true,"error":null}"#,
+            r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":0,"peak":1.02,"pcm_ok":true,"error":null}"#,
             r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":0,"peak":1.5,"pcm_ok":true,"error":null}"#,
         ] {
             fs::write(&path, payload).expect("write receipt");
@@ -1137,6 +1139,12 @@ mod callback_tail_verdict_controls {
         assert_eq!(obs.distribution.observation_count, 2);
         assert_eq!(obs.loss.capacity_dropped, 2);
         assert_eq!(obs.verdict.reason, R::ObservationIntegrityLoss);
+
+        assert!(read_event_log_bounded(&path, 16).is_err());
+        assert_eq!(
+            read_event_log_bounded(&path, 4_096).expect("within bound"),
+            log
+        );
     }
 
     #[test]
