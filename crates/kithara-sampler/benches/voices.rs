@@ -1,9 +1,7 @@
 #[path = "../tests/fixtures/voices.rs"]
 mod voices;
 
-use std::{
-    convert::identity, f32::consts::TAU, hint::black_box, mem::size_of_val, num::NonZeroUsize,
-};
+use std::{convert::identity, f32::consts::TAU, mem::size_of_val, num::NonZeroUsize};
 
 use criterion::{BenchmarkId, Criterion, Throughput, measurement::WallTime};
 use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
@@ -210,7 +208,7 @@ fn bench_mode(group: &mut criterion::BenchmarkGroup<'_, WallTime>, case: &BenchC
                 let start = Instant::now();
                 let report = engine.render(&block, &mut planes).expect("mix");
                 elapsed += start.elapsed();
-                black_box(planes);
+                std::hint::black_box(planes);
                 check_mix(report, voices);
             }
             elapsed
@@ -341,7 +339,7 @@ impl Prepared {
         let (left, right) = self.out.as_samples_mut().split_at_mut(self.span);
         let mut planes = [&mut left[..self.frames], &mut right[..self.frames]];
         let report = self.engine.render(&self.block, &mut planes).expect("mix");
-        black_box(planes);
+        std::hint::black_box(planes);
         (self, report)
     }
 }

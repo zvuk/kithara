@@ -1,5 +1,3 @@
-use std::hint::black_box;
-
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_bufpool::{HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, VecKey};
 use kithara_sample::RawLayoutRepr;
@@ -49,7 +47,7 @@ impl SamplePath {
     }
 
     fn buffers(&mut self) -> (InterleavedView<'_>, &mut [f32]) {
-        let view = InterleavedView::new(black_box(&self.raw), self.spec, self.frames)
+        let view = InterleavedView::new(std::hint::black_box(&self.raw), self.spec, self.frames)
             .expect("stereo fixture")
             .range(1..self.frames.get())
             .expect("retained frames");
@@ -63,7 +61,7 @@ impl SamplePath {
             SampleSliceMut::<f32, Finite>::try_from_raw_mut(scratch).expect("finite scratch");
         dst.copy_from(samples).expect("matching length");
         dst.checked_scale(0.5).expect("finite scale");
-        black_box(dst.as_raw().iter().copied().sum::<f32>());
+        std::hint::black_box(dst.as_raw().iter().copied().sum::<f32>());
     }
 
     fn raw_checked_ctrl(&mut self) {
@@ -77,7 +75,7 @@ impl SamplePath {
         for (dst, &x) in scratch.iter_mut().zip(samples) {
             *dst = x * 0.5;
         }
-        black_box(scratch.iter().copied().sum::<f32>());
+        std::hint::black_box(scratch.iter().copied().sum::<f32>());
     }
 
     fn raw_sanitize_ctrl(&mut self) {
@@ -86,7 +84,7 @@ impl SamplePath {
         for (dst, &x) in scratch.iter_mut().zip(samples) {
             *dst = sanitize_sample(x) * 0.5;
         }
-        black_box(scratch.iter().copied().sum::<f32>());
+        std::hint::black_box(scratch.iter().copied().sum::<f32>());
     }
 }
 
@@ -180,9 +178,9 @@ where
     }
 
     fn first_admission(&self) {
-        black_box(
+        std::hint::black_box(
             Interleaved::<T>::try_from_raw(
-                black_box(self.raw),
+                std::hint::black_box(self.raw),
                 self.admitted.spec(),
                 self.admitted.frames(),
             )
@@ -191,15 +189,15 @@ where
     }
 
     fn admitted_range(&self) {
-        black_box(
-            black_box(self.admitted)
+        std::hint::black_box(
+            std::hint::black_box(self.admitted)
                 .range(1..self.admitted.frames().get())
                 .expect("range"),
         );
     }
 
     fn raw_range(&self) {
-        black_box(&black_box(self.raw)[2..self.admitted.frames().get() * 2]);
+        std::hint::black_box(&std::hint::black_box(self.raw)[2..self.admitted.frames().get() * 2]);
     }
 
     fn active_trim(&mut self) {
@@ -214,7 +212,7 @@ where
         self.recycled.clear();
         self.recycled
             .resize(self.raw.len(), T::to_raw(T::EQUILIBRIUM));
-        black_box(self.recycled.as_slice());
+        std::hint::black_box(self.recycled.as_slice());
     }
 
     fn recycled_capacity(&mut self) {
@@ -222,19 +220,19 @@ where
         self.planar
             .extend_frames(self.admitted.frames())
             .expect("recycled frames");
-        black_box(self.planar.as_samples());
+        std::hint::black_box(self.planar.as_samples());
     }
 }
 
 fn trim<T: SampleRepr>(chunk: &mut Chunk<T>) {
     chunk.trim_start(FrameCount::new(1)).expect("trim");
-    black_box(chunk);
+    std::hint::black_box(chunk);
 }
 
 fn compact<T: Copy>(samples: &mut Vec<T>) {
     samples.copy_within(2.., 0);
     samples.truncate(samples.len() - 2);
-    black_box(samples);
+    std::hint::black_box(samples);
 }
 
 fn storage_path<T: RawLayoutRepr>(c: &mut Criterion, name: &str, prepare: fn(usize) -> Storage<T>)
