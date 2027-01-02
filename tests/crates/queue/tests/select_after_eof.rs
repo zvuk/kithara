@@ -146,7 +146,7 @@ async fn render_loop(
     pcm
 }
 
-/// Render `block_budget` blocks and verify that every block sounds without
+/// Render `block_budget` blocks and check that every block sounds without
 /// producer starvation.
 async fn judged_blocks(
     queue: &QueueControl<TestPools>,

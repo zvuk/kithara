@@ -769,9 +769,8 @@ async fn phase_continuity_hls_diag_paced(
 /// HE-AAC v2 seeks on HLS streams.
 ///
 /// Content time (source position minus `media_origin`) must stay continuous
-/// and keep the 440 Hz tone phase across AAC-LC to FLAC switches (plain and
-/// AES-128 encrypted), edit-listed HE-AAC v2 to FLAC switches, and in-variant
-/// HE-AAC v2 seeks on Apple decoders.
+/// and keep the 440 Hz tone phase. Covers plain and AES-128 AAC-LC to FLAC,
+/// edit-listed HE-AAC v2 to FLAC, and Apple HE-AAC v2 seeks.
 #[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(1))]
 #[case::cross_codec_switch_apple_drm(platform = apple, Fixture::AacWithFlacTop,
         DecoderBackend::Apple,

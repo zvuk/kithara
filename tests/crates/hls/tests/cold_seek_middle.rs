@@ -306,10 +306,9 @@ async fn queue_seek_at_index(#[case] ladders: &[Ladder], #[case] index: usize) {
     run_seek_scenario(ladders, index, StorageBackend::Memory).await;
 }
 
-/// Two concurrent `Queue::append` calls for the same HLS URL on a cold disk
-/// cache must both parse their playlists, and the first track must play from
-/// the middle seek target without observing another resource's bytes or a
-/// partially overwritten body.
+/// Two concurrent `Queue::append` calls for one HLS URL on a cold disk cache
+/// must both parse their playlists. The first track must play from the middle
+/// seek target without corrupt bytes.
 #[kithara::test(
     tracing("kithara_queue=debug,kithara_hls=debug,kithara_stream=debug"),
     tokio,
