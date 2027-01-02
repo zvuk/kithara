@@ -3,7 +3,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
-    abr::AbrMode,
+    abr::{AbrHandle, AbrMode},
     assets::{AssetStore, StorageBackend},
     audio::{AudioConfig, AudioControl, AudioRead, AudioSession},
     decode::DecoderBackend,
@@ -22,7 +22,9 @@ use kithara_integration_tests::{
     },
     hls_fixture::create_test_downloader,
     hls_server::aes128_encryption,
-    phase_continuity::{CHANNELS, FREQ_HZ, SAMPLE_RATE, SinePhaseSpec, scripted_phase_scan},
+    phase_continuity::{
+        CHANNELS, FREQ_HZ, SAMPLE_RATE, ScriptedScanOutcome, SinePhaseSpec, scripted_phase_scan,
+    },
 };
 use kithara_test_utils::TestTempDir;
 use tracing::info;
@@ -189,6 +191,53 @@ async fn run_case(
     run_case_paced(fixture, backend, ephemeral, drm, scenario, server, None).await;
 }
 
+fn assert_case_outcome(
+    fixture: Fixture,
+    backend: DecoderBackend,
+    drm: bool,
+    scenario: &[(AbrMode, f64)],
+    abr_handle: Option<&AbrHandle>,
+    outcome: &ScriptedScanOutcome,
+) {
+    if let Some((AbrMode::Manual(expected_variant), _)) = scenario.last() {
+        let expected = expected_variant.get();
+        let actual = abr_handle
+            .expect("HLS fixture must expose an ABR handle")
+            .current_variant_index();
+        assert_eq!(
+            actual,
+            Some(expected),
+            "HLS stream must switch to requested manual variant (fixture={fixture:?} backend={backend:?} drm={drm})",
+        );
+        assert!(
+            outcome.measured_variants.contains(&expected),
+            "decoded PCM must include measured audio from variant {expected} \
+             (measured={:?}, fixture={fixture:?} backend={backend:?} drm={drm})",
+            outcome.measured_variants,
+        );
+    }
+    let requests_aac_to_flac = matches!(
+        fixture,
+        Fixture::AacWithFlacTop | Fixture::EditListedHeV2WithFlacTop
+    ) && scenario
+        .windows(2)
+        .any(|pair| pair[0].0 == AbrMode::manual(0) && pair[1].0 == AbrMode::manual(TOP_VARIANT));
+    if requests_aac_to_flac {
+        assert!(
+            outcome.seam_transitions.contains(&(0, TOP_VARIANT)),
+            "cross-codec test must observe consecutive PCM transition 0 -> {TOP_VARIANT} \
+             without resetting continuity (transitions={:?}, fixture={fixture:?} backend={backend:?} drm={drm})",
+            outcome.seam_transitions,
+        );
+    }
+    assert!(
+        outcome.drifts.is_empty(),
+        "phase continuity broken on {} scan(s) (fixture={fixture:?} backend={backend:?} drm={drm}): {:?}",
+        outcome.drifts.len(),
+        outcome.drifts,
+    );
+}
+
 /// `run_case` with optional consumer pacing: sleeps after every 128-frame
 /// read. This models CPU contention where the consumer lags and the outlet
 /// ring fills. Paced diagnostic cases use it to isolate recreate-seam drift.
@@ -306,44 +355,13 @@ async fn run_case_paced(
     )
     .await;
 
-    if let Some((AbrMode::Manual(expected_variant), _)) = scenario.last() {
-        let expected = expected_variant.get();
-        let actual = abr_handle
-            .as_ref()
-            .expect("HLS fixture must expose an ABR handle")
-            .current_variant_index();
-        assert_eq!(
-            actual,
-            Some(expected),
-            "HLS stream must switch to requested manual variant (fixture={fixture:?} backend={backend:?} drm={drm})",
-        );
-        assert!(
-            outcome.measured_variants.contains(&expected),
-            "decoded PCM must include measured audio from variant {expected} \
-             (measured={:?}, fixture={fixture:?} backend={backend:?} drm={drm})",
-            outcome.measured_variants,
-        );
-    }
-    let requests_aac_to_flac = matches!(
+    assert_case_outcome(
         fixture,
-        Fixture::AacWithFlacTop | Fixture::EditListedHeV2WithFlacTop
-    ) && scenario
-        .windows(2)
-        .any(|pair| pair[0].0 == AbrMode::manual(0) && pair[1].0 == AbrMode::manual(TOP_VARIANT));
-    if requests_aac_to_flac {
-        assert!(
-            outcome.seam_transitions.contains(&(0, TOP_VARIANT)),
-            "cross-codec test must observe consecutive PCM transition 0 -> {TOP_VARIANT} \
-             without resetting continuity (transitions={:?}, fixture={fixture:?} backend={backend:?} drm={drm})",
-            outcome.seam_transitions,
-        );
-    }
-
-    assert!(
-        outcome.drifts.is_empty(),
-        "phase continuity broken on {} scan(s) (fixture={fixture:?} backend={backend:?} drm={drm}): {:?}",
-        outcome.drifts.len(),
-        outcome.drifts,
+        backend,
+        drm,
+        &scenario,
+        abr_handle.as_ref(),
+        &outcome,
     );
     drop(abr_handle);
     drop(audio);
