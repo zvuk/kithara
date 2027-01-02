@@ -3106,13 +3106,10 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
     );
 
     let mut null_candidates = phase.clone();
-    for slot in
-        null_candidates["transitions"][0]["observed"]["windows"][0]["sides"][0]["candidates"]
-            .as_array_mut()
-            .expect("candidates")
-    {
-        *slot = Value::Null;
-    }
+    null_candidates["transitions"][0]["observed"]["windows"][0]["sides"][0]["candidates"]
+        .as_array_mut()
+        .expect("candidates")
+        .fill(Value::Null);
     assert_eq!(
         validated_queue_verdict(&null_candidates, &wav_samples, None),
         "indeterminate"
@@ -3163,13 +3160,10 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
     );
 
     let mut bad_twin_candidates = phase.clone();
-    for slot in bad_twin_candidates["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][1]
-        ["candidates"]
+    bad_twin_candidates["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][1]["candidates"]
         .as_array_mut()
         .expect("twin candidates")
-    {
-        *slot = Value::Null;
-    }
+        .fill(Value::Null);
     assert_eq!(
         validated_queue_verdict(&bad_twin_candidates, &wav_samples, None),
         "indeterminate"
@@ -3271,9 +3265,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
     );
 
     let mut partial_silence = wav_samples;
-    for sample in &mut partial_silence[384_000 * 2..768_000 * 2] {
-        *sample = 0.0;
-    }
+    partial_silence[384_000 * 2..768_000 * 2].fill(0.0);
     assert_eq!(
         validated_queue_verdict(phase, &partial_silence, None),
         "indeterminate"
