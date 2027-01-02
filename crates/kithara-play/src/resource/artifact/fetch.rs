@@ -60,7 +60,7 @@ pub struct ArtifactFetch<'a, S, B: Default = PlaybackResamplerBackend>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    config: &'a ResourceConfig<S, B>,
+    pub(super) config: &'a ResourceConfig<S, B>,
 }
 
 impl<'a, S, B: Default> ArtifactFetch<'a, S, B>
@@ -70,10 +70,6 @@ where
     #[must_use]
     pub const fn new(config: &'a ResourceConfig<S, B>) -> Self {
         Self { config }
-    }
-
-    pub(super) const fn config(&self) -> &'a ResourceConfig<S, B> {
-        self.config
     }
 
     /// Headers a track artifact sends to `url`. The audio source's credentials

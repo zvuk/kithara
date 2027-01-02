@@ -35,9 +35,9 @@ pub enum AnalysisSource {
         format: AnalysisFormat,
         headers: Option<Headers>,
     },
-    /// Inline JSON v1 document text; performs no filesystem or network I/O.
+    /// Inline JSON v1 document text; does no filesystem or network I/O.
     Json(Arc<str>),
-    /// Inline binary v1 document bytes; performs no filesystem or network I/O.
+    /// Inline binary v1 document bytes; does no filesystem or network I/O.
     Binary(Bytes),
 }
 
@@ -97,7 +97,7 @@ where
     /// probing. URL sources use the track's asset store keyed by URL and
     /// format, send only the source's own headers, and never inherit audio
     /// credentials. Inline variants enforce [`MAX_ARTIFACT_BYTES`] before
-    /// decoding and perform zero filesystem or network I/O.
+    /// decoding and do zero filesystem or network I/O.
     ///
     /// # Errors
     /// Returns cancelled, oversized, scheme, fetch, or decode errors.
@@ -121,7 +121,7 @@ where
                 format,
                 headers,
             } => {
-                let key = analysis_store_key(self.config(), url, *format)?;
+                let key = analysis_store_key(self.config, url, *format)?;
                 match format {
                     AnalysisFormat::Binary => self
                         .read_stored_key::<TrackAnalysis, _>(
@@ -157,8 +157,8 @@ where
                 let decoded = task::spawn_blocking(move || {
                     decode_json_analysis(text.as_bytes()).map_err(|reason| {
                         ArtifactLoadError::Decode {
-                            kind: TrackAnalysis::KIND,
                             reason,
+                            kind: TrackAnalysis::KIND,
                         }
                     })
                 })
@@ -224,8 +224,8 @@ async fn decode_off_thread(
             }),
         AnalysisFormat::Json => {
             decode_json_analysis(&bytes).map_err(|reason| ArtifactLoadError::Decode {
-                kind: TrackAnalysis::KIND,
                 reason,
+                kind: TrackAnalysis::KIND,
             })
         }
     })
