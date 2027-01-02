@@ -39,9 +39,9 @@ impl ExpectedInterval {
         Self {
             format_code,
             frames,
-            seq: 1,
             subchunks,
             stream_group,
+            seq: 1,
         }
     }
 
