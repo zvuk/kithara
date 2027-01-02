@@ -42,8 +42,8 @@ impl ElasticCapabilities {
         Self {
             latency,
             functions,
-            boundary: ElasticBoundary::native(SampleFormat::F32),
             shape,
+            boundary: ElasticBoundary::native(SampleFormat::F32),
         }
     }
 

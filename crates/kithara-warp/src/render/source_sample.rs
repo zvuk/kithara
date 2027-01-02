@@ -318,9 +318,9 @@ fn downsample_typed_frame<'a, T: StatefulSample, P: SamplePolicy<T>>(
     accumulate_typed_taps(scratch, &weights, channels, output)
 }
 
-/// Samples one typed frame at continuous coordinate `(source, fraction)` using
-/// exact whole-frame copy at integer phase, typed linear interpolation at
-/// `speed <= 1.0`, or normalized sinc-Hann working accumulation at `speed > 1.0`.
+/// Samples one typed frame at continuous coordinate `(source, fraction)`.
+/// Uses whole-frame copy at integer phase, linear interpolation at `speed <= 1.0`,
+/// or normalized sinc-Hann accumulation at `speed > 1.0`.
 pub(super) fn source_frame_typed<'a, T, P>(
     first: i64,
     last: Option<i64>,

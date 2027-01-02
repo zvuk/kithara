@@ -24,6 +24,7 @@ mod suite {
     fn unused_caps<S>(_: &ElasticConfig<S>) -> Result<crate::ElasticCapabilities, ElasticError> {
         Err(ElasticError::EnginePreparation("unused rate adapter"))
     }
+
     fn unused_engine<T, S>(
         _: ElasticConfig<S>,
     ) -> Result<Box<dyn crate::ElasticEngine<T>>, ElasticError> {
@@ -77,8 +78,7 @@ mod suite {
         engine.reset().expect("reset");
     }
 
-    #[cfg(feature = "stretch-identity")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "stretch-identity"))]
     fn identity_preserves_exact_codes_across_all_builtin_sample_types() {
         let e = f64::EPSILON;
         assert_identity_exact::<f32>([0.0, -0.5, 0.25, f32::from_bits(1), 0.75, -0.125]);
@@ -96,11 +96,10 @@ mod suite {
         );
     }
 
-    #[cfg(any(
+    #[kithara::test(cfg(any(
         all(feature = "stretch-signalsmith", not(target_arch = "wasm32")),
         all(feature = "stretch-bungee", not(target_arch = "wasm32"))
-    ))]
-    #[kithara::test]
+    )))]
     #[case::signalsmith(StretchKind::Signalsmith; cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32"))))]
     #[case::bungee(StretchKind::Bungee; cfg(all(feature = "stretch-bungee", not(target_arch = "wasm32"))))]
     fn constrained_f32_backend_enforces_exact_port_and_reports_adapted_crossings(

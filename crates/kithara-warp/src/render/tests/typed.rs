@@ -40,6 +40,7 @@ fn stereo_spec() -> AudioSpec {
     let rate = NonZeroU32::new(48_000).expect("rate");
     AudioSpec::new(ChannelLayout::unspecified(2), rate)
 }
+
 fn chunk<T: kithara_signal::SampleRepr>(
     pools: &PoolRegion<TypedWarpPools>,
     spec: AudioSpec,
@@ -257,11 +258,10 @@ fn typed_varispeed_crosses_page_boundary_maps_span_and_rejects_missing_pages() {
     assert_eq!(out, all[..64]);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     all(feature = "stretch-signalsmith", not(target_arch = "wasm32")),
     all(feature = "stretch-bungee", not(target_arch = "wasm32"))
-))]
-#[kithara::test]
+)))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32"))))]
 #[case::bungee(StretchKind::Bungee; cfg(all(feature = "stretch-bungee", not(target_arch = "wasm32"))))]
 fn typed_keylock_enforces_boundary_and_seek_latency(#[case] backend: StretchKind) {

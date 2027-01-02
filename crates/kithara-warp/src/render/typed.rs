@@ -19,18 +19,22 @@ use crate::{Pitch, Semitones, WarpConfig, build_engine_for};
 fn ovf<T>(v: Option<T>) -> Result<T, ElasticError> {
     v.ok_or(ElasticError::SampleCountOverflow)
 }
+
 fn cast<I, O: TryFrom<I>>(v: I) -> Result<O, ElasticError> {
     O::try_from(v).map_err(|_| ElasticError::SampleCountOverflow)
 }
+
 fn lost(requested: i64, resident: i64) -> ElasticError {
     ElasticError::SourceHistoryLost {
         requested,
         resident,
     }
 }
+
 fn prep_err(msg: &'static str) -> ElasticError {
     ElasticError::EnginePreparation(msg)
 }
+
 fn whole_frames(samples: usize, ch: usize) -> Result<usize, ElasticError> {
     if !samples.is_multiple_of(ch) {
         return Err(ElasticError::OutputSampleCount {
@@ -80,9 +84,11 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
             end: None,
         }
     }
+
     fn channels(&self) -> usize {
         usize::from(self.spec.channels().max(1))
     }
+
     /// Borrows one whole interleaved frame at `frame`.
     /// # Errors
     /// Returns [`ElasticError`] when `frame` precedes origin or is not resident.
@@ -110,6 +116,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
             .subslice(start..ovf(start.checked_add(ch))?)
             .ok_or_else(|| prep_err("frame exceeds page slice"))
     }
+
     delegate::delegate! {
         to self.pages {
             #[call(len)]
@@ -117,6 +124,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
             pub fn page_count(&self) -> usize;
         }
     }
+
     /// Appends one contiguous typed source page without copying samples.
     /// # Errors
     /// Returns [`ElasticError`] on spec mismatch or discontinuous offset.
@@ -143,6 +151,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         self.pages.push_back(chunk);
         Ok(())
     }
+
     /// Drops whole leading pages whose frames all precede `frame`.
     pub fn trim_before(&mut self, frame: u64) {
         while self
@@ -158,6 +167,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         }
     }
 }
+
 impl<T: StatefulSample, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
     /// Renders forward or reverse fractional varispeed frames into `output`.
     /// # Errors
@@ -206,6 +216,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         Ok(((pos_num, pos_den), exhausted))
     }
 }
+
 fn prepare_vec<S, T, P>(
     pools: &PoolRegion<S>,
     len: usize,
@@ -224,6 +235,7 @@ where
         .map_err(|_| ElasticError::PoolCapacity)?;
     Ok(vec)
 }
+
 fn step_from_speed(speed: f64) -> Result<(i128, NonZeroU128), ElasticError> {
     const DEN: u128 = 1 << 24;
     if !speed.is_finite() || speed == 0.0 {
@@ -240,6 +252,7 @@ fn step_from_speed(speed: f64) -> Result<(i128, NonZeroU128), ElasticError> {
         .ok_or(ElasticError::InvalidRate(speed))?;
     Ok((scaled, den))
 }
+
 fn mapped_meta(
     spec: AudioSpec,
     start: (u128, NonZeroU128),
@@ -267,6 +280,7 @@ fn mapped_meta(
         ..AudioChunkInfo::default()
     })
 }
+
 struct ElasticState<T: SampleRepr, P: SamplePolicy<T>> {
     engine: Box<dyn ElasticEngine<Sample<T, P>>>,
     primed: bool,
@@ -279,6 +293,7 @@ struct ElasticState<T: SampleRepr, P: SamplePolicy<T>> {
     cached_offset: usize,
     cached_len: usize,
 }
+
 impl<T: SampleRepr, P: SamplePolicy<T>> ElasticState<T, P> {
     fn drain_cached(&mut self, dst: &mut [Sample<T, P>], ch: usize) -> usize {
         let avail = self.cached_len.saturating_sub(self.cached_offset);
@@ -294,6 +309,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> ElasticState<T, P> {
         take
     }
 }
+
 /// Typed PCM warp renderer supporting exact identity, integral reverse, typed varispeed,
 /// and explicit elastic boundaries without implicit float normalization.
 #[derive(fieldwork::Fieldwork)]
@@ -319,6 +335,7 @@ pub struct TypedWarpRenderer<
     tap_scratch: PooledVec<Sample<T, P>, 8>,
     elastic: Option<ElasticState<T, P>>,
 }
+
 impl<S, T, P> TypedWarpRenderer<S, T, P>
 where
     T: StatefulSample + Send + Sync,
@@ -361,12 +378,14 @@ where
         }
         Ok(r)
     }
+
     #[must_use]
     pub fn capabilities(&self) -> Option<ElasticCapabilities> {
         self.uses_elastic()
             .then(|| self.elastic.as_ref().map(|e| e.engine.capabilities()))
             .flatten()
     }
+
     /// Drains terminal elastic audio into `output`, preserving delay and drain accounting.
     /// # Errors
     /// Returns [`ElasticError`] when the active engine rejects the drain buffer.
@@ -389,6 +408,7 @@ where
             drain.complete(),
         ))
     }
+
     delegate::delegate! {
         to self.window {
             /// Drops whole resident pages wholly preceding `frame`.
@@ -400,6 +420,7 @@ where
             pub fn push_page(&mut self, chunk: Chunk<T, P>) -> Result<(), ElasticError>;
         }
     }
+
     /// Renders `output_frames` into a pooled typed [`Chunk`].
     /// # Errors
     /// Returns [`ElasticError`] when frames are missing, exhausted, or rejected.
@@ -409,6 +430,7 @@ where
         let meta = self.render_into(&mut output)?;
         Chunk::new(meta, output).map_err(|_| ElasticError::SampleConversion)
     }
+
     /// Renders whole frames into caller-owned `output` without allocating on the hot path.
     /// # Errors
     /// Returns [`ElasticError`] when output is invalid, frames are missing, or exhausted.
@@ -451,6 +473,7 @@ where
         }
         mapped_meta(spec, map_start, (step_abs, step.1), out_frames)
     }
+
     /// Moves the source cursor to exact integer `frame` and resets elastic priming state.
     /// # Errors
     /// Returns [`ElasticError`] if the active elastic engine fails to reset.
@@ -458,6 +481,7 @@ where
         (self.cursor, self.reverse_exhausted) = ((u128::from(frame), NonZeroU128::MIN), false);
         self.reset_elastic_state()
     }
+
     /// Updates pitch and keylock controls transactionally.
     /// # Errors
     /// Returns [`ElasticError`] on unsupported backend or exact-mode rejection.
@@ -481,6 +505,7 @@ where
         }
         Ok(())
     }
+
     /// Updates playback speed. Positive values play forward; negative values play in reverse.
     /// # Errors
     /// Returns [`ElasticError::InvalidRate`] when `speed` is zero or not finite.
@@ -539,6 +564,7 @@ where
         }
         Ok(())
     }
+
     fn copy_window_range(
         &self,
         start: i64,
@@ -562,6 +588,7 @@ where
         }
         Ok(())
     }
+
     fn prepare_elastic(&mut self) -> Result<(), ElasticError> {
         if !self
             .config
@@ -611,6 +638,7 @@ where
         });
         Ok(())
     }
+
     fn warm_in_frames(&self, lat_out: usize) -> Result<usize, ElasticError> {
         Ok((ovf(lat_out.to_f64())? * self.speed)
             .round()
@@ -618,6 +646,7 @@ where
             .unwrap_or(1)
             .max(1))
     }
+
     fn elastic_packet_out(&self, caps: ElasticCapabilities) -> Result<usize, ElasticError> {
         let src = self
             .config
@@ -639,6 +668,7 @@ where
             .map(ElasticRequest::output_frames)
             .ok_or(ElasticError::InvalidRate(self.speed))
     }
+
     fn plan_packet(
         &self,
         cursor: Option<ElasticCursor>,
@@ -658,6 +688,7 @@ where
         let seg = *plan.segments().first().ok_or(ElasticError::EmptySpanPlan)?;
         Ok((seg.request(), seg.source_start(), plan.cursor()))
     }
+
     fn copy_prime_inputs(
         &self,
         el: &mut ElasticState<T, P>,
@@ -705,6 +736,7 @@ where
         (el.feed, el.primed) = (ovf(cue.checked_add(cast(lat_in + warm_in)?))?, true);
         Ok(())
     }
+
     fn preflight_elastic(
         &self,
         el: &ElasticState<T, P>,
@@ -733,6 +765,7 @@ where
         }
         Ok(())
     }
+
     fn render_elastic(
         &mut self,
         out_frames: usize,
@@ -789,6 +822,7 @@ where
         self.cursor = (ovf(pos_num.checked_add(adv))?, den);
         Ok(())
     }
+
     fn reset_elastic_state(&mut self) -> Result<(), ElasticError> {
         if let Some(el) = self.elastic.as_mut() {
             (
@@ -802,6 +836,7 @@ where
         }
         Ok(())
     }
+
     fn uses_elastic(&self) -> bool {
         self.pitch.keylock() || self.pitch.shift() != Semitones::DEFAULT
     }

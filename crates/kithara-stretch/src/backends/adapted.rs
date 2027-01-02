@@ -18,11 +18,13 @@ fn prepare_scratch<S: HasPool<f32>>(
     buf.shrink_to_fit();
     Ok(buf)
 }
+
 fn encode<T: ElasticSample>(src: &[T], dst: &mut [f32]) {
     for (out, &s) in dst[..src.len()].iter_mut().zip(src) {
         *out = s.encode_f32();
     }
 }
+
 fn decode<T: ElasticSample>(src: &[f32], dst: &mut [T]) -> Result<(), ElasticError> {
     for (out, &s) in dst.iter_mut().zip(src) {
         *out = T::decode_f32(s)?;
