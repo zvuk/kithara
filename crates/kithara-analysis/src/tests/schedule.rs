@@ -762,7 +762,7 @@ async fn trimmed_producer_offer_still_backfills_reachable_priming(analysis_pcm: 
             AnalyzerBuilder::<NoResamplerBackend, _>::new(pools()).with_local_peak_rms();
         if prepared {
             builder = builder.with_weighted_loudness(
-                crate::WeightedPreparation::new(7, vec![1_024..45_124]).expect("bar"),
+                crate::WeightedPreparation::new(7, Vec::from([1_024..45_124])).expect("bar"),
             );
         } else {
             builder = builder.with_loudness();

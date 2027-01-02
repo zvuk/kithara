@@ -97,7 +97,7 @@ fn analyze(corpus: &Corpus, case: &Case) -> TrackAnalysis {
     assert_eq!(hex(&hash.finalize()), case.pcm_sha256);
     let pools = pools();
     let rate = NonZeroU32::new(source.sample_rate).expect("rate");
-    let loop_seconds = u32::try_from(corpus.source_frames).expect("source frames") / rate.get();
+    let loop_seconds = u32::try_from(corpus.source_frames).expect("source frames") / rate;
     let backend = RubatoBackend::with_config(
         RubatoConfig::builder()
             .algorithm(RubatoAlgorithm::Fft)

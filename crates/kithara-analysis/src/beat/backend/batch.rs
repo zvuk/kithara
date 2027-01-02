@@ -1,6 +1,6 @@
 use std::{
     num::NonZeroUsize,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
 };
 
 use kithara_beat::{
@@ -32,7 +32,7 @@ type BatchReply = Result<(SampleBuffer, SampleBuffer), String>;
 
 /// The detector contract states a failure as [`BeatDetectError`]; the model
 /// states it as [`BeatError`]. This is the owner's own rendering.
-fn detect_error(error: BeatError) -> BeatDetectError {
+fn detect_error(error: &BeatError) -> BeatDetectError {
     BeatDetectError::Detect {
         reason: error.to_string(),
     }
@@ -76,10 +76,7 @@ where
                     if remaining.is_zero() {
                         None
                     } else {
-                        match self.receiver.recv_timeout(remaining) {
-                            Ok(item) => Some(item),
-                            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
-                        }
+                        self.receiver.recv_timeout(remaining).ok()
                     }
                 }
             };
@@ -216,7 +213,7 @@ where
         }
         self.model
             .decode_chunk_logits(&layout, &logits)
-            .map_err(detect_error)
+            .map_err(|error| detect_error(&error))
     }
 }
 
@@ -228,7 +225,7 @@ where
         let prepared = self
             .model
             .prepare_mel_chunks(mono_window)
-            .map_err(detect_error)?;
+            .map_err(|error| detect_error(&error))?;
         self.submit_prepared(prepared)
     }
 }
