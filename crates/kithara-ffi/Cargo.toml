@@ -224,7 +224,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 unimock = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-kithara = { workspace = true, features = ["test", "decode", "mock", "signal"] }
+kithara = { workspace = true, features = ["test", "decode", "link", "mock", "render", "signal", "sync"] }
 kithara-test-utils = { workspace = true, features = ["test", "mock", "subscriber"] }
 unimock = { workspace = true }
 wasm-bindgen-test = { workspace = true }

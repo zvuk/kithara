@@ -121,10 +121,26 @@ struct PlaybackNode<'a> {
 }
 
 impl PlaybackNode<'_> {
+    fn actual_position(self) -> f64 {
+        if self.shown.published.is_some() {
+            self.shown.actual_position().unwrap_or(0.0)
+        } else {
+            self.shown.position.max(0.0)
+        }
+    }
+
+    fn duration(self) -> f64 {
+        if self.shown.published.is_some() {
+            self.shown.published_duration().unwrap_or(0.0)
+        } else {
+            self.shown.duration.max(0.0)
+        }
+    }
+
     fn normalized(self) -> f64 {
-        let duration = self.shown.duration.max(0.0);
+        let duration = self.duration();
         if duration > 0.0 {
-            (self.shown.position / duration).clamp(0.0, 1.0)
+            (self.actual_position() / duration).clamp(0.0, 1.0)
         } else {
             0.0
         }
@@ -148,9 +164,17 @@ impl_child_node!(PlaybackNode<'a>, |this, segment, _scope| {
             cues: &[],
         }),
         "playing" => ReadValue::Bool(this.shown.playing),
-        "synced" => ReadValue::Bool(this.shown.synced),
-        "position_secs" => ReadValue::Scalar(this.shown.position.max(0.0)),
-        "duration_secs" => ReadValue::Scalar(this.shown.duration.max(0.0)),
+        "synced" => ReadValue::Bool(this.shown.sync_actual()),
+        "sync_requested" => ReadValue::Bool(this.shown.sync_requested()),
+        "sync_status" => ReadValue::Text(&this.cache.sync_status),
+        "actual_available" => ReadValue::Bool(this.shown.consumed().is_some()),
+        "seek_pending" => ReadValue::Bool(this.shown.requested_position().is_some()),
+        "transition_superseded" => ReadValue::Bool(this.shown.superseded_transition().is_some()),
+        "requested_position_secs" => {
+            ReadValue::Scalar(this.shown.requested_position()?.as_secs_f64().max(0.0))
+        }
+        "position_secs" => ReadValue::Scalar(this.actual_position()),
+        "duration_secs" => ReadValue::Scalar(this.duration()),
         "position_normalized" => ReadValue::Scalar(this.normalized()),
         "tempo" => ReadValue::Text(&this.cache.tempo),
         "bpm" => ReadValue::Text(&this.cache.bpm),

@@ -1491,7 +1491,6 @@ fn deck_snapshot(letter: &'static str, index: usize, playing: bool) -> DeckSnaps
         .strip(MixStrip::new(index, 2))
         .eq_bands(vec![GainDb::default(); EqMode::default().bands().len()])
         .tempo(TempoPercent::DEFAULT)
-        .synced(false)
         .settings(TrackSettings::default())
         .state(&shown)
         .build()
@@ -2808,7 +2807,8 @@ mod answered {
                         })
             }
             "deck.eq.mode" => matches!(answer, Some(Message::SetEqMode(_))),
-            "recording.cut"
+            "deck.transport.seek_normalized"
+            | "recording.cut"
             | "ui.notice.dismiss"
             | "ui.open_url.show"
             | "ui.open_url.close"
@@ -2838,7 +2838,6 @@ mod answered {
             }
             "deck.transport.prev" => matches!(msg, DeckMsg::Prev),
             "deck.transport.next" => matches!(msg, DeckMsg::Next),
-            "deck.transport.seek_normalized" => matches!(msg, DeckMsg::SeekTo(_)),
             "deck.tempo.rate" | "deck.tempo.reset" => {
                 matches!(msg, DeckMsg::SetTempo(_))
             }
@@ -5502,6 +5501,10 @@ mod size_stability {
                 "settings.value.queue.settings.gapless"
                 | "deck.playback.playing"
                 | "deck.playback.synced"
+                | "deck.playback.sync_requested"
+                | "deck.playback.actual_available"
+                | "deck.playback.seek_pending"
+                | "deck.playback.transition_superseded"
                 | "deck.eq.selected"
                 | "deck.key.locked"
                 | "deck.stream.variant_active"
@@ -5518,6 +5521,7 @@ mod size_stability {
                 | "deck.signal_path.stage_active" => Some(ReadValue::Bool(self.playing)),
                 "ui.layouts.active"
                 | "deck.track.title"
+                | "deck.playback.sync_status"
                 | "deck.signal_path.stage_detail"
                 | "deck.signal_path.stage_label"
                 | "deck.signal_path.stage_status"

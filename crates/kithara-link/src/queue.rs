@@ -1,6 +1,6 @@
 use kithara_bufpool::HasPool;
 use kithara_command::Seq;
-use kithara_play::{Outbox, PlayError, TrackFactory};
+use kithara_play::{Outbox, PlayError, Player, TrackFactory};
 use kithara_queue::Queue;
 use kithara_signal::{FrameCount, SessionFrame};
 
@@ -58,6 +58,17 @@ where
         let sent = sync_tracks(self.tracks_mut(), on, out)?;
         self.factory_mut().set_synced(on);
         Ok(sent)
+    }
+
+    fn sync_requested(&self) -> bool {
+        if let Some(current) = self.current()
+            && let Some(shown) = self
+                .tracks_active()
+                .find(|track| track.snapshot().as_ref().item == current.id)
+        {
+            return shown.synced();
+        }
+        self.factory().synced()
     }
 
     delegate::delegate! {

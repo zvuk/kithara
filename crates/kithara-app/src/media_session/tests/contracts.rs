@@ -131,7 +131,6 @@ fn bare_deck(letter: &'static str) -> DeckSnapshot {
         .strip(MixStrip::new(0, 1))
         .eq_bands(Vec::new())
         .tempo(TempoPercent::DEFAULT)
-        .synced(false)
         .settings(TrackSettings::default())
         .state(&UiState::empty())
         .build()

@@ -395,7 +395,6 @@ mod tests {
                     .strip(MixStrip::new(0, 1))
                     .eq_bands(vec![GainDb::default(); EqMode::default().bands().len()])
                     .tempo(TempoPercent::DEFAULT)
-                    .synced(false)
                     .settings(TrackSettings::default())
                     .state(&ui)
                     .build(),

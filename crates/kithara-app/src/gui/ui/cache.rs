@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use kithara::{
     analysis::Waveform,
     platform::tokio::runtime::Handle,
-    play::{CrossfadeLength, Pitch},
+    play::{CrossfadeLength, Pitch, SyncStatus},
     ui::{draw::Pt, render::WaveBucket},
 };
 use num_traits::cast::ToPrimitive;
@@ -111,6 +111,7 @@ pub(in crate::gui) struct DeckCache {
     pub(in crate::gui) quality: String,
     pub(in crate::gui) remain: String,
     pub(in crate::gui) subtitle: String,
+    pub(in crate::gui) sync_status: String,
     pub(in crate::gui) tempo: String,
     pub(in crate::gui) transpose: String,
     pub(in crate::gui) wave: Vec<WaveBucket>,
@@ -185,14 +186,25 @@ impl DeckCache {
                 .and_then(|track| track.metadata().artwork.as_ref()),
             runtime,
         );
-        self.tempo = format_tempo(deck.speed);
+        let displayed_speed = if deck.published.is_some() {
+            deck.actual_speed()
+        } else {
+            Some(deck.speed)
+        };
+        self.tempo = format_tempo(displayed_speed);
         self.transpose = format_transpose(
             deck.warp_controls_available
                 .then(|| deck.settings.controls().pitch()),
         );
-        self.bpm = format_bpm(deck.analysis.bpm, deck.speed);
+        self.bpm = format_bpm(deck.analysis.bpm, displayed_speed);
         self.remain = format_remain(deck);
-        self.subtitle = track_subtitle(deck);
+        self.sync_status = format_sync(deck);
+        let base_subtitle = track_subtitle(deck);
+        self.subtitle = if self.sync_status != "SYNC OFF" {
+            format!("{} \u{b7} {base_subtitle}", self.sync_status)
+        } else {
+            base_subtitle
+        };
         self.quality = format_quality(deck);
         self.refresh_wave(deck.analysis.artifacts.as_ref());
     }
@@ -232,9 +244,35 @@ fn format_quality(deck: &DeckSnapshot) -> String {
     }
 }
 
-fn format_tempo(speed: f32) -> String {
-    let tenths = (f32::from(TempoPercent::at_speed(speed)) * 10.0).round();
-    format!("{:+.1}%", tenths / 10.0 + 0.0)
+fn format_sync(deck: &DeckSnapshot) -> String {
+    match deck.sync().map(|sync| sync.status) {
+        Some(SyncStatus::WaitingForGrid { .. }) => "SYNC WAITING".to_owned(),
+        Some(SyncStatus::Preparing) => "SYNC PREPARING".to_owned(),
+        Some(SyncStatus::Scheduled { at }) => format!("SYNC AT {}", i64::from(at)),
+        Some(SyncStatus::Correcting { .. }) => "SYNC CORRECTING".to_owned(),
+        Some(SyncStatus::On) => {
+            if deck.sync_actual() {
+                "SYNC ON".to_owned()
+            } else {
+                "SYNC PREPARING".to_owned()
+            }
+        }
+        Some(SyncStatus::Unsyncable) => "SYNC UNAVAILABLE".to_owned(),
+        None if deck.sync_requested() => "SYNC REQUESTED".to_owned(),
+        Some(SyncStatus::Off) | None => "SYNC OFF".to_owned(),
+    }
+}
+
+fn format_tempo(speed: Option<f32>) -> String {
+    const EM_DASH: char = '\u{2014}';
+
+    speed.map_or_else(
+        || EM_DASH.to_string(),
+        |speed| {
+            let tenths = (f32::from(TempoPercent::at_speed(speed)) * 10.0).round();
+            format!("{:+.1}%", tenths / 10.0 + 0.0)
+        },
+    )
 }
 
 fn pitch_shift(pitch: Option<Pitch>) -> i8 {
@@ -251,14 +289,25 @@ fn format_transpose(pitch: Option<Pitch>) -> String {
     }
 }
 
-fn format_bpm(source: Option<f32>, speed: f32) -> String {
+fn format_bpm(source: Option<f32>, speed: Option<f32>) -> String {
     const EM_DASH: char = '\u{2014}';
 
-    source.map_or_else(|| EM_DASH.to_string(), |bpm| format!("{:.1}", bpm * speed))
+    match (source, speed) {
+        (Some(bpm), Some(speed)) => format!("{:.1}", bpm * speed),
+        _ => EM_DASH.to_string(),
+    }
 }
 
 fn format_remain(deck: &DeckSnapshot) -> String {
-    let left = (deck.duration - deck.position).max(0.0);
+    let (duration, position) = if deck.published.is_some() {
+        (
+            deck.published_duration().unwrap_or(0.0),
+            deck.actual_position().unwrap_or(0.0),
+        )
+    } else {
+        (deck.duration, deck.position)
+    };
+    let left = (duration - position).max(0.0);
     let total = left.floor().to_u64().unwrap_or(0);
     format!("{}{:02}:{:02}", consts::MINUS_SIGN, total / 60, total % 60)
 }
@@ -404,8 +453,9 @@ mod tests {
 
     #[kithara::test]
     fn a_speed_just_under_one_reads_as_no_tempo_change() {
-        assert_eq!(format_tempo(1.0 - f32::EPSILON), "+0.0%");
-        assert_eq!(format_tempo(1.05), "+5.0%");
+        assert_eq!(format_tempo(Some(1.0 - f32::EPSILON)), "+0.0%");
+        assert_eq!(format_tempo(Some(1.05)), "+5.0%");
+        assert_eq!(format_tempo(None), "\u{2014}");
     }
 
     #[kithara::test]
@@ -427,7 +477,6 @@ mod tests {
             .strip(MixStrip::new(0, 1))
             .eq_bands(Vec::new())
             .tempo(TempoPercent::DEFAULT)
-            .synced(false)
             .settings(TrackSettings::default())
             .warp_controls_available(true)
             .state(ui)

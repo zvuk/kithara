@@ -29,7 +29,7 @@ use tracing::{error, warn};
 
 use crate::{
     analysis::{AnalysisEvent, AnalysisHandle, GridState, TrackArtifacts},
-    pools::{AppPools, AppQueueControl},
+    pools::{AppPools, AppQueueControl, AppQueueSnapshot},
     signal::SignalObservation,
 };
 
@@ -316,23 +316,38 @@ impl StateController {
     /// Refreshes continuous values (position, duration, volume, current track,
     /// active variant) from the queue.
     pub fn refresh_continuous(&self) {
-        let position = self.queue.position_seconds().unwrap_or(0.0);
-        let duration = self.queue.duration_seconds().unwrap_or(0.0);
-        let queue = &self.queue;
-        let abr = queue.current_abr_handle();
-        let current_variant = abr.as_ref().and_then(AbrHandle::current_variant);
-        let variants = abr
+        let published = self.queue.snapshot();
+        self.refresh_from(&published);
+    }
+
+    fn refresh_from(&self, published: &AppQueueSnapshot) {
+        let consumed = published.track.as_ref().filter(|track| {
+            track.consumed_epoch.is_some()
+                && track
+                    .mark
+                    .is_some_and(|mark| mark.lane.segment == track.segment)
+        });
+        let position = published.position_seconds().unwrap_or(0.0);
+        let duration = published
+            .track
             .as_ref()
-            .map_or_else(Default::default, AbrHandle::variants);
-        let mode = abr.as_ref().and_then(AbrHandle::mode);
+            .and_then(|track| track.duration)
+            .map_or(0.0, |duration| duration.as_secs_f64());
+        let abr = published
+            .track
+            .as_ref()
+            .and_then(|track| track.abr.as_ref());
+        let current_variant = abr.and_then(AbrHandle::current_variant);
+        let variants = abr.map_or_else(Default::default, AbrHandle::variants);
+        let mode = abr.and_then(AbrHandle::mode);
         let mut st = self.state.lock();
-        st.playing = queue.is_playing();
-        st.volume = f32::from(queue.mix_settings().volume());
-        st.speed = queue.default_rate();
+        st.playing = published.is_playing();
+        st.volume = f32::from(published.mix_settings().volume());
+        st.speed = consumed.map_or_else(|| published.default_rate(), |track| track.speed);
         st.position = position;
         st.duration = duration;
-        st.engine_load = queue.engine_load();
-        if let Some(idx) = queue.current_index() {
+        st.engine_load = published.engine_load();
+        if let Some(idx) = published.current_index() {
             st.current_track_index = Some(idx);
         }
         st.current_variant = current_variant
@@ -342,7 +357,9 @@ impl StateController {
         st.abr_mode = mode;
         st.active_variant = current_variant;
         drop(st);
-        self.publish_dj_events();
+        if consumed.is_some() {
+            self.publish_dj_events();
+        }
     }
 }
 

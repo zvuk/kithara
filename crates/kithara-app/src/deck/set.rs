@@ -98,7 +98,12 @@ impl DeckSet {
                     error!(%error, "return to previous track failed");
                 }
             }
-            DeckCmd::SeekFraction(fraction) => record.seek(fraction),
+            DeckCmd::SeekTrack {
+                item,
+                signal_origin,
+                segment,
+                to,
+            } => record.seek_track(item, signal_origin, segment, to),
             #[cfg(not(target_arch = "wasm32"))]
             DeckCmd::SeekBy(delta) => record.seek_by(delta),
             #[cfg(not(target_arch = "wasm32"))]
@@ -125,7 +130,7 @@ impl DeckSet {
                 variant,
                 resolved,
             } => record.set_quality(track, variant, resolved, config),
-            DeckCmd::ToggleSync => Self::toggle_sync(&self.host, record),
+            DeckCmd::ToggleSync => Self::toggle_sync(&self.host, record.id()),
             DeckCmd::Pitch(step) => record.step_pitch(step),
         }
     }
@@ -302,12 +307,9 @@ impl DeckSet {
             .collect()
     }
 
-    fn toggle_sync(host: &AppHost, record: &mut DeckRecord) {
-        let deck = record.id();
-        let on = !record.shows_sync();
-        match host.ask(LinkedHostCommand::Sync { deck, on }) {
-            Ok(_) => record.sync_landed(on),
-            Err(error) => error!(%deck, on, %error, "sync refused"),
+    fn toggle_sync(host: &AppHost, deck: DeckId) {
+        if let Err(error) = host.ask(LinkedHostCommand::ToggleSync { deck }) {
+            error!(%deck, %error, "sync refused");
         }
     }
 }

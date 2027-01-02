@@ -5,15 +5,20 @@ use kithara::{
     effects::{GainDb, eq::EqBandConfig},
     events::TrackId,
     host::{DeckId, HostOwned},
-    platform::CancelToken,
-    play::{
-        DeckFxChange, Pitch, PitchStep, PlayError, ResourcePrep, RouteKnob, TrackSettings,
-        TrackSettingsChange, WarpControls,
+    platform::{
+        CancelToken,
+        sync::Arc,
+        time::{Duration, Instant},
     },
-    queue::{QueueConfig, QueueConfigPatch, QueueError, Transition},
+    play::{
+        DeckFxChange, Pitch, PitchStep, PlayError, Position, ResourcePrep, RouteKnob, SyncStatus,
+        TrackSettings, TrackSettingsChange, WarpControls,
+    },
+    queue::{QueueCommand, QueueConfig, QueueConfigPatch, QueueError, Transition},
+    signal::SegmentId,
 };
 use kithara_app_library::{Playable, ResolvedStream};
-use kithara_command::{Seq, When};
+use kithara_command::{Refused, Seq, When};
 use kithara_config::Configure;
 use media_seq::MediaSeq;
 use num_traits::ToPrimitive;
@@ -25,7 +30,7 @@ use crate::{
     config::AppConfig,
     engine::DeckSnapshot,
     mix::MixStrip,
-    pools::{self, AppHost, AppQueue, AppQueueControl, AppQueueSnapshot},
+    pools::{self, AppHost, AppPools, AppQueue, AppQueueControl, AppQueueSnapshot},
     signal::{SignalOutputContext, applied_eq_active, loaded_signal_origin},
     state::{GridPost, StateController},
 };
@@ -41,8 +46,7 @@ pub struct DeckRecord {
     media_seq: MediaSeq,
     zero_positions: [ZeroPosition; 4],
     controller: StateController,
-    tempo: TempoPercent,
-    synced: bool,
+    tempo: Option<TempoPercent>,
 }
 
 #[derive(Default)]
@@ -198,8 +202,7 @@ impl DeckRecord {
             catalogue: Catalog::default(),
             media_seq: MediaSeq::default(),
             zero_positions: Default::default(),
-            tempo: TempoPercent::DEFAULT,
-            synced: false,
+            tempo: None,
         })
     }
 
@@ -233,20 +236,41 @@ impl DeckRecord {
         Ok(admitted)
     }
 
-    pub(super) fn seek(&mut self, fraction: f64) {
-        if !fraction.is_finite() {
-            return;
-        }
-        let Some(duration) = self.queue().duration_seconds() else {
-            debug!(fraction, "seek dropped: the track has no duration yet");
-            return;
+    fn seek_bound(&mut self, command: QueueCommand<AppPools>) {
+        let mut ticket = match self.queue().post(command) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                error!(%error, "bound seek failed");
+                return;
+            }
         };
-
-        let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
-
-        self.seek_to(target);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            match ticket.wait_until(deadline) {
+                Ok(Ok(_)) => {
+                    self.refresh();
+                    media_seq::bump_seek_seq(&mut self.media_seq);
+                    return;
+                }
+                Ok(Err(Refused::Owner(error))) => {
+                    debug!(%error, "stale or refused bound seek");
+                    return;
+                }
+                Ok(Err(Refused::Unanswered)) => {
+                    error!("bound seek unanswered");
+                    return;
+                }
+                Err(pending) if Instant::now() >= deadline => {
+                    drop(pending);
+                    error!("bound seek timed out");
+                    return;
+                }
+                Err(pending) => ticket = pending,
+            }
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn seek_to(&mut self, target: f64) -> bool {
         if let Err(error) = self.queue().seek(target) {
             error!(%error, "seek failed");
@@ -255,6 +279,21 @@ impl DeckRecord {
         self.refresh();
         media_seq::bump_seek_seq(&mut self.media_seq);
         true
+    }
+
+    pub(super) fn seek_track(
+        &mut self,
+        item: TrackId,
+        signal_origin: u64,
+        segment: SegmentId,
+        to: Position,
+    ) {
+        self.seek_bound(QueueCommand::SeekTrack {
+            item,
+            signal_origin,
+            segment,
+            to,
+        });
     }
 
     pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
@@ -313,18 +352,14 @@ impl DeckRecord {
             .queue()
             .configure_track(TrackSettingsChange::Speed(tempo.speed()))
         {
-            Ok(()) => self.tempo = tempo,
+            Ok(()) => self.tempo = Some(tempo),
             Err(e) => error!(speed = tempo.speed(), error = %e, "tempo refused"),
         }
     }
 
-    pub(super) fn shows_sync(&self) -> bool {
-        self.queue().follows_host().unwrap_or(self.synced)
-    }
-
     pub(crate) fn snapshot(
         &mut self,
-        published: &AppQueueSnapshot,
+        published: &Arc<AppQueueSnapshot>,
         mut signal_output: SignalOutputContext,
     ) -> DeckSnapshot {
         let mut zero_positions = [0.0; 4];
@@ -337,25 +372,51 @@ impl DeckRecord {
             Some(amount)
         });
         let filter = published.mix_settings().filter();
-        let synced = self.shows_sync();
+        let sync_default = matches!(published.sync_default, Some(true));
+        let sync_owns_tempo = published
+            .track
+            .as_ref()
+            .and_then(|track| track.sync)
+            .map_or(sync_default, |sync| {
+                matches!(
+                    sync.status,
+                    SyncStatus::WaitingForGrid { .. }
+                        | SyncStatus::Preparing
+                        | SyncStatus::Scheduled { .. }
+                        | SyncStatus::Correcting { .. }
+                        | SyncStatus::On
+                )
+            });
+        if sync_owns_tempo {
+            self.tempo = None;
+        }
+        let actual_speed = published
+            .track
+            .as_ref()
+            .filter(|track| {
+                track.consumed_epoch.is_some()
+                    && track
+                        .mark
+                        .is_some_and(|mark| mark.lane.segment == track.segment)
+            })
+            .map(|track| track.speed);
+        let tempo = self
+            .tempo
+            .or_else(|| actual_speed.map(TempoPercent::at_speed))
+            .unwrap_or(TempoPercent::DEFAULT);
         let queue = self.queue();
         signal_output.active_source = loaded_signal_origin(queue);
         signal_output.crossfade_active = queue.is_crossfading();
         signal_output.eq_active = applied_eq_active(queue);
         signal_output.pitch = queue.applied_controls().as_ref().map(WarpControls::pitch);
         self.controller.read(|state| {
-            let tempo = if self.synced && !synced {
-                TempoPercent::at_speed(state.speed)
-            } else {
-                self.tempo
-            };
             let mut snap = DeckSnapshot::builder()
                 .id(self.id())
                 .letter(self.letter)
                 .strip(self.strip)
                 .eq_bands(self.eq_bands.clone())
                 .tempo(tempo)
-                .synced(synced)
+                .published(Arc::clone(published))
                 .settings(queue.track_settings())
                 .warp_controls_available(queue.warp_controls().is_some())
                 .signal_output(&signal_output)
@@ -378,13 +439,6 @@ impl DeckRecord {
     pub(super) fn step_pitch(&self, step: PitchStep) {
         if let Err(error) = self.queue().step_pitch(step) {
             error!(deck = %self.id(), ?step, %error, "pitch step refused");
-        }
-    }
-
-    pub(super) fn sync_landed(&mut self, on: bool) {
-        self.synced = on;
-        if !on {
-            self.set_tempo(TempoPercent::at_speed(self.queue().default_rate()));
         }
     }
 

@@ -6,8 +6,9 @@ use ::kithara::{
     decode::TrackMetadata,
     effects::{Ceiling, GainDb},
     host::HostSettingsChange,
-    platform::{time::Duration, tokio::runtime::Handle},
-    play::{AppliedDither, ConversionPreservation, Pitch, RouteKnob, TrackSettings},
+    platform::{sync::Arc, time::Duration, tokio::runtime::Handle},
+    play::{AppliedDither, ConversionPreservation, Pitch, Position, RouteKnob, TrackSettings},
+    signal::SessionFrame,
     ui::{
         render::{
             ReadValue::{self, Bool, Scalar, Stereo, Text},
@@ -112,11 +113,17 @@ impl Fixture {
             })
             .collect();
 
+        let session_frame = shown
+            .decks
+            .iter()
+            .filter_map(DeckSnapshot::session_frame)
+            .max();
+
         ReadRoot {
             audio: AudioNode::new(shown),
             settings: SettingsNode::new(&self.settings, shown),
             decks,
-            clock: ClockNode::new("124.00", 124.0),
+            clock: ClockNode::new("124.00", 124.0, session_frame),
             library: LibraryNode::new(&self.library, true),
             source: SourcesNode::new(&self.library, &self.facts),
             engine,
@@ -156,7 +163,6 @@ impl Fixture {
                     .strip(MixStrip::new(at, count))
                     .eq_bands(eq_bands.clone())
                     .tempo(TempoPercent::DEFAULT)
-                    .synced(false)
                     .settings(TrackSettings::default())
                     .warp_controls_available(true)
                     .state(ui)
@@ -510,8 +516,16 @@ async fn the_read_tree_answers_every_key_the_renderer_asks_for(short_wav: String
         }
     });
     let synthesized = DERIVED.into_iter().map(|id| format!("{id}@deck=b"));
+    let mut published = queue.snapshot().as_ref().clone();
+    published.session_frame = Some(SessionFrame::new(48_000));
+    published.requested_position = Some(Position::from_secs(2));
+    let published = Arc::new(published);
+
     let mut unowned: Vec<String> = documented.chain(synthesized).collect();
-    for mut fixture in [covered, fixture_in(EqMode::FourBand)] {
+    for (index, mut fixture) in [covered, fixture_in(EqMode::FourBand)]
+        .into_iter()
+        .enumerate()
+    {
         fixture.library.set_column_width("startup", "artist", 200.0);
         let mut shown = fixture.shown();
         shown.decks[0].analysis.key = Some(MusicalKey {
@@ -519,10 +533,20 @@ async fn the_read_tree_answers_every_key_the_renderer_asks_for(short_wav: String
             tonic: PitchClass::A,
         });
         shown.decks.iter_mut().for_each(stamp_shared);
+        if index == 0 {
+            shown.decks[0].published = Some(Arc::clone(&published));
+        }
         shown.fx = test_fixture::studio_rack();
         shown.decks[0].routes[2] = Some(RouteKnob::default());
         let root = fixture.root(&shown);
         let walk = Walk::new(&root);
+        if index == 0 {
+            assert_eq!(walk.get("clock.session_frame"), Some(Scalar(48_000.0)));
+            assert_eq!(
+                walk.get("deck.playback.requested_position_secs@deck=a"),
+                Some(Scalar(2.0))
+            );
+        }
         unowned.retain(|key| walk.get(key).is_none());
     }
     assert!(unowned.is_empty(), "no owner answers {unowned:?}");
@@ -532,6 +556,11 @@ async fn the_read_tree_answers_every_key_the_renderer_asks_for(short_wav: String
     let shown = fixture.shown();
     let root = fixture.root(&shown);
     let walk = Walk::new(&root);
+    assert_eq!(walk.get("clock.session_frame"), None);
+    assert_eq!(
+        walk.get("deck.playback.requested_position_secs@deck=a"),
+        None
+    );
     assert_eq!(walk.get("deck.playback.tempo@deck=a"), Some(Text("+2.0%")),);
     assert_eq!(walk.get("deck.playback.tempo@deck=b"), Some(Text("-1.0%")),);
     assert_eq!(

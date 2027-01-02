@@ -130,7 +130,7 @@ fn build_snap(
     let b = DeckSnapshot::builder().id(::kithara::host::DeckId::allocate().expect("id"));
     let b = b.letter("a").strip(MixStrip::new(0, 1));
     let b = b.eq_bands(eq.to_vec()).tempo(TempoPercent::DEFAULT);
-    let b = b.synced(false).settings(cfg);
+    let b = b.settings(cfg);
     let b = b.warp_controls_available(true).signal_output(&out);
     b.state(ctx.0).maybe_catalogue(ctx.1).build()
 }
