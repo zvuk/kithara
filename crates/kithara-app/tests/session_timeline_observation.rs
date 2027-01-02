@@ -711,6 +711,9 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
             transition: Transition::None,
         })
         .expect("the queue accepts the replacement selection");
+    let _ = control
+        .post(QueueCommand::Pause { at: When::Next })
+        .expect("the queue accepts pause on replacement");
     let switched = rig
         .wait(&control, true, "the replacement voice shows", |snapshot| {
             control
@@ -720,6 +723,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
                     .track
                     .as_ref()
                     .is_some_and(|track| track.item == second)
+                && !snapshot.is_playing()
         })
         .await;
     assert_eq!(
