@@ -6,6 +6,7 @@ use std::{
 
 use kithara::{
     analysis::{AnalysisOutcome, JsonFields},
+    decode::DecoderBackend,
     platform::tokio::sync::mpsc,
 };
 use tempfile::NamedTempFile;
@@ -23,6 +24,7 @@ impl<W: Write> Sink<W> {
         mut records: mpsc::Receiver<TrackResult>,
         format: OutputFormat,
         fields: JsonFields,
+        backend: DecoderBackend,
         include_raw_beats: bool,
     ) -> Result<(bool, W), RunError> {
         let mut success = true;
@@ -36,7 +38,10 @@ impl<W: Write> Sink<W> {
                     if self.directory.is_some() {
                         encode::json_file(&track, &outcome, fields)?.map(|bytes| ("json", bytes))
                     } else {
-                        Some(("json", encode::json_line(&track, &outcome, fields)?))
+                        Some((
+                            "json",
+                            encode::json_line(&track, &outcome, fields, backend)?,
+                        ))
                     }
                 }
                 OutputFormat::Binary => {

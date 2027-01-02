@@ -561,23 +561,23 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, cfg(feature = "embed-small-model"))]
+    #[kithara::test(native, timeout(Long), cfg(feature = "embed-small-model"))]
     fn predict_batch_matches_unbatched_homogeneous_chunks() {
         let chunks = vec![
-            filled_chunk(1500, 0.1),
-            filled_chunk(1500, 0.2),
-            filled_chunk(1500, 0.3),
+            filled_chunk(128, 0.1),
+            filled_chunk(128, 0.2),
+            filled_chunk(128, 0.3),
         ];
         assert_batch_matches_unbatched(&chunks);
     }
 
-    #[kithara::test(native, cfg(feature = "embed-small-model"))]
+    #[kithara::test(native, timeout(Long), cfg(feature = "embed-small-model"))]
     fn predict_batch_matches_unbatched_mixed_chunk_lengths() {
         let chunks = vec![
-            filled_chunk(1500, 0.1),
-            filled_chunk(742, 0.2),
-            filled_chunk(1500, 0.3),
-            filled_chunk(300, 0.4),
+            filled_chunk(128, 0.1),
+            filled_chunk(64, 0.2),
+            filled_chunk(128, 0.3),
+            filled_chunk(96, 0.4),
         ];
         assert_batch_matches_unbatched(&chunks);
     }

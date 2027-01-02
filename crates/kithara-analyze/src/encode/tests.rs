@@ -11,6 +11,7 @@ use kithara::{
         BeatArtifact, BeatSnapshot, BeatState, Bucket, JsonFields, KeyEstimate, Mode, MusicalKey,
         PitchClass, RangeSet, TrackAnalysis, Waveform,
     },
+    decode::DecoderBackend,
     platform::{CancelScope, time::Duration},
 };
 use kithara_test_fixtures::assets;
@@ -20,7 +21,7 @@ use super::{binary, json_file, json_line};
 use crate::{
     Args, Batch,
     analysis::{Engine, jobs},
-    input::{Artifact, Track, json_fields},
+    input::{Artifact, Track, decoder_backend, json_fields},
 };
 
 fn publication() -> AnalysisProgress {
@@ -103,6 +104,7 @@ fn full_record_preserves_every_artifact_and_confidence() {
             &track(),
             &Ok(AnalysisOutcome::Complete(progress)),
             selected(),
+            DecoderBackend::Symphonia,
         )
         .expect("encode"),
     )
@@ -110,6 +112,18 @@ fn full_record_preserves_every_artifact_and_confidence() {
     assert_eq!(record["id"], "t1");
     assert_eq!(record["src"], "/music/one.flac");
     assert_eq!(record["status"], "complete");
+    assert_eq!(record["decoder_backend"], "symphonia");
+    assert_eq!(record["source"]["sample_rate"], 48_000);
+    assert_eq!(record["source"]["media_origin_s"], 0.0);
+    assert_eq!(record["source"]["extent_frames"], 96_000);
+    assert_eq!(record["coverage"], json!([[0, 96_000]]));
+    assert_eq!(record["missing"], json!([]));
+    assert_eq!(record["fingerprint"]["waveform"], "wave:fold10:v3");
+    assert_eq!(record["fingerprint"]["beat"], "beat:test");
+    assert_eq!(record["fingerprint"]["key"], "key:test");
+    assert_eq!(record["beat"]["bpm"], 120.0);
+    assert!(record["grid"].is_object());
+    assert!(record["grid_support"]["clean_spans"].is_array());
     assert_eq!(record["analysis"]["id"], "t1");
     assert_eq!(record["analysis"]["sr"], 48_000);
     assert_eq!(record["analysis"]["origin"], 0.0);
@@ -168,9 +182,16 @@ fn failures_and_cancellations_never_export_the_last_publication() {
         ),
     ];
     for (outcome, status) in cases {
-        let record: Value =
-            serde_json::from_slice(&json_line(&track(), &Ok(outcome), selected()).expect("encode"))
-                .expect("json");
+        let record: Value = serde_json::from_slice(
+            &json_line(
+                &track(),
+                &Ok(outcome),
+                selected(),
+                DecoderBackend::default(),
+            )
+            .expect("encode"),
+        )
+        .expect("json");
         assert_eq!(record["status"], status);
         assert_eq!(
             record.as_object().expect("object").len(),
@@ -218,6 +239,7 @@ fn incomplete_record_keeps_gaps_and_an_unmapped_origin() {
             &track(),
             &Ok(AnalysisOutcome::Incomplete(progress)),
             selected(),
+            DecoderBackend::default(),
         )
         .expect("encode"),
     )
@@ -244,9 +266,10 @@ fn an_incomplete_binary_record_reads_back_with_the_json_missing_ranges() {
     let outcome = Ok(AnalysisOutcome::Incomplete(
         AnalysisProgress::try_from(analysis).expect("settled"),
     ));
-    let record: Value =
-        serde_json::from_slice(&json_line(&track(), &outcome, selected()).expect("json"))
-            .expect("record");
+    let record: Value = serde_json::from_slice(
+        &json_line(&track(), &outcome, selected(), DecoderBackend::default()).expect("json"),
+    )
+    .expect("record");
     let bytes = binary(&track(), &outcome, selected(), false)
         .expect("encode")
         .expect("a settled pass has a document");
@@ -351,6 +374,7 @@ async fn silence_has_a_null_key_and_the_key_fingerprint() {
             &batch.tracks[0],
             &result,
             json_fields(&batch.args.artifacts),
+            decoder_backend(&batch.args),
         )
         .expect("encode"),
     )
