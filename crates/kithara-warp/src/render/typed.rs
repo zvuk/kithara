@@ -623,6 +623,7 @@ where
         }
         caps.rate_envelope()
             .largest_request_at(self.speed, src, out)
+            .as_ref()
             .map(ElasticRequest::output_frames)
             .ok_or(ElasticError::InvalidRate(self.speed))
     }
