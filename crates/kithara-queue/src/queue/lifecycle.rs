@@ -1485,7 +1485,11 @@ mod analysis_tests {
     use std::num::NonZeroU32;
 
     use axum::{Router, http::StatusCode, routing::get};
-    use kithara_analysis::{AnalysisToken, TrackAnalysis};
+    use bytes::Bytes;
+    use kithara_analysis::{
+        AnalysisToken, BeatArtifact, BeatSnapshot, BeatState, JsonFields, KeyEstimate, Mode,
+        MusicalKey, PitchClass, TrackAnalysis,
+    };
     use kithara_assets::AssetStore;
     use kithara_audio::{AudioObserver, AudioObserverSlot};
     use kithara_download::{Downloader, DownloaderConfig};
@@ -1498,9 +1502,10 @@ mod analysis_tests {
         tokio::{runtime::Handle, sync::watch},
     };
     use kithara_play::{
-        ArtifactRequest, ArtifactState, ResourceConfig, ResourceSrc, mock, mock::DeckRig,
+        AnalysisFormat, AnalysisSource, ArtifactState, MAX_ARTIFACT_BYTES, ResourceConfig,
+        ResourceSrc, mock, mock::DeckRig,
     };
-    use kithara_test_utils::{TestHttpServer, kithara};
+    use kithara_test_utils::{TestHttpServer, TestTempDir, kithara, temp_dir};
 
     use super::*;
     use crate::{
@@ -1600,8 +1605,12 @@ mod analysis_tests {
             }
         }
 
-        fn url(&self, path: &str) -> ResourceSrc {
-            ResourceSrc::Url(self.server.url(path))
+        fn url(&self, path: &str) -> AnalysisSource {
+            AnalysisSource::Url {
+                url: self.server.url(path),
+                format: AnalysisFormat::Binary,
+                headers: None,
+            }
         }
 
         fn hits(&self, name: &str) -> usize {
@@ -1625,19 +1634,22 @@ mod analysis_tests {
 
     fn source(
         audio: &str,
-        analysis: Option<ResourceSrc>,
+        analysis: Option<AnalysisSource>,
         store: &AssetStore<TestPools>,
         downloader: &Downloader,
     ) -> TrackSource<TestPools> {
         ResourceConfig::for_src(ResourceSrc::parse(audio).expect("BUG: valid audio URL"))
             .store(store.clone())
             .downloader(downloader.clone())
-            .maybe_analysis(analysis.map(|src| ArtifactRequest { src, headers: None }))
+            .maybe_analysis(analysis)
             .build()
             .into()
     }
 
-    fn analysis(queue: &Queue<TestPools>, id: TrackId) -> ArtifactState<TrackAnalysis> {
+    fn analysis(
+        queue: &Queue<TestPools>,
+        id: TrackId,
+    ) -> ArtifactState<TrackAnalysis<Option<NonZeroU32>>> {
         queue
             .tracks
             .records()
@@ -1649,7 +1661,7 @@ mod analysis_tests {
             .clone()
     }
 
-    fn revision(state: &ArtifactState<TrackAnalysis>) -> Option<u64> {
+    fn revision(state: &ArtifactState<TrackAnalysis<Option<NonZeroU32>>>) -> Option<u64> {
         match state {
             ArtifactState::Ready(analysis) => Some(analysis.revision()),
             ArtifactState::NotRequested | ArtifactState::Loading | ArtifactState::Failed => None,
@@ -1945,7 +1957,9 @@ mod analysis_tests {
             id,
             read: 1,
             analysis: Some(Arc::new(
-                TrackAnalysis::try_from(late.as_slice()).expect("BUG: the late document reads"),
+                TrackAnalysis::try_from(late.as_slice())
+                    .expect("BUG: the late document reads")
+                    .into(),
             )),
         });
 
@@ -2028,5 +2042,175 @@ mod analysis_tests {
         for (id, _, expected) in tracks {
             assert_eq!(revision(&analysis(&queue, id)), Some(expected));
         }
+    }
+
+    fn grid_and_key_snapshot(revision: u64) -> TrackAnalysis {
+        let key = KeyEstimate::new(
+            MusicalKey {
+                tonic: PitchClass::A,
+                mode: Mode::Minor,
+            },
+            0.85,
+        )
+        .expect("BUG: fixture strength is in range");
+        TrackAnalysis::builder()
+            .token(AnalysisToken::from("queued"))
+            .source_sample_rate(NonZeroU32::new(48_000).expect("BUG: non-zero rate"))
+            .media_origin(Duration::ZERO)
+            .extent(96_000)
+            .coverage(std::iter::once(0..96_000).collect())
+            .beat(BeatSnapshot::new(
+                BeatArtifact::new(
+                    120.0,
+                    vec![(0, Some(0.9)), (24_000, Some(0.9)), (48_000, Some(0.9))],
+                    vec![],
+                ),
+                BeatState::Final,
+                vec![],
+            ))
+            .key(key)
+            .settled(true)
+            .revision(revision)
+            .build()
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn queue_reads_all_four_analysis_source_variants(
+        #[by_ref] worker_owner: &WorkerOwner,
+        temp_dir: TestTempDir,
+    ) {
+        let snapshot = grid_and_key_snapshot(4);
+        let mut binary = Vec::new();
+        snapshot
+            .write_to(&mut binary)
+            .expect("BUG: binary v1 encodes");
+        let partial_json = snapshot
+            .to_json(JsonFields::GRID | JsonFields::KEY)
+            .expect("BUG: JSON v1 encodes");
+
+        let file_path = temp_dir.path().join("track.analysis.json");
+        std::fs::write(&file_path, &partial_json).expect("BUG: write fixture file");
+
+        let served = Served::new().await;
+        let (store, downloader) = (make_store(), downloader(5));
+        let (mut queue, mut rig) = make_queue(&worker_owner.0);
+        let mut events = queue.bus.subscribe::<QueueEvent>();
+
+        let file_id = TrackId(1);
+        let url_id = TrackId(2);
+        let json_id = TrackId(3);
+        let bin_id = TrackId(4);
+
+        queue.insert_entry(
+            file_id,
+            ResourceConfig::for_src(
+                ResourceSrc::parse("https://audio.example/file.mp3").expect("BUG: valid audio URL"),
+            )
+            .store(store.clone())
+            .analysis(AnalysisSource::File {
+                path: file_path,
+                format: AnalysisFormat::Json,
+            })
+            .build()
+            .into(),
+            Position::ZERO,
+            Placement::Append,
+        );
+        queue.insert_entry(
+            url_id,
+            source(
+                "https://audio.example/url.mp3",
+                Some(served.url("/a")),
+                &store,
+                &downloader,
+            ),
+            Position::ZERO,
+            Placement::Append,
+        );
+        queue.insert_entry(
+            json_id,
+            ResourceConfig::for_src(
+                ResourceSrc::parse("https://audio.example/json.mp3").expect("BUG: valid audio URL"),
+            )
+            .store(store.clone())
+            .analysis(AnalysisSource::Json(Arc::from(partial_json.as_str())))
+            .build()
+            .into(),
+            Position::ZERO,
+            Placement::Append,
+        );
+        queue.insert_entry(
+            bin_id,
+            ResourceConfig::for_src(
+                ResourceSrc::parse("https://audio.example/bin.mp3").expect("BUG: valid audio URL"),
+            )
+            .store(store.clone())
+            .analysis(AnalysisSource::Binary(Bytes::from(binary)))
+            .build()
+            .into(),
+            Position::ZERO,
+            Placement::Append,
+        );
+
+        answered(&mut queue, &mut rig, &[file_id, url_id, json_id, bin_id]).await;
+
+        for id in [file_id, json_id, bin_id] {
+            let ArtifactState::Ready(ready) = analysis(&queue, id) else {
+                panic!("expected ready analysis for {id:?}");
+            };
+            assert_eq!(ready.grid(), snapshot.grid());
+            assert_eq!(ready.musical_key(), snapshot.musical_key());
+            assert!(ready.waveform().is_none());
+        }
+        assert_eq!(revision(&analysis(&queue, url_id)), Some(1));
+        assert_eq!(analysis_changes(&mut queue, &mut events).len(), 8);
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn oversized_inline_analysis_source_transitions_to_failed(
+        #[by_ref] worker_owner: &WorkerOwner,
+    ) {
+        let store = make_store();
+        let (mut queue, mut rig) = make_queue(&worker_owner.0);
+        let json_id = TrackId(1);
+        let bin_id = TrackId(2);
+
+        queue.insert_entry(
+            json_id,
+            ResourceConfig::for_src(
+                ResourceSrc::parse("https://audio.example/big-json.mp3")
+                    .expect("BUG: valid audio URL"),
+            )
+            .store(store.clone())
+            .analysis(AnalysisSource::Json(Arc::from(
+                " ".repeat(MAX_ARTIFACT_BYTES + 1),
+            )))
+            .build()
+            .into(),
+            Position::ZERO,
+            Placement::Append,
+        );
+        queue.insert_entry(
+            bin_id,
+            ResourceConfig::for_src(
+                ResourceSrc::parse("https://audio.example/big-bin.mp3")
+                    .expect("BUG: valid audio URL"),
+            )
+            .store(store)
+            .analysis(AnalysisSource::Binary(Bytes::from(vec![
+                0_u8;
+                MAX_ARTIFACT_BYTES
+                    + 1
+            ])))
+            .build()
+            .into(),
+            Position::ZERO,
+            Placement::Append,
+        );
+
+        answered(&mut queue, &mut rig, &[json_id, bin_id]).await;
+
+        assert!(matches!(analysis(&queue, json_id), ArtifactState::Failed));
+        assert!(matches!(analysis(&queue, bin_id), ArtifactState::Failed));
     }
 }

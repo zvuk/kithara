@@ -51,6 +51,32 @@ pub enum ArtifactLoadError {
     Scheme { kind: &'static str, scheme: String },
 }
 
+pub(super) enum DecodeFn<T> {
+    Owned(fn(Vec<u8>) -> Result<T, String>),
+    Borrowed(fn(&[u8]) -> Result<T, String>),
+}
+
+impl<T> Clone for DecodeFn<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for DecodeFn<T> {}
+
+pub(super) struct DecodeSpec<T> {
+    pub(super) kind: &'static str,
+    pub(super) decode: DecodeFn<T>,
+}
+
+impl<T> Clone for DecodeSpec<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for DecodeSpec<T> {}
+
 /// The I/O a track lends its artifact documents. Holds its shared
 /// downloader, asset store, audio headers, and cancel token.
 ///
@@ -60,7 +86,7 @@ pub struct ArtifactFetch<'a, S, B: Default = PlaybackResamplerBackend>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    config: &'a ResourceConfig<S, B>,
+    pub(super) config: &'a ResourceConfig<S, B>,
 }
 
 impl<'a, S, B: Default> ArtifactFetch<'a, S, B>
@@ -99,14 +125,20 @@ where
             return Err(ArtifactLoadError::Cancelled { kind: T::KIND });
         }
         let bytes = match src {
-            ResourceSrc::Path(path) => read_file::<T>(path.clone()).await?,
+            ResourceSrc::Path(path) => read_file(path.clone(), T::KIND).await?,
             ResourceSrc::Url(url) => {
-                check_scheme::<T>(url)?;
-                self.download::<T>(url, self.headers_for(url), cancel)
+                check_scheme(url, T::KIND)?;
+                self.download(url, self.headers_for(url), cancel, T::KIND)
                     .await?
             }
         };
-        decode(bytes)
+        decode_bytes(
+            bytes,
+            DecodeSpec {
+                kind: T::KIND,
+                decode: DecodeFn::Owned(T::decode),
+            },
+        )
     }
 
     /// Read the document `request` names, under `cancel`.
@@ -150,7 +182,17 @@ where
             return Err(ArtifactLoadError::Cancelled { kind: T::KIND });
         }
         match &request.src {
-            ResourceSrc::Path(path) => checked(decode(read_file::<T>(path.clone()).await?)?, check),
+            ResourceSrc::Path(path) => checked(
+                decode_bytes(
+                    read_file(path.clone(), T::KIND).await?,
+                    DecodeSpec {
+                        kind: T::KIND,
+                        decode: DecodeFn::Owned(T::decode),
+                    },
+                )?,
+                T::KIND,
+                Some(check),
+            ),
             ResourceSrc::Url(url) => {
                 self.read_stored(url, request.headers.as_ref(), cancel, check)
                     .await
@@ -169,35 +211,59 @@ where
         T: ArtifactDocument + Send + 'static,
         F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
-        check_scheme::<T>(url)?;
-        let store = self.config.store();
+        check_scheme(url, T::KIND)?;
         let key = self
             .config
             .asset_key(&AssetResource::Url(url.clone()))
-            .map_err(|error| fetch_failure::<T>(url, error))?;
+            .map_err(|error| fetch_failure(url, T::KIND, error))?;
+        let spec = DecodeSpec {
+            kind: T::KIND,
+            decode: DecodeFn::Owned(T::decode),
+        };
+        self.read_stored_key(key, url, headers, cancel, spec, Some(check))
+            .await
+    }
+
+    pub(super) async fn read_stored_key<T, F>(
+        &self,
+        key: ResourceKey,
+        url: &Url,
+        headers: Option<&Headers>,
+        cancel: &CancelToken,
+        spec: DecodeSpec<T>,
+        check: Option<F>,
+    ) -> Result<T, ArtifactLoadError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
+    {
+        let kind = spec.kind;
+        check_scheme(url, kind)?;
+        let store = self.config.store();
         loop {
             match store
                 .acquire_resource(&key, None)
-                .map_err(|error| fetch_failure::<T>(url, error))?
+                .map_err(|error| fetch_failure(url, kind, error))?
             {
                 AcquisitionResult::Ready(reader) => {
-                    return self.take_stored(reader, &key, url, check).await;
+                    return self.take_stored(reader, &key, url, spec, check).await;
                 }
                 AcquisitionResult::Pending(writer) => {
-                    return self.fill(writer, url, headers, cancel, check).await;
+                    return self.fill(writer, url, headers, cancel, spec, check).await;
                 }
                 AcquisitionResult::Joined(reader) => {
                     tokio::select! {
                         biased;
                         () = cancel.cancelled() => {
-                            return Err(ArtifactLoadError::Cancelled { kind: T::KIND });
+                            return Err(ArtifactLoadError::Cancelled { kind });
                         }
                         () = reader.writer_released() => {}
                     }
                 }
                 _ => {
-                    return Err(fetch_failure::<T>(
+                    return Err(fetch_failure(
                         url,
+                        kind,
                         "the store answered with an acquisition this build does not read",
                     ));
                 }
@@ -210,18 +276,20 @@ where
         reader: AssetReader<S>,
         key: &ResourceKey,
         url: &Url,
-        check: F,
+        spec: DecodeSpec<T>,
+        check: Option<F>,
     ) -> Result<T, ArtifactLoadError>
     where
-        T: ArtifactDocument + Send + 'static,
+        T: Send + 'static,
         F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
         let stored_url = url.clone();
-        let read = task::spawn_blocking(move || stored_bytes::<T, _>(&reader, &stored_url))
+        let kind = spec.kind;
+        let read = task::spawn_blocking(move || stored_bytes(&reader, &stored_url, kind))
             .await
-            .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?;
-        let rejected = match read.and_then(decode::<T>) {
-            Ok(document) => return checked(document, check),
+            .map_err(|_| ArtifactLoadError::Cancelled { kind })?;
+        let rejected = match read.and_then(|bytes| decode_bytes(bytes, spec)) {
+            Ok(document) => return checked(document, kind, check),
             Err(
                 error @ (ArtifactLoadError::Decode { .. } | ArtifactLoadError::TooLarge { .. }),
             ) => error,
@@ -239,33 +307,36 @@ where
         url: &Url,
         headers: Option<&Headers>,
         cancel: &CancelToken,
-        check: F,
+        spec: DecodeSpec<T>,
+        check: Option<F>,
     ) -> Result<T, ArtifactLoadError>
     where
-        T: ArtifactDocument + Send + 'static,
+        T: Send + 'static,
         F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
+        let kind = spec.kind;
         let downloaded = self
-            .download::<T>(url, headers.cloned(), Some(cancel))
+            .download(url, headers.cloned(), Some(cancel), kind)
             .await;
         let (url, cancel) = (url.clone(), cancel.clone());
-        task::spawn_blocking(move || settle(writer, downloaded, &url, &cancel, check))
+        task::spawn_blocking(move || settle(writer, downloaded, &url, &cancel, spec, check))
             .await
-            .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?
+            .map_err(|_| ArtifactLoadError::Cancelled { kind })?
     }
 
-    async fn download<T: ArtifactDocument>(
+    async fn download(
         &self,
         url: &Url,
         headers: Option<Headers>,
         cancel: Option<&CancelToken>,
+        kind: &'static str,
     ) -> Result<Vec<u8>, ArtifactLoadError> {
         let downloader =
             self.config
                 .downloader
                 .as_ref()
                 .ok_or_else(|| ArtifactLoadError::NoDownloader {
-                    kind: T::KIND,
+                    kind,
                     url: url.clone(),
                 })?;
         let scope = CancelScope::new(cancel.cloned());
@@ -285,40 +356,39 @@ where
             let body = handle
                 .execute(cmd)
                 .await
-                .map_err(|error| net_failure::<T>(url, error))?
+                .map_err(|error| net_failure(url, kind, error))?
                 .body;
             body.collect()
                 .await
                 .map(Vec::from)
-                .map_err(|error| net_failure::<T>(url, error))
+                .map_err(|error| net_failure(url, kind, error))
         };
         tokio::select! {
             biased;
-            () = token.cancelled() => Err(ArtifactLoadError::Cancelled { kind: T::KIND }),
+            () = token.cancelled() => Err(ArtifactLoadError::Cancelled { kind }),
             downloaded = fetch => downloaded,
         }
     }
 }
 
-fn stored_bytes<T, R>(reader: &R, url: &Url) -> Result<Vec<u8>, ArtifactLoadError>
+fn stored_bytes<R>(reader: &R, url: &Url, kind: &'static str) -> Result<Vec<u8>, ArtifactLoadError>
 where
-    T: ArtifactDocument,
     R: ReadSide,
 {
     let len = reader
         .len()
-        .ok_or_else(|| fetch_failure::<T>(url, "the stored document has no length"))?;
+        .ok_or_else(|| fetch_failure(url, kind, "the stored document has no length"))?;
     if len > MAX_ARTIFACT_BYTES as u64 {
         return Err(ArtifactLoadError::TooLarge {
             bytes: len,
-            kind: T::KIND,
+            kind,
             limit: MAX_ARTIFACT_BYTES,
         });
     }
-    let mut bytes = vec![0; usize::try_from(len).map_err(|error| fetch_failure::<T>(url, error))?];
+    let mut bytes = vec![0; usize::try_from(len).map_err(|error| fetch_failure(url, kind, error))?];
     let read = reader
         .read_at(0, &mut bytes)
-        .map_err(|error| fetch_failure::<T>(url, error))?;
+        .map_err(|error| fetch_failure(url, kind, error))?;
     bytes.truncate(read);
     Ok(bytes)
 }
@@ -328,13 +398,14 @@ fn settle<T, S, F>(
     downloaded: Result<Vec<u8>, ArtifactLoadError>,
     url: &Url,
     cancel: &CancelToken,
-    check: F,
+    spec: DecodeSpec<T>,
+    check: Option<F>,
 ) -> Result<T, ArtifactLoadError>
 where
-    T: ArtifactDocument,
     S: HasPool<u8> + Send + Sync + 'static,
     F: FnOnce(&T) -> Result<(), String>,
 {
+    let kind = spec.kind;
     let bytes = match downloaded {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -345,17 +416,17 @@ where
     let len = bytes.len() as u64;
     if let Err(error) = writer.write_at(0, &bytes) {
         writer.fail(error.to_string());
-        return Err(fetch_failure::<T>(url, error));
+        return Err(fetch_failure(url, kind, error));
     }
-    match decode::<T>(bytes).and_then(|document| checked(document, check)) {
+    match decode_bytes(bytes, spec).and_then(|document| checked(document, kind, check)) {
         Ok(_) if cancel.is_cancelled() => {
             writer.fail("the read was cancelled".to_owned());
-            Err(ArtifactLoadError::Cancelled { kind: T::KIND })
+            Err(ArtifactLoadError::Cancelled { kind })
         }
         Ok(document) => {
             writer
                 .commit(Some(len))
-                .map_err(|error| fetch_failure::<T>(url, error))?;
+                .map_err(|error| fetch_failure(url, kind, error))?;
             Ok(document)
         }
         Err(error) => {
@@ -365,68 +436,75 @@ where
     }
 }
 
-fn decode<T: ArtifactDocument>(bytes: Vec<u8>) -> Result<T, ArtifactLoadError> {
-    T::decode(bytes).map_err(|reason| ArtifactLoadError::Decode {
+fn decode_bytes<T>(bytes: Vec<u8>, spec: DecodeSpec<T>) -> Result<T, ArtifactLoadError> {
+    let result = match spec.decode {
+        DecodeFn::Owned(decode) => decode(bytes),
+        DecodeFn::Borrowed(decode) => decode(&bytes),
+    };
+    result.map_err(|reason| ArtifactLoadError::Decode {
         reason,
-        kind: T::KIND,
+        kind: spec.kind,
     })
 }
 
-fn checked<T: ArtifactDocument, F: FnOnce(&T) -> Result<(), String>>(
+fn checked<T, F: FnOnce(&T) -> Result<(), String>>(
     document: T,
-    check: F,
+    kind: &'static str,
+    check: Option<F>,
 ) -> Result<T, ArtifactLoadError> {
-    check(&document).map_err(|reason| ArtifactLoadError::Decode {
-        reason,
-        kind: T::KIND,
-    })?;
+    if let Some(check) = check {
+        check(&document).map_err(|reason| ArtifactLoadError::Decode { reason, kind })?;
+    }
     Ok(document)
 }
 
-fn check_scheme<T: ArtifactDocument>(url: &Url) -> Result<(), ArtifactLoadError> {
+fn check_scheme(url: &Url, kind: &'static str) -> Result<(), ArtifactLoadError> {
     if matches!(url.scheme(), "http" | "https") {
         return Ok(());
     }
     Err(ArtifactLoadError::Scheme {
-        kind: T::KIND,
+        kind,
         scheme: url.scheme().to_owned(),
     })
 }
 
-fn fetch_failure<T: ArtifactDocument>(url: &Url, reason: impl Display) -> ArtifactLoadError {
+fn fetch_failure(url: &Url, kind: &'static str, reason: impl Display) -> ArtifactLoadError {
     ArtifactLoadError::Fetch {
-        kind: T::KIND,
+        kind,
         src: url.to_string(),
         reason: reason.to_string(),
     }
 }
 
-fn net_failure<T: ArtifactDocument>(url: &Url, error: NetError) -> ArtifactLoadError {
+fn net_failure(url: &Url, kind: &'static str, error: NetError) -> ArtifactLoadError {
     match error {
-        NetError::Cancelled => ArtifactLoadError::Cancelled { kind: T::KIND },
+        NetError::Cancelled => ArtifactLoadError::Cancelled { kind },
         NetError::TooLarge { bytes, .. } => ArtifactLoadError::TooLarge {
             bytes,
-            kind: T::KIND,
+            kind,
             limit: MAX_ARTIFACT_BYTES,
         },
-        error => fetch_failure::<T>(url, error),
+        error => fetch_failure(url, kind, error),
     }
 }
 
-async fn read_file<T: ArtifactDocument>(path: PathBuf) -> Result<Vec<u8>, ArtifactLoadError> {
+pub(super) async fn read_file(
+    path: PathBuf,
+    kind: &'static str,
+) -> Result<Vec<u8>, ArtifactLoadError> {
     let display = path.display().to_string();
     let read = task::spawn_blocking(move || read_capped(&path))
         .await
-        .map_err(|_| ArtifactLoadError::Cancelled { kind: T::KIND })?;
+        .map_err(|_| ArtifactLoadError::Cancelled { kind })?;
     match read {
         Ok(Capped::Bytes(bytes)) => Ok(bytes),
         Ok(Capped::TooLarge { bytes }) => Err(ArtifactLoadError::TooLarge {
             bytes,
-            kind: T::KIND,
+            kind,
             limit: MAX_ARTIFACT_BYTES,
         }),
         Err(error) => Err(ArtifactLoadError::Fetch {
-            kind: T::KIND,
+            kind,
             src: display,
             reason: error.to_string(),
         }),

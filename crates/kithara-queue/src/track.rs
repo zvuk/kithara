@@ -518,6 +518,8 @@ where
 
 #[cfg(feature = "sources")]
 mod sources {
+    use std::num::NonZeroU32;
+
     use kithara_analysis::TrackAnalysis;
     use kithara_beat::BeatGridModel;
     use kithara_bufpool::HasPool;
@@ -526,7 +528,7 @@ mod sources {
     use kithara_platform::{CancelToken, sync::Arc};
     pub(super) use kithara_play::ResourceConfig;
     use kithara_play::{
-        ArtifactRequest, ArtifactState, BeatGridSource, ResourceSrc, SourceProtocol,
+        AnalysisSource, ArtifactState, BeatGridSource, ResourceSrc, SourceProtocol,
     };
 
     use super::{SourceChange, TrackEntry, TrackRecord, TrackSource, Tracks};
@@ -538,10 +540,10 @@ mod sources {
     pub(super) type ArtifactReads = u64;
     pub(super) type BeatGridSlot = Option<Result<Arc<BeatGridModel>, String>>;
     pub(super) type ProtocolSlot = Option<SourceProtocol>;
-    pub(super) type TrackAnalysisState = ArtifactState<TrackAnalysis>;
+    pub(super) type TrackAnalysisState = ArtifactState<TrackAnalysis<Option<NonZeroU32>>>;
 
     pub(super) struct RecordSources {
-        analysis: ArtifactState<TrackAnalysis>,
+        analysis: TrackAnalysisState,
         analysis_read: Option<ArtifactClaim>,
         beat_grid: BeatGridSlot,
         beat_grid_read: Option<ArtifactClaim>,
@@ -670,7 +672,7 @@ mod sources {
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
+        pub(crate) fn analysis(&self) -> Option<&AnalysisSource> {
             match self {
                 Self::Config(config) => config.analysis(),
                 Self::Uri(_) | Self::Opener { .. } => None,
@@ -749,14 +751,13 @@ mod sources {
             let record = self.record_mut(id)?;
             drop(record.sources.analysis_read.take());
             let read = match &record.source {
-                TrackSource::Config(config) => config.analysis().map(|request| AnalysisRead {
+                TrackSource::Config(config) if config.analysis().is_some() => Some(AnalysisRead {
                     id,
                     number,
                     token: master.child(),
                     config: (**config).clone(),
-                    request: request.clone(),
                 }),
-                TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
+                TrackSource::Config(_) | TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
             };
             let state = match &read {
                 Some(read) => {
@@ -816,7 +817,7 @@ mod sources {
             &mut self,
             id: TrackId,
             read: u64,
-            analysis: Option<Arc<TrackAnalysis>>,
+            analysis: Option<Arc<TrackAnalysis<Option<NonZeroU32>>>>,
         ) {
             let Some(record) = self.record_mut(id) else {
                 return;
@@ -873,7 +874,7 @@ mod sources {
             to self {
                 #[expr($.and_then(|record| record.source.analysis().cloned()))]
                 #[call(find)]
-                pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
+                pub(crate) fn analysis_request(&self, id: TrackId) -> Option<AnalysisSource>;
                 #[expr($?.source.beat_grid().cloned())]
                 #[call(find)]
                 pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;

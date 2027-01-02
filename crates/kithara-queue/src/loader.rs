@@ -4,7 +4,6 @@ use kithara_play::{LoadRefusal, SourceFailureKind, find_net_cause};
 
 #[cfg(feature = "sources")]
 mod sources {
-    use kithara_analysis::TrackAnalysis;
     use kithara_assets::AssetStore;
     use kithara_audio::AudioObserver;
     use kithara_bufpool::HasPool;
@@ -290,14 +289,14 @@ mod sources {
             number,
             token,
             config,
-            request,
         } = read;
         let analysis = match config
             .artifact_fetch()
-            .read::<TrackAnalysis>(&request, &token)
+            .read_configured_analysis(&token)
             .await
         {
-            Ok(analysis) => Some(Arc::new(analysis)),
+            Ok(Some(analysis)) => Some(Arc::new(analysis)),
+            Ok(None) => None,
             Err(error @ ArtifactLoadError::Cancelled { .. }) => {
                 debug!(?id, %error, "the track's analysis read was cancelled");
                 None
@@ -505,8 +504,8 @@ mod tests {
         tokio::runtime::Handle as RuntimeHandle,
     };
     use kithara_play::{
-        ArtifactRequest, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceLoad, ResourcePrep,
-        ResourceSrc, mock,
+        AnalysisFormat, AnalysisSource, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceLoad,
+        ResourcePrep, ResourceSrc, mock,
     };
     use kithara_render::{LaneProtocol, LaneStart, Open};
     use kithara_test_utils::{TestTempDir, kithara, temp_dir};
@@ -590,8 +589,14 @@ mod tests {
         let src = ResourceSrc::parse("https://example.com/a.mp3").expect("valid url");
         let mut headers = Headers::default();
         headers.insert("X-Analysis", "token");
-        let request = ArtifactRequest {
-            src: ResourceSrc::parse("https://analysis.example/a").expect("valid request url"),
+        let ResourceSrc::Url(url) =
+            ResourceSrc::parse("https://analysis.example/a").expect("valid request url")
+        else {
+            panic!("expected URL source");
+        };
+        let request = AnalysisSource::Url {
+            url,
+            format: AnalysisFormat::Binary,
             headers: Some(headers),
         };
         let given = ResourceConfig::for_src(src)

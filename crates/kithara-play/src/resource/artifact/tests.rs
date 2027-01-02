@@ -7,8 +7,12 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
+use bytes::Bytes;
 use futures::stream;
-use kithara_analysis::{AnalysisToken, BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis};
+use kithara_analysis::{
+    AnalysisToken, BeatArtifact, BeatSnapshot, BeatState, JsonFields, KeyEstimate, Mode,
+    MusicalKey, PitchClass, TrackAnalysis,
+};
 use kithara_assets::{AssetResource, AssetResourceState, AssetStore, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_net::{Headers, HttpClient, NetOptions};
@@ -22,7 +26,8 @@ use kithara_test_utils::{TestHttpServer, TestTempDir, bufpool::pools, kithara, t
 use url::Url;
 
 use super::{
-    ArtifactDocument, ArtifactLoadError, ArtifactRequest, BeatGridSource, Cover, MAX_ARTIFACT_BYTES,
+    AnalysisFormat, AnalysisSource, ArtifactDocument, ArtifactLoadError, ArtifactRequest,
+    BeatGridSource, Cover, MAX_ARTIFACT_BYTES, analysis::analysis_store_key,
 };
 use crate::{
     resource::{ResourceConfig, ResourceSrc},
@@ -965,4 +970,535 @@ async fn a_cancelled_read_reports_itself_cancelled() {
         "{error}"
     );
     assert_eq!(served.requests.count(), 0);
+}
+
+fn analysis_with_grid_and_key() -> TrackAnalysis {
+    let key = KeyEstimate::new(
+        MusicalKey {
+            tonic: PitchClass::A,
+            mode: Mode::Minor,
+        },
+        0.875,
+    )
+    .expect("BUG: fixture strength is in range");
+    TrackAnalysis::builder()
+        .token(AnalysisToken::from("unified"))
+        .source_sample_rate(NonZeroU32::new(48_000).expect("BUG: non-zero rate"))
+        .media_origin(Duration::from_millis(25))
+        .extent(96_000)
+        .coverage(std::iter::once(0..96_000).collect())
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(
+                120.0,
+                vec![(6_000, Some(0.9)), (30_000, None), (54_000, Some(0.8))],
+                vec![],
+            ),
+            BeatState::Final,
+            vec![],
+        ))
+        .key(key)
+        .settled(true)
+        .revision(5)
+        .build()
+}
+
+fn json_document(snapshot: &TrackAnalysis) -> String {
+    snapshot
+        .to_json(JsonFields::all())
+        .expect("BUG: snapshot encodes to JSON v1")
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_accepts_all_four_source_variants_in_binary_and_json(temp_dir: TestTempDir) {
+    let expected = analysis_with_grid_and_key();
+    let mut binary = Vec::new();
+    expected
+        .write_to(&mut binary)
+        .expect("BUG: binary v1 encodes");
+    let json = json_document(&expected);
+
+    let bin_path = temp_dir.path().join("track.analysis");
+    let json_path = temp_dir.path().join("track.analysis.json");
+    fs::write(&bin_path, &binary).expect("BUG: write binary fixture");
+    fs::write(&json_path, &json).expect("BUG: write json fixture");
+
+    let bin_server = Served::new(binary.clone()).await;
+    let json_server = Served::new(json.as_bytes().to_vec()).await;
+
+    let sources = [
+        AnalysisSource::File {
+            path: bin_path,
+            format: AnalysisFormat::Binary,
+        },
+        AnalysisSource::File {
+            path: json_path,
+            format: AnalysisFormat::Json,
+        },
+        AnalysisSource::Url {
+            url: bin_server.url(),
+            format: AnalysisFormat::Binary,
+            headers: None,
+        },
+        AnalysisSource::Url {
+            url: json_server.url(),
+            format: AnalysisFormat::Json,
+            headers: None,
+        },
+        AnalysisSource::Json(Arc::from(json.as_str())),
+        AnalysisSource::Binary(Bytes::from(binary)),
+    ];
+
+    let config = track(audio(), memory_store());
+    for source in sources {
+        let got = config
+            .artifact_fetch()
+            .read_analysis(&source, &CancelToken::never())
+            .await
+            .expect("BUG: analysis source reads");
+        assert_eq!(got.grid(), expected.grid());
+        assert_eq!(got.musical_key(), expected.musical_key());
+        assert_eq!(got.revision(), expected.revision());
+        assert!(got.waveform().is_none());
+    }
+    assert_eq!(bin_server.requests.count(), 1);
+    assert_eq!(json_server.requests.count(), 1);
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_inline_sources_need_no_downloader() {
+    let expected = analysis_with_grid_and_key();
+    let partial_json = expected
+        .to_json(JsonFields::GRID | JsonFields::KEY)
+        .expect("BUG: partial JSON encodes");
+    let mut binary = Vec::new();
+    expected
+        .write_to(&mut binary)
+        .expect("BUG: binary v1 encodes");
+
+    let config = ResourceConfig::<TestPools>::for_src(audio())
+        .store(memory_store())
+        .build();
+
+    let from_json = config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Json(Arc::from(partial_json.as_str())),
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: inline JSON reads without downloader");
+    assert_eq!(from_json.grid(), expected.grid());
+    assert_eq!(from_json.musical_key(), expected.musical_key());
+    assert!(from_json.waveform().is_none());
+
+    let from_binary = config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Binary(Bytes::from(binary)),
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: inline binary reads without downloader");
+    assert_eq!(from_binary.grid(), expected.grid());
+    assert_eq!(from_binary.musical_key(), expected.musical_key());
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_rejects_mismatched_format_without_fallback(temp_dir: TestTempDir) {
+    let expected = analysis_with_grid_and_key();
+    let mut binary = Vec::new();
+    expected
+        .write_to(&mut binary)
+        .expect("BUG: binary v1 encodes");
+    let json = json_document(&expected);
+
+    let bin_path = temp_dir.path().join("binary.bin");
+    let json_path = temp_dir.path().join("json.json");
+    fs::write(&bin_path, &binary).expect("BUG: write binary fixture");
+    fs::write(&json_path, &json).expect("BUG: write json fixture");
+
+    let bin_server = Served::new(binary).await;
+    let json_server = Served::new(json.as_bytes().to_vec()).await;
+
+    let config = track(audio(), disk_store(&temp_dir));
+    let fetch = config.artifact_fetch();
+
+    for source in [
+        AnalysisSource::File {
+            path: json_path,
+            format: AnalysisFormat::Binary,
+        },
+        AnalysisSource::File {
+            path: bin_path,
+            format: AnalysisFormat::Json,
+        },
+        AnalysisSource::Url {
+            url: json_server.url(),
+            format: AnalysisFormat::Binary,
+            headers: None,
+        },
+        AnalysisSource::Url {
+            url: bin_server.url(),
+            format: AnalysisFormat::Json,
+            headers: None,
+        },
+    ] {
+        assert!(matches!(
+            fetch.read_analysis(&source, &CancelToken::never()).await,
+            Err(ArtifactLoadError::Decode { kind, .. }) if kind == "analysis"
+        ));
+    }
+
+    let bin_key = analysis_store_key(&config, &json_server.url(), AnalysisFormat::Binary)
+        .expect("BUG: store key mints");
+    assert!(!matches!(
+        config.store().resource_state(&bin_key),
+        Ok(AssetResourceState::Committed { .. })
+    ));
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_rejects_oversized_inline_inputs_before_decoding() {
+    let config = ResourceConfig::<TestPools>::for_src(audio())
+        .store(memory_store())
+        .build();
+    let fetch = config.artifact_fetch();
+
+    assert!(matches!(
+        fetch
+            .read_analysis(
+                &AnalysisSource::Json(Arc::from(" ".repeat(MAX_ARTIFACT_BYTES + 1))),
+                &CancelToken::never(),
+            )
+            .await,
+        Err(ArtifactLoadError::TooLarge {
+            limit,
+            ..
+        }) if limit == MAX_ARTIFACT_BYTES
+    ));
+
+    assert!(matches!(
+        fetch
+            .read_analysis(
+                &AnalysisSource::Binary(Bytes::from(vec![0_u8; MAX_ARTIFACT_BYTES + 1])),
+                &CancelToken::never(),
+            )
+            .await,
+        Err(ArtifactLoadError::TooLarge {
+            limit,
+            ..
+        }) if limit == MAX_ARTIFACT_BYTES
+    ));
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_isolates_headers_and_strips_credentials_on_cross_origin_redirect() {
+    let expected = analysis_with_grid_and_key();
+    let json = json_document(&expected);
+    let destination = Served::new(json.into_bytes()).await;
+
+    let same_origin_config = track(ResourceSrc::Url(destination.url()), memory_store());
+    same_origin_config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Url {
+                url: destination.url(),
+                format: AnalysisFormat::Json,
+                headers: None,
+            },
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: anonymous analysis reads");
+    assert!(
+        destination
+            .requests
+            .headers(0)
+            .get("authorization")
+            .is_none(),
+        "audio credentials must not leak onto same-origin analysis URL"
+    );
+
+    let mut explicit = Headers::default();
+    explicit.insert("X-Analysis", "analysis-only");
+    same_origin_config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Url {
+                url: destination.server.url("/other"),
+                format: AnalysisFormat::Json,
+                headers: Some(explicit),
+            },
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: explicit-header analysis reads");
+    let second = destination.requests.headers(1);
+    assert_eq!(
+        second.get("x-analysis").and_then(|v| v.to_str().ok()),
+        Some("analysis-only")
+    );
+    assert!(second.get("authorization").is_none());
+
+    let target = destination.url().to_string();
+    let redirect = TestHttpServer::new(Router::new().route(
+        "/redirect",
+        get(move || {
+            let target = target.clone();
+            async move { (StatusCode::FOUND, [("location", target)]) }
+        }),
+    ))
+    .await;
+    let mut auth = Headers::default();
+    auth.insert("Authorization", "Bearer origin-only");
+    let redirect_config = track(audio(), memory_store());
+    redirect_config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Url {
+                url: redirect.url("/redirect"),
+                format: AnalysisFormat::Json,
+                headers: Some(auth),
+            },
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: redirected analysis reads");
+    assert!(
+        destination
+            .requests
+            .headers(2)
+            .get("authorization")
+            .is_none(),
+        "cross-origin redirect must strip authorization header"
+    );
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_cache_keys_isolate_binary_and_json_on_same_url(temp_dir: TestTempDir) {
+    let expected = analysis_with_grid_and_key();
+    let mut binary = Vec::new();
+    expected
+        .write_to(&mut binary)
+        .expect("BUG: binary v1 encodes");
+    let json = json_document(&expected).into_bytes();
+
+    let hits = Arc::new(Mutex::new(0usize));
+    let server = {
+        let hits = Arc::clone(&hits);
+        let binary = binary.clone();
+        let json = json.clone();
+        TestHttpServer::new(Router::new().route(
+            "/same",
+            get(move |headers: HeaderMap| {
+                let hits = Arc::clone(&hits);
+                let binary = binary.clone();
+                let json = json.clone();
+                async move {
+                    *hits.lock() += 1;
+                    if headers.get("x-want").and_then(|v| v.to_str().ok()) == Some("json") {
+                        json
+                    } else {
+                        binary
+                    }
+                }
+            }),
+        ))
+        .await
+    };
+
+    let config = track(audio(), disk_store(&temp_dir));
+    let fetch = config.artifact_fetch();
+    let url = server.url("/same");
+
+    let mut json_headers = Headers::default();
+    json_headers.insert("X-Want", "json");
+    let bin_source = AnalysisSource::Url {
+        url: url.clone(),
+        format: AnalysisFormat::Binary,
+        headers: None,
+    };
+    let json_source = AnalysisSource::Url {
+        url,
+        format: AnalysisFormat::Json,
+        headers: Some(json_headers),
+    };
+
+    let got_bin = fetch
+        .read_analysis(&bin_source, &CancelToken::never())
+        .await
+        .expect("BUG: binary reads");
+    let got_json = fetch
+        .read_analysis(&json_source, &CancelToken::never())
+        .await
+        .expect("BUG: json reads without colliding with cached binary");
+    assert_eq!(got_bin.revision(), expected.revision());
+    assert_eq!(got_json.revision(), expected.revision());
+    assert_eq!(*hits.lock(), 2);
+
+    let cached_bin = fetch
+        .read_analysis(&bin_source, &CancelToken::never())
+        .await
+        .expect("BUG: cached binary reads");
+    let cached_json = fetch
+        .read_analysis(&json_source, &CancelToken::never())
+        .await
+        .expect("BUG: cached json reads");
+    assert_eq!(cached_bin.revision(), expected.revision());
+    assert_eq!(cached_json.revision(), expected.revision());
+    assert_eq!(*hits.lock(), 2);
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_two_tracks_with_different_audio_urls_share_one_download(
+    temp_dir: TestTempDir,
+) {
+    let expected = analysis_with_grid_and_key();
+    let served = Served::holding_first(json_document(&expected).into_bytes()).await;
+    let store = disk_store(&temp_dir);
+    let track_a = track(
+        ResourceSrc::Url(Url::parse("https://audio.example/track-a.mp3").expect("BUG: valid URL")),
+        store.clone(),
+    );
+    let track_b = track(
+        ResourceSrc::Url(Url::parse("https://audio.example/track-b.mp3").expect("BUG: valid URL")),
+        store,
+    );
+    let source = AnalysisSource::Url {
+        url: served.url(),
+        format: AnalysisFormat::Json,
+        headers: None,
+    };
+    let cancel = CancelToken::never();
+    let fetch_a = track_a.artifact_fetch();
+    let fetch_b = track_b.artifact_fetch();
+
+    let (first, second) = tokio::join!(fetch_a.read_analysis(&source, &cancel), async {
+        served.arrived().await;
+        let mut joined = pin!(fetch_b.read_analysis(&source, &cancel));
+        assert!(
+            futures::poll!(joined.as_mut()).is_pending(),
+            "the second track joins the shared in-flight download"
+        );
+        served.release.open();
+        joined.await
+    });
+
+    assert_eq!(
+        first.expect("BUG: first track decodes").revision(),
+        expected.revision()
+    );
+    assert_eq!(
+        second.expect("BUG: second track decodes").revision(),
+        expected.revision()
+    );
+    assert_eq!(served.requests.count(), 1);
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_preserves_time_only_json_bounds_and_unscored_camelot_key() {
+    let json = r#"{"v":1,"dur":182.0,"complete":true,"key":{"camelot":"8A"},"bounds":{"first_sound":1.25,"last_sound":180.5,"threshold_dbfs":-60.0}}"#;
+    let config = ResourceConfig::<TestPools>::for_src(audio())
+        .store(memory_store())
+        .build();
+
+    let got = config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Json(Arc::from(json)),
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: time-only JSON reads");
+
+    assert_eq!(got.source_sample_rate(), None);
+    assert_eq!(got.key(), None);
+    assert_eq!(
+        got.musical_key(),
+        Some(MusicalKey {
+            tonic: PitchClass::A,
+            mode: Mode::Minor,
+        })
+    );
+    assert_eq!(got.sound_bounds_seconds(), Some((1.25, 180.5, -60.0)));
+    assert_eq!(got.duration_seconds(), Some(182.0));
+    assert!(got.is_complete());
+    assert!(got.active_bounds().is_none());
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_disk_cache_does_not_expose_signed_url_query_parameters(
+    temp_dir: TestTempDir,
+) {
+    let expected = analysis_with_grid_and_key();
+    let served = Served::new(json_document(&expected).into_bytes()).await;
+    let mut signed = served.url();
+    signed.set_query(Some("token=super-secret-sig"));
+
+    let config = track(audio(), disk_store(&temp_dir));
+    let got = config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Url {
+                url: signed,
+                format: AnalysisFormat::Json,
+                headers: None,
+            },
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: signed analysis URL reads");
+    assert_eq!(got.revision(), expected.revision());
+
+    let mut stack = vec![temp_dir.path().to_path_buf()];
+    let mut cached_files = 0usize;
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("BUG: read cache dir") {
+            let path = entry.expect("BUG: dir entry").path();
+            let display = path.to_string_lossy();
+            assert!(
+                !display.contains("super-secret-sig") && !display.contains("token="),
+                "signed query parameter leaked into cache path: {display}"
+            );
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                cached_files += 1;
+            }
+        }
+    }
+    assert!(cached_files > 0, "expected cached analysis file on disk");
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_uses_passed_source_format_independent_of_configured_analysis() {
+    let expected = analysis_with_grid_and_key();
+    let json = json_document(&expected);
+    let mut binary = Vec::new();
+    expected
+        .write_to(&mut binary)
+        .expect("BUG: binary v1 encodes");
+
+    let config = ResourceConfig::<TestPools>::for_src(audio())
+        .store(memory_store())
+        .analysis(AnalysisSource::Json(Arc::from(json.as_str())))
+        .build();
+    let fetch = config.artifact_fetch();
+
+    let configured = fetch
+        .read_configured_analysis(&CancelToken::never())
+        .await
+        .expect("BUG: configured JSON reads")
+        .expect("BUG: configured analysis is present");
+    assert_eq!(configured.revision(), expected.revision());
+
+    let direct = fetch
+        .read_analysis(
+            &AnalysisSource::Binary(Bytes::from(binary)),
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: direct binary read ignores configured JSON decoder");
+    assert_eq!(direct.revision(), expected.revision());
+    assert_eq!(direct.grid(), expected.grid());
 }

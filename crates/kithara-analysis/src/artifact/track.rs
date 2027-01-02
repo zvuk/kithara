@@ -240,3 +240,29 @@ impl<State: track_analysis_builder::IsComplete> TrackAnalysisBuilder<NonZeroU32,
         snapshot
     }
 }
+
+impl From<TrackAnalysis> for TrackAnalysis<Option<NonZeroU32>> {
+    fn from(analysis: TrackAnalysis) -> Self {
+        Self {
+            fingerprint: analysis.fingerprint,
+            token: analysis.token,
+            source_sample_rate: Some(analysis.source_sample_rate),
+            document: analysis.document,
+            media_origin: analysis.media_origin,
+            grid: analysis.grid,
+            grid_confidence: analysis.grid_confidence,
+            beat: analysis.beat,
+            extent: analysis.extent,
+            waveform: analysis.waveform,
+            key: analysis.key,
+            energy: analysis.energy,
+            loudness: analysis.loudness,
+            weighted_loudness: analysis.weighted_loudness,
+            local_peak_rms: analysis.local_peak_rms,
+            active_bounds: analysis.active_bounds,
+            coverage: analysis.coverage,
+            settled: analysis.settled,
+            revision: analysis.revision,
+        }
+    }
+}

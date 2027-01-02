@@ -9,12 +9,14 @@ use crate::error::QueueError;
 
 #[cfg(feature = "sources")]
 mod sources {
+    use std::num::NonZeroU32;
+
     use kithara_analysis::TrackAnalysis;
     use kithara_beat::BeatGridModel;
     use kithara_bufpool::HasPool;
     use kithara_events::TrackId;
     use kithara_platform::{CancelToken, sync::Arc};
-    use kithara_play::{ArtifactRequest, BeatGridSource, ResourceConfig, SourceProtocol};
+    use kithara_play::{BeatGridSource, ResourceConfig, SourceProtocol};
 
     #[doc(hidden)]
     pub enum LoadReport {
@@ -40,7 +42,7 @@ mod sources {
         Analysis {
             id: TrackId,
             read: u64,
-            analysis: Option<Arc<TrackAnalysis>>,
+            analysis: Option<Arc<TrackAnalysis<Option<NonZeroU32>>>>,
         },
         BeatGrid {
             id: TrackId,
@@ -68,7 +70,6 @@ mod sources {
         pub(crate) number: u64,
         pub(crate) token: CancelToken,
         pub(crate) config: ResourceConfig<S>,
-        pub(crate) request: ArtifactRequest,
     }
 
     /// A track's hold on one artifact read: the read's token, a child of

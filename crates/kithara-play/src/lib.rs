@@ -89,9 +89,9 @@ pub use player::{
 };
 #[cfg(feature = "sources")]
 pub use resource::{
-    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
-    BeatGridSource, Cover, MAX_ARTIFACT_BYTES, ResourceConfig, ResourceSrc, SourceProtocol,
-    SourceType,
+    AnalysisFormat, AnalysisSource, ArtifactDocument, ArtifactFetch, ArtifactLoadError,
+    ArtifactRequest, ArtifactState, BeatGridSource, Cover, MAX_ARTIFACT_BYTES, ResourceConfig,
+    ResourceSrc, SourceProtocol, SourceType,
 };
 pub use resource::{
     OpenRequest, OpenedTrack, PlaybackResamplerBackend, Resource, ResourceLane, ResourceLoad,

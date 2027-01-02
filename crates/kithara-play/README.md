@@ -89,13 +89,14 @@ position, lane start, and inbox to the opener.
 ## Integration
 
 `ResourceConfig` carries source and decoder inputs and per-track buffer
-preferences. Its `analysis` field is an `ArtifactRequest`: the address of the
-track's analysis document and the headers its download sends, never the
-audio's. `ArtifactFetch::read` stores that document in the track's asset store
-under `AssetResource::Url(<request URL>)` inside the track's own scope. A stored
-document is read without the network, and a missing one is downloaded once and
-kept only when it reads. A stored document that no longer reads is removed and
-downloaded again. Concurrent reads share one download.
+preferences. Its `analysis` field is an `AnalysisSource`: a file path and
+format, an HTTP(S) URL with format and explicit isolated headers, or inline
+JSON/binary data. `ArtifactFetch::read_analysis` decodes strictly by declared
+format without fallback probing and caches URL documents in the track's asset
+store keyed by URL and format. A stored document is read without the network,
+and a missing one is downloaded once and kept only when it reads. A stored
+document that no longer reads is removed so a subsequent read downloads it
+again. Concurrent reads share one download.
 
 `ArtifactState` is what a track knows of the document. `ResourcePrep` binds the
 worker, session geometry, and Warp policy and creates a `ResourceLoad`; direct
