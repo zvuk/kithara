@@ -88,11 +88,11 @@ impl SignalsmithElastic {
     ///
     /// # Errors
     /// Returns [`ElasticError`] when native preparation or pool allocation fails.
-    pub fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
+    pub fn prepare<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
     where
         S: HasPool<f32>,
     {
-        let (inner, capabilities) = Self::prepare_stretch(&config)?;
+        let (inner, capabilities) = Self::prepare_stretch(config)?;
         let latency = capabilities.latency();
         let prime_window_samples = capabilities.samples(latency.first())?;
         let prime_samples = prime_window_samples

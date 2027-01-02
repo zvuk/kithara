@@ -77,12 +77,12 @@ where
 {
     dispatch_backend!(
         config.backend(),
-        backends::SignalsmithElastic::prepare(config)
+        backends::SignalsmithElastic::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
-        backends::BungeeElastic::prepare(config)
+        backends::BungeeElastic::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
         _rate_engine(config),
-        backends::IdentityElastic::prepare(config)
+        backends::IdentityElastic::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
     )
 }
@@ -102,17 +102,17 @@ where
     dispatch_backend!(
         config.backend(),
         backends::AdaptedElastic::<backends::SignalsmithElastic, T>::prepare_with(
-            config,
+            &config,
             backends::SignalsmithElastic::prepare,
         )
         .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>),
         backends::AdaptedElastic::<backends::BungeeElastic, T>::prepare_with(
-            config,
+            &config,
             backends::BungeeElastic::prepare,
         )
         .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>),
         _rate_engine(config),
-        backends::IdentityElastic::prepare_for::<T, S>(config)
+        backends::IdentityElastic::prepare_for::<T, S>(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>),
     )
 }

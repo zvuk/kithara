@@ -43,7 +43,7 @@ where
     S: HasPool<f32>,
 {
     build_engine_with(config, |config| {
-        VarispeedElastic::<f32>::prepare(config)
+        VarispeedElastic::<f32>::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>)
     })
 }
@@ -59,7 +59,7 @@ where
     S: HasPool<f32> + HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
     stretch_build_engine_for::<T, S, _>(config, |config| {
-        VarispeedElastic::<T>::prepare(config)
+        VarispeedElastic::<T>::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>)
     })
 }
@@ -80,7 +80,7 @@ where
         .capabilities()
         .contains(BackendCapabilities::RATE)
     {
-        VarispeedElastic::<f32>::prepare(config)
+        VarispeedElastic::<f32>::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>)
     } else {
         build_engine(config)
@@ -102,7 +102,7 @@ where
         .capabilities()
         .contains(BackendCapabilities::RATE)
     {
-        VarispeedElastic::<T>::prepare(config)
+        VarispeedElastic::<T>::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>)
     } else {
         build_engine_for(config)

@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pools = StretchPools::builder(OverallBudget(8 * 1024 * 1024)).samples(PoolConfig::builder().max_buffers(16).build()).build()?;
     let config = ElasticConfig::builder()
         .pools(pools).sample_rate(48_000).channels(2).max_source_frames(512).max_output_frames(512).build()?;
-    let mut engine = SignalsmithElastic::prepare(config)?;
+    let mut engine = SignalsmithElastic::prepare(&config)?;
 
     // Feed 128 stereo frames (256 samples) stretched across 256 output frames (512 samples).
     let source: Vec<f32> = (0..128).flat_map(|i| { let s = (i as f32 * 0.1).sin(); [s, s] }).collect();

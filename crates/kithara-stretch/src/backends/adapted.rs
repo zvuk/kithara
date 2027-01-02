@@ -52,12 +52,12 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
     /// # Errors
     /// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for non-`f32` samples.
     pub fn prepare_with<S, F>(
-        config: ElasticConfig<S>,
+        config: &ElasticConfig<S>,
         build_inner: F,
     ) -> Result<Self, ElasticError>
     where
         S: HasPool<f32>,
-        F: FnOnce(ElasticConfig<S>) -> Result<E, ElasticError>,
+        F: FnOnce(&ElasticConfig<S>) -> Result<E, ElasticError>,
     {
         let boundary =
             ElasticBoundary::resolve(T::FORMAT, SampleFormat::F32, config.precision_policy())?;

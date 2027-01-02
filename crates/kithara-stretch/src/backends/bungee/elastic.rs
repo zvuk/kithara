@@ -54,11 +54,11 @@ impl BungeeElastic {
     ///
     /// # Errors
     /// Returns [`ElasticError`] when native preparation or pool allocation fails.
-    pub fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
+    pub fn prepare<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
     where
         S: HasPool<f32>,
     {
-        Self::prepare_from_config(&config)
+        Self::prepare_from_config(config)
     }
 
     fn exact_tail_frames(&self, request: ElasticRequest) -> Result<usize, ElasticError> {
@@ -407,7 +407,7 @@ mod tests {
                 .build()
                 .expect("valid preparation")
         };
-        let engine = BungeeElastic::prepare(config()).expect("prepared Bungee");
+        let engine = BungeeElastic::prepare(&config()).expect("prepared Bungee");
         let config = config();
         let mut core = StreamCore::new(&config, QUANTUM).expect("probe core");
         let request = ElasticRequest::new(QUANTUM, QUANTUM).expect("whole quantum");
@@ -436,7 +436,7 @@ mod tests {
             .max_output_frames(64)
             .build()
             .expect("valid preparation");
-        let mut engine = BungeeElastic::prepare(config).expect("prepared Bungee");
+        let mut engine = BungeeElastic::prepare(&config).expect("prepared Bungee");
         let request = ElasticRequest::new(32, 16)
             .expect("physical span")
             .with_output_source_frames(16)

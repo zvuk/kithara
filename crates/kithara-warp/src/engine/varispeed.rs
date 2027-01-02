@@ -60,7 +60,7 @@ impl<T: GlideSample + ElasticSample> VarispeedElastic<T> {
         .with_boundary(ElasticBoundary::native(T::FORMAT)))
     }
 
-    pub(crate) fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
+    pub(crate) fn prepare<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
     where
         S: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
     {
@@ -100,7 +100,7 @@ impl<T: GlideSample + ElasticSample> VarispeedElastic<T> {
                 .map_err(|_| ElasticError::PoolCapacity)?;
             output.push(BoundedPlane::new(target));
         }
-        let capabilities = Self::capabilities_for(&config)?;
+        let capabilities = Self::capabilities_for(config)?;
         Ok(Self {
             capabilities,
             resampler,
@@ -207,7 +207,7 @@ mod tests {
                 .max_output_frames(FRAMES)
                 .build()
                 .expect("valid wide-channel preparation");
-            VarispeedElastic::prepare(config).expect("prepared varispeed")
+            VarispeedElastic::prepare(&config).expect("prepared varispeed")
         }
 
         #[kithara::no_block(budget_ms = 1_000)]

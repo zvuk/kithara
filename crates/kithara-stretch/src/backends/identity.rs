@@ -32,7 +32,7 @@ impl IdentityElastic {
     ///
     /// # Errors
     /// Returns [`ElasticError`] if preparation fails.
-    pub fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError> {
+    pub fn prepare<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError> {
         Self::prepare_for::<f32, S>(config)
     }
 
@@ -41,10 +41,10 @@ impl IdentityElastic {
     /// # Errors
     /// Returns [`ElasticError`] if preparation fails.
     pub fn prepare_for<T: ElasticSample, S>(
-        config: ElasticConfig<S>,
+        config: &ElasticConfig<S>,
     ) -> Result<Self, ElasticError> {
         Ok(Self {
-            capabilities: Self::capabilities_for_sample::<T, S>(&config),
+            capabilities: Self::capabilities_for_sample::<T, S>(config),
         })
     }
 }
