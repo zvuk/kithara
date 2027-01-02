@@ -855,20 +855,26 @@ fn wav_frame_count(path: &Path, expected_rate: u32, expected_channels: u16) -> O
     const HEADER: usize = 44;
 
     let bytes = fs::read(path).ok()?;
+    let block_align = expected_channels.checked_mul(4)?;
+    let byte_rate = expected_rate.checked_mul(u32::from(block_align))?;
+    let expected_riff_size = u32::try_from(bytes.len().checked_sub(8)?).ok()?;
     if bytes.len() < HEADER
         || &bytes[0..4] != b"RIFF"
+        || u32::from_le_bytes(bytes[4..8].try_into().ok()?) != expected_riff_size
         || &bytes[8..16] != b"WAVEfmt "
         || u32::from_le_bytes(bytes[16..20].try_into().ok()?) != 16
         || u16::from_le_bytes(bytes[20..22].try_into().ok()?) != 3
         || u16::from_le_bytes(bytes[22..24].try_into().ok()?) != expected_channels
         || u32::from_le_bytes(bytes[24..28].try_into().ok()?) != expected_rate
+        || u32::from_le_bytes(bytes[28..32].try_into().ok()?) != byte_rate
+        || u16::from_le_bytes(bytes[32..34].try_into().ok()?) != block_align
         || u16::from_le_bytes(bytes[34..36].try_into().ok()?) != 32
         || &bytes[36..40] != b"data"
     {
         return None;
     }
     let data_bytes = usize::try_from(u32::from_le_bytes(bytes[40..44].try_into().ok()?)).ok()?;
-    let frame_bytes = usize::from(expected_channels).checked_mul(4)?;
+    let frame_bytes = usize::from(block_align);
     if bytes.len() != HEADER + data_bytes || !data_bytes.is_multiple_of(frame_bytes) {
         return None;
     }
@@ -2907,12 +2913,21 @@ fn assert_newer_defective_queue_captures_hide_stale_pass(
     assert_eq!(null_row.numeric_verdict, "indeterminate");
     assert_eq!(null_row.listening_status, STATUS_NOT_RUN);
     assert!(null_row.wav_path.is_none());
-    assert!(null_row.reason.is_some());
+    assert_eq!(
+        null_row.provenance.as_ref().expect("null prov")["manifest_path"],
+        json!(null_manifest)
+    );
+    assert!(
+        null_row
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("null output WAV"))
+    );
 
     let mut missing_field = queue_capture_manifest("manual-v2", 0, "passed", true);
     missing_field["evidence"]["queue321_final_checks"]["percussion_phase"]["licensed_corpus"] =
         Value::Null;
-    let _ = append_queue_capture(
+    let (_, missing_manifest) = append_queue_capture(
         capture_root,
         "queue321-missing-licensed",
         full_queue_pcm,
@@ -2923,9 +2938,18 @@ fn assert_newer_defective_queue_captures_hide_stale_pass(
     assert_eq!(missing_row.numeric_verdict, "indeterminate");
     assert_eq!(missing_row.listening_status, STATUS_NOT_RUN);
     assert!(missing_row.wav_path.is_none());
-    assert!(missing_row.reason.is_some());
+    assert_eq!(
+        missing_row.provenance.as_ref().expect("missing prov")["manifest_path"],
+        json!(missing_manifest)
+    );
+    assert!(
+        missing_row
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("missing licensed_corpus"))
+    );
 
-    let (newer_wav, _) = append_queue_capture(
+    let (newer_wav, newer_manifest) = append_queue_capture(
         capture_root,
         "queue321-newer-corrupt",
         full_queue_pcm,
@@ -2939,7 +2963,38 @@ fn assert_newer_defective_queue_captures_hide_stale_pass(
     assert_eq!(corrupt_newer.numeric_verdict, "indeterminate");
     assert_eq!(corrupt_newer.listening_status, STATUS_NOT_RUN);
     assert!(corrupt_newer.wav_path.is_none());
-    assert!(corrupt_newer.reason.is_some());
+    assert_eq!(
+        corrupt_newer.provenance.as_ref().expect("corrupt prov")["manifest_path"],
+        json!(newer_manifest)
+    );
+    assert!(
+        corrupt_newer
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("missing or digest-invalid"))
+    );
+
+    let (header_wav, header_manifest) = append_queue_capture(
+        capture_root,
+        "queue321-header-corrupt",
+        full_queue_pcm,
+        &queue_capture_manifest("manual-v2", 0, "passed", true),
+    );
+    let orig_header = fs::read(&header_wav).expect("read header wav");
+    for offset in [4_usize, 28, 32] {
+        let mut bad_header = orig_header.clone();
+        bad_header[offset] ^= 0x01;
+        fs::write(&header_wav, &bad_header).expect("corrupt wav header field");
+        let bad_row = evaluate_licensed_queue_row(Some(complete_notes), Some(capture_root));
+        assert_eq!(bad_row.status, "indeterminate");
+        assert_eq!(bad_row.numeric_verdict, "indeterminate");
+        assert_eq!(bad_row.listening_status, STATUS_NOT_RUN);
+        assert!(bad_row.wav_path.is_none());
+        assert_eq!(
+            bad_row.provenance.as_ref().expect("header prov")["manifest_path"],
+            json!(header_manifest)
+        );
+    }
 
     let mut delayed_pcm = vec![0.0_f32; full_queue_pcm.len()];
     delayed_pcm[960 * 2..].copy_from_slice(&full_queue_pcm[..full_queue_pcm.len() - 960 * 2]);
