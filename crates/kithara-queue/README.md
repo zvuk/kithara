@@ -18,21 +18,6 @@ A playlist deck in the style of `AVQueuePlayer`. A `Queue` drives a
 `kithara-play` player and preloads upcoming tracks in the background. It
 supports ordered or shuffled playback, repeat, and crossfades between tracks.
 
-## Source assembly
-
-Use `TrackSource::Opener` to supply a new lane for each load or replay.
-The queue gives each load its own event bus and cancellation token.
-The `sources` feature adds URL and file inputs, artifact reads, and prefetch.
-The default and `stretch-*` profiles include `sources`.
-For native contracts only, disable defaults and select `render-identity`,
-`symphonia`, `client-reqwest`, and `tls-rustls`. The render stack requires
-a decoder and an HTTP backend.
-
-The [external consumer](tests/fixtures/external-consumer) exercises queue
-dispatch, PCM admission and cancellation in a separate workspace.
-Run `cargo test --manifest-path crates/kithara-queue/tests/fixtures/external-consumer/Cargo.toml`
-from the repository root.
-
 ## Usage
 
 `Host::new` opens a live audio output device and loads remote track URLs, so
@@ -114,6 +99,21 @@ A failed read stays failed and does not affect playback. Removing the track
 cancels its read. A replacement source with a new request cancels the old read,
 drops its answer, and starts the new read. The same request keeps the current
 state.
+
+### Source assembly
+
+Use `TrackSource::Opener` to supply a new lane for each load or replay.
+The queue gives each load its own event bus and cancellation token.
+The `sources` feature adds URL and file inputs, artifact reads, and prefetch.
+The default and `stretch-*` profiles include `sources`.
+For native contracts only, disable defaults and select `render-identity`,
+`symphonia`, `client-reqwest`, and `tls-rustls`. The render stack requires
+a decoder and an HTTP backend.
+
+The [external consumer](tests/fixtures/external-consumer) exercises queue
+dispatch, PCM admission and cancellation in a separate workspace.
+Run `cargo test --manifest-path crates/kithara-queue/tests/fixtures/external-consumer/Cargo.toml`
+from the repository root.
 
 ## Key Types
 
