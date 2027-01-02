@@ -683,7 +683,59 @@ fn oracle_window_is_qualified_pass(window: &Value, rate: u32) -> bool {
     sides_ok && mutual_ok
 }
 
-fn validated_queue_verdict(phase: &Value) -> &'static str {
+fn wav_frame_count(path: &Path, expected_rate: u32, expected_channels: u16) -> Option<i64> {
+    const HEADER: usize = 44;
+
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < HEADER
+        || &bytes[0..4] != b"RIFF"
+        || &bytes[8..16] != b"WAVEfmt "
+        || u32::from_le_bytes(bytes[16..20].try_into().ok()?) != 16
+        || u16::from_le_bytes(bytes[20..22].try_into().ok()?) != 3
+        || u16::from_le_bytes(bytes[22..24].try_into().ok()?) != expected_channels
+        || u32::from_le_bytes(bytes[24..28].try_into().ok()?) != expected_rate
+        || u16::from_le_bytes(bytes[34..36].try_into().ok()?) != 32
+        || &bytes[36..40] != b"data"
+    {
+        return None;
+    }
+    let data_bytes = usize::try_from(u32::from_le_bytes(bytes[40..44].try_into().ok()?)).ok()?;
+    let frame_bytes = usize::from(expected_channels).checked_mul(4)?;
+    if bytes.len() != HEADER + data_bytes || !data_bytes.is_multiple_of(frame_bytes) {
+        return None;
+    }
+    i64::try_from(data_bytes / frame_bytes).ok()
+}
+
+fn twin_window_discriminates_20ms(original: &Value, twin: &Value, rate: u32) -> bool {
+    let delay = i64::from(rate) / 50;
+    let tolerance = u64::from(rate) / 1000;
+    if original["frames"] != twin["frames"]
+        || twin["verdict"] != "Failed"
+        || original["sides"][0]["offsets"] != twin["sides"][0]["offsets"]
+    {
+        return false;
+    }
+    let Some(before) = original["sides"][1]["offsets"]
+        .as_array()
+        .filter(|offsets| !offsets.is_empty())
+    else {
+        return false;
+    };
+    let Some(after) = twin["sides"][1]["offsets"]
+        .as_array()
+        .filter(|offsets| offsets.len() == before.len())
+    else {
+        return false;
+    };
+    before.iter().zip(after).all(|(a, b)| {
+        a.as_i64()
+            .zip(b.as_i64())
+            .is_some_and(|(a, b)| (b - a).abs_diff(delay) <= tolerance)
+    })
+}
+
+fn validated_queue_verdict(phase: &Value, wav_path: &Path) -> &'static str {
     let declared = phase["licensed_corpus"].as_str().unwrap_or(STATUS_NOT_RUN);
     if declared != "passed" {
         return match declared {
@@ -700,32 +752,50 @@ fn validated_queue_verdict(phase: &Value) -> &'static str {
     {
         return "indeterminate";
     }
+    let Some(wav_frames) = wav_frame_count(wav_path, rate, 2) else {
+        return "indeterminate";
+    };
     let Some(transitions) = phase["transitions"].as_array().filter(|t| t.len() == 4) else {
         return "indeterminate";
     };
-    let all_qualified = transitions.iter().all(|transition| {
+    let mut prev_end = 0_i64;
+    for transition in transitions {
         let observed = &transition["observed"];
         let shifted = &transition["shifted_20ms"];
         let Some(obs_windows) = observed["windows"].as_array().filter(|w| !w.is_empty()) else {
-            return false;
+            return "indeterminate";
         };
-        let Some(shift_windows) = shifted["windows"].as_array() else {
-            return false;
+        let Some(shift_windows) = shifted["windows"]
+            .as_array()
+            .filter(|w| w.len() == obs_windows.len())
+        else {
+            return "indeterminate";
         };
-        transition["shift_discriminated"] == true
-            && observed["complete"] == true
-            && shifted["complete"] == false
-            && obs_windows.len() == shift_windows.len()
-            && obs_windows
-                .iter()
-                .all(|w| oracle_window_is_qualified_pass(w, rate))
-            && shift_windows.iter().all(|w| w["verdict"] == "Failed")
-    });
-    if all_qualified {
-        "passed"
-    } else {
-        "indeterminate"
+        let Some(first_start) = obs_windows[0]["frames"]["start"].as_i64() else {
+            return "indeterminate";
+        };
+        let Some(last_end) = obs_windows[obs_windows.len() - 1]["frames"]["end"].as_i64() else {
+            return "indeterminate";
+        };
+        if transition["shift_discriminated"] != true
+            || observed["complete"] != true
+            || shifted["complete"] != false
+            || first_start < prev_end
+            || last_end <= first_start
+            || last_end > wav_frames
+        {
+            return "indeterminate";
+        }
+        let windows_ok = obs_windows.iter().zip(shift_windows).all(|(orig, twin)| {
+            oracle_window_is_qualified_pass(orig, rate)
+                && twin_window_discriminates_20ms(orig, twin, rate)
+        });
+        if !windows_ok {
+            return "indeterminate";
+        }
+        prev_end = last_end;
     }
+    "passed"
 }
 
 fn queue_capture_matches_notes(phase: &Value, expected: &BTreeMap<String, Value>) -> bool {
@@ -798,7 +868,7 @@ fn find_retained_queue_capture(
         if !queue_capture_matches_notes(phase, expected_notes) {
             continue;
         }
-        let verdict = validated_queue_verdict(phase);
+        let verdict = validated_queue_verdict(phase, &output_path);
         let engine = phase["engine"].as_str().unwrap_or(ENGINE_ID).to_owned();
         return Some((output_path, verdict.to_owned(), engine));
     }
@@ -1051,9 +1121,22 @@ fn validated_pop_pcm_verdict(pcm: &Value, host: &Value) -> &'static str {
     let Some(windows) = pcm["windows"].as_array().filter(|w| !w.is_empty()) else {
         return "indeterminate";
     };
-    let all_windows_passed = windows
-        .iter()
-        .all(|w| pop_window_matches_overlap(w, overlap_start, overlap_end));
+    let period = 24_000_i64;
+    let beats: Vec<i64> = (overlap_start / period..=overlap_end / period + 1)
+        .map(|beat| beat * period)
+        .collect();
+    let empty = Deck {
+        profile: Percussion::Backbeat,
+        pcm: &[],
+        attacks: &[],
+    };
+    let expected = measure_phase(48_000, overlap_start..overlap_end, &beats, &[empty; 2]);
+    let coverage_ok = windows.len() == expected.windows.len()
+        && windows.iter().zip(&expected.windows).all(|(actual, exp)| {
+            actual["oracle"]["frames"]["start"].as_i64() == Some(exp.frames.start)
+                && actual["oracle"]["frames"]["end"].as_i64() == Some(exp.frames.end)
+                && pop_window_matches_overlap(actual, overlap_start, overlap_end)
+        });
     let agg = &pcm["aggregate"];
     let count = u64::try_from(windows.len()).ok();
     let complete_agg = agg["status"] == "passed"
@@ -1069,7 +1152,7 @@ fn validated_pop_pcm_verdict(pcm: &Value, host: &Value) -> &'static str {
         && agg["mutual_abs_p95_ms"]
             .as_f64()
             .is_some_and(|v| v.is_finite() && (0.0..=15.0).contains(&v));
-    if all_windows_passed && complete_agg {
+    if coverage_ok && complete_agg {
         "passed"
     } else {
         "indeterminate"
@@ -1423,12 +1506,30 @@ fn queue_capture_manifest(
     verdict: &str,
     include_phase_reports: bool,
 ) -> Value {
-    let mut deck = ControlDeck::new(48_000, Percussion::Kick, 16);
-    deck.render(0);
-    let [observed, shifted] = deck.check_with_twin(&deck);
+    let mut base = ControlDeck::new(48_000, Percussion::Kick, 16);
+    base.render(0);
     let transitions: Vec<Value> = QUEUE_REAL_SOURCES
         .windows(2)
-        .map(|pair| {
+        .enumerate()
+        .map(|(index, pair)| {
+            let start = i64::try_from(index).expect("index fits i64") * 384_000;
+            let beats: Vec<i64> = (0..=16).map(|b| start + b * 24_000).collect();
+            let attacks: Vec<Attack> = beats[1..16]
+                .iter()
+                .step_by(2)
+                .map(|&host| Attack {
+                    source: u64::try_from(host - start).expect("source offset"),
+                    consumed: Some(host),
+                    host,
+                })
+                .collect();
+            let deck = Deck {
+                profile: Percussion::Kick,
+                pcm: &base.pcm,
+                attacks: &attacks,
+            };
+            let [observed, shifted] =
+                measure_with_twin(48_000, start..start + 384_000, &beats, [deck; 2]);
             let mut row = json!({
                 "coordinates": [
                     {
@@ -1448,7 +1549,7 @@ fn queue_capture_manifest(
             if include_phase_reports {
                 row["observed"] = json!(observed);
                 row["shifted_20ms"] = json!(shifted);
-                row["shift_discriminated"] = json!(true);
+                row["shift_discriminated"] = json!(observed.discriminates_20ms(&shifted));
             }
             row
         })
@@ -1753,10 +1854,20 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     let unmeasured = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
     assert_eq!(unmeasured.numeric_verdict, "indeterminate");
 
+    let _ = append_queue_capture(
+        &capture_root,
+        "queue321-short-wav",
+        &[0.25, -0.25, 0.5, -0.5],
+        &queue_capture_manifest("manual-v2", 24_000, "passed", true),
+    );
+    let short_wav = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
+    assert_eq!(short_wav.numeric_verdict, "indeterminate");
+
+    let full_queue_pcm = vec![0.125_f32; 4 * 384_000 * 2];
     let (wav_path, manifest_path) = append_queue_capture(
         &capture_root,
         "queue321-real",
-        &[0.25, -0.25, 0.5, -0.5],
+        &full_queue_pcm,
         &queue_capture_manifest("manual-v2", 24_000, "passed", true),
     );
     let recovery =
@@ -1791,9 +1902,9 @@ fn scored_pop_fixture(
             "channels": 2,
             "target_bpm": 120.0,
             "decoder_backend": "symphonia",
-            "start_frames": [0, 1],
-            "outgoing_end_frame": 384_001,
-            "frames": 384_001,
+            "start_frames": [0, 24_000],
+            "outgoing_end_frame": 408_000,
+            "frames": 408_000,
             "pcm_sha256": hash
         },
         "pcm": {
@@ -1925,12 +2036,12 @@ fn assert_tampered_pop_inputs_fail(
 
 fn measured_pop_backbeat_pcm() -> (Vec<f32>, Value) {
     let backbeats = pop_backbeats();
-    let beats: Vec<i64> = (0..=16).map(|beat| 1 + i64::from(beat) * 24_000).collect();
+    let beats: Vec<i64> = (1..=17).map(|beat| i64::from(beat) * 24_000).collect();
     let attacks: Vec<Attack> = beats[1..16]
         .iter()
         .step_by(2)
         .map(|&host| Attack {
-            source: u64::try_from(host - 1).expect("source frame is nonnegative"),
+            source: u64::try_from(host - 24_000).expect("source frame is nonnegative"),
             consumed: Some(host),
             host,
         })
@@ -1940,10 +2051,10 @@ fn measured_pop_backbeat_pcm() -> (Vec<f32>, Value) {
         pcm: &backbeats,
         attacks: &attacks,
     };
-    let measured = measure_phase(48_000, 1..384_001, &beats, &[deck; 2]);
+    let measured = measure_phase(48_000, 24_000..408_000, &beats, &[deck; 2]);
     assert!(measured.complete);
-    let mut expected_samples = Vec::with_capacity(384_001 * 2);
-    expected_samples.extend_from_slice(&[0.0_f32, 0.0]);
+    let mut expected_samples = vec![0.0_f32; 24_000 * 2];
+    expected_samples.reserve(384_000 * 2);
     for frame in &backbeats {
         expected_samples.extend_from_slice(frame);
     }
