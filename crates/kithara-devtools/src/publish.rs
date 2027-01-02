@@ -868,7 +868,7 @@ mod tests {
         let second = targets.path().join("second");
         fs::create_dir(&first)?;
         fs::create_dir(&second)?;
-        let _lease = crate::lease::PROTOCOL.hold(&first)?;
+        let _lease = crate::lease::hold(&first)?;
         let alias = targets.path().join("build");
         std::os::unix::fs::symlink(&first, &alias)?;
         let verification = fresh_verification_target(&alias)?;
@@ -879,7 +879,7 @@ mod tests {
         std::os::unix::fs::symlink(&second, &staged)?;
         fs::rename(&staged, &alias)?;
         assert_eq!(alias.canonicalize()?, second.canonicalize()?);
-        assert!(crate::lease::PROTOCOL.evict(&first)?.is_none());
+        assert!(crate::lease::evict(&first)?.is_none());
         let decoy = second.join(original.file_name().context("verification target name")?);
         fs::create_dir(&decoy)?;
         fs::write(decoy.join("keep"), b"second target")?;

@@ -87,15 +87,24 @@ pub fn render(
     Ok(out)
 }
 
-fn tag_of(version: &str) -> String {
+/// Prefix a semantic `version` with `v` to form its release tag name.
+#[must_use]
+pub fn tag_of(version: &str) -> String {
     format!("v{version}")
 }
 
-fn git(root: &Path, tools: &ToolsConfig, args: &[&str]) -> Result<String> {
-    let output = crate::common::git::command(root, tools)
+fn git_command(root: &Path, tools: &ToolsConfig) -> Command {
+    let mut command = crate::common::git::command(root, tools);
+    command
         .current_dir(root)
-        .args(args)
-        .output()?;
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    command
+}
+
+fn git(root: &Path, tools: &ToolsConfig, args: &[&str]) -> Result<String> {
+    let output = git_command(root, tools).args(args).output()?;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -271,5 +280,23 @@ mod tests {
         assert!(admit("0.0.1-alpha6", "v0.0.1-alpha4", &tags).is_ok());
         assert!(admit("0.0.1-alpha5", "v0.0.1-alpha4", &tags).is_err());
         assert!(admit("0.0.1-alpha3", "v0.0.1-alpha4", &[]).is_err());
+    }
+
+    #[test]
+    fn git_command_clears_inherited_repository_env() {
+        let root = Path::new("/tmp/repo");
+        let command = git_command(root, &ToolsConfig::default());
+        let cleared: Vec<_> = command
+            .get_envs()
+            .filter_map(|(key, value)| value.is_none().then(|| key.to_string_lossy().into_owned()))
+            .collect();
+
+        assert_eq!(command.get_current_dir(), Some(root));
+        for variable in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            assert!(
+                cleared.iter().any(|key| key == variable),
+                "missing env_remove for {variable}: {cleared:?}"
+            );
+        }
     }
 }

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
+pub(super) use kithara_devtools::changelog::tag_of;
 use kithara_devtools::{changelog, common::tools::ToolsConfig};
 
 use super::{
@@ -10,10 +11,6 @@ use super::{
     github, gitlab,
 };
 use crate::{ci::process::Process, config::ReleaseConfig, digest::is_sha256_hex};
-
-pub(super) fn tag_of(version: &str) -> String {
-    format!("v{version}")
-}
 
 pub(super) fn validate_version(version: &str) -> Result<()> {
     let ok = regex::Regex::new(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
