@@ -1,5 +1,6 @@
 use std::{
     io::Write,
+    num::NonZeroU32,
     process::{Command, Output, Stdio},
 };
 
@@ -73,10 +74,7 @@ fn document(directory: &TestTempDir, id: &str) -> TrackAnalysis {
     TrackAnalysis::try_from(bytes.as_slice()).expect("an analysis document")
 }
 
-fn json_document(
-    directory: &TestTempDir,
-    id: &str,
-) -> kithara::analysis::TrackAnalysis<Option<std::num::NonZeroU32>> {
+fn json_document(directory: &TestTempDir, id: &str) -> TrackAnalysis<Option<NonZeroU32>> {
     let text =
         std::fs::read_to_string(directory.path().join(format!("{id}.json"))).expect("JSON record");
     TrackAnalysis::from_json(&text).expect("JSON v1")
