@@ -7,5 +7,5 @@ paired base head="":
 
 [positional-arguments]
 candidate head="":
-    just perf bench run --bench-target kithara-dsp:kernels:spectrum,routes --bench-filter '^(pcm_half_gain_|typed_gain_|typed_layout)' --bench-ref "$1"
-    just perf bench run --bench-target kithara-dsp:vector_fade:routes --bench-filter '^typed_gain/' --bench-ref "$1"
+    just perf bench run --bench-target kithara-dsp:kernels:spectrum,routes --bench-filter '^(pcm_half_gain_|typed_gain_|typed_layout)' --bench-base-ref "" --bench-ref "$1"
+    just perf bench run --bench-target kithara-dsp:vector_fade:routes --bench-filter '^typed_gain/' --bench-base-ref "" --bench-ref "$1"

@@ -162,15 +162,15 @@ fn pack_le(samples: &[i16]) -> Vec<u8> {
 }
 
 fn prefixed<T: Copy>(data: &[T], offset: usize, fill: T) -> (Vec<T>, usize) {
-    let width = 64 / std::mem::size_of::<T>();
+    let width = 64 / size_of::<T>();
     let mut storage = vec![fill; data.len() + width + offset + SUFFIX];
-    let padding = (64 - storage.as_ptr().addr() % 64) % 64 / std::mem::size_of::<T>();
+    let padding = (64 - storage.as_ptr().addr() % 64) % 64 / size_of::<T>();
     let start = padding + offset;
     storage[start..start + data.len()].copy_from_slice(data);
     storage.truncate(start + data.len());
     assert_eq!(
         storage[start..].as_ptr().addr() % 64,
-        offset * std::mem::size_of::<T>()
+        offset * size_of::<T>()
     );
     (storage, start)
 }
@@ -632,7 +632,7 @@ impl<T: Copy + Into<i32>> RotatingIngress<T> {
         if matches!(form, Form::Simd) {
             assert!(!Level::new().is_fallback());
         }
-        let slots = BYTES / (Self::LEN * std::mem::size_of::<T>());
+        let slots = BYTES / (Self::LEN * size_of::<T>());
         let inputs: Vec<_> = (0..slots).map(|_| fill(Self::LEN)).collect();
         check_convert(
             |output| convert(form, &inputs[0], output),
@@ -659,110 +659,140 @@ impl<T: Copy + Into<i32>> RotatingIngress<T> {
     }
 }
 
-macro_rules! rotating_probes {
-    (
-        $id:ident,
-        $native:ident,
-        $criterion:ident,
-        $prepare:ident,
-        $ty:ty,
-        $fill:ident,
-        $scale:literal,
-        $convert:ident,
-        $scalar:ident,
-        $simd:ident
-    ) => {
-        fn $prepare(form: Form) -> RotatingIngress<$ty> {
-            RotatingIngress::prepare(form, $fill, $scale, $convert)
-        }
-
-        #[cfg(any(
-            target_feature = "neon",
-            target_feature = "sse2",
-            target_feature = "simd128"
-        ))]
-        rotating_probes! {
-            @register $id, $native, $criterion, $prepare, $ty, $convert;
-            $scalar => Scalar, $simd => Simd
-        }
-
-        #[cfg(not(any(
-            target_feature = "neon",
-            target_feature = "sse2",
-            target_feature = "simd128"
-        )))]
-        rotating_probes! {
-            @register $id, $native, $criterion, $prepare, $ty, $convert;
-            $scalar => Scalar
-        }
-    };
-    (@register $id:ident, $native:ident, $criterion:ident, $prepare:ident, $ty:ty, $convert:ident;
-     $($case:ident => $form:ident),+) => {
-        #[metabench::benchmark($id, "pcm_llc", "case", gungraun_setup = $prepare)]
-        $(#[bench::$case(Form::$form)])+
-        fn $native(mut work: RotatingIngress<$ty>) -> RotatingIngress<$ty> {
-            work.run($convert);
-            work
-        }
-
-        fn $criterion(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
-            throughput(group, RotatingIngress::<$ty>::LEN);
-            $(
-                {
-                    let mut work = $prepare(Form::$form);
-                    group.bench_function(BenchmarkId::new("case", stringify!($case)), |b| {
-                        b.iter(|| work.run($convert));
-                    });
-                }
-            )+
-        }
-    };
+fn bench_llc_case<T: Copy + Into<i32>>(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    prepare: fn(Form) -> RotatingIngress<T>,
+    convert: fn(Form, &[T], &mut [f32]) -> usize,
+    scalar: &str,
+    simd: &str,
+) {
+    throughput(group, RotatingIngress::<T>::LEN);
+    let mut work = prepare(Form::Scalar);
+    group.bench_function(BenchmarkId::new("case", scalar), |b| {
+        b.iter(|| work.run(convert));
+    });
+    if cfg!(any(
+        target_feature = "neon",
+        target_feature = "sse2",
+        target_feature = "simd128"
+    )) {
+        let mut work = prepare(Form::Simd);
+        group.bench_function(BenchmarkId::new("case", simd), |b| {
+            b.iter(|| work.run(convert));
+        });
+    }
 }
 
-rotating_probes!(
-    KERNEL_LLC_I32,
-    native_llc_i32,
-    bench_llc_i32,
-    prepare_llc_i32,
-    i32,
-    full_i32,
-    2_147_483_648.0,
-    apply_i32,
-    case_i32_rust_scalar_64mib,
-    case_i32_bench_simd_64mib
-);
+fn prepare_llc_i32(form: Form) -> RotatingIngress<i32> {
+    RotatingIngress::prepare(form, full_i32, 2_147_483_648.0, apply_i32)
+}
 
-rotating_probes!(
-    KERNEL_LLC_DYADIC_I16,
-    native_llc_dyadic_i16,
-    bench_llc_dyadic_i16,
-    prepare_llc_dyadic_i16,
-    i16,
-    dyadic_i16,
-    32_768.0,
-    apply_i16,
-    case_i16_dyadic_rust_scalar_64mib,
-    case_i16_dyadic_bench_simd_64mib
-);
+#[cfg(any(
+    target_feature = "neon",
+    target_feature = "sse2",
+    target_feature = "simd128"
+))]
+#[metabench::benchmark(KERNEL_LLC_I32, "pcm_llc", "case", gungraun_setup = prepare_llc_i32)]
+#[bench::case_i32_rust_scalar_64mib(Form::Scalar)]
+#[bench::case_i32_bench_simd_64mib(Form::Simd)]
+fn native_llc_i32(mut work: RotatingIngress<i32>) -> RotatingIngress<i32> {
+    work.run(apply_i32);
+    work
+}
 
-rotating_probes!(
-    KERNEL_LLC_DYADIC_I32,
-    native_llc_dyadic_i32,
-    bench_llc_dyadic_i32,
-    prepare_llc_dyadic_i32,
-    i32,
-    dyadic_i32,
-    2_147_483_648.0,
-    apply_i32,
-    case_i32_dyadic_rust_scalar_64mib,
-    case_i32_dyadic_bench_simd_64mib
-);
+#[cfg(not(any(
+    target_feature = "neon",
+    target_feature = "sse2",
+    target_feature = "simd128"
+)))]
+#[metabench::benchmark(KERNEL_LLC_I32, "pcm_llc", "case", gungraun_setup = prepare_llc_i32)]
+#[bench::case_i32_rust_scalar_64mib(Form::Scalar)]
+fn native_llc_i32(mut work: RotatingIngress<i32>) -> RotatingIngress<i32> {
+    work.run(apply_i32);
+    work
+}
+
+fn prepare_llc_dyadic_i16(form: Form) -> RotatingIngress<i16> {
+    RotatingIngress::prepare(form, dyadic_i16, 32_768.0, apply_i16)
+}
+
+#[cfg(any(
+    target_feature = "neon",
+    target_feature = "sse2",
+    target_feature = "simd128"
+))]
+#[metabench::benchmark(KERNEL_LLC_DYADIC_I16, "pcm_llc", "case", gungraun_setup = prepare_llc_dyadic_i16)]
+#[bench::case_i16_dyadic_rust_scalar_64mib(Form::Scalar)]
+#[bench::case_i16_dyadic_bench_simd_64mib(Form::Simd)]
+fn native_llc_dyadic_i16(mut work: RotatingIngress<i16>) -> RotatingIngress<i16> {
+    work.run(apply_i16);
+    work
+}
+
+#[cfg(not(any(
+    target_feature = "neon",
+    target_feature = "sse2",
+    target_feature = "simd128"
+)))]
+#[metabench::benchmark(KERNEL_LLC_DYADIC_I16, "pcm_llc", "case", gungraun_setup = prepare_llc_dyadic_i16)]
+#[bench::case_i16_dyadic_rust_scalar_64mib(Form::Scalar)]
+fn native_llc_dyadic_i16(mut work: RotatingIngress<i16>) -> RotatingIngress<i16> {
+    work.run(apply_i16);
+    work
+}
+
+fn prepare_llc_dyadic_i32(form: Form) -> RotatingIngress<i32> {
+    RotatingIngress::prepare(form, dyadic_i32, 2_147_483_648.0, apply_i32)
+}
+
+#[cfg(any(
+    target_feature = "neon",
+    target_feature = "sse2",
+    target_feature = "simd128"
+))]
+#[metabench::benchmark(KERNEL_LLC_DYADIC_I32, "pcm_llc", "case", gungraun_setup = prepare_llc_dyadic_i32)]
+#[bench::case_i32_dyadic_rust_scalar_64mib(Form::Scalar)]
+#[bench::case_i32_dyadic_bench_simd_64mib(Form::Simd)]
+fn native_llc_dyadic_i32(mut work: RotatingIngress<i32>) -> RotatingIngress<i32> {
+    work.run(apply_i32);
+    work
+}
+
+#[cfg(not(any(
+    target_feature = "neon",
+    target_feature = "sse2",
+    target_feature = "simd128"
+)))]
+#[metabench::benchmark(KERNEL_LLC_DYADIC_I32, "pcm_llc", "case", gungraun_setup = prepare_llc_dyadic_i32)]
+#[bench::case_i32_dyadic_rust_scalar_64mib(Form::Scalar)]
+fn native_llc_dyadic_i32(mut work: RotatingIngress<i32>) -> RotatingIngress<i32> {
+    work.run(apply_i32);
+    work
+}
 
 fn bench_llc(c: &mut Criterion) {
     let mut group = c.benchmark_group("pcm_llc");
-    bench_llc_i32(&mut group);
-    bench_llc_dyadic_i16(&mut group);
-    bench_llc_dyadic_i32(&mut group);
+    bench_llc_case(
+        &mut group,
+        prepare_llc_i32,
+        apply_i32,
+        "case_i32_rust_scalar_64mib",
+        "case_i32_bench_simd_64mib",
+    );
+    bench_llc_case(
+        &mut group,
+        prepare_llc_dyadic_i16,
+        apply_i16,
+        "case_i16_dyadic_rust_scalar_64mib",
+        "case_i16_dyadic_bench_simd_64mib",
+    );
+    bench_llc_case(
+        &mut group,
+        prepare_llc_dyadic_i32,
+        apply_i32,
+        "case_i32_dyadic_rust_scalar_64mib",
+        "case_i32_dyadic_bench_simd_64mib",
+    );
     group.finish();
 }
 

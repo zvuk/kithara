@@ -291,15 +291,43 @@ enum TypedLayoutCase {
     TypedF64Split,
 }
 
+trait SameBits: SampleRepr {
+    fn same_bits(a: Self::Raw, b: Self::Raw) -> bool;
+}
+
+impl SameBits for f32 {
+    fn same_bits(a: f32, b: f32) -> bool {
+        a.to_bits() == b.to_bits()
+    }
+}
+
+impl SameBits for f64 {
+    fn same_bits(a: f64, b: f64) -> bool {
+        a.to_bits() == b.to_bits()
+    }
+}
+
+impl SameBits for i16 {
+    fn same_bits(a: i16, b: i16) -> bool {
+        a == b
+    }
+}
+
+impl SameBits for i32 {
+    fn same_bits(a: i32, b: i32) -> bool {
+        a == b
+    }
+}
+
 struct TypedJoin<T: SampleRepr> {
     input: Planar<T>,
     output: Vec<Sample<T>>,
 }
 
-impl<T: SampleRepr> TypedJoin<T> {
+impl<T: SameBits> TypedJoin<T> {
     fn prepare(raw: &[T::Raw], poison: T::Raw, frames: usize) -> Self
     where
-        Sample<T>: Send + PartialEq,
+        Sample<T>: Send,
     {
         let spec = AudioSpec::stereo(NonZeroU32::MIN);
         let codes = typed_codes::<T>(raw);
@@ -312,7 +340,12 @@ impl<T: SampleRepr> TypedJoin<T> {
         let mut output = vec![poison; frames * 2];
         let written = interleave_typed_into(input.view(), &mut output).expect("interleave");
         assert_eq!(written.frames().get(), frames);
-        assert_eq!(output, codes);
+        assert!(
+            output
+                .iter()
+                .zip(&codes)
+                .all(|(actual, expected)| T::same_bits(actual.get(), expected.get()))
+        );
         output.fill(poison);
         Self { input, output }
     }
@@ -646,172 +679,252 @@ where
     work
 }
 
-macro_rules! gain_probes {
-    ($id:ident, $group:literal, $native:ident, $criterion:ident, $prepare:ident,
-     $ty:ty, $gain:expr, $poison:expr, $convert:expr;
-     $($case:ident => ($route:ident, $channels:literal, $offset:literal)),+ $(,)?) => {
-        fn $prepare(shape: GainShape) -> HalfGain<$ty> {
-            prepare_half_gain(shape, $gain, $poison, $convert)
-        }
-
-        #[metabench::benchmark($id, $group, "case", gungraun_setup = $prepare)]
-        $(
-            #[benches::$case(iter = gain_shapes::<$ty>($gain, Route::$route, $channels, $offset))]
-        )+
-        fn $native(mut work: HalfGain<$ty>) -> HalfGain<$ty> {
-            std::hint::black_box(work.run());
-            work
-        }
-
-        fn $criterion(c: &mut Criterion) {
-            let mut group = c.benchmark_group($group);
-            let mut cases = Vec::new();
-            $(
-                let shapes = gain_shapes::<$ty>($gain, Route::$route, $channels, $offset);
-                for (index, shape) in shapes.into_iter().enumerate() {
-                    let id = BenchmarkId::new("case", format!("{}_{index}", stringify!($case)));
-                    cases.push((id, shape));
-                }
-            )+
-            cases.sort_by_key(|(_, shape)| shape.size);
-            for (id, shape) in cases {
-                throughput(&mut group, shape.size);
-                group.bench_function(id, |b| {
-                    b.iter_batched(|| $prepare(shape), $native, BatchSize::SmallInput);
-                });
-            }
-            group.finish();
-        }
-    };
+fn half_gain() -> BinaryGain {
+    BinaryGain::try_new(1, 1).expect("half")
 }
 
-macro_rules! gain_matrix {
-    ($($args:tt)*) => {
-        gain_probes! {
-            $($args)*;
-            case_scalar_1ch_off0 => (Scalar, 1, 0),
-            case_scalar_1ch_off1 => (Scalar, 1, 1),
-            case_scalar_2ch_off0 => (Scalar, 2, 0),
-            case_scalar_2ch_off1 => (Scalar, 2, 1),
-            case_simd_1ch_off0 => (Simd, 1, 0),
-            case_simd_1ch_off1 => (Simd, 1, 1),
-            case_simd_2ch_off0 => (Simd, 2, 0),
-            case_simd_2ch_off1 => (Simd, 2, 1),
-            case_default_1ch_off0 => (Default, 1, 0),
-            case_default_1ch_off1 => (Default, 1, 1),
-            case_default_2ch_off0 => (Default, 2, 0),
-            case_default_2ch_off1 => (Default, 2, 1),
+fn bench_half_matrix<T: pcm::Kernel>(
+    c: &mut Criterion,
+    group_name: &str,
+    gain: T::Gain,
+    prepare: fn(GainShape) -> HalfGain<T>,
+    native: fn(HalfGain<T>) -> HalfGain<T>,
+) {
+    let mut group = c.benchmark_group(group_name);
+    let mut cases = Vec::new();
+    for (name, route, channels, offset) in [
+        ("case_scalar_1ch_off0", Route::Scalar, 1, 0),
+        ("case_scalar_1ch_off1", Route::Scalar, 1, 1),
+        ("case_scalar_2ch_off0", Route::Scalar, 2, 0),
+        ("case_scalar_2ch_off1", Route::Scalar, 2, 1),
+        ("case_simd_1ch_off0", Route::Simd, 1, 0),
+        ("case_simd_1ch_off1", Route::Simd, 1, 1),
+        ("case_simd_2ch_off0", Route::Simd, 2, 0),
+        ("case_simd_2ch_off1", Route::Simd, 2, 1),
+        ("case_default_1ch_off0", Route::Default, 1, 0),
+        ("case_default_1ch_off1", Route::Default, 1, 1),
+        ("case_default_2ch_off0", Route::Default, 2, 0),
+        ("case_default_2ch_off1", Route::Default, 2, 1),
+    ] {
+        let shapes = gain_shapes::<T>(gain, route, channels, offset);
+        for (index, shape) in shapes.into_iter().enumerate() {
+            let id = BenchmarkId::new("case", format!("{name}_{index}"));
+            cases.push((id, shape));
         }
-    };
+    }
+    cases.sort_by_key(|(_, shape)| shape.size);
+    for (id, shape) in cases {
+        throughput(&mut group, shape.size);
+        group.bench_function(id, |b| {
+            b.iter_batched(|| prepare(shape), native, BatchSize::SmallInput);
+        });
+    }
+    group.finish();
 }
 
-gain_matrix!(
-    KERNEL_HALF_I16,
-    "pcm_half_gain_i16",
-    native_half_i16,
-    bench_half_i16,
-    prepare_half_i16,
-    i16,
-    BinaryGain::try_new(1, 1).expect("half"),
-    POISON16,
-    |x| x
-);
+fn prepare_half_i16(shape: GainShape) -> HalfGain<i16> {
+    prepare_half_gain(shape, half_gain(), POISON16, |x| x)
+}
 
-gain_matrix!(
-    KERNEL_HALF_U16,
-    "pcm_half_gain_u16",
-    native_half_u16,
-    bench_half_u16,
-    prepare_half_u16,
-    u16,
-    BinaryGain::try_new(1, 1).expect("half"),
-    34_002,
-    |x| 32_768_u16.wrapping_add_signed(x)
-);
+#[metabench::benchmark(KERNEL_HALF_I16, "pcm_half_gain_i16", "case", gungraun_setup = prepare_half_i16)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<i16>(half_gain(), Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<i16>(half_gain(), Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<i16>(half_gain(), Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<i16>(half_gain(), Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<i16>(half_gain(), Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<i16>(half_gain(), Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<i16>(half_gain(), Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<i16>(half_gain(), Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<i16>(half_gain(), Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<i16>(half_gain(), Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<i16>(half_gain(), Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<i16>(half_gain(), Route::Default, 2, 1))]
+fn native_half_i16(mut work: HalfGain<i16>) -> HalfGain<i16> {
+    std::hint::black_box(work.run());
+    work
+}
 
-gain_matrix!(
-    KERNEL_HALF_I24,
-    "pcm_half_gain_i24",
-    native_half_i24,
-    bench_half_i24,
-    prepare_half_i24,
-    I24,
-    BinaryGain::try_new(1, 1).expect("half"),
-    1_234,
-    |x| i32::from(x) << 8
-);
+fn prepare_half_u16(shape: GainShape) -> HalfGain<u16> {
+    prepare_half_gain(shape, half_gain(), 34_002, |x| {
+        32_768_u16.wrapping_add_signed(x)
+    })
+}
 
-gain_matrix!(
-    KERNEL_HALF_U24,
-    "pcm_half_gain_u24",
-    native_half_u24,
-    bench_half_u24,
-    prepare_half_u24,
-    U24,
-    BinaryGain::try_new(1, 1).expect("half"),
-    (1_u32 << 23) + 1_234,
-    |x| (1_u32 << 23).wrapping_add_signed(i32::from(x) << 8)
-);
+#[metabench::benchmark(KERNEL_HALF_U16, "pcm_half_gain_u16", "case", gungraun_setup = prepare_half_u16)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<u16>(half_gain(), Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<u16>(half_gain(), Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<u16>(half_gain(), Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<u16>(half_gain(), Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<u16>(half_gain(), Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<u16>(half_gain(), Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<u16>(half_gain(), Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<u16>(half_gain(), Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<u16>(half_gain(), Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<u16>(half_gain(), Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<u16>(half_gain(), Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<u16>(half_gain(), Route::Default, 2, 1))]
+fn native_half_u16(mut work: HalfGain<u16>) -> HalfGain<u16> {
+    std::hint::black_box(work.run());
+    work
+}
 
-gain_matrix!(
-    KERNEL_HALF_I32,
-    "pcm_half_gain_i32",
-    native_half_i32,
-    bench_half_i32,
-    prepare_half_i32,
-    i32,
-    BinaryGain::try_new(1, 1).expect("half"),
-    1_234,
-    |x| i32::from(x) << 16
-);
+fn prepare_half_i24(shape: GainShape) -> HalfGain<I24> {
+    prepare_half_gain(shape, half_gain(), 1_234, |x| i32::from(x) << 8)
+}
 
-gain_matrix!(
-    KERNEL_HALF_U32,
-    "pcm_half_gain_u32",
-    native_half_u32,
-    bench_half_u32,
-    prepare_half_u32,
-    u32,
-    BinaryGain::try_new(1, 1).expect("half"),
-    0x8000_04d2,
-    |x| 0x8000_0000_u32.wrapping_add_signed(i32::from(x) << 16)
-);
+#[metabench::benchmark(KERNEL_HALF_I24, "pcm_half_gain_i24", "case", gungraun_setup = prepare_half_i24)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<I24>(half_gain(), Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<I24>(half_gain(), Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<I24>(half_gain(), Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<I24>(half_gain(), Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<I24>(half_gain(), Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<I24>(half_gain(), Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<I24>(half_gain(), Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<I24>(half_gain(), Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<I24>(half_gain(), Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<I24>(half_gain(), Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<I24>(half_gain(), Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<I24>(half_gain(), Route::Default, 2, 1))]
+fn native_half_i24(mut work: HalfGain<I24>) -> HalfGain<I24> {
+    std::hint::black_box(work.run());
+    work
+}
 
-gain_matrix!(
-    KERNEL_HALF_I64,
-    "pcm_half_gain_i64",
-    native_half_i64,
-    bench_half_i64,
-    prepare_half_i64,
-    i64,
-    BinaryGain::try_new(1, 1).expect("half"),
-    1_234,
-    |x| i64::from(x) << 48
-);
+fn prepare_half_u24(shape: GainShape) -> HalfGain<U24> {
+    prepare_half_gain(shape, half_gain(), (1_u32 << 23) + 1_234, |x| {
+        (1_u32 << 23).wrapping_add_signed(i32::from(x) << 8)
+    })
+}
 
-gain_matrix!(
-    KERNEL_HALF_F32,
-    "pcm_half_gain_f32",
-    native_half_f32,
-    bench_half_f32,
-    prepare_half_f32,
-    f32,
-    GAIN32,
-    POISON32,
-    |x| f32::from(x) / 32_768.0
-);
+#[metabench::benchmark(KERNEL_HALF_U24, "pcm_half_gain_u24", "case", gungraun_setup = prepare_half_u24)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<U24>(half_gain(), Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<U24>(half_gain(), Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<U24>(half_gain(), Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<U24>(half_gain(), Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<U24>(half_gain(), Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<U24>(half_gain(), Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<U24>(half_gain(), Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<U24>(half_gain(), Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<U24>(half_gain(), Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<U24>(half_gain(), Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<U24>(half_gain(), Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<U24>(half_gain(), Route::Default, 2, 1))]
+fn native_half_u24(mut work: HalfGain<U24>) -> HalfGain<U24> {
+    std::hint::black_box(work.run());
+    work
+}
 
-gain_matrix!(
-    KERNEL_HALF_F64,
-    "pcm_half_gain_f64",
-    native_half_f64,
-    bench_half_f64,
-    prepare_half_f64,
-    f64,
-    GAIN64,
-    7.0,
-    |x| f64::from(x) / 32_768.0
-);
+fn prepare_half_i32(shape: GainShape) -> HalfGain<i32> {
+    prepare_half_gain(shape, half_gain(), 1_234, |x| i32::from(x) << 16)
+}
+
+#[metabench::benchmark(KERNEL_HALF_I32, "pcm_half_gain_i32", "case", gungraun_setup = prepare_half_i32)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<i32>(half_gain(), Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<i32>(half_gain(), Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<i32>(half_gain(), Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<i32>(half_gain(), Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<i32>(half_gain(), Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<i32>(half_gain(), Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<i32>(half_gain(), Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<i32>(half_gain(), Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<i32>(half_gain(), Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<i32>(half_gain(), Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<i32>(half_gain(), Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<i32>(half_gain(), Route::Default, 2, 1))]
+fn native_half_i32(mut work: HalfGain<i32>) -> HalfGain<i32> {
+    std::hint::black_box(work.run());
+    work
+}
+
+fn prepare_half_u32(shape: GainShape) -> HalfGain<u32> {
+    prepare_half_gain(shape, half_gain(), 0x8000_04d2, |x| {
+        0x8000_0000_u32.wrapping_add_signed(i32::from(x) << 16)
+    })
+}
+
+#[metabench::benchmark(KERNEL_HALF_U32, "pcm_half_gain_u32", "case", gungraun_setup = prepare_half_u32)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<u32>(half_gain(), Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<u32>(half_gain(), Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<u32>(half_gain(), Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<u32>(half_gain(), Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<u32>(half_gain(), Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<u32>(half_gain(), Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<u32>(half_gain(), Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<u32>(half_gain(), Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<u32>(half_gain(), Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<u32>(half_gain(), Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<u32>(half_gain(), Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<u32>(half_gain(), Route::Default, 2, 1))]
+fn native_half_u32(mut work: HalfGain<u32>) -> HalfGain<u32> {
+    std::hint::black_box(work.run());
+    work
+}
+
+fn prepare_half_i64(shape: GainShape) -> HalfGain<i64> {
+    prepare_half_gain(shape, half_gain(), 1_234, |x| i64::from(x) << 48)
+}
+
+#[metabench::benchmark(KERNEL_HALF_I64, "pcm_half_gain_i64", "case", gungraun_setup = prepare_half_i64)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<i64>(half_gain(), Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<i64>(half_gain(), Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<i64>(half_gain(), Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<i64>(half_gain(), Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<i64>(half_gain(), Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<i64>(half_gain(), Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<i64>(half_gain(), Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<i64>(half_gain(), Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<i64>(half_gain(), Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<i64>(half_gain(), Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<i64>(half_gain(), Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<i64>(half_gain(), Route::Default, 2, 1))]
+fn native_half_i64(mut work: HalfGain<i64>) -> HalfGain<i64> {
+    std::hint::black_box(work.run());
+    work
+}
+
+fn prepare_half_f32(shape: GainShape) -> HalfGain<f32> {
+    prepare_half_gain(shape, GAIN32, POISON32, |x| f32::from(x) / 32_768.0)
+}
+
+#[metabench::benchmark(KERNEL_HALF_F32, "pcm_half_gain_f32", "case", gungraun_setup = prepare_half_f32)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<f32>(GAIN32, Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<f32>(GAIN32, Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<f32>(GAIN32, Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<f32>(GAIN32, Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<f32>(GAIN32, Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<f32>(GAIN32, Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<f32>(GAIN32, Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<f32>(GAIN32, Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<f32>(GAIN32, Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<f32>(GAIN32, Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<f32>(GAIN32, Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<f32>(GAIN32, Route::Default, 2, 1))]
+fn native_half_f32(mut work: HalfGain<f32>) -> HalfGain<f32> {
+    std::hint::black_box(work.run());
+    work
+}
+
+fn prepare_half_f64(shape: GainShape) -> HalfGain<f64> {
+    prepare_half_gain(shape, GAIN64, 7.0, |x| f64::from(x) / 32_768.0)
+}
+
+#[metabench::benchmark(KERNEL_HALF_F64, "pcm_half_gain_f64", "case", gungraun_setup = prepare_half_f64)]
+#[benches::case_scalar_1ch_off0(iter = gain_shapes::<f64>(GAIN64, Route::Scalar, 1, 0))]
+#[benches::case_scalar_1ch_off1(iter = gain_shapes::<f64>(GAIN64, Route::Scalar, 1, 1))]
+#[benches::case_scalar_2ch_off0(iter = gain_shapes::<f64>(GAIN64, Route::Scalar, 2, 0))]
+#[benches::case_scalar_2ch_off1(iter = gain_shapes::<f64>(GAIN64, Route::Scalar, 2, 1))]
+#[benches::case_simd_1ch_off0(iter = gain_shapes::<f64>(GAIN64, Route::Simd, 1, 0))]
+#[benches::case_simd_1ch_off1(iter = gain_shapes::<f64>(GAIN64, Route::Simd, 1, 1))]
+#[benches::case_simd_2ch_off0(iter = gain_shapes::<f64>(GAIN64, Route::Simd, 2, 0))]
+#[benches::case_simd_2ch_off1(iter = gain_shapes::<f64>(GAIN64, Route::Simd, 2, 1))]
+#[benches::case_default_1ch_off0(iter = gain_shapes::<f64>(GAIN64, Route::Default, 1, 0))]
+#[benches::case_default_1ch_off1(iter = gain_shapes::<f64>(GAIN64, Route::Default, 1, 1))]
+#[benches::case_default_2ch_off0(iter = gain_shapes::<f64>(GAIN64, Route::Default, 2, 0))]
+#[benches::case_default_2ch_off1(iter = gain_shapes::<f64>(GAIN64, Route::Default, 2, 1))]
+fn native_half_f64(mut work: HalfGain<f64>) -> HalfGain<f64> {
+    std::hint::black_box(work.run());
+    work
+}
 
 fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout_f32_pair(c);
@@ -821,16 +934,70 @@ fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout::<i32, _>(c, "typed_layout_i32", 1_234, even_i32, false);
     bench_layout::<I24, _>(c, "typed_layout_i24", 1_234, even_i24, false);
     bench_layout::<f64, _>(c, "typed_layout_f64", 7.0, dyadic_f64, true);
-    let half = BinaryGain::try_new(1, 1).expect("half");
-    bench_half_i16(c);
-    bench_half_u16(c);
-    bench_half_i24(c);
-    bench_half_u24(c);
-    bench_half_i32(c);
-    bench_half_u32(c);
-    bench_half_i64(c);
-    bench_half_f32(c);
-    bench_half_f64(c);
+    let half = half_gain();
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_i16",
+        half,
+        prepare_half_i16,
+        native_half_i16,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_u16",
+        half,
+        prepare_half_u16,
+        native_half_u16,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_i24",
+        half,
+        prepare_half_i24,
+        native_half_i24,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_u24",
+        half,
+        prepare_half_u24,
+        native_half_u24,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_i32",
+        half,
+        prepare_half_i32,
+        native_half_i32,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_u32",
+        half,
+        prepare_half_u32,
+        native_half_u32,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_i64",
+        half,
+        prepare_half_i64,
+        native_half_i64,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_f32",
+        GAIN32,
+        prepare_half_f32,
+        native_half_f32,
+    );
+    bench_half_matrix(
+        c,
+        "pcm_half_gain_f64",
+        GAIN64,
+        prepare_half_f64,
+        native_half_f64,
+    );
     for size in TYPED_SIZES {
         let input = typed_codes::<i16>(&even_i16(size));
         gain_pair(c, "i16", &input, half, |x| {
