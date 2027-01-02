@@ -549,11 +549,8 @@ where
     }
 
     #[cfg(not(feature = "sources"))]
-    delegate::delegate! {
-        to self.tracks {
-            #[call(commit_source)]
-            pub(super) fn commit_staged_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool;
-        }
+    pub(super) fn commit_staged_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
+        self.tracks.commit_source(id, duration)
     }
 
     /// Restart only the reads whose requests changed with the source.
