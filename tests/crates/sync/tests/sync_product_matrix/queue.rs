@@ -1248,11 +1248,28 @@ fn queue_phase(
         let start = usize::try_from(range.start).expect("overlap start");
         let end = usize::try_from(range.end).expect("overlap end");
         let master = &data.pcm.as_chunks::<2>().0[start..end];
+        let others =
+            [0, 1].map(|i| mix_voice_references(spec, &references, range.clone(), Some(index + i)));
+        let other_pcm_sha256 = [0, 1].map(|i| {
+            let bytes: Vec<u8> = others[i]
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect();
+            let sha = crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(&others[i]);
+            if !notes.is_empty()
+                && let Some(dir) = std::env::var_os("KITHARA_AUDIO_ARTIFACT_DIR")
+            {
+                let path = std::path::PathBuf::from(dir).join(format!("{sha}.f32le"));
+                if !path.exists() {
+                    let _ = std::fs::write(&path, &bytes);
+                }
+            }
+            sha
+        });
         let stems = [0, 1].map(|i| {
-            let others = mix_voice_references(spec, &references, range.clone(), Some(index + i));
             master
                 .iter()
-                .zip(others.as_chunks::<2>().0)
+                .zip(others[i].as_chunks::<2>().0)
                 .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
                 .collect::<Vec<_>>()
         });
@@ -1284,6 +1301,7 @@ fn queue_phase(
         transitions.push(serde_json::json!({
             "request": frame(data.next_requests[index].1), "coordinates": coordinates,
             "overlap_frames": {"start": overlap_start, "end": overlap_end},
+            "other_pcm_sha256": other_pcm_sha256,
             "first_host_beat": first,
             "host_beats": beats, "observed": observed, "shifted_20ms": shifted,
             "host_controls": host_phase_controls(grid, first - 16),

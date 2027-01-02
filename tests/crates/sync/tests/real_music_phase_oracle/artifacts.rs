@@ -1130,7 +1130,88 @@ fn queue_windows_share_consistent_evidence(windows: &[Value]) -> bool {
     true
 }
 
-fn validated_queue_verdict(phase: &Value, wav_samples: &[f32]) -> &'static str {
+fn remeasure_queue_transition_from_wav(
+    transition: &Value,
+    rate: u32,
+    overlap_start: i64,
+    overlap_end: i64,
+    host_beats: &[i64],
+    wav_samples: &[f32],
+    capture_root: &Path,
+) -> Option<()> {
+    let shas = transition["other_pcm_sha256"]
+        .as_array()
+        .filter(|arr| arr.len() == 2)?;
+    let start_idx = usize::try_from(overlap_start).ok()?.checked_mul(2)?;
+    let end_idx = usize::try_from(overlap_end).ok()?.checked_mul(2)?;
+    let master_overlap = wav_samples.get(start_idx..end_idx)?;
+    let (master_frames, rem) = master_overlap.as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let expected_bytes = u64::try_from(master_frames.len()).ok()?.checked_mul(8)?;
+    let mut stems = [Vec::new(), Vec::new()];
+    let mut profiles = [Percussion::Kick; 2];
+    let mut attacks = [Vec::new(), Vec::new()];
+    let windows = transition["observed"]["windows"].as_array()?;
+    for side in 0..2 {
+        let sha = shas[side].as_str().filter(|h| is_valid_sha256_hex(h))?;
+        let bytes = fs::read(capture_root.join(format!("{sha}.f32le"))).ok()?;
+        if u64::try_from(bytes.len()).ok()? != expected_bytes || sha256_hex(&bytes) != sha {
+            return None;
+        }
+        let other_frames = decode_pop_stereo_frames(&bytes)?;
+        stems[side] = master_frames
+            .iter()
+            .zip(&other_frames)
+            .map(|(m, o)| [m[0] - o[0], m[1] - o[1]])
+            .collect();
+        profiles[side] = match transition["coordinates"][side]["annotation_profile"].as_str()? {
+            "Kick" => Percussion::Kick,
+            "Backbeat" => Percussion::Backbeat,
+            _ => return None,
+        };
+        let mut by_host: BTreeMap<i64, Attack> = BTreeMap::new();
+        for window in windows {
+            for note in window["sides"][side]["annotations"].as_array()? {
+                let host = note["host"].as_i64()?;
+                let source = note["source"].as_u64()?;
+                let consumed = note["consumed"].as_i64()?;
+                by_host.entry(host).or_insert(Attack {
+                    source,
+                    consumed: Some(consumed),
+                    host,
+                });
+            }
+        }
+        attacks[side] = by_host.into_values().collect();
+    }
+    let decks = [
+        Deck {
+            profile: profiles[0],
+            pcm: &stems[0],
+            attacks: &attacks[0],
+        },
+        Deck {
+            profile: profiles[1],
+            pcm: &stems[1],
+            attacks: &attacks[1],
+        },
+    ];
+    let [obs, shifted] = measure_with_twin(rate, overlap_start..overlap_end, host_beats, decks);
+    if serde_json::to_value(&obs).ok().as_ref() != Some(&transition["observed"])
+        || serde_json::to_value(&shifted).ok().as_ref() != Some(&transition["shifted_20ms"])
+    {
+        return None;
+    }
+    Some(())
+}
+
+fn validated_queue_verdict(
+    phase: &Value,
+    wav_samples: &[f32],
+    capture_root: Option<&Path>,
+) -> &'static str {
     let Ok(wav_frames) = i64::try_from(wav_samples.len() / 2) else {
         return "indeterminate";
     };
@@ -1217,6 +1298,20 @@ fn validated_queue_verdict(phase: &Value, wav_samples: &[f32]) -> &'static str {
         if !windows_ok
             || !queue_windows_share_consistent_evidence(obs_windows)
             || !queue_windows_share_consistent_evidence(shift_windows)
+        {
+            return "indeterminate";
+        }
+        if let Some(root) = capture_root
+            && remeasure_queue_transition_from_wav(
+                transition,
+                rate,
+                overlap_start,
+                overlap_end,
+                &host_beats,
+                wav_samples,
+                root,
+            )
+            .is_none()
         {
             return "indeterminate";
         }
@@ -1340,7 +1435,7 @@ fn find_retained_queue_capture(
         };
         let checks_passed =
             checks["passed"] == true && checks["failures"].as_array().is_some_and(Vec::is_empty);
-        let raw_verdict = validated_queue_verdict(phase, &wav_samples);
+        let raw_verdict = validated_queue_verdict(phase, &wav_samples, Some(capture_root));
         let verdict = if raw_verdict == "passed" && !checks_passed {
             "failed"
         } else {
@@ -2290,6 +2385,11 @@ fn queue_capture_manifest_with_bars(
     let bars_u64 = u64::try_from(bars_per_transition).expect("bars fit u64");
     let mut base = ControlDeck::new(48_000, Percussion::Kick, beats_per_transition);
     base.render(0);
+    let half_pcm: Vec<[f32; 2]> = base
+        .pcm
+        .iter()
+        .map(|&[left, right]| [left * 0.5, right * 0.5])
+        .collect();
     let transitions: Vec<Value> = QUEUE_REAL_SOURCES
         .windows(2)
         .enumerate()
@@ -2312,7 +2412,7 @@ fn queue_capture_manifest_with_bars(
                 .collect();
             let deck = Deck {
                 profile: Percussion::Kick,
-                pcm: &base.pcm,
+                pcm: &half_pcm,
                 attacks: &attacks,
             };
             let [observed, shifted] = measure_with_twin(48_000, start..end, &beats, [deck; 2]);
@@ -2586,6 +2686,25 @@ fn append_queue_capture(
         json!(pcm_sha);
     bound["evidence"]["queue321_final_checks"]["percussion_phase"]["output_pcm_sha256"] =
         json!(pcm_sha);
+    if let Some(transitions) =
+        bound["evidence"]["queue321_final_checks"]["percussion_phase"]["transitions"].as_array_mut()
+    {
+        for transition in transitions {
+            if let (Some(start), Some(end)) = (
+                transition["overlap_frames"]["start"].as_i64(),
+                transition["overlap_frames"]["end"].as_i64(),
+            ) && let (Ok(s), Ok(e)) = (usize::try_from(start), usize::try_from(end))
+                && e * 2 <= samples.len()
+            {
+                let half: Vec<f32> = samples[s * 2..e * 2].iter().map(|v| v * 0.5).collect();
+                let bytes: Vec<u8> = half.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let sha = sha256_hex(&bytes);
+                fs::write(capture_root.join(format!("{sha}.f32le")), &bytes)
+                    .expect("write queue other stem");
+                transition["other_pcm_sha256"] = json!([sha, sha]);
+            }
+        }
+    }
     let manifest_path = audio_artifact_path(&set.write_manifest(&bound).expect("queue manifest"))
         .expect("manifest path");
     set.append_index(&manifest_path, Some(&wav_path), None)
@@ -2713,6 +2832,19 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
         "passed"
     );
 
+    let mut delayed_pcm = vec![0.0_f32; full_queue_pcm.len()];
+    delayed_pcm[960 * 2..].copy_from_slice(&full_queue_pcm[..full_queue_pcm.len() - 960 * 2]);
+    let _ = append_queue_capture(
+        &capture_root,
+        "queue321-delayed-960",
+        &delayed_pcm,
+        &queue_capture_manifest("manual-v2", 0, "passed", true),
+    );
+    assert_eq!(
+        evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root)).numeric_verdict,
+        "indeterminate"
+    );
+
     let mut failed_checks = queue_capture_manifest("manual-v2", 0, "passed", true);
     failed_checks["evidence"]["queue321_final_checks"]["passed"] = json!(false);
     failed_checks["evidence"]["queue321_final_checks"]["failures"] = json!(["native check failed"]);
@@ -2739,7 +2871,7 @@ fn real_music_phase_queue_validator_rejects_boundary_window_deletion_and_mismatc
     for _ in 0..4 {
         wav_samples.extend_from_slice(&one_t);
     }
-    assert_eq!(validated_queue_verdict(phase, &wav_samples), "passed");
+    assert_eq!(validated_queue_verdict(phase, &wav_samples, None), "passed");
     assert!(
         phase["transitions"][0]["observed"]["windows"]
             .as_array()
@@ -2758,7 +2890,7 @@ fn real_music_phase_queue_validator_rejects_boundary_window_deletion_and_mismatc
         .expect("shift")
         .remove(0);
     assert_eq!(
-        validated_queue_verdict(&drop_first, &wav_samples),
+        validated_queue_verdict(&drop_first, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2772,7 +2904,7 @@ fn real_music_phase_queue_validator_rejects_boundary_window_deletion_and_mismatc
         .expect("shift")
         .pop();
     assert_eq!(
-        validated_queue_verdict(&drop_last, &wav_samples),
+        validated_queue_verdict(&drop_last, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2780,7 +2912,7 @@ fn real_music_phase_queue_validator_rejects_boundary_window_deletion_and_mismatc
     wrong_beats["transitions"][1]["coordinates"][0]["annotation_attacks"] =
         json!(queue_track_attacks(0, 0, 8));
     assert_eq!(
-        validated_queue_verdict(&wrong_beats, &wav_samples),
+        validated_queue_verdict(&wrong_beats, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2792,14 +2924,14 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
     missing_consumed["transitions"][0]["observed"]["windows"][0]["sides"][0]["annotations"][0]["consumed"] =
         Value::Null;
     assert_eq!(
-        validated_queue_verdict(&missing_consumed, &wav_samples),
+        validated_queue_verdict(&missing_consumed, &wav_samples, None),
         "indeterminate"
     );
 
     let mut bad_p95 = phase.clone();
     bad_p95["transitions"][0]["observed"]["windows"][0]["sides"][0]["offsets"][0] = json!(5_000);
     assert_eq!(
-        validated_queue_verdict(&bad_p95, &wav_samples),
+        validated_queue_verdict(&bad_p95, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2812,14 +2944,14 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
         *slot = Value::Null;
     }
     assert_eq!(
-        validated_queue_verdict(&null_candidates, &wav_samples),
+        validated_queue_verdict(&null_candidates, &wav_samples, None),
         "indeterminate"
     );
 
     let mut bad_mutual = phase.clone();
     bad_mutual["transitions"][0]["observed"]["windows"][0]["mutual"][0] = json!(10);
     assert_eq!(
-        validated_queue_verdict(&bad_mutual, &wav_samples),
+        validated_queue_verdict(&bad_mutual, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2827,7 +2959,7 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
     out_of_overlap["transitions"][1]["observed"]["windows"][0]["sides"][0]["annotations"][0]["consumed"] =
         json!(0);
     assert_eq!(
-        validated_queue_verdict(&out_of_overlap, &wav_samples),
+        validated_queue_verdict(&out_of_overlap, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2841,7 +2973,7 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
     displaced_consumed["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][0]["annotations"]
         [0]["consumed"] = json!(displaced_val);
     assert_eq!(
-        validated_queue_verdict(&displaced_consumed, &wav_samples),
+        validated_queue_verdict(&displaced_consumed, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2856,7 +2988,7 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
     ambiguous_owner["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][0]["annotations"][1]
         ["consumed"] = json!(near_val);
     assert_eq!(
-        validated_queue_verdict(&ambiguous_owner, &wav_samples),
+        validated_queue_verdict(&ambiguous_owner, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2869,7 +3001,7 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
         *slot = Value::Null;
     }
     assert_eq!(
-        validated_queue_verdict(&bad_twin_candidates, &wav_samples),
+        validated_queue_verdict(&bad_twin_candidates, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2897,7 +3029,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
         win["mutual"].as_array_mut().expect("mutual").pop();
     }
     assert_eq!(
-        validated_queue_verdict(&omitted_attack, &wav_samples),
+        validated_queue_verdict(&omitted_attack, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2907,7 +3039,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
     swapped_profile["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][0]["profile"] =
         json!("Backbeat");
     assert_eq!(
-        validated_queue_verdict(&swapped_profile, &wav_samples),
+        validated_queue_verdict(&swapped_profile, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2915,7 +3047,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
     dup_beat["transitions"][0]["host_beats"][2] =
         dup_beat["transitions"][0]["host_beats"][1].clone();
     assert_eq!(
-        validated_queue_verdict(&dup_beat, &wav_samples),
+        validated_queue_verdict(&dup_beat, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2937,7 +3069,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
             ["consumed"] = json!(shifted_consumed);
     }
     assert_eq!(
-        validated_queue_verdict(&contradictory, &wav_samples),
+        validated_queue_verdict(&contradictory, &wav_samples, None),
         "indeterminate"
     );
 
@@ -2946,7 +3078,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
     let mut short_context =
         four_bar["evidence"]["queue321_final_checks"]["percussion_phase"].clone();
     assert_eq!(
-        validated_queue_verdict(&short_context, &four_bar_pcm),
+        validated_queue_verdict(&short_context, &four_bar_pcm, None),
         "passed"
     );
     let end_beat = short_context["transitions"][0]["host_beats"][16]
@@ -2955,7 +3087,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
         + 1;
     short_context["transitions"][0]["host_beats"][16] = json!(end_beat);
     assert_eq!(
-        validated_queue_verdict(&short_context, &four_bar_pcm),
+        validated_queue_verdict(&short_context, &four_bar_pcm, None),
         "indeterminate"
     );
 
@@ -2964,7 +3096,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
         pair[1] = 0.0;
     }
     assert_eq!(
-        validated_queue_verdict(phase, &right_silent),
+        validated_queue_verdict(phase, &right_silent, None),
         "indeterminate"
     );
 
@@ -2973,7 +3105,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
         *sample = 0.0;
     }
     assert_eq!(
-        validated_queue_verdict(phase, &partial_silence),
+        validated_queue_verdict(phase, &partial_silence, None),
         "indeterminate"
     );
 }
