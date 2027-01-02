@@ -14,7 +14,7 @@ use kithara::{
     platform::{
         CancelScope,
         sync::Arc,
-        time::{Duration, Instant, sleep},
+        time::{Instant, sleep},
     },
     play::{
         PlayWorker, PlayWorkerConfig, PlayerFactory, Position, ResourcePrep, SyncStatus, Tempo,
