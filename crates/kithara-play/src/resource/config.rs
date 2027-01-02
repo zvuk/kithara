@@ -14,7 +14,7 @@ use kithara_net::Headers;
 use kithara_platform::CancelToken;
 use url::Url;
 
-use super::{ArtifactRequest, BeatGridSource, ResourceSrc, resampler::PlaybackResamplerBackend};
+use super::{AnalysisSource, BeatGridSource, ResourceSrc, resampler::PlaybackResamplerBackend};
 
 /// Source and decoder inputs, artifact requests and per-track buffering
 /// preferences.
@@ -51,10 +51,10 @@ where
     pub(crate) keys: KeyOptions,
     #[config(skip = "read as the track's cover artifact")]
     pub(crate) artwork: Option<ResourceSrc>,
-    /// Where this track's analysis document is read from and the headers its
-    /// download sends. The audio's headers never go with it.
+    /// Prepared analysis input for this track. URL downloads send only the
+    /// source's own headers, never the audio's.
     #[config(skip = "read as the track's analysis document")]
-    pub(crate) analysis: Option<ArtifactRequest>,
+    pub(crate) analysis: Option<AnalysisSource>,
     #[config(skip = "read as the track's prepared beat grid")]
     pub(crate) beat_grid: Option<BeatGridSource>,
     #[config(skip = "transferred to the event bus", builder(name = events))]

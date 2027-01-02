@@ -17,8 +17,8 @@ mod source;
 
 #[cfg(feature = "sources")]
 pub use artifact::{
-    ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
-    BeatGridSource, Cover, MAX_ARTIFACT_BYTES,
+    AnalysisFormat, AnalysisSource, ArtifactDocument, ArtifactFetch, ArtifactLoadError,
+    ArtifactRequest, ArtifactState, BeatGridSource, Cover, MAX_ARTIFACT_BYTES,
 };
 #[cfg(feature = "sources")]
 pub use config::ResourceConfig;

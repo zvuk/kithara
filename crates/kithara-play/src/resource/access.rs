@@ -9,7 +9,7 @@ use kithara_hls::Hls;
 use kithara_platform::CancelToken;
 
 use super::{
-    ArtifactFetch, ArtifactRequest, BeatGridSource, ResourceConfig, ResourceSrc, SourceType,
+    AnalysisSource, ArtifactFetch, BeatGridSource, ResourceConfig, ResourceSrc, SourceType,
     source::decode_error,
 };
 
@@ -17,10 +17,9 @@ impl<S, B: Default> ResourceConfig<S, B>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Where this track's analysis document is read from, when its settings
-    /// request one.
+    /// Prepared analysis input for this track, when configured.
     #[must_use]
-    pub const fn analysis(&self) -> Option<&ArtifactRequest> {
+    pub const fn analysis(&self) -> Option<&AnalysisSource> {
         self.analysis.as_ref()
     }
 

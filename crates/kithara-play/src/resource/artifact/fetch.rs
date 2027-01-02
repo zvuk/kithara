@@ -169,11 +169,33 @@ where
         T: ArtifactDocument + Send + 'static,
         F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
+        self.read_stored_resource(
+            &AssetResource::Url(url.clone()),
+            url,
+            headers,
+            cancel,
+            check,
+        )
+        .await
+    }
+
+    pub(super) async fn read_stored_resource<T, F>(
+        &self,
+        resource: &AssetResource,
+        url: &Url,
+        headers: Option<&Headers>,
+        cancel: &CancelToken,
+        check: F,
+    ) -> Result<T, ArtifactLoadError>
+    where
+        T: ArtifactDocument + Send + 'static,
+        F: FnOnce(&T) -> Result<(), String> + Send + 'static,
+    {
         check_scheme::<T>(url)?;
         let store = self.config.store();
         let key = self
             .config
-            .asset_key(&AssetResource::Url(url.clone()))
+            .asset_key(resource)
             .map_err(|error| fetch_failure::<T>(url, error))?;
         loop {
             match store
@@ -413,7 +435,9 @@ fn net_failure<T: ArtifactDocument>(url: &Url, error: NetError) -> ArtifactLoadE
     }
 }
 
-async fn read_file<T: ArtifactDocument>(path: PathBuf) -> Result<Vec<u8>, ArtifactLoadError> {
+pub(super) async fn read_file<T: ArtifactDocument>(
+    path: PathBuf,
+) -> Result<Vec<u8>, ArtifactLoadError> {
     let display = path.display().to_string();
     let read = task::spawn_blocking(move || read_capped(&path))
         .await

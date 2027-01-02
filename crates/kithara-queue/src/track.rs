@@ -526,7 +526,7 @@ mod sources {
     use kithara_platform::{CancelToken, sync::Arc};
     pub(super) use kithara_play::ResourceConfig;
     use kithara_play::{
-        ArtifactRequest, ArtifactState, BeatGridSource, ResourceSrc, SourceProtocol,
+        AnalysisSource, ArtifactState, BeatGridSource, ResourceSrc, SourceProtocol,
     };
 
     use super::{SourceChange, TrackEntry, TrackRecord, TrackSource, Tracks};
@@ -670,7 +670,7 @@ mod sources {
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
+        pub(crate) fn analysis(&self) -> Option<&AnalysisSource> {
             match self {
                 Self::Config(config) => config.analysis(),
                 Self::Uri(_) | Self::Opener { .. } => None,
@@ -749,12 +749,12 @@ mod sources {
             let record = self.record_mut(id)?;
             drop(record.sources.analysis_read.take());
             let read = match &record.source {
-                TrackSource::Config(config) => config.analysis().map(|request| AnalysisRead {
+                TrackSource::Config(config) => config.analysis().map(|source| AnalysisRead {
                     id,
                     number,
                     token: master.child(),
                     config: (**config).clone(),
-                    request: request.clone(),
+                    source: source.clone(),
                 }),
                 TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
             };
@@ -873,7 +873,7 @@ mod sources {
             to self {
                 #[expr($.and_then(|record| record.source.analysis().cloned()))]
                 #[call(find)]
-                pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
+                pub(crate) fn analysis_request(&self, id: TrackId) -> Option<AnalysisSource>;
                 #[expr($?.source.beat_grid().cloned())]
                 #[call(find)]
                 pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;

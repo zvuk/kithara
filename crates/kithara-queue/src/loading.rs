@@ -14,7 +14,7 @@ mod sources {
     use kithara_bufpool::HasPool;
     use kithara_events::TrackId;
     use kithara_platform::{CancelToken, sync::Arc};
-    use kithara_play::{ArtifactRequest, BeatGridSource, ResourceConfig, SourceProtocol};
+    use kithara_play::{AnalysisSource, BeatGridSource, ResourceConfig, SourceProtocol};
 
     #[doc(hidden)]
     pub enum LoadReport {
@@ -68,7 +68,7 @@ mod sources {
         pub(crate) number: u64,
         pub(crate) token: CancelToken,
         pub(crate) config: ResourceConfig<S>,
-        pub(crate) request: ArtifactRequest,
+        pub(crate) source: AnalysisSource,
     }
 
     /// A track's hold on one artifact read: the read's token, a child of
