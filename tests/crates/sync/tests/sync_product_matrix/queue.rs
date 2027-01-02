@@ -1257,8 +1257,11 @@ fn queue_phase(
     assert_eq!(transitions.len(), 4);
     serde_json::json!({
         "method": "captured Master minus other native references at consumed spans",
-        "engine": "OfflineHostRender Signalsmith rate", "rate": RATE,
-        "annotations_present": !notes.is_empty(), "transitions": transitions,
+        "engine": "OfflineHostRender Signalsmith rate", "rate": RATE, "channels": 2,
+        "inputs": REAL_SOURCES,
+        "annotations_present": !notes.is_empty(),
+        "licensed_corpus": if notes.is_empty() { "not run" } else { "measured" },
+        "transitions": transitions,
         "listening": "not run", "validation-pop-mixing-matrix": "not run",
     })
 }

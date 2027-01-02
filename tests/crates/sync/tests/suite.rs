@@ -11,6 +11,8 @@ mod pop_mixing_matrix;
 mod progressive_continuity;
 #[cfg(not(target_arch = "wasm32"))]
 mod providers;
+#[cfg(not(target_arch = "wasm32"))]
+mod real_music_phase_oracle;
 mod sync_fixture_census;
 mod sync_listening;
 #[cfg(not(target_arch = "wasm32"))]
