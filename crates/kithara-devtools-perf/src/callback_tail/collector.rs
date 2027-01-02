@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -361,20 +361,88 @@ pub(super) fn render_markdown(r: &CallbackTailReport) -> String {
         o.loss.total(),
         o.device_errors.total,
     );
-    let head = format!(
-        "# Audio Callback Tails ({})\n- Verdict: `{:?}` (`{:?}`): {}\n",
-        r.attempt_id, v.status, v.reason, v.detail
+    let device = p.device.as_deref().unwrap_or("unknown");
+    let DeviceCounterState::Unavailable { reason: xrun } = &o.device_xrun_counter;
+    let s = &o.inferred_scheduling;
+    let mut out = format!(
+        "# Audio Callback Tails ({})\n\
+         - Verdict: `{:?}` (`{:?}`): {}\n\
+         - Target: `{}` (dirty={}) `{}` | {:?} | {:?} | PCM={:?}\n\
+         - Device: `{device}` (available={}, backend=`{}`)\n\
+         - Workload: `{}` ({}, {}ms, bin=`{}`)\n\
+         - Build: `{}` `{}` features=`{}`\n\
+         - Topology: {}; session=`{}`; separate={}\n\
+         - Overhead: `{}` (trap_cost={}, off_rt_registration={}, tracing_fallback={}, rtsan_permit={})\n\
+         - Tail: n={n}, p99={p99:?}, hard_misses={hm}, loss={loss}, errs={errs}\n\
+         - Scheduling: arrivals={}, late={}, max_lateness_ns={}, inferred_underflow={}, inferred_dropped_frames={}\n\
+         - Device Xrun Counter: unavailable ({xrun})\n",
+        r.attempt_id,
+        v.status,
+        v.reason,
+        v.detail,
+        p.commit,
+        p.dirty,
+        p.host_target,
+        p.execution_scope,
+        p.collection_method,
+        p.pcm_check,
+        p.device_available,
+        p.backend,
+        p.workload.profile,
+        p.workload.scenario,
+        p.workload.duration_ms,
+        p.workload.probe_binary,
+        p.build.profile,
+        p.build.package,
+        p.build.features.join(","),
+        p.topology.callback_scope,
+        p.topology.session_thread,
+        p.topology.separate_scopes.join(", "),
+        p.instrumentation_overhead.mechanism,
+        p.instrumentation_overhead.includes_probe_trap_cost,
+        p.instrumentation_overhead.off_rt_registration,
+        p.instrumentation_overhead.tracing_fallback,
+        p.instrumentation_overhead.rtsan_permit_masking,
+        s.arrival_samples,
+        s.late_arrivals,
+        s.max_arrival_lateness_ns,
+        s.inferred_underflow_count,
+        s.inferred_dropped_frames,
     );
-    let meta = format!(
-        "- Target: `{}` (dirty={}) `{}` | {:?} | {:?} | PCM={:?}\n",
-        p.commit, p.dirty, p.host_target, p.execution_scope, p.collection_method, p.pcm_check
-    );
-    let tail = format!(
-        "- Tail: n={n}, p99={p99:?}, hard_misses={hm}, loss={loss}, errs={errs}\n- Scope: {}\n- Unqualified: {}\n",
+    if let Some(pcm) = r.pcm_evidence {
+        let _ = writeln!(
+            out,
+            "- PCM: rate={}, frames={}, peak={:.6}, non_finite={}, clipped={}",
+            pcm.sample_rate, pcm.frames, pcm.peak, pcm.non_finite, pcm.clipped
+        );
+    }
+    if !o.distribution.strata.is_empty() {
+        let summary: Vec<String> = o
+            .distribution
+            .strata
+            .iter()
+            .map(|st| {
+                format!(
+                    "{}f/{}Hz/{}ch/{}:n={},p99={:.4},subchunks={}",
+                    st.geometry.frames,
+                    st.geometry.sample_rate,
+                    st.geometry.channels,
+                    st.format,
+                    st.count,
+                    st.metrics.p99_cost_ratio,
+                    st.max_subchunks
+                )
+            })
+            .collect();
+        let _ = writeln!(out, "- Strata: {}", summary.join("; "));
+    }
+    let _ = write!(
+        out,
+        "- Scope: {}\n- Unqualified: {}\n",
         p.scope_note,
         p.unqualified_scopes.join(", ")
     );
-    format!("{head}{meta}{tail}")
+    out
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -488,9 +556,46 @@ pub(super) fn dtrace_script() -> String {
     )
 }
 
-/// Require the expected number of complete intervals without loss.
+/// Escapes one `dtrace -c` word (`dtrace` splits without a shell).
+pub(super) fn dtrace_word(word: &str) -> String {
+    let mut escaped = String::with_capacity(word.len());
+    for ch in word.chars() {
+        if matches!(ch, '\\' | ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+pub(super) fn dtrace_recorder_error(diagnostics: &str) -> Option<&'static str> {
+    diagnostics.lines().find_map(|line| {
+        if line.split_whitespace().next() != Some("dtrace:") {
+            return None;
+        }
+        consts::DTRACE_RECORDER_ERRORS
+            .iter()
+            .copied()
+            .find(|marker| line.contains(*marker))
+    })
+}
+
+pub(super) fn parse_dtrace_events(log: &str) -> Result<Vec<RawProbeEvent>> {
+    let mut rows: Vec<RawProbeEvent> = log
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| parse_dtrace_line(line)?.context("unexpected line in the event log"))
+        .collect::<Result<_>>()?;
+    rows.sort_by_key(|event| event.ts);
+    Ok(rows)
+}
+
+/// Require the expected count of complete intervals without loss.
 /// Only a zero-count control accepts an empty log.
 pub(super) fn verify_event_log(log: &str, diagnostics: &str, expected: u64) -> Result<()> {
+    if let Some(marker) = dtrace_recorder_error(diagnostics) {
+        bail!("dtrace reported a recorder error: {marker}");
+    }
     if expected == 0 {
         ensure!(log.trim().is_empty(), "expected an empty event log");
     }
@@ -498,11 +603,8 @@ pub(super) fn verify_event_log(log: &str, diagnostics: &str, expected: u64) -> R
         consts::DEFAULT_MAX_INTERVALS,
         consts::DEFAULT_MAX_OPEN_STREAMS,
     );
-    let events = log
-        .lines()
-        .filter_map(|line| parse_dtrace_line(line).transpose());
-    for event in events {
-        collector.push(event?);
+    for event in parse_dtrace_events(log)? {
+        collector.push(event);
     }
     let observation = collector.into_observation(
         parse_dtrace_drops(diagnostics),

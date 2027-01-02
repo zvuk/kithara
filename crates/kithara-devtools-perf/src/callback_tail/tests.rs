@@ -21,23 +21,24 @@ mod callback_tail_verdict_controls {
     use crate::{
         callback_tail::{
             collector::{
-                CallbackTailCollector, ControlCase, dtrace_script, evaluate_verdict,
-                parse_dtrace_drops, parse_dtrace_line, run_control_batch, run_verdict_controls,
-                verify_event_log,
+                CallbackTailCollector, ControlCase, dtrace_recorder_error, dtrace_script,
+                dtrace_word, evaluate_verdict, parse_dtrace_drops, parse_dtrace_line,
+                render_markdown, run_control_batch, run_verdict_controls, verify_event_log,
             },
             model::{
                 CallbackTailReport, CollectionLoss, CollectionMethod as M, CollectionProvenance,
-                ExecutionScope as S, PcmCheckStatus, RawProbeEvent, StreamErrorCode,
+                ExecutionScope as S, PcmCheckStatus, PcmEvidence, RawProbeEvent, StreamErrorCode,
                 TailDistribution, VerdictReason as R, VerdictStatus,
             },
             profile::{
                 CollectorStatus, ProbeReceipt, SupervisedRunner, apply_collector_outcome,
-                parse_probe_executable, persist_report, remaining_budget,
+                feed_dtrace_events, parse_probe_executable, parse_probe_receipt, persist_report,
+                read_dtrace_stderr, remaining_budget,
             },
             rtsan::{
-                Backend, EnabledRecords, attributed_allocation, check_recorder, dtrace_command,
-                dtrace_word, executed_pass, parse_lib_test_executable, read_event_log,
-                staged_library_name, verify_enabled_records,
+                Backend, ExpectedInterval, attributed_allocation, check_recorder, dtrace_command,
+                executed_pass, parse_lib_test_executable, read_event_log, staged_library_name,
+                verify_enabled_records,
             },
         },
         consts,
@@ -191,6 +192,7 @@ mod callback_tail_verdict_controls {
                 started_unix_ms: idx,
                 finished_unix_ms: idx + 1,
                 provenance: cp.clone(),
+                pcm_evidence: None,
                 collector_diagnostics: vec![],
                 observation: ok.clone(),
             };
@@ -365,6 +367,7 @@ mod callback_tail_verdict_controls {
                         started_unix_ms: idx,
                         finished_unix_ms: idx + 1,
                         provenance: cp,
+                        pcm_evidence: None,
                         collector_diagnostics: vec![],
                         observation: ok,
                     };
@@ -423,6 +426,7 @@ mod callback_tail_verdict_controls {
                 started_unix_ms: 1,
                 finished_unix_ms: 2,
                 provenance: cp,
+                pcm_evidence: None,
                 collector_diagnostics: vec![],
                 observation: ok,
             };
@@ -630,11 +634,14 @@ mod callback_tail_verdict_controls {
         );
         let shift = consts::CALLBACK_END_SUBCHUNKS_SHIFT;
         let g = geom(2, 3);
-        let expect = EnabledRecords {
-            format_code: 3,
-            begin_frames: &[128, 500],
-            end_subchunks: &[1, 4],
+        let row = |format_code, frames, seq, subchunks, stream_group| ExpectedInterval {
+            format_code,
+            frames,
+            seq,
+            subchunks,
+            stream_group,
         };
+        let expect = [row(3, 128, 1, 1, 0), row(3, 500, 2, 4, 0)];
         let mut log = String::new();
         log += &log_line(1_000, b, [7, 1, 128, 48_000, g]);
         log += &log_line(1_100, e, [7, 1, 128, 1 << shift, 0]);
@@ -645,20 +652,21 @@ mod callback_tail_verdict_controls {
         let stray = log_line(3_000, 0, [0; 5]);
         assert!(verify_enabled_records(&format!("{log}{stray}"), &expect).is_err());
 
-        let variant = |format_code, begin_frames, end_subchunks| EnabledRecords {
-            format_code,
-            begin_frames,
-            end_subchunks,
-        };
         assert!(verify_enabled_records("", &expect).is_err());
-        assert!(verify_enabled_records(&log, &variant(3, &[128], &[1])).is_err());
-        assert!(verify_enabled_records(&log, &variant(3, &[128, 512], &[1, 4])).is_err());
-        assert!(verify_enabled_records(&log, &variant(3, &[128, 500], &[1, 3])).is_err());
-        assert!(verify_enabled_records(&log, &variant(1, &[128, 500], &[1, 4])).is_err());
+        assert!(verify_enabled_records(&log, &[row(3, 128, 1, 1, 0)]).is_err());
+        assert!(
+            verify_enabled_records(&log, &[row(3, 128, 1, 1, 0), row(3, 512, 2, 4, 0)]).is_err()
+        );
+        assert!(
+            verify_enabled_records(&log, &[row(3, 128, 1, 1, 0), row(3, 500, 2, 3, 0)]).is_err()
+        );
+        assert!(
+            verify_enabled_records(&log, &[row(1, 128, 1, 1, 0), row(1, 500, 2, 4, 0)]).is_err()
+        );
 
         let mut inverted = log_line(2_000, b, [7, 1, 128, 48_000, g]);
         inverted += &log_line(1_000, e, [7, 1, 128, 1 << shift, 0]);
-        assert!(verify_enabled_records(&inverted, &variant(3, &[128], &[1])).is_err());
+        assert!(verify_enabled_records(&inverted, &[row(3, 128, 1, 1, 0)]).is_err());
 
         let mut interleaved = log_line(1_000, b, [7, 1, 128, 48_000, g]);
         interleaved += &log_line(1_500, b, [7, 2, 500, 48_000, g]);
@@ -668,15 +676,15 @@ mod callback_tail_verdict_controls {
 
         let mut mismatched = log_line(1_000, b, [7, 1, 128, 48_000, g]);
         mismatched += &log_line(1_100, e, [7, 2, 128, 1 << shift, 0]);
-        assert!(verify_enabled_records(&mismatched, &variant(3, &[128], &[1])).is_err());
+        assert!(verify_enabled_records(&mismatched, &[row(3, 128, 1, 1, 0)]).is_err());
 
         let mut other_stream = log_line(1_000, b, [9, 1, 128, 48_000, g]);
         other_stream += &log_line(1_100, e, [7, 1, 128, 1 << shift, 0]);
-        assert!(verify_enabled_records(&other_stream, &variant(3, &[128], &[1])).is_err());
+        assert!(verify_enabled_records(&other_stream, &[row(3, 128, 1, 1, 0)]).is_err());
 
         let mut out_of_order = log_line(1_000, b, [7, 2, 128, 48_000, g]);
         out_of_order += &log_line(1_100, e, [7, 2, 128, 1 << shift, 0]);
-        assert!(verify_enabled_records(&out_of_order, &variant(3, &[128], &[1])).is_err());
+        assert!(verify_enabled_records(&out_of_order, &[row(3, 128, 1, 1, 0)]).is_err());
 
         let mut with_error = log.clone();
         with_error += &log_line(3_000, err, [7, 3, 0, 0, 0]);
@@ -690,17 +698,67 @@ mod callback_tail_verdict_controls {
             consts::OP_OUTPUT_CALLBACK_END,
         );
         let (shift, g) = (consts::CALLBACK_END_SUBCHUNKS_SHIFT, geom(2, 3));
-        let expect = EnabledRecords {
-            format_code: 3,
-            begin_frames: &[128, 500],
-            end_subchunks: &[1, 4],
-        };
+        let expect = [
+            ExpectedInterval {
+                format_code: 3,
+                frames: 128,
+                seq: 1,
+                subchunks: 1,
+                stream_group: 0,
+            },
+            ExpectedInterval {
+                format_code: 3,
+                frames: 500,
+                seq: 2,
+                subchunks: 4,
+                stream_group: 0,
+            },
+        ];
         let mut log = String::new();
         log += &log_line(1_000, b, [7, 1, 128, 48_000, g]);
         log += &log_line(1_100, e, [7, 1, 128, 1 << shift, 0]);
         log += &log_line(2_000, b, [9, 2, 500, 48_000, g]);
         log += &log_line(2_100, e, [9, 2, 500, 4 << shift, 0]);
         assert!(verify_enabled_records(&log, &expect).is_err());
+    }
+
+    #[test]
+    fn enabled_records_require_distinct_streams_for_distinct_groups() {
+        let (b, e) = (
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            consts::OP_OUTPUT_CALLBACK_END,
+        );
+        let shift = consts::CALLBACK_END_SUBCHUNKS_SHIFT;
+        let (g_f32, g_i16) = (geom(2, 1), geom(2, 3));
+        let expect = [
+            ExpectedInterval {
+                format_code: 1,
+                frames: 256,
+                seq: 1,
+                subchunks: 1,
+                stream_group: 0,
+            },
+            ExpectedInterval {
+                format_code: 3,
+                frames: 500,
+                seq: 1,
+                subchunks: 4,
+                stream_group: 1,
+            },
+        ];
+        let mut valid = String::new();
+        valid += &log_line(1_000, b, [7, 1, 256, 48_000, g_f32]);
+        valid += &log_line(1_100, e, [7, 1, 256, 1 << shift, 0]);
+        valid += &log_line(2_000, b, [8, 1, 500, 48_000, g_i16]);
+        valid += &log_line(2_200, e, [8, 1, 500, 4 << shift, 0]);
+        assert!(verify_enabled_records(&valid, &expect).is_ok());
+
+        let mut same_stream = String::new();
+        same_stream += &log_line(1_000, b, [7, 1, 256, 48_000, g_f32]);
+        same_stream += &log_line(1_100, e, [7, 1, 256, 1 << shift, 0]);
+        same_stream += &log_line(2_000, b, [7, 1, 500, 48_000, g_i16]);
+        same_stream += &log_line(2_200, e, [7, 1, 500, 4 << shift, 0]);
+        assert!(verify_enabled_records(&same_stream, &expect).is_err());
     }
 
     #[test]
@@ -856,5 +914,199 @@ mod callback_tail_verdict_controls {
             assert!(!attributed_allocation("", summary));
         }
         assert!(!attributed_allocation("", ""));
+    }
+
+    #[test]
+    fn provenance_declares_workload_build_topology_overhead_and_renders_markdown() {
+        let mut prov = CollectionProvenance::native("abc123", false, "macos/aarch64/ci".into());
+        prov.device = Some("Built-in Output".into());
+        prov.device_available = true;
+        prov.pcm_check = PcmCheckStatus::Passed;
+        assert_eq!(prov.workload.profile, consts::PROFILE_WORKLOAD_NAME);
+        assert_eq!(prov.build.profile, consts::PROFILE_BUILD_PROFILE);
+        assert_eq!(prov.build.features, consts::PROFILE_BUILD_FEATURES);
+        assert_eq!(
+            prov.topology.session_thread,
+            consts::PROFILE_TOPOLOGY_SESSION_THREAD
+        );
+        assert!(prov.topology.separate_scopes.contains(&"source_wait"));
+        assert!(prov.topology.separate_scopes.contains(&"worker_busy"));
+        assert!(
+            prov.topology
+                .separate_scopes
+                .contains(&"process_thread_budget")
+        );
+        assert!(
+            prov.topology
+                .separate_scopes
+                .contains(&"mobile_runtime_inventory")
+        );
+        assert!(prov.instrumentation_overhead.includes_probe_trap_cost);
+        assert!(prov.instrumentation_overhead.off_rt_registration);
+        assert!(!prov.instrumentation_overhead.tracing_fallback);
+        assert!(!prov.instrumentation_overhead.rtsan_permit_masking);
+
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
+        let report = CallbackTailReport {
+            attempt_id: "attempt-42".into(),
+            started_unix_ms: 10,
+            finished_unix_ms: 20,
+            provenance: prov,
+            pcm_evidence: Some(PcmEvidence {
+                peak: 0.25,
+                sample_rate: 48_000,
+                clipped: 0,
+                frames: 72_000,
+                non_finite: 0,
+            }),
+            collector_diagnostics: vec![],
+            observation: ok,
+        };
+        let md = render_markdown(&report);
+        for needle in [
+            "# Audio Callback Tails (attempt-42)",
+            "- Device: `Built-in Output`",
+            "- Workload: `audio-callback-tails`",
+            "- Build: `release` `kithara-integration-tests` features=`all,usdt`",
+            "- Topology:",
+            "source_wait, worker_busy, process_thread_budget",
+            "- Overhead: `macos-dtrace-usdt-raw-fire_5`",
+            "- Scheduling:",
+            "- Device Xrun Counter: unavailable",
+            "- PCM: rate=48000, frames=72000, peak=0.250000, non_finite=0, clipped=0",
+            "- Strata:",
+        ] {
+            assert!(md.contains(needle), "missing `{needle}` in:\n{md}");
+        }
+    }
+
+    #[test]
+    fn clean_exit_without_probe_receipt_fails_as_collector_execution_error() {
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        prov.device_available = false;
+        apply_collector_outcome(CollectorStatus::Clean, None, &mut prov, &mut diags);
+        assert!(prov.collector_error.is_some());
+        let verdict = evaluate_verdict(
+            &prov,
+            &ok.distribution,
+            &ok.device_errors,
+            &CollectionLoss::default(),
+        );
+        assert_eq!(
+            (verdict.status, verdict.reason),
+            (VerdictStatus::Fail, R::CollectorExecutionFailed)
+        );
+    }
+
+    #[test]
+    fn probe_receipt_extracts_pcm_evidence_and_normalizes_device_name() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("probe.stdout.json");
+        fs::write(
+            &path,
+            r#"{"device_available":true,"device_name":"  Mac Studio Speakers  ","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":0,"peak":0.25,"pcm_ok":true,"error":null}"#,
+        )
+        .expect("write receipt");
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        let (receipt, pcm) = parse_probe_receipt(&path, &mut prov, &mut diags).expect("receipt");
+        assert_eq!(
+            receipt,
+            ProbeReceipt {
+                device_available: true,
+                pcm_ok: true,
+            }
+        );
+        assert_eq!(prov.device.as_deref(), Some("Mac Studio Speakers"));
+        assert_eq!(prov.pcm_check, PcmCheckStatus::Passed);
+        let pcm = pcm.expect("pcm evidence");
+        assert_eq!(
+            (pcm.sample_rate, pcm.frames, pcm.non_finite, pcm.clipped),
+            (48_000, 72_000, 0, 0)
+        );
+
+        fs::write(
+            &path,
+            r#"{"device_available":true,"device_name":"   ","pcm_ok":true,"error":null}"#,
+        )
+        .expect("write blank device receipt");
+        let (_receipt, pcm) = parse_probe_receipt(&path, &mut prov, &mut diags).expect("receipt");
+        assert!(prov.device.is_none());
+        assert!(pcm.is_none());
+    }
+
+    #[test]
+    fn profile_collector_rejects_dtrace_stderr_errors_missing_log_and_unexpected_lines() {
+        let dir = tempdir().expect("tempdir");
+        let err_log = dir.path().join("dtrace.stderr.log");
+        fs::write(
+            &err_log,
+            "dtrace: error on enabled probe ID 4: invalid operation\ndtrace: 2 drops on CPU 0\n",
+        )
+        .expect("write stderr");
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        assert_eq!(read_dtrace_stderr(&err_log, &mut prov, &mut diags), 2);
+        assert!(prov.collector_error.is_some());
+        assert_eq!(
+            dtrace_recorder_error("dtrace: processing aborted\n"),
+            Some("processing aborted")
+        );
+        assert!(
+            dtrace_recorder_error(
+                "dtrace: system integrity protection is on, some features will not be available\n"
+            )
+            .is_none()
+        );
+
+        let missing_err = dir.path().join("missing.stderr.log");
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        assert_eq!(read_dtrace_stderr(&missing_err, &mut prov, &mut diags), 0);
+        assert!(prov.collector_error.is_some());
+
+        let missing_ev = dir.path().join("missing.events.log");
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        let mut collector = CallbackTailCollector::new(8, 2);
+        feed_dtrace_events(&missing_ev, &mut collector, &mut prov, &mut diags);
+        assert!(prov.collector_error.is_some());
+
+        let (mut unavail, mut diags) = (CollectionProvenance::control(), Vec::new());
+        unavail.device_available = false;
+        feed_dtrace_events(&missing_ev, &mut collector, &mut unavail, &mut diags);
+        assert!(unavail.collector_error.is_none());
+
+        let corrupt_ev = dir.path().join("corrupt.events.log");
+        fs::write(&corrupt_ev, "unexpected non-probe line\n").expect("write corrupt");
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        feed_dtrace_events(&corrupt_ev, &mut collector, &mut prov, &mut diags);
+        assert!(prov.collector_error.is_some());
+    }
+
+    #[test]
+    fn event_log_normalizes_multi_cpu_flushes_and_rejects_recorder_errors() {
+        let (b, e) = (
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            consts::OP_OUTPUT_CALLBACK_END,
+        );
+        let (sub, g) = (1_u64 << consts::CALLBACK_END_SUBCHUNKS_SHIFT, geom(2, 1));
+        let mut multi_cpu = String::new();
+        multi_cpu += &log_line(2_000_000, b, [7, 2, 512, 48_000, g]);
+        multi_cpu += &log_line(2_100_000, e, [7, 2, 512, sub, 0]);
+        multi_cpu += &log_line(1_000_000, b, [7, 1, 512, 48_000, g]);
+        multi_cpu += &log_line(1_100_000, e, [7, 1, 512, sub, 0]);
+        assert!(verify_event_log(&multi_cpu, "", 2).is_ok());
+        assert!(
+            verify_event_log(
+                &multi_cpu,
+                "dtrace: error on enabled probe ID 4: invalid operation\n",
+                2
+            )
+            .is_err()
+        );
+        assert!(verify_event_log(&format!("{multi_cpu}noise\n"), "", 2).is_err());
+
+        let mut inverted = String::new();
+        inverted += &log_line(2_000_000, b, [7, 1, 512, 48_000, g]);
+        inverted += &log_line(1_000_000, e, [7, 1, 512, sub, 0]);
+        assert!(verify_event_log(&inverted, "", 1).is_err());
     }
 }

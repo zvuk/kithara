@@ -20,12 +20,13 @@ use tempfile::TempDir;
 
 use super::{
     collector::{
-        CallbackTailCollector, dtrace_script, parse_dtrace_drops, parse_dtrace_line,
-        render_markdown, run_verdict_controls, verify_event_log,
+        CallbackTailCollector, dtrace_recorder_error, dtrace_script, dtrace_word,
+        parse_dtrace_drops, parse_dtrace_events, render_markdown, run_verdict_controls,
+        verify_event_log,
     },
     model::{
         CallbackTailObservation, CallbackTailReport, CollectionMethod, CollectionProvenance,
-        LabProfileOutcome, PcmCheckStatus, VerdictStatus,
+        LabProfileOutcome, PcmCheckStatus, PcmEvidence, VerdictStatus,
     },
 };
 use crate::{consts, evidence};
@@ -69,6 +70,16 @@ struct RawProbeReceipt {
     device_name: Option<String>,
     pcm_ok: bool,
     error: Option<String>,
+    #[serde(default)]
+    sample_rate: Option<u32>,
+    #[serde(default)]
+    frames: Option<u64>,
+    #[serde(default)]
+    non_finite: Option<u64>,
+    #[serde(default)]
+    clipped: Option<u64>,
+    #[serde(default)]
+    peak: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,7 +225,7 @@ pub fn run_lab_profile(
         format!("{}/{}/{host}", env::consts::OS, env::consts::ARCH),
     );
     let mut diags = Vec::new();
-    let obs = collect_native(
+    let (obs, pcm_evidence) = collect_native(
         workspace_root,
         &attempt_dir,
         deadline,
@@ -226,6 +237,7 @@ pub fn run_lab_profile(
         started_unix_ms: started_ms,
         finished_unix_ms: evidence::unix_ms()?,
         provenance: prov,
+        pcm_evidence,
         collector_diagnostics: diags,
         observation: obs,
     };
@@ -259,7 +271,7 @@ fn collect_native(
     deadline: Instant,
     prov: &mut CollectionProvenance,
     diags: &mut Vec<String>,
-) -> Result<CallbackTailObservation> {
+) -> Result<(CallbackTailObservation, Option<PcmEvidence>)> {
     let mut collector = CallbackTailCollector::new(
         consts::DEFAULT_MAX_INTERVALS,
         consts::DEFAULT_MAX_OPEN_STREAMS,
@@ -268,7 +280,7 @@ fn collect_native(
         prov.collection_method = CollectionMethod::UnsupportedPlatform;
         prov.producer_enabled = false;
         diags.push("unsupported platform for native macOS USDT/DTrace".into());
-        return Ok(collector.into_observation(0, prov));
+        return Ok((collector.into_observation(0, prov), None));
     }
     let scratch = TempDir::new_in(dir).context("create prepare scratch dir")?;
     let runner = SupervisedRunner {
@@ -282,12 +294,12 @@ fn collect_native(
             prov.collection_method = CollectionMethod::Disabled;
             prov.producer_enabled = false;
             diags.push(detail);
-            return Ok(collector.into_observation(0, prov));
+            return Ok((collector.into_observation(0, prov), None));
         }
         PrepareOutcome::Failed(detail) => {
             diags.push(detail.clone());
             prov.collector_error = Some(detail);
-            return Ok(collector.into_observation(0, prov));
+            return Ok((collector.into_observation(0, prov), None));
         }
     };
     drop(scratch);
@@ -298,6 +310,7 @@ fn collect_native(
         dir.join("dtrace.stderr.log"),
     );
     let script = dtrace_script();
+    let probe_cmd = dtrace_word(&bin.to_string_lossy());
     let dtrace_args = [
         "-q",
         "-o",
@@ -305,7 +318,7 @@ fn collect_native(
         "-n",
         &script,
         "-c",
-        &bin.to_string_lossy(),
+        &probe_cmd,
     ];
     let runner = SupervisedRunner {
         root,
@@ -321,57 +334,93 @@ fn collect_native(
                 prov.collection_method = CollectionMethod::Disabled;
                 prov.producer_enabled = false;
                 diags.push(msg);
-                return Ok(collector.into_observation(0, prov));
+                return Ok((collector.into_observation(0, prov), None));
             }
             Err(err) => {
                 let msg = err.to_string();
                 diags.push(msg.clone());
                 prov.collector_error = Some(msg);
-                return Ok(collector.into_observation(0, prov));
+                return Ok((collector.into_observation(0, prov), None));
             }
         };
 
-    let receipt = parse_probe_receipt(&out_log, prov, diags);
+    let (receipt, pcm_evidence) = parse_probe_receipt(&out_log, prov, diags)
+        .map_or((None, None), |(receipt, pcm)| (Some(receipt), pcm));
     apply_collector_outcome(status, receipt, prov, diags);
+    let drops = read_dtrace_stderr(&err_log, prov, diags);
     feed_dtrace_events(&ev_log, &mut collector, prov, diags);
-    Ok(collector.into_observation(
-        parse_dtrace_drops(&fs::read_to_string(&err_log).unwrap_or_default()),
-        prov,
-    ))
+    Ok((collector.into_observation(drops, prov), pcm_evidence))
 }
 
-fn feed_dtrace_events(
+pub(super) fn read_dtrace_stderr(
+    err_log: &Path,
+    prov: &mut CollectionProvenance,
+    diags: &mut Vec<String>,
+) -> u64 {
+    let text = match fs::read_to_string(err_log) {
+        Ok(text) => text,
+        Err(err) => {
+            let msg = format!("read dtrace stderr {}: {err}", err_log.display());
+            diags.push(msg.clone());
+            prov.collector_error.get_or_insert(msg);
+            return 0;
+        }
+    };
+    if let Some(marker) = dtrace_recorder_error(&text) {
+        let msg = format!("dtrace reported a recorder error: {marker}");
+        diags.push(msg.clone());
+        prov.collector_error.get_or_insert(msg);
+    }
+    parse_dtrace_drops(&text)
+}
+
+pub(super) fn feed_dtrace_events(
     ev_log: &Path,
     collector: &mut CallbackTailCollector,
     prov: &mut CollectionProvenance,
     diags: &mut Vec<String>,
 ) {
-    for line in fs::read_to_string(ev_log).unwrap_or_default().lines() {
-        match parse_dtrace_line(line) {
-            Ok(Some(ev)) => collector.push(ev),
-            Ok(None) => {}
-            Err(err) => {
-                let msg = format!("dtrace event parse failed: {err}");
+    let raw = match fs::read_to_string(ev_log) {
+        Ok(raw) => raw,
+        Err(err) => {
+            if prov.device_available {
+                let msg = format!("read dtrace event log {}: {err}", ev_log.display());
                 diags.push(msg.clone());
                 prov.collector_error.get_or_insert(msg);
-                break;
             }
+            return;
+        }
+    };
+    match parse_dtrace_events(&raw) {
+        Ok(events) => {
+            for ev in events {
+                collector.push(ev);
+            }
+        }
+        Err(err) => {
+            let msg = format!("dtrace event parse failed: {err}");
+            diags.push(msg.clone());
+            prov.collector_error.get_or_insert(msg);
         }
     }
 }
 
-fn parse_probe_receipt(
+pub(super) fn parse_probe_receipt(
     out_log: &Path,
     prov: &mut CollectionProvenance,
     diags: &mut Vec<String>,
-) -> Option<ProbeReceipt> {
+) -> Option<(ProbeReceipt, Option<PcmEvidence>)> {
     let raw = fs::read_to_string(out_log).ok()?;
     let receipt = raw
         .lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<RawProbeReceipt>(line).ok())
         .next()?;
-    (prov.device, prov.device_available) = (receipt.device_name, receipt.device_available);
+    prov.device = receipt
+        .device_name
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    prov.device_available = receipt.device_available;
     prov.pcm_check = match (receipt.device_available, receipt.pcm_ok) {
         (false, _) => PcmCheckStatus::NotRun,
         (true, true) => PcmCheckStatus::Passed,
@@ -380,10 +429,31 @@ fn parse_probe_receipt(
     if let Some(detail) = receipt.error {
         diags.push(format!("probe receipt: {detail}"));
     }
-    Some(ProbeReceipt {
-        device_available: receipt.device_available,
-        pcm_ok: receipt.pcm_ok,
-    })
+    let pcm_evidence =
+        if let (Some(sample_rate), Some(frames), Some(non_finite), Some(clipped), Some(peak)) = (
+            receipt.sample_rate,
+            receipt.frames,
+            receipt.non_finite,
+            receipt.clipped,
+            receipt.peak,
+        ) {
+            Some(PcmEvidence {
+                peak,
+                sample_rate,
+                clipped,
+                frames,
+                non_finite,
+            })
+        } else {
+            None
+        };
+    Some((
+        ProbeReceipt {
+            device_available: receipt.device_available,
+            pcm_ok: receipt.pcm_ok,
+        },
+        pcm_evidence,
+    ))
 }
 
 pub(super) fn apply_collector_outcome(
@@ -393,7 +463,9 @@ pub(super) fn apply_collector_outcome(
     diags: &mut Vec<String>,
 ) {
     let err = match status {
-        CollectorStatus::Clean => None,
+        CollectorStatus::Clean => receipt
+            .is_none()
+            .then(|| "probe exited cleanly without a receipt".to_owned()),
         CollectorStatus::TimedOut => Some("dtrace timed out".to_owned()),
         CollectorStatus::NonZero(code) => {
             let expected = receipt.is_some_and(|r| {

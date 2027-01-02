@@ -152,6 +152,49 @@ pub(super) struct TailDistribution {
     pub(super) strata: Vec<GeometryStratum>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(super) struct WorkloadIdentity {
+    pub(super) pcm_checks: &'static str,
+    pub(super) probe_binary: &'static str,
+    pub(super) profile: &'static str,
+    pub(super) scenario: &'static str,
+    pub(super) duration_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(super) struct BuildIdentity {
+    pub(super) features: &'static [&'static str],
+    pub(super) binary: &'static str,
+    pub(super) package: &'static str,
+    pub(super) profile: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(super) struct ExecutionTopology {
+    pub(super) separate_scopes: &'static [&'static str],
+    pub(super) callback_scope: &'static str,
+    pub(super) session_thread: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(super) struct InstrumentationOverhead {
+    pub(super) mechanism: &'static str,
+    pub(super) note: &'static str,
+    pub(super) includes_probe_trap_cost: bool,
+    pub(super) off_rt_registration: bool,
+    pub(super) rtsan_permit_masking: bool,
+    pub(super) tracing_fallback: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(super) struct PcmEvidence {
+    pub(super) peak: f32,
+    pub(super) sample_rate: u32,
+    pub(super) clipped: u64,
+    pub(super) frames: u64,
+    pub(super) non_finite: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(super) struct CollectionProvenance {
     pub(super) commit: String,
@@ -163,6 +206,10 @@ pub(super) struct CollectionProvenance {
     pub(super) execution_scope: ExecutionScope,
     pub(super) collection_method: CollectionMethod,
     pub(super) producer_enabled: bool,
+    pub(super) workload: WorkloadIdentity,
+    pub(super) build: BuildIdentity,
+    pub(super) topology: ExecutionTopology,
+    pub(super) instrumentation_overhead: InstrumentationOverhead,
     pub(super) scope_note: &'static str,
     pub(super) pcm_check: PcmCheckStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +235,32 @@ impl CollectionProvenance {
             execution_scope: ExecutionScope::Hardware,
             collection_method: CollectionMethod::NativeUsdtDtrace,
             producer_enabled: true,
+            workload: WorkloadIdentity {
+                pcm_checks: consts::PROFILE_PCM_CHECKS,
+                probe_binary: consts::PROBE_BIN_NAME,
+                profile: consts::PROFILE_WORKLOAD_NAME,
+                scenario: consts::PROFILE_SCENARIO,
+                duration_ms: consts::PROFILE_DURATION_MS,
+            },
+            build: BuildIdentity {
+                features: consts::PROFILE_BUILD_FEATURES,
+                binary: consts::PROBE_BIN_NAME,
+                package: consts::PROFILE_BUILD_PACKAGE,
+                profile: consts::PROFILE_BUILD_PROFILE,
+            },
+            topology: ExecutionTopology {
+                separate_scopes: consts::PROFILE_TOPOLOGY_SEPARATE_SCOPES,
+                callback_scope: consts::PROFILE_TOPOLOGY_CALLBACK_SCOPE,
+                session_thread: consts::PROFILE_TOPOLOGY_SESSION_THREAD,
+            },
+            instrumentation_overhead: InstrumentationOverhead {
+                mechanism: consts::PROFILE_OVERHEAD_MECHANISM,
+                note: consts::PROFILE_OVERHEAD_NOTE,
+                includes_probe_trap_cost: true,
+                off_rt_registration: true,
+                rtsan_permit_masking: false,
+                tracing_fallback: false,
+            },
             scope_note: "outer CPAL CoreAudio callback (all,usdt); off-RT waits excluded; macOS DTrace USDT (includes trap cost)",
             pcm_check: PcmCheckStatus::NotRun,
             collector_error: None,
@@ -297,6 +370,8 @@ pub(super) struct CallbackTailReport {
     pub(super) started_unix_ms: u64,
     pub(super) finished_unix_ms: u64,
     pub(super) provenance: CollectionProvenance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) pcm_evidence: Option<PcmEvidence>,
     pub(super) collector_diagnostics: Vec<String>,
     #[serde(flatten)]
     pub(super) observation: CallbackTailObservation,

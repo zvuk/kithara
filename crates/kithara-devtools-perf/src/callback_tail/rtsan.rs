@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     env,
     ffi::{OsStr, OsString},
     fs,
@@ -16,79 +17,115 @@ use kithara_devtools_context::common::process::{
 };
 
 use super::{
-    collector::{dtrace_script, parse_dtrace_drops, parse_dtrace_line, verify_event_log},
+    collector::{
+        dtrace_recorder_error, dtrace_script, dtrace_word, parse_dtrace_drops, parse_dtrace_events,
+        verify_event_log,
+    },
     model::RawProbeEvent,
 };
 use crate::consts;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct EnabledRecords {
+pub(super) struct ExpectedInterval {
     pub(super) format_code: u64,
-    pub(super) begin_frames: &'static [u64],
-    pub(super) end_subchunks: &'static [u64],
+    pub(super) frames: u64,
+    pub(super) seq: u64,
+    pub(super) subchunks: u64,
+    pub(super) stream_group: u8,
 }
 
-impl EnabledRecords {
-    fn intervals(&self) -> u64 {
-        u64::try_from(self.begin_frames.len()).unwrap_or(u64::MAX)
+impl ExpectedInterval {
+    const fn on_stream(stream_group: u8, format_code: u64, frames: u64, subchunks: u64) -> Self {
+        Self {
+            format_code,
+            frames,
+            seq: 1,
+            subchunks,
+            stream_group,
+        }
+    }
+
+    const fn single(format_code: u64, frames: u64, seq: u64, subchunks: u64) -> Self {
+        Self {
+            format_code,
+            frames,
+            seq,
+            subchunks,
+            stream_group: 0,
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct AdmittedCase {
+    intervals: &'static [ExpectedInterval],
     test: &'static str,
-    records: EnabledRecords,
 }
 
 impl AdmittedCase {
+    const NEGATIVE: Self = Self {
+        intervals: &[ExpectedInterval::single(
+            consts::RTSAN_FORMAT_F32,
+            128,
+            1,
+            1,
+        )],
+        test: "deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan",
+    };
+
     const POSITIVE: &[Self] = &[
         Self {
+            intervals: &[
+                ExpectedInterval::single(consts::RTSAN_FORMAT_F32, 128, 1, 1),
+                ExpectedInterval::single(consts::RTSAN_FORMAT_F32, 256, 2, 1),
+                ExpectedInterval::single(consts::RTSAN_FORMAT_F32, 512, 3, 1),
+            ],
             test: "f32_output_callback_and_enabled_raw_emitter_are_rt_safe_without_permit",
-            records: EnabledRecords {
-                format_code: consts::RTSAN_FORMAT_F32,
-                begin_frames: &[128, 256, 512],
-                end_subchunks: &[1, 1, 1],
-            },
         },
         Self {
+            intervals: &[ExpectedInterval::single(
+                consts::RTSAN_FORMAT_I16,
+                512,
+                1,
+                4,
+            )],
             test: "converted_output_callback_covers_whole_invocation_and_is_rt_safe_without_permit",
-            records: EnabledRecords {
-                format_code: consts::RTSAN_FORMAT_I16,
-                begin_frames: &[512],
-                end_subchunks: &[4],
-            },
         },
         Self {
+            intervals: &[ExpectedInterval::single(
+                consts::RTSAN_FORMAT_I16,
+                500,
+                1,
+                4,
+            )],
             test: "converted_output_converts_a_trailing_partial_chunk_before_its_end_record",
-            records: EnabledRecords {
-                format_code: consts::RTSAN_FORMAT_I16,
-                begin_frames: &[500],
-                end_subchunks: &[4],
-            },
         },
         Self {
+            intervals: &[ExpectedInterval::single(
+                consts::RTSAN_FORMAT_F32,
+                480,
+                1,
+                1,
+            )],
             test: "enabled_raw_emitter_retains_underflow_inference_and_event_clock_controls",
-            records: EnabledRecords {
-                format_code: consts::RTSAN_FORMAT_F32,
-                begin_frames: &[480],
-                end_subchunks: &[1],
-            },
+        },
+        Self {
+            intervals: &[
+                ExpectedInterval::on_stream(0, consts::RTSAN_FORMAT_F32, 256, 1),
+                ExpectedInterval::on_stream(1, consts::RTSAN_FORMAT_I16, 500, 4),
+            ],
+            test: "start_with_play_registers_probes_off_rt_before_first_callback_runs",
         },
     ];
 
-    const NEGATIVE: Self = Self {
-        test: "deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan",
-        records: EnabledRecords {
-            format_code: consts::RTSAN_FORMAT_F32,
-            begin_frames: &[128],
-            end_subchunks: &[1],
-        },
-    };
+    fn interval_count(&self) -> u64 {
+        u64::try_from(self.intervals.len()).unwrap_or(u64::MAX)
+    }
 
     fn verify_records(&self, run: &DtraceRun) -> Result<()> {
-        verify_event_log(&run.events, &run.diag_log, self.records.intervals())
+        verify_event_log(&run.events, &run.diag_log, self.interval_count())
             .with_context(|| format!("enabled records of {}", self.test))?;
-        verify_enabled_records(&run.events, &self.records)
+        verify_enabled_records(&run.events, self.intervals)
             .with_context(|| format!("enabled-record geometry of {}", self.test))
     }
 }
@@ -201,7 +238,7 @@ fn admit_case(
         io::stdout().lock(),
         "callback-tail enabled records verified: {} ({} intervals)",
         case.test,
-        case.records.intervals()
+        case.interval_count()
     )?;
     Ok(())
 }
@@ -444,18 +481,6 @@ impl DtraceRun {
     }
 }
 
-/// Escapes one `dtrace -c` word (`dtrace` splits without a shell).
-pub(super) fn dtrace_word(word: &str) -> String {
-    let mut escaped = String::with_capacity(word.len());
-    for ch in word.chars() {
-        if matches!(ch, '\\' | ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
-}
-
 pub(super) fn dtrace_command(binary: &Path, test_args: &str) -> String {
     format!("{} {test_args}", dtrace_word(&binary.to_string_lossy()))
 }
@@ -496,21 +521,11 @@ fn attach(
 }
 
 pub(super) fn check_recorder(status: ExitStatus, diagnostics: &str) -> Result<()> {
-    const RECORDER_ERRORS: &[&str] = &[
-        "error on enabled probe ID",
-        "failed to establish drop handler",
-        "failed to initialize dtrace",
-        "invalid probe specifier",
-        "processing aborted",
-        "requires additional privileges",
-    ];
     ensure!(status.success(), "dtrace failed with {status}");
-    let error = diagnostics.lines().any(|line| {
-        let mut tokens = line.split_whitespace();
-        tokens.next() == Some("dtrace:")
-            && RECORDER_ERRORS.iter().any(|marker| line.contains(*marker))
-    });
-    ensure!(!error, "dtrace reported a recorder error");
+    ensure!(
+        dtrace_recorder_error(diagnostics).is_none(),
+        "dtrace reported a recorder error"
+    );
     ensure!(
         parse_dtrace_drops(diagnostics) == 0,
         "dtrace dropped records"
@@ -621,12 +636,12 @@ pub(super) fn read_event_log(path: &Path) -> Result<String> {
     fs::read_to_string(path).with_context(|| format!("read event log {}", path.display()))
 }
 
-/// Checks `KTH_CB` interval count, geometry, and ordering.
+/// Checks `KTH_CB` interval count, geometry, stream binding, and ordering.
 ///
 /// # Errors
 /// Fails on count, geometry, ordering, foreign-stream, or stream-error records.
-pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Result<()> {
-    let rows = parse_rows(log)?;
+pub(super) fn verify_enabled_records(log: &str, expect: &[ExpectedInterval]) -> Result<()> {
+    let rows = parse_dtrace_events(log)?;
     let begins = records_of(&rows, consts::OP_OUTPUT_CALLBACK_BEGIN);
     let ends = records_of(&rows, consts::OP_OUTPUT_CALLBACK_END);
     ensure!(
@@ -634,37 +649,43 @@ pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Resu
         "expected only callback begin and end records"
     );
     ensure!(
-        begins.len() == ends.len()
-            && begins.len() == expect.begin_frames.len()
-            && ends.len() == expect.end_subchunks.len(),
+        begins.len() == expect.len() && ends.len() == expect.len(),
         "expected {} begin/end records, got {}/{}",
-        expect.begin_frames.len(),
+        expect.len(),
         begins.len(),
         ends.len()
     );
-    if let Some(first) = begins.first() {
-        let stream = first.args[0];
-        ensure!(
-            begins.iter().all(|event| event.args[0] == stream),
-            "foreign stream records in one fixture"
-        );
-    }
+    let mut group_to_stream: BTreeMap<u8, u64> = BTreeMap::new();
+    let mut stream_to_group: BTreeMap<u64, u8> = BTreeMap::new();
     let mut previous_end: Option<u64> = None;
-    for (index, (begin, end)) in begins.iter().zip(ends.iter()).enumerate() {
-        check_interval(index, begin, end, expect, previous_end)?;
+    for (index, ((begin, end), want)) in begins
+        .iter()
+        .zip(ends.iter())
+        .zip(expect.iter())
+        .enumerate()
+    {
+        let stream = begin.args[0];
+        match group_to_stream.entry(want.stream_group) {
+            Entry::Occupied(bound) => {
+                let bound_stream = *bound.get();
+                ensure!(
+                    bound_stream == stream,
+                    "interval {index}: foreign stream {stream} != {bound_stream}"
+                );
+            }
+            Entry::Vacant(slot) => {
+                ensure!(
+                    stream_to_group.insert(stream, want.stream_group).is_none(),
+                    "interval {index}: distinct stream group {} reused stream {stream}",
+                    want.stream_group
+                );
+                slot.insert(stream);
+            }
+        }
+        check_interval(index, begin, end, *want, previous_end)?;
         previous_end = Some(end.ts);
     }
     Ok(())
-}
-
-fn parse_rows(log: &str) -> Result<Vec<RawProbeEvent>> {
-    let mut rows: Vec<RawProbeEvent> = log
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| parse_dtrace_line(line)?.context("unexpected line in the event log"))
-        .collect::<Result<_>>()?;
-    rows.sort_by_key(|event| event.ts);
-    Ok(rows)
 }
 
 fn records_of(rows: &[RawProbeEvent], op: u64) -> Vec<&RawProbeEvent> {
@@ -675,7 +696,7 @@ fn check_interval(
     index: usize,
     begin: &RawProbeEvent,
     end: &RawProbeEvent,
-    expect: &EnabledRecords,
+    expect: ExpectedInterval,
     previous_end: Option<u64>,
 ) -> Result<()> {
     let [stream, seq, frames, rate, packed] = begin.args;
@@ -693,12 +714,15 @@ fn check_interval(
         seq == end_seq && frames == end_frames,
         "{label}: begin/end sequence or frames differ"
     );
-    let want_seq = u64::try_from(index + 1).unwrap_or(u64::MAX);
-    ensure!(seq == want_seq, "{label}: sequence {seq} != {want_seq}");
-    let want_frames = expect.begin_frames[index];
     ensure!(
-        frames == want_frames,
-        "{label}: begin frames {frames} != {want_frames}"
+        seq == expect.seq,
+        "{label}: sequence {seq} != {}",
+        expect.seq
+    );
+    ensure!(
+        frames == expect.frames,
+        "{label}: begin frames {frames} != {}",
+        expect.frames
     );
     ensure!(
         rate == consts::RTSAN_ADMITTED_RATE,
@@ -719,10 +743,10 @@ fn check_interval(
         expect.format_code
     );
     let subchunks = flags >> consts::CALLBACK_END_SUBCHUNKS_SHIFT;
-    let want_subchunks = expect.end_subchunks[index];
     ensure!(
-        subchunks == want_subchunks,
-        "{label}: end subchunks {subchunks} != {want_subchunks}"
+        subchunks == expect.subchunks,
+        "{label}: end subchunks {subchunks} != {}",
+        expect.subchunks
     );
     Ok(())
 }
