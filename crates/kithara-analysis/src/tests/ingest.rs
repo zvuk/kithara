@@ -457,7 +457,7 @@ pub(crate) mod local_peak_rms {
             .expect("origin");
         let mut pcm = LocalPcm::Priming.frames(origin_frames);
         pcm.extend(LocalPcm::Half.frames(u64::from(RATE)));
-        let bars = Vec::from([origin_frames..total]);
+        let bars = std::iter::once(origin_frames..total).collect();
         let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
         let built = builder(&pools).with_weighted_loudness(preparation);
         let mut baseline = built
@@ -561,7 +561,7 @@ pub(crate) mod local_peak_rms {
         let pcm = LocalPcm::Half.frames(frames);
         let mut samples = pcm.clone();
         samples.push(0.75);
-        let bars = Vec::from([0..frames]);
+        let bars = std::iter::once(0..frames).collect();
         let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
         let built = builder(&pools).with_weighted_loudness(preparation);
         let mut expected_pass = built
