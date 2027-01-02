@@ -3,7 +3,7 @@
 use std::f64::consts::{PI, TAU};
 
 use kithara::{
-    audio::{AudioControl, AudioRead, ChunkOutcome},
+    audio::{AudioControl, AudioRead, AudioSession, ChunkOutcome},
     events::EventBus,
     platform::{
         thread::paced_backoff,
@@ -441,7 +441,7 @@ pub async fn scripted_phase_scan<T, S, F>(
 ) -> ScriptedScanOutcome
 where
     T: StreamType<Events = EventBus>,
-    F: FnMut(&S),
+    F: FnMut(&S) -> Option<usize>,
 {
     assert!(
         !scenario.is_empty(),
@@ -456,6 +456,7 @@ where
             .min(max_seek_frame)
     };
 
+    let abr = audio.abr_handle();
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
@@ -470,8 +471,8 @@ where
         audio
             .seek(requested)
             .unwrap_or_else(|e| panic!("step #{i} seek to {seek_secs:.3}s failed: {e}"));
-        switch(payload);
         wait_for_preload(audio, &format!("step #{i}")).await;
+        let pending_target = switch(payload);
 
         let stop_frame = scenario
             .get(i + 1)
@@ -498,12 +499,19 @@ where
             {
                 observed_variants.push(variant);
             }
+            let frames_this_read = chunk_frames(&chunk, chan, &label);
+            let switch_pending = pending_target.is_some_and(|target| {
+                abr.as_ref().and_then(|h| h.current_variant_index()) != Some(target)
+            });
             if let Some(p) = pace {
                 consumer_pace(p).await;
+            } else if switch_pending {
+                let chunk_duration =
+                    Duration::from_secs_f64(frames_this_read as f64 / f64::from(sine.sample_rate));
+                consumer_pace(chunk_duration).await;
             } else {
                 yield_now().await;
             }
-            let frames_this_read = chunk_frames(&chunk, chan, &label);
             let window_samples = if previous.is_none() {
                 READ_FRAMES_AFTER_SEEK * chan
             } else {
