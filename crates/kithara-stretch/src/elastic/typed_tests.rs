@@ -188,7 +188,7 @@ mod suite {
             .prime(
                 ElasticRequest::new(lo, lo).expect("p"),
                 &zero,
-                &zero,
+                &sine(li * 2, 0.05),
                 &sine(lo * 2, 0.05),
                 &mut discard,
             )
