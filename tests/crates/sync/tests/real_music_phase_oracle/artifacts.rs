@@ -1,11 +1,17 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     env,
     fmt::Write as _,
     fs, io,
+    num::NonZeroU32,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
+use kithara::{
+    platform::time::Duration,
+    signal::{AudioSpec, SourceSpan},
+};
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactSet, audio_artifact_path},
     cochlea::phase::{
@@ -15,7 +21,7 @@ use kithara_integration_tests::{
 };
 use kithara_test_fixtures::analysis_beat_fixtures::{pop_backbeats, pop_controls};
 use kithara_test_utils::TestTempDir;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::deck::ControlDeck;
@@ -691,6 +697,22 @@ fn has_per_channel_variation(interleaved_stereo: &[f32], threshold: f32) -> bool
     (max[0] - min[0]) > threshold && (max[1] - min[1]) > threshold
 }
 
+fn has_unique_consumed_ownership(
+    consumed_positions: &[i64],
+    candidates: &[i64],
+    radius: u64,
+) -> bool {
+    consumed_positions.len() == candidates.len()
+        && candidates.iter().enumerate().all(|(index, &candidate)| {
+            consumed_positions[index].abs_diff(candidate) <= radius
+                && consumed_positions
+                    .iter()
+                    .filter(|&&consumed| consumed.abs_diff(candidate) <= radius)
+                    .count()
+                    == 1
+        })
+}
+
 fn parse_qualified_side(
     side: &Value,
     window_start: i64,
@@ -728,21 +750,23 @@ fn parse_qualified_side(
         return None;
     }
     let parsed_offsets: Vec<i64> = offsets.iter().map(Value::as_i64).collect::<Option<_>>()?;
-    if !parsed_offsets.iter().all(|o| o.unsigned_abs() <= radius) {
-        return None;
-    }
     let mut parsed_candidates: Vec<i64> = candidates
         .iter()
         .map(Value::as_i64)
         .collect::<Option<_>>()?;
-    let mut expected_candidates: Vec<i64> = parsed_notes
+    let expected_candidates: Vec<i64> = parsed_notes
         .iter()
         .zip(&parsed_offsets)
         .map(|((host, _, _), offset)| host.checked_add(*offset))
         .collect::<Option<_>>()?;
+    let consumed_positions: Vec<i64> = parsed_notes.iter().map(|(_, _, c)| *c).collect();
+    if !has_unique_consumed_ownership(&consumed_positions, &expected_candidates, radius) {
+        return None;
+    }
+    let mut sorted_expected = expected_candidates;
     parsed_candidates.sort_unstable();
-    expected_candidates.sort_unstable();
-    if parsed_candidates != expected_candidates {
+    sorted_expected.sort_unstable();
+    if parsed_candidates != sorted_expected {
         return None;
     }
     let computed_p95 = recomputed_p95(offsets)?;
@@ -892,7 +916,7 @@ fn twin_window_discriminates_20ms(original: &Value, twin: &Value, rate: u32) -> 
     else {
         return false;
     };
-    let Some(mut expected_candidates) = notes
+    let Some(expected_candidates) = notes
         .iter()
         .zip(after)
         .map(|(note, off)| note["host"].as_i64()?.checked_add(off.as_i64()?))
@@ -900,17 +924,28 @@ fn twin_window_discriminates_20ms(original: &Value, twin: &Value, rate: u32) -> 
     else {
         return false;
     };
+    let Some(consumed_positions) = notes
+        .iter()
+        .map(|note| note["consumed"].as_i64())
+        .collect::<Option<Vec<i64>>>()
+    else {
+        return false;
+    };
+    if !has_unique_consumed_ownership(&consumed_positions, &expected_candidates, radius) {
+        return false;
+    }
+    let mut sorted_expected = expected_candidates;
     parsed_candidates.sort_unstable();
-    expected_candidates.sort_unstable();
-    if parsed_candidates != expected_candidates
+    sorted_expected.sort_unstable();
+    if parsed_candidates != sorted_expected
         || recomputed_p95(after).is_none_or(|p| twin["sides"][1]["p95"].as_u64() != Some(p))
     {
         return false;
     }
     before.iter().zip(after).all(|(a, b)| {
-        a.as_i64().zip(b.as_i64()).is_some_and(|(a, b)| {
-            b.unsigned_abs() <= radius && (b - a).abs_diff(delay) <= tolerance
-        })
+        a.as_i64()
+            .zip(b.as_i64())
+            .is_some_and(|(a, b)| (b - a).abs_diff(delay) <= tolerance)
     })
 }
 
@@ -1289,49 +1324,111 @@ fn is_valid_sha256_hex(hash: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn pop_annotations_match_windows(pcm_report: &Value, windows: &[Value]) -> bool {
-    let Some(annotations) = pcm_report["annotations"]
-        .as_array()
-        .filter(|notes| notes.len() == 2)
-    else {
-        return false;
-    };
-    for (side, note) in annotations.iter().enumerate() {
-        let valid_meta = note["provenance"]
-            .as_str()
-            .is_some_and(|p| !p.trim().is_empty())
-            && matches!(note["profile"].as_str(), Some("Kick" | "Backbeat"));
-        if !valid_meta {
-            return false;
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PopNotes {
+    profile: Percussion,
+    provenance: String,
+    attacks: Vec<(u64, i64)>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PopSlice {
+    origin: Duration,
+    words: [u64; 24],
+    end: i64,
+    start: i64,
+    segment: u64,
+}
+
+impl PopSlice {
+    fn locate(&self, media: Duration) -> Option<i64> {
+        let span = SourceSpan::try_from(self.words).ok()?;
+        let at = self.origin.checked_add(media)?;
+        let mut high = u64::try_from(self.end.checked_sub(self.start)?).ok()?;
+        if high > span.output_frames()
+            || at < span.position_at(0)?
+            || at >= span.position_at(high)?
+        {
+            return None;
         }
-        let Some(attacks) = note["attacks"].as_array().filter(|a| a.len() >= 4) else {
-            return false;
-        };
-        let Some(sources) = attacks
-            .iter()
-            .map(|pair| {
-                let items = pair.as_array().filter(|a| a.len() == 2)?;
-                let _ = items[1].as_i64()?;
-                items[0].as_u64()
-            })
-            .collect::<Option<Vec<u64>>>()
-        else {
-            return false;
-        };
-        for window in windows {
-            let Some(measured) = window["oracle"]["sides"][side]["annotations"].as_array() else {
-                return false;
-            };
-            if !measured.iter().all(|m| {
-                m["source"]
-                    .as_u64()
-                    .is_some_and(|src| sources.contains(&src))
-            }) {
-                return false;
+        let mut low = 0;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if span.position_at(mid)? < at {
+                low = mid + 1;
+            } else {
+                high = mid;
             }
         }
+        let frame = self.start.checked_add(i64::try_from(low).ok()?)?;
+        (frame < self.end).then_some(frame)
     }
-    true
+}
+
+#[derive(Deserialize, Serialize)]
+struct PopTrace(VecDeque<PopSlice>);
+
+impl PopTrace {
+    fn consumed(&self, source: u64, frames: &Range<i64>) -> Option<i64> {
+        let spec = AudioSpec::mono(NonZeroU32::new(48_000)?);
+        let media = spec.duration_for(source).ok()?;
+        let mut mapped = self
+            .0
+            .iter()
+            .filter(|s| s.start < frames.end && s.end > frames.start)
+            .filter_map(|s| s.locate(media))
+            .filter(|at| frames.contains(at));
+        let at = mapped.next()?;
+        (mapped.next().is_none()
+            && self
+                .0
+                .iter()
+                .filter(|s| s.start <= at && at < s.end)
+                .count()
+                == 1)
+            .then_some(at)
+    }
+
+    fn attacks(&self, notes: &PopNotes, frames: &Range<i64>) -> Option<Vec<Attack>> {
+        if notes.provenance.trim().is_empty()
+            || !notes
+                .attacks
+                .windows(2)
+                .all(|p| p[0].0 < p[1].0 && p[0].1 < p[1].1)
+        {
+            return None;
+        }
+        let mut out = Vec::with_capacity(notes.attacks.len());
+        for &(source, host) in &notes.attacks {
+            if !frames.contains(&host) || host % 24_000 != 0 {
+                return None;
+            }
+            out.push(Attack {
+                source,
+                host,
+                consumed: self.consumed(source, frames),
+            });
+        }
+        Some(out)
+    }
+}
+
+fn decode_pop_stereo_frames(bytes: &[u8]) -> Option<Vec<[f32; 2]>> {
+    let (frames, remainder) = bytes.as_chunks::<8>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let left = f32::from_le_bytes(frame[0..4].try_into().ok()?);
+        let right = f32::from_le_bytes(frame[4..8].try_into().ok()?);
+        if !left.is_finite() || !right.is_finite() {
+            return None;
+        }
+        out.push([left, right]);
+    }
+    Some(out)
 }
 
 fn validate_pop_phase_evidence(
@@ -1348,15 +1445,16 @@ fn validate_pop_phase_evidence(
     }
     let phase = &host["phase"];
     let incoming_i64 = i64::try_from(incoming_frame).ok()?;
+    let end_i64 = i64::try_from(end_frame).ok()?;
     if phase["status"] != "isolated"
         || host["limiter_reduction_db"].as_f64() != Some(0.0)
         || !phase["muted_since"]
             .as_i64()
             .is_some_and(|at| (0..=incoming_i64).contains(&at))
-        || !pop_annotations_match_windows(pcm_report, windows)
     {
         return None;
     }
+    let notes: [PopNotes; 2] = serde_json::from_value(pcm_report["annotations"].clone()).ok()?;
     let mapping_sha = phase["mapping_sha256"]
         .as_str()
         .filter(|h| is_valid_sha256_hex(h))?;
@@ -1364,10 +1462,7 @@ fn validate_pop_phase_evidence(
     if sha256_hex(&mapping_bytes) != mapping_sha {
         return None;
     }
-    let mapping_val: Value = serde_json::from_slice(&mapping_bytes).ok()?;
-    if mapping_val.as_array().is_none_or(|a| a.len() != 2) {
-        return None;
-    }
+    let traces: [PopTrace; 2] = serde_json::from_slice(&mapping_bytes).ok()?;
     let incoming_sha = phase["incoming_sha256"]
         .as_str()
         .filter(|h| is_valid_sha256_hex(h))?;
@@ -1378,34 +1473,47 @@ fn validate_pop_phase_evidence(
     {
         return None;
     }
-    let (chunks, remainder) = incoming_bytes.as_chunks::<4>();
-    if !remainder.is_empty() {
-        return None;
-    }
-    let mut incoming_pcm = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
-        let sample = f32::from_le_bytes(*chunk);
-        if !sample.is_finite() {
-            return None;
-        }
-        incoming_pcm.push(sample);
-    }
+    let incoming_stereo = decode_pop_stereo_frames(&incoming_bytes)?;
     let overlap_start = usize::try_from(incoming_frame).ok()?.checked_mul(2)?;
     let overlap_end = usize::try_from(end_frame).ok()?.checked_mul(2)?;
     let master_overlap = master_samples.get(overlap_start..overlap_end)?;
-    let outgoing_pcm: Vec<f32> = master_overlap
+    let (master_frames, remainder) = master_overlap.as_chunks::<2>();
+    if !remainder.is_empty() || master_frames.len() != incoming_stereo.len() {
+        return None;
+    }
+    let outgoing_stereo: Vec<[f32; 2]> = master_frames
         .iter()
-        .zip(&incoming_pcm)
-        .map(|(m, i)| m - i)
+        .zip(&incoming_stereo)
+        .map(|(m, i)| [m[0] - i[0], m[1] - i[1]])
         .collect();
-    for window in windows {
-        let w_start = window["oracle"]["frames"]["start"].as_i64()?;
-        let w_end = window["oracle"]["frames"]["end"].as_i64()?;
-        let rel_start = w_start.checked_sub(incoming_i64)?;
-        let rel_end = w_end.checked_sub(incoming_i64)?;
-        if !window_slice_has_variation(master_samples, w_start, w_end, 1e-4)
-            || !window_slice_has_variation(&incoming_pcm, rel_start, rel_end, 1e-4)
-            || !window_slice_has_variation(&outgoing_pcm, rel_start, rel_end, 1e-4)
+    let overlap = incoming_i64..end_i64;
+    let attacks = [
+        traces[0].attacks(&notes[0], &overlap)?,
+        traces[1].attacks(&notes[1], &overlap)?,
+    ];
+    let first_beat = overlap.start.div_euclid(24_000) * 24_000;
+    let beats: Vec<i64> = (first_beat..=overlap.end).step_by(24_000).collect();
+    let decks = [
+        Deck {
+            profile: notes[0].profile,
+            pcm: &outgoing_stereo,
+            attacks: &attacks[0],
+        },
+        Deck {
+            profile: notes[1].profile,
+            pcm: &incoming_stereo,
+            attacks: &attacks[1],
+        },
+    ];
+    let remeasured = measure_phase(48_000, overlap, &beats, &decks);
+    if !remeasured.complete || remeasured.windows.len() != windows.len() {
+        return None;
+    }
+    for (reported, actual) in windows.iter().zip(&remeasured.windows) {
+        if serde_json::to_value(actual).ok().as_ref() != Some(&reported["oracle"]) {
+            return None;
+        }
+        if !window_slice_has_variation(master_samples, actual.frames.start, actual.frames.end, 1e-4)
         {
             return None;
         }
@@ -2544,6 +2652,35 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
         "indeterminate"
     );
 
+    let mut displaced_consumed = phase.clone();
+    let displaced_val = phase["transitions"][0]["observed"]["windows"][0]["sides"][0]["annotations"]
+        [0]["consumed"]
+        .as_i64()
+        .expect("consumed coordinate") + 10_000;
+    displaced_consumed["transitions"][0]["observed"]["windows"][0]["sides"][0]["annotations"][0]
+        ["consumed"] = json!(displaced_val);
+    displaced_consumed["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][0]["annotations"]
+        [0]["consumed"] = json!(displaced_val);
+    assert_eq!(
+        validated_queue_verdict(&displaced_consumed, &wav_samples),
+        "indeterminate"
+    );
+
+    let mut ambiguous_owner = phase.clone();
+    let near_val = phase["transitions"][0]["observed"]["windows"][0]["sides"][0]["annotations"][0]
+        ["consumed"]
+        .as_i64()
+        .expect("consumed coordinate")
+        + 1_000;
+    ambiguous_owner["transitions"][0]["observed"]["windows"][0]["sides"][0]["annotations"][1]["consumed"] =
+        json!(near_val);
+    ambiguous_owner["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][0]["annotations"][1]
+        ["consumed"] = json!(near_val);
+    assert_eq!(
+        validated_queue_verdict(&ambiguous_owner, &wav_samples),
+        "indeterminate"
+    );
+
     let mut bad_twin_candidates = phase.clone();
     for slot in bad_twin_candidates["transitions"][0]["shifted_20ms"]["windows"][0]["sides"][1]
         ["candidates"]
@@ -2557,6 +2694,10 @@ fn assert_queue_evidence_tampering_rejected(phase: &Value, wav_samples: Vec<f32>
         "indeterminate"
     );
 
+    assert_queue_silence_rejected(phase, wav_samples);
+}
+
+fn assert_queue_silence_rejected(phase: &Value, wav_samples: Vec<f32>) {
     let mut right_silent = wav_samples.clone();
     for pair in right_silent.chunks_exact_mut(2) {
         pair[1] = 0.0;
@@ -2584,9 +2725,13 @@ fn scored_pop_fixture(
     track_hashes: [&str; 3],
     oracle_window: &Value,
 ) -> Value {
-    let attacks: Vec<[u64; 2]> = (1_u64..16)
+    let attacks: Vec<(u64, i64)> = (1_u64..16)
         .step_by(2)
-        .map(|beat| [beat * 24_000, beat + 1])
+        .map(|beat| {
+            let source = beat * 24_000;
+            let host = i64::try_from(beat + 1).expect("beat fits i64") * 24_000;
+            (source, host)
+        })
         .collect();
     let side_note = json!({
         "provenance": "manual-pop-v1",
@@ -2781,6 +2926,29 @@ fn assert_pop_host_and_phase_tampering_fail(
     report_path: &Path,
     original_report: &[u8],
 ) {
+    let mut empty_trace: Value =
+        serde_json::from_slice(original_report).expect("parse original report");
+    let empty_mapping_bytes = b"[[],[]]";
+    let empty_mapping_sha = sha256_hex(empty_mapping_bytes);
+    fs::write(
+        pop_dir.join(format!("{empty_mapping_sha}.mapping.json")),
+        empty_mapping_bytes,
+    )
+    .expect("write empty mapping.json");
+    empty_trace["pairs"][0]["host"]["phase"]["mapping_sha256"] = json!(empty_mapping_sha);
+    let empty_capture =
+        pop_capture_sha256(&empty_trace["pairs"][0]).expect("recompute empty trace capture digest");
+    empty_trace["pairs"][0]["capture_sha256"] = json!(empty_capture);
+    fs::write(
+        report_path,
+        serde_json::to_vec(&empty_trace).expect("serialize empty trace report"),
+    )
+    .expect("write empty trace report");
+    let empty_trace_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(empty_trace_rows[0].status, "failed");
+    assert_eq!(empty_trace_rows[0].numeric_verdict, "failed");
+    assert!(empty_trace_rows[0].wav_path.is_none());
+
     let mut no_phase: Value =
         serde_json::from_slice(original_report).expect("parse original report");
     no_phase["pairs"][0]["host"]["phase"] = Value::Null;
@@ -2965,6 +3133,10 @@ fn assert_digest_consistent_pop_pcm_rejected(
 
 fn measured_pop_backbeat_pcm() -> (Vec<f32>, Value) {
     let backbeats = pop_backbeats();
+    let half_backbeats: Vec<[f32; 2]> = backbeats
+        .iter()
+        .map(|&[left, right]| [left * 0.5, right * 0.5])
+        .collect();
     let beats: Vec<i64> = (1..=17).map(|beat| i64::from(beat) * 24_000).collect();
     let attacks: Vec<Attack> = beats[1..16]
         .iter()
@@ -2977,7 +3149,7 @@ fn measured_pop_backbeat_pcm() -> (Vec<f32>, Value) {
         .collect();
     let deck = Deck {
         profile: Percussion::Backbeat,
-        pcm: &backbeats,
+        pcm: &half_backbeats,
         attacks: &attacks,
     };
     let measured = measure_phase(48_000, 24_000..408_000, &beats, &[deck; 2]);
@@ -3002,11 +3174,21 @@ fn write_pop_phase_evidence_files(
     let pcm_path = pop_dir.join(format!("{hash}.f32le"));
     fs::write(&pcm_path, &pcm_bytes).expect("write pop f32le");
 
-    let mapping_bytes = b"[[],[]]";
-    let mapping_sha = sha256_hex(mapping_bytes);
+    let rate = NonZeroU32::new(48_000).expect("48 kHz sample rate");
+    let span = SourceSpan::new(0, 384_000, rate, 384_000).expect("identity span");
+    let slice = PopSlice {
+        origin: Duration::ZERO,
+        words: span.into(),
+        end: 408_000,
+        start: 24_000,
+        segment: 1,
+    };
+    let trace = PopTrace(VecDeque::from([slice]));
+    let mapping_bytes = serde_json::to_vec(&[&trace, &trace]).expect("serialize valid traces");
+    let mapping_sha = sha256_hex(&mapping_bytes);
     fs::write(
         pop_dir.join(format!("{mapping_sha}.mapping.json")),
-        mapping_bytes,
+        &mapping_bytes,
     )
     .expect("write pop mapping.json");
     let incoming_bytes: Vec<u8> = expected_samples[24_000 * 2..]
