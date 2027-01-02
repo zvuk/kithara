@@ -1912,6 +1912,8 @@ async fn a_loaded_track_has_no_consumed_playhead_before_playback(rhythm_a_wav: S
         );
         assert!(!rig.flag("deck.playback.actual_available@deck=a"));
         assert!(!rig.flag("deck.playback.synced@deck=a"));
+        assert!(rig.scalar("deck.playback.position_secs@deck=a").abs() < f64::EPSILON);
+        assert!(rig.scalar("deck.playback.position_normalized@deck=a").abs() < f64::EPSILON);
         assert_eq!(
             rig.text("deck.playback.tempo@deck=a").as_deref(),
             Some("\u{2014}")

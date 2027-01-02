@@ -66,6 +66,8 @@ where
     pub session_frame: Option<SessionFrame>,
     /// Seek preview in source time. This value does not confirm consumption.
     pub requested_position: Option<Position>,
+    /// Confirmed source position, retained across pause for the same voice, segment, and epoch.
+    pub confirmed_position: Option<Position>,
     follows_host: Option<bool>,
     pub settings: QueueSettings,
     rows: Arc<[TrackRow<S>]>,
@@ -202,6 +204,7 @@ where
             sync_default: config.factory.sync_default(),
             session_frame: None,
             requested_position: None,
+            confirmed_position: None,
             follows_host: None,
             settings: config.settings,
             rows: tracks.rows(),
@@ -295,9 +298,11 @@ where
         } else {
             self.tracks.rows()
         };
+        let receiver_key = receiver.map(|active| (active.role, active.signal_origin));
+        let confirmed_position = self.confirmed_position(&published, track.as_ref(), receiver_key);
         QueueSnapshot {
             current: self.current,
-            receiver: receiver.map(|active| (active.role, active.signal_origin)),
+            receiver: receiver_key,
             crossfade_active: self.active.iter().any(|active| {
                 active.role == Role::Outgoing
                     && self
@@ -314,6 +319,7 @@ where
             sync_default: self.config.factory.sync_default(),
             session_frame: self.clock.map(|(now, _)| now),
             requested_position,
+            confirmed_position,
             follows_host,
             settings: self.config.settings,
             rows,
@@ -334,6 +340,32 @@ where
                 .map_or_else(EngineLoadSnapshot::default, |prep| {
                     prep.engine_load.snapshot()
                 }),
+        }
+    }
+
+    fn confirmed_position(
+        &self,
+        published: &QueueSnapshot<S>,
+        track: Option<&TrackSnapshot>,
+        receiver: Option<(Role, u64)>,
+    ) -> Option<Position> {
+        let track = track?;
+        let active = track.consumed_epoch.is_some()
+            && track
+                .mark
+                .is_some_and(|mark| mark.lane.segment == track.segment);
+        if active {
+            return Some(track.position);
+        }
+        let same_voice = published.receiver == receiver
+            && published.deck.mixer.epoch == self.deck.mixer.epoch
+            && published.track.as_ref().is_some_and(|previous| {
+                previous.item == track.item && previous.segment == track.segment
+            });
+        if same_voice {
+            published.confirmed_position
+        } else {
+            None
         }
     }
 
@@ -1101,5 +1133,88 @@ mod tests {
         paused_queue.target = None;
         let refused_paused = paused_queue.queue_snapshot();
         assert_eq!(refused_paused.superseded_transition(), None);
+    }
+
+    #[kithara::test]
+    fn confirmed_position_retains_across_pause_and_clears_on_segment_voice_or_epoch_change() {
+        use kithara_render::{LaneFrame, bridge::SlotMark};
+        use kithara_signal::SessionEpoch;
+
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
+        let a = TrackId(1);
+        let b = TrackId(2);
+        let receiver_a = Some((Role::Current, 1));
+        let receiver_b = Some((Role::Current, 2));
+        let epoch = queue.deck.mixer.epoch;
+
+        let mut unstarted = PlayerFactory
+            .track(PlayerConfig {
+                item: a,
+                slot: Some(Slot::new(0)),
+                settings: TrackSettings::default(),
+            })
+            .expect("valid track settings")
+            .snapshot()
+            .as_ref()
+            .clone();
+        unstarted.position = Duration::from_secs(12);
+        let initial = queue.view.read();
+        assert_eq!(
+            queue.confirmed_position(&initial, Some(&unstarted), receiver_a),
+            None
+        );
+
+        let mut active = unstarted.clone();
+        active.consumed_epoch = Some(epoch);
+        active.mark = Some(SlotMark {
+            session: SessionFrame::new(0),
+            lane: LaneFrame {
+                segment: active.segment,
+                frame: 256,
+            },
+            position: Duration::from_secs(12),
+        });
+        assert_eq!(
+            queue.confirmed_position(&initial, Some(&active), receiver_a),
+            Some(Duration::from_secs(12))
+        );
+
+        let mut playing_snapshot = queue.queue_snapshot();
+        playing_snapshot.receiver = receiver_a;
+        playing_snapshot.track = Some(active.clone());
+        playing_snapshot.confirmed_position = Some(Duration::from_secs(12));
+        queue.view.publish(playing_snapshot);
+
+        let paused = unstarted.clone();
+        let published = queue.view.read();
+        assert_eq!(
+            queue.confirmed_position(&published, Some(&paused), receiver_a),
+            Some(Duration::from_secs(12))
+        );
+
+        let mut sought = paused.clone();
+        sought.segment = active.segment.next();
+        assert_eq!(
+            queue.confirmed_position(&published, Some(&sought), receiver_a),
+            None
+        );
+
+        let mut replaced = paused.clone();
+        replaced.item = b;
+        assert_eq!(
+            queue.confirmed_position(&published, Some(&replaced), receiver_b),
+            None
+        );
+
+        let next_epoch = SessionEpoch::new(999);
+        assert_ne!(next_epoch, epoch);
+        queue.deck.mixer.epoch = next_epoch;
+        assert_eq!(
+            queue.confirmed_position(&published, Some(&paused), receiver_a),
+            None
+        );
     }
 }

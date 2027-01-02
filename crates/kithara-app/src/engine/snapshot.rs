@@ -299,9 +299,6 @@ impl DeckSnapshot {
 
     delegate::delegate! {
         to self {
-            #[expr($.map(|track| track.position.as_secs_f64().max(0.0)))]
-            #[call(consumed)]
-            pub(crate) fn actual_position(&self) -> Option<f64>;
             #[expr($.map(|track| track.speed))]
             #[call(consumed)]
             pub(crate) fn actual_speed(&self) -> Option<f32>;
@@ -310,6 +307,9 @@ impl DeckSnapshot {
             pub(crate) fn sync(&self) -> Option<SyncObservation>;
         }
         to self.published {
+            #[expr($.and_then(|snap| snap.confirmed_position).map(|pos| pos.as_secs_f64().max(0.0)))]
+            #[call(as_deref)]
+            pub(crate) fn actual_position(&self) -> Option<f64>;
             #[expr($.and_then(|snap| snap.requested_position))]
             #[call(as_deref)]
             pub(crate) fn requested_position(&self) -> Option<Position>;

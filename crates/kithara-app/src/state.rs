@@ -327,7 +327,9 @@ impl StateController {
                     .mark
                     .is_some_and(|mark| mark.lane.segment == track.segment)
         });
-        let position = consumed.map_or(0.0, |track| track.position.as_secs_f64().max(0.0));
+        let position = published
+            .confirmed_position
+            .map_or(0.0, |pos| pos.as_secs_f64().max(0.0));
         let duration = published
             .track
             .as_ref()
