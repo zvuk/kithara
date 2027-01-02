@@ -898,8 +898,7 @@ fn binary_raw_beats_stay_out_unless_requested() {
     assert!(with.beat().is_some());
 }
 
-#[cfg(not(feature = "beat-cuda"))]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(not(feature = "beat-cuda")))]
 fn cuda_backend_without_the_feature_is_a_usage_error() {
     let path = assets::sine_wav_a440_2s().path().expect("fixture");
     let output = invoke(
@@ -911,8 +910,7 @@ fn cuda_backend_without_the_feature_is_a_usage_error() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("beat-cuda"));
 }
 
-#[cfg(feature = "beat-cuda")]
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), cfg(feature = "beat-cuda"))]
 fn cuda_backend_with_a_missing_runtime_library_fails_startup() {
     let path = assets::sine_wav_a440_2s().path().expect("fixture");
     let output = invoke(

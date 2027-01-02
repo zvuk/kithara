@@ -20,7 +20,7 @@ pub struct Args {
     /// Native waveform columns folded into each bucket.
     #[arg(long, default_value = "1")]
     pub(crate) waveform_fold: NonZeroU32,
-    /// Energy step in milliseconds, snapped to a multiple of 64 ms.
+    /// Energy step in milliseconds, snapped to the nearest native window count.
     #[arg(long, default_value = "250")]
     pub(crate) energy_step_ms: NonZeroU32,
     /// Maximum concurrent source loads and analysis passes.

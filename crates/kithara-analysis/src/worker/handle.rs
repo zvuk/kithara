@@ -88,9 +88,8 @@ impl AnalysisPass {
 impl AnalysisWorker {
     /// Open a dispatcher over `config` after proving the beat detector builds.
     ///
-    /// The detector is constructed before any worker or dispatcher thread
-    /// starts, so a backend the caller cannot run is refused at the door
-    /// instead of silently narrowing the pass to no beat analysis.
+    /// The detector builds before any worker or dispatcher thread starts.
+    /// An unusable backend fails startup instead of dropping beat analysis.
     ///
     /// # Errors
     ///

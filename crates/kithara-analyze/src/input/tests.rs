@@ -113,8 +113,7 @@ fn empty_artifacts_are_a_usage_error() {
     }
 }
 
-#[cfg(not(feature = "beat-cuda"))]
-#[kithara::test]
+#[kithara::test(cfg(not(feature = "beat-cuda")))]
 fn cuda_backend_requires_the_beat_cuda_feature() {
     let args =
         Args::try_parse_from(["analyze", "--beat-backend", "cuda", "one.wav"]).expect("arguments");

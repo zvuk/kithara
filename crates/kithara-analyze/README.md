@@ -46,11 +46,13 @@ Records write in completion order. One job processes the input in order.
 `--artifacts` selects a non-empty comma-separated subset of `waveform`, `beat`,
 `key`, `energy`, `loudness` and `bounds`. The default is the full set.
 `--waveform-fold` is a positive integer, 1 by default. `--energy-step-ms` is a
-positive integer, 250 by default. The tool snaps that step to the nearest
-positive multiple of 64 ms, so 250 ms becomes four windows and a 256 ms energy
-frame at 48 kHz. `--format json` (default) or `--format binary` selects the
-encoding. `--format binary` requires `--out`. `--include-raw-beats` keeps
-detector beat markers in a binary record.
+positive integer, 250 by default.
+
+Each track snaps `--energy-step-ms` to the nearest positive window count for its
+sample rate. At 48 kHz, 250 ms selects four windows and a 256 ms energy frame.
+`--format json` (default) or `--format binary` selects the encoding.
+`--format binary` requires `--out`. `--include-raw-beats` keeps detector beat
+markers in a binary record.
 
 `--beat-backend cpu` (default) or `cuda` selects the detector runtime.
 `--beat-backend cuda` requires the `beat-cuda` feature and otherwise exits 2.
@@ -60,10 +62,12 @@ ONNX Runtime environment. A missing library or detector init failure exits 1.
 
 Without `--out`, stdout contains one JSON line per record. A complete or
 incomplete line is an envelope with `id`, `src`, `status` and `analysis`.
-`analysis` is the compact JSON v1 document. `--out DIR` writes `<id>.json`
-with only that document, so `TrackAnalysis::from_json` reads it. Binary files
-are `<id>.analysis`. Publication does not replace an occupied path. Conflicts
-keep the existing file and exit 1.
+`analysis` is the compact JSON v1 document.
+
+`--out DIR` writes `<id>.json` with only that document, so
+`TrackAnalysis::from_json` reads it. Binary files are `<id>.analysis`.
+Publication does not replace an occupied path. Conflicts keep the existing file
+and exit 1.
 
 The decoder uses the platform default. With `symphonia`, pass `--symphonia`
 to select Symphonia for one batch.
@@ -73,7 +77,7 @@ to select Symphonia for one batch.
 The [pop mixing guide](../kithara-analyze/docs/pop-mixing.md) describes the public
 controls, private corpus, and independent scoring receipts.
 
-## Formats
+### Formats
 
 A compact JSON v1 document starts with `"v": 1` and includes provenance when
 known. Selected artifacts appear as `grid`, `beat_confidence`, `key`,

@@ -354,7 +354,7 @@ where
     }
 
     /// Enable energy analysis targeting `step_ms`, snapped per track to the
-    /// nearest positive multiple of the source rate's native LR4 window body.
+    /// nearest positive count of native LR4 window bodies.
     #[must_use]
     pub const fn with_energy_step_ms(mut self, step_ms: NonZeroU32) -> Self {
         self.energy = None;

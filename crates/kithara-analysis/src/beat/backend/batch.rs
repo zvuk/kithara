@@ -185,6 +185,7 @@ where
             _worker: worker,
         })
     }
+
     fn submit_prepared(&self, prepared: PreparedMelWindow) -> Result<RawBeats, BeatDetectError> {
         let (layout, chunks) = prepared.split();
         let sender = self
