@@ -751,14 +751,13 @@ mod sources {
             let record = self.record_mut(id)?;
             drop(record.sources.analysis_read.take());
             let read = match &record.source {
-                TrackSource::Config(config) => config.analysis().map(|source| AnalysisRead {
+                TrackSource::Config(config) if config.analysis().is_some() => Some(AnalysisRead {
                     id,
                     number,
                     token: master.child(),
                     config: (**config).clone(),
-                    source: source.clone(),
                 }),
-                TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
+                TrackSource::Config(_) | TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
             };
             let state = match &read {
                 Some(read) => {

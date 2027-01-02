@@ -20,7 +20,10 @@ where
     /// Prepared analysis input for this track, when configured.
     #[must_use]
     pub const fn analysis(&self) -> Option<&AnalysisSource> {
-        self.analysis.as_ref()
+        match &self.analysis {
+            Some(configured) => Some(&configured.source),
+            None => None,
+        }
     }
 
     /// The I/O used to read a track's artifact document. Shares the audio's

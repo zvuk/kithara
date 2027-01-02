@@ -1469,3 +1469,36 @@ async fn read_analysis_disk_cache_does_not_expose_signed_url_query_parameters(
     }
     assert!(cached_files > 0, "expected cached analysis file on disk");
 }
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_uses_passed_source_format_independent_of_configured_analysis() {
+    let expected = analysis_with_grid_and_key();
+    let json = json_document(&expected);
+    let mut binary = Vec::new();
+    expected
+        .write_to(&mut binary)
+        .expect("BUG: binary v1 encodes");
+
+    let config = ResourceConfig::<TestPools>::for_src(audio())
+        .store(memory_store())
+        .analysis(AnalysisSource::Json(Arc::from(json.as_str())))
+        .build();
+    let fetch = config.artifact_fetch();
+
+    let configured = fetch
+        .read_configured_analysis(&CancelToken::never())
+        .await
+        .expect("BUG: configured JSON reads")
+        .expect("BUG: configured analysis is present");
+    assert_eq!(configured.revision(), expected.revision());
+
+    let direct = fetch
+        .read_analysis(
+            &AnalysisSource::Binary(Bytes::from(binary)),
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: direct binary read ignores configured JSON decoder");
+    assert_eq!(direct.revision(), expected.revision());
+    assert_eq!(direct.grid(), expected.grid());
+}

@@ -289,10 +289,14 @@ mod sources {
             number,
             token,
             config,
-            source,
         } = read;
-        let analysis = match config.artifact_fetch().read_analysis(&source, &token).await {
-            Ok(analysis) => Some(Arc::new(analysis)),
+        let analysis = match config
+            .artifact_fetch()
+            .read_configured_analysis(&token)
+            .await
+        {
+            Ok(Some(analysis)) => Some(Arc::new(analysis)),
+            Ok(None) => None,
             Err(error @ ArtifactLoadError::Cancelled { .. }) => {
                 debug!(?id, %error, "the track's analysis read was cancelled");
                 None
