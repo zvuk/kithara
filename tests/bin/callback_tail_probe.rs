@@ -102,6 +102,7 @@ fn main() {
     };
     outputs.push(Monitor { st, done: Some(tx) });
     if let Err(e) = host.attach_outputs(Tap::Output, outputs) {
+        drop(host);
         fail(e.to_string());
     }
     sleep(Duration::from_millis(ms));
