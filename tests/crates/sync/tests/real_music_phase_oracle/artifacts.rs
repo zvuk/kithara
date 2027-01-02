@@ -1099,7 +1099,7 @@ fn validated_queue_verdict(phase: &Value, wav_samples: &[f32]) -> &'static str {
         let Some(host_beats) = transition["host_beats"]
             .as_array()
             .and_then(|arr| arr.iter().map(Value::as_i64).collect::<Option<Vec<i64>>>())
-            .filter(|beats| beats.len() >= 17)
+            .filter(|beats| beats.len() >= 17 && beats.windows(2).all(|pair| pair[0] < pair[1]))
         else {
             return "indeterminate";
         };
@@ -1250,7 +1250,8 @@ fn find_retained_queue_capture(
         let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
-        let phase = &manifest["evidence"]["queue321_final_checks"]["percussion_phase"];
+        let checks = &manifest["evidence"]["queue321_final_checks"];
+        let phase = &checks["percussion_phase"];
         if phase["licensed_corpus"].as_str().is_none() {
             continue;
         }
@@ -1263,7 +1264,14 @@ fn find_retained_queue_capture(
         else {
             continue;
         };
-        let verdict = validated_queue_verdict(phase, &wav_samples);
+        let checks_passed =
+            checks["passed"] == true && checks["failures"].as_array().is_some_and(Vec::is_empty);
+        let raw_verdict = validated_queue_verdict(phase, &wav_samples);
+        let verdict = if raw_verdict == "passed" && !checks_passed {
+            "failed"
+        } else {
+            raw_verdict
+        };
         let engine = phase["engine"].as_str().unwrap_or(ENGINE_ID).to_owned();
         return Some((output_path, verdict.to_owned(), engine));
     }
@@ -1546,7 +1554,9 @@ fn validate_pop_phase_evidence(
         },
     ];
     let remeasured = measure_phase(48_000, overlap, &beats, &decks);
-    if !remeasured.complete || remeasured.windows.len() != windows.len() {
+    if (pcm_report["status"] == "passed" && !remeasured.complete)
+        || remeasured.windows.len() != windows.len()
+    {
         return None;
     }
     for (reported, actual) in windows.iter().zip(&remeasured.windows) {
@@ -2225,6 +2235,8 @@ fn queue_capture_manifest_with_bars(
     json!({
         "evidence": {
             "queue321_final_checks": {
+                "passed": true,
+                "failures": [],
                 "percussion_phase": {
                     "engine": "OfflineHostRender Signalsmith rate",
                     "rate": 48_000,
@@ -2584,6 +2596,18 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     fs::write(&wav_path, &substituted).expect("substitute queue wav payload");
     let tampered = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
     assert_ne!(tampered.numeric_verdict, "passed");
+
+    let mut failed_checks = queue_capture_manifest("manual-v2", 0, "passed", true);
+    failed_checks["evidence"]["queue321_final_checks"]["passed"] = json!(false);
+    failed_checks["evidence"]["queue321_final_checks"]["failures"] = json!(["native check failed"]);
+    let _ = append_queue_capture(
+        &capture_root,
+        "queue321-failed-native",
+        &full_queue_pcm,
+        &failed_checks,
+    );
+    let failed_native = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
+    assert_eq!(failed_native.numeric_verdict, "failed");
 }
 
 #[kithara::test(native)]
@@ -2766,6 +2790,14 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
         json!("Backbeat");
     assert_eq!(
         validated_queue_verdict(&swapped_profile, &wav_samples),
+        "indeterminate"
+    );
+
+    let mut dup_beat = phase.clone();
+    dup_beat["transitions"][0]["host_beats"][2] =
+        dup_beat["transitions"][0]["host_beats"][1].clone();
+    assert_eq!(
+        validated_queue_verdict(&dup_beat, &wav_samples),
         "indeterminate"
     );
 
@@ -3466,6 +3498,65 @@ fn real_music_phase_pop_accepts_partial_beat_trailing_overlap() {
     assert_eq!(rows[0].status, "rendered");
     assert_eq!(rows[0].numeric_verdict, "passed");
     assert!(rows[0].wav_path.as_ref().is_some_and(|p| p.is_file()));
+
+    assert_sparse_pop_preserves_indeterminate(
+        &output_root,
+        &pop_dir,
+        &report,
+        &overlap_half,
+        &beats,
+        &attacks[..2],
+    );
+}
+
+fn assert_sparse_pop_preserves_indeterminate(
+    output_root: &Path,
+    pop_dir: &Path,
+    base_report: &Value,
+    overlap_half: &[[f32; 2]],
+    beats: &[i64],
+    sparse_attacks: &[Attack],
+) {
+    let sparse_deck = Deck {
+        profile: Percussion::Backbeat,
+        pcm: overlap_half,
+        attacks: sparse_attacks,
+    };
+    let sparse_measured = measure_phase(48_000, 24_000..420_000, beats, &[sparse_deck; 2]);
+    assert!(!sparse_measured.complete);
+    let mut sparse_report = base_report.clone();
+    let sparse_declared: Vec<(u64, i64)> =
+        sparse_attacks.iter().map(|a| (a.source, a.host)).collect();
+    let sparse_note = json!({
+        "provenance": "manual-pop-v1",
+        "profile": "Backbeat",
+        "attacks": sparse_declared,
+    });
+    let sparse_windows: Vec<Value> = sparse_measured
+        .windows
+        .iter()
+        .map(|w| {
+            json!({
+                "status": "indeterminate",
+                "common_beat_count": w.mutual.len(),
+                "left_abs_p95_ms": Value::Null,
+                "right_abs_p95_ms": Value::Null,
+                "mutual_abs_p95_ms": Value::Null,
+                "oracle": w,
+            })
+        })
+        .collect();
+    sparse_report["pairs"][0]["pcm"]["status"] = json!("indeterminate");
+    sparse_report["pairs"][0]["pcm"]["annotations"] = json!([sparse_note.clone(), sparse_note]);
+    sparse_report["pairs"][0]["pcm"]["windows"] = json!(sparse_windows);
+    fs::write(
+        pop_dir.join("partial-beat-dev.scored.json"),
+        serde_json::to_vec(&sparse_report).expect("serialize sparse report"),
+    )
+    .expect("write sparse report");
+    let sparse_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(sparse_rows[0].status, "rendered");
+    assert_eq!(sparse_rows[0].numeric_verdict, "indeterminate");
 }
 
 fn partial_beat_pop_report(
