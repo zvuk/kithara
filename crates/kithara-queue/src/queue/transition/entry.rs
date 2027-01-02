@@ -207,14 +207,7 @@ where
         settings: CrossfadeSettings,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        let TransitionRequest {
-            at,
-            id,
-            transition,
-            reason,
-            playing,
-            ..
-        } = request;
+        let TransitionRequest { at, id, reason, .. } = request;
         let standing = self.target;
         let withdrawn = self
             .pending_handover
@@ -228,6 +221,38 @@ where
         if withdrew {
             self.withdraw_transition(out)?;
         }
+        self.apply_retarget_target(request, settings)?;
+        let load = self
+            .incoming_index(id)
+            .and_then(|index| self.active.get(index))
+            .and_then(|active| active.load)
+            .map(LoadState::seq);
+        if matches!(at, When::At(_)) && !withdrawn {
+            return self.enter_exact_retarget(standing, id, withdrew, out);
+        }
+        let sent = self.enter_armed(out)?;
+        if withdrew {
+            self.record_retarget_supersession(
+                standing,
+                id,
+                sent.is_some() || replace_pending_manual,
+            );
+        }
+        Ok(sent.or(load))
+    }
+
+    fn apply_retarget_target(
+        &mut self,
+        request: TransitionRequest,
+        settings: CrossfadeSettings,
+    ) -> Result<(), QueueError> {
+        let TransitionRequest {
+            at,
+            transition,
+            reason,
+            playing,
+            ..
+        } = request;
         let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
         if target.auto {
             target.auto = false;
@@ -245,37 +270,47 @@ where
         target.material = target
             .material
             .or_else(|| MaterialEntry::for_reason(reason));
-        let load = self
-            .incoming_index(id)
-            .and_then(|index| self.active.get(index))
-            .and_then(|active| active.load)
-            .map(LoadState::seq);
-        if matches!(at, When::At(_)) && !withdrawn {
-            let refused = match self.enter_armed(out) {
-                Ok(Some(sent)) => {
-                    if withdrew && let Some(replaced) = standing {
-                        self.deck.superseded_transition = Some((replaced.to, id));
-                    }
-                    return Ok(Some(sent));
+        Ok(())
+    }
+
+    fn enter_exact_retarget(
+        &mut self,
+        standing: Option<Target>,
+        id: TrackId,
+        withdrew: bool,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let refused = match self.enter_armed(out) {
+            Ok(Some(sent)) => {
+                if withdrew && let Some(replaced) = standing {
+                    self.deck.superseded_transition = Some((replaced.to, id));
                 }
-                Ok(None) => PlayError::NotReady,
-                Err(error) => error,
-            };
-            if self.target.is_some() {
-                self.target = standing;
+                return Ok(Some(sent));
             }
-            return Err(refused.into());
+            Ok(None) => PlayError::NotReady,
+            Err(error) => error,
+        };
+        if self.target.is_some() {
+            self.target = standing;
         }
-        let sent = self.enter_armed(out)?;
-        if withdrew && let Some(replaced) = standing {
-            if sent.is_some() || replace_pending_manual || self.pending_handover.is_none() {
-                self.deck.pending_supersession = None;
-                self.deck.superseded_transition = Some((replaced.to, id));
-            } else if let Some(pending) = self.pending_handover {
-                self.deck.pending_supersession = Some((pending.seq, replaced.to, id));
-            }
+        Err(refused.into())
+    }
+
+    fn record_retarget_supersession(
+        &mut self,
+        standing: Option<Target>,
+        id: TrackId,
+        immediate: bool,
+    ) {
+        let Some(replaced) = standing else {
+            return;
+        };
+        if immediate || self.pending_handover.is_none() {
+            self.deck.pending_supersession = None;
+            self.deck.superseded_transition = Some((replaced.to, id));
+        } else if let Some(pending) = self.pending_handover {
+            self.deck.pending_supersession = Some((pending.seq, replaced.to, id));
         }
-        Ok(sent.or(load))
     }
 
     fn retire_replaced_by_exact(
