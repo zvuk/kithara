@@ -20,11 +20,20 @@ fn prepare_scratch<S: HasPool<f32>>(
     Ok(buffer)
 }
 
+fn encode_slice<T: ElasticSample>(src: &[T], dst: &mut [f32]) {
+    for (out, &sample) in dst[..src.len()].iter_mut().zip(src) {
+        *out = sample.encode_f32();
+    }
+}
+
+fn decode_slice<T: ElasticSample>(src: &[f32], dst: &mut [T]) -> Result<(), ElasticError> {
+    for (out, &sample) in dst.iter_mut().zip(src) {
+        *out = T::decode_f32(sample)?;
+    }
+    Ok(())
+}
+
 /// Adapts a single-precision (`f32`) [`ElasticEngine`] to a caller-selected [`ElasticSample`].
-///
-/// Exact mode rejects non-`f32` requests before constructing the inner engine.
-/// Adapted mode prepares reusable ingress and egress conversion scratch once and
-/// preserves the inner engine's latency, seek, and terminal drain accounting.
 #[derive(derive_more::Debug)]
 #[non_exhaustive]
 pub struct AdaptedElastic<E, T> {
@@ -43,16 +52,10 @@ pub struct AdaptedElastic<E, T> {
     _sample: PhantomData<fn() -> T>,
 }
 
-impl<E, T> AdaptedElastic<E, T>
-where
-    E: ElasticEngine<f32>,
-    T: ElasticSample,
-{
+impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
     /// Prepares an adapted engine using `build_inner` after enforcing precision admission.
-    ///
     /// # Errors
-    /// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode when `T` is not `f32`,
-    /// or returns the inner preparation or pool allocation error.
+    /// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for non-`f32` samples.
     pub fn prepare_with<S, F>(
         config: ElasticConfig<S>,
         build_inner: F,
@@ -66,9 +69,9 @@ where
         let pools = config.pools().clone();
         let inner = build_inner(config)?;
         let capabilities = inner.capabilities().with_boundary(boundary);
-        let latency = capabilities.latency();
-        let history_samples = capabilities.samples(latency.first())?;
-        let warm_source_frames = (latency
+        let lat = capabilities.latency();
+        let hist_samples = capabilities.samples(lat.first())?;
+        let warm_frames = (lat
             .second()
             .to_f64()
             .ok_or(ElasticError::SampleCountOverflow)?
@@ -76,31 +79,23 @@ where
         .ceil()
         .to_usize()
         .ok_or(ElasticError::SampleCountOverflow)?;
-        let source_samples =
-            capabilities.samples(capabilities.max_source_frames().max(warm_source_frames))?;
-        let output_samples =
-            capabilities.samples(capabilities.max_output_frames().max(latency.second()))?;
-        let source_scratch = prepare_scratch(&pools, source_samples)?;
-        let output_scratch = prepare_scratch(&pools, output_samples)?;
-        let history_scratch = prepare_scratch(&pools, history_samples)?;
-        let lookahead_scratch = prepare_scratch(&pools, history_samples)?;
+        let src_samples =
+            capabilities.samples(capabilities.max_source_frames().max(warm_frames))?;
+        let out_samples =
+            capabilities.samples(capabilities.max_output_frames().max(lat.second()))?;
         Ok(Self {
             capabilities,
             inner,
-            source_scratch,
-            output_scratch,
-            history_scratch,
-            lookahead_scratch,
+            source_scratch: prepare_scratch(&pools, src_samples)?,
+            output_scratch: prepare_scratch(&pools, out_samples)?,
+            history_scratch: prepare_scratch(&pools, hist_samples)?,
+            lookahead_scratch: prepare_scratch(&pools, hist_samples)?,
             _sample: PhantomData,
         })
     }
 }
 
-impl<E, T> ElasticEngine<T> for AdaptedElastic<E, T>
-where
-    E: ElasticEngine<f32>,
-    T: ElasticSample,
-{
+impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElastic<E, T> {
     fn capabilities(&self) -> ElasticCapabilities {
         self.capabilities
     }
@@ -123,12 +118,7 @@ where
                 expected: output.len() / channels,
             });
         }
-        for (dst, &src) in output[..written]
-            .iter_mut()
-            .zip(&self.output_scratch[..written])
-        {
-            *dst = T::decode_f32(src)?;
-        }
+        decode_slice(&self.output_scratch[..written], &mut output[..written])?;
         Ok(drain)
     }
 
@@ -147,42 +137,30 @@ where
             source.len(),
             discarded_output.len(),
         )?;
-        if source.len() > self.source_scratch.len()
-            || discarded_output.len() > self.output_scratch.len()
-            || source_history.len() > self.history_scratch.len()
-            || source_lookahead.len() > self.lookahead_scratch.len()
+        let (h, l, s, d) = (
+            source_history.len(),
+            source_lookahead.len(),
+            source.len(),
+            discarded_output.len(),
+        );
+        if s > self.source_scratch.len()
+            || d > self.output_scratch.len()
+            || h > self.history_scratch.len()
+            || l > self.lookahead_scratch.len()
         {
             return Err(ElasticError::PoolCapacity);
         }
-        for (dst, &src) in self.history_scratch[..source_history.len()]
-            .iter_mut()
-            .zip(source_history)
-        {
-            *dst = src.encode_f32();
-        }
-        for (dst, &src) in self.lookahead_scratch[..source_lookahead.len()]
-            .iter_mut()
-            .zip(source_lookahead)
-        {
-            *dst = src.encode_f32();
-        }
-        for (dst, &src) in self.source_scratch[..source.len()].iter_mut().zip(source) {
-            *dst = src.encode_f32();
-        }
+        encode_slice(source_history, &mut self.history_scratch);
+        encode_slice(source_lookahead, &mut self.lookahead_scratch);
+        encode_slice(source, &mut self.source_scratch);
         self.inner.prime(
             request,
-            &self.history_scratch[..source_history.len()],
-            &self.lookahead_scratch[..source_lookahead.len()],
-            &self.source_scratch[..source.len()],
-            &mut self.output_scratch[..discarded_output.len()],
+            &self.history_scratch[..h],
+            &self.lookahead_scratch[..l],
+            &self.source_scratch[..s],
+            &mut self.output_scratch[..d],
         )?;
-        for (dst, &src) in discarded_output
-            .iter_mut()
-            .zip(&self.output_scratch[..discarded_output.len()])
-        {
-            *dst = T::decode_f32(src)?;
-        }
-        Ok(())
+        decode_slice(&self.output_scratch[..d], discarded_output)
     }
 
     fn process(
@@ -196,18 +174,13 @@ where
         if source.len() > self.source_scratch.len() || output.len() > self.output_scratch.len() {
             return Err(ElasticError::PoolCapacity);
         }
-        for (dst, &src) in self.source_scratch[..source.len()].iter_mut().zip(source) {
-            *dst = src.encode_f32();
-        }
+        encode_slice(source, &mut self.source_scratch);
         self.inner.process(
             request,
             &self.source_scratch[..source.len()],
             &mut self.output_scratch[..output.len()],
         )?;
-        for (dst, &src) in output.iter_mut().zip(&self.output_scratch[..output.len()]) {
-            *dst = T::decode_f32(src)?;
-        }
-        Ok(())
+        decode_slice(&self.output_scratch[..output.len()], output)
     }
 
     fn reset(&mut self) -> Result<(), ElasticError> {

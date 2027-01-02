@@ -243,6 +243,9 @@ where
     P: SamplePolicy<T>,
 {
     let channels = output.len();
+    if last.is_some_and(|last| last < first) {
+        return Err(ElasticError::EmptySource);
+    }
     let sample_frame = |offset: i64| {
         let frame = source
             .checked_add(offset)
@@ -251,27 +254,23 @@ where
             last.map_or_else(|| frame.max(first), |last| frame.clamp(first, last)),
         )
     };
-    if speed <= 1.0 {
-        let current_idx = sample_frame(0)?;
-        let current = frame_at(current_idx)?;
-        if current.len() < channels {
+    let read = |idx: i64| -> Result<SampleSlice<'a, T, P>, ElasticError> {
+        let slice = frame_at(idx)?;
+        if slice.len() < channels {
             return Err(ElasticError::SourceSampleCount {
-                actual: current.len(),
+                actual: slice.len(),
                 expected: channels,
             });
         }
+        Ok(slice)
+    };
+    if speed <= 1.0 {
+        let current = read(sample_frame(0)?)?;
         if fraction == 0.0 {
             output.copy_from_slice(&current[..channels]);
             return Ok(());
         }
-        let next_idx = sample_frame(1)?;
-        let next = frame_at(next_idx)?;
-        if next.len() < channels {
-            return Err(ElasticError::SourceSampleCount {
-                actual: next.len(),
-                expected: channels,
-            });
-        }
+        let next = read(sample_frame(1)?)?;
         T::interpolate_typed_frame(&current[..channels], &next[..channels], fraction, output)
             .map_err(|_| ElasticError::SampleConversion)?;
         return Ok(());
@@ -294,14 +293,7 @@ where
     }
     for index in 0..crate::consts::SOURCE_TAPS {
         let offset: i64 = index.as_();
-        let frame_idx = sample_frame(offset - radius)?;
-        let frame = frame_at(frame_idx)?;
-        if frame.len() < channels {
-            return Err(ElasticError::SourceSampleCount {
-                actual: frame.len(),
-                expected: channels,
-            });
-        }
+        let frame = read(sample_frame(offset - radius)?)?;
         let dst_start = index * channels;
         scratch[dst_start..dst_start + channels].copy_from_slice(&frame[..channels]);
     }
@@ -310,15 +302,16 @@ where
     let mut totals = [T::ZERO; 8];
     for (group, group_out) in output.chunks_mut(totals.len()).enumerate() {
         let group_start = group * totals.len();
+        let group_len = group_out.len();
         T::weighted_typed_frames(
             &scratch[group_start..],
             &offsets,
             &weights,
-            group_out.len(),
+            group_len,
             &mut totals,
         )
         .map_err(|_| ElasticError::SampleConversion)?;
-        for (sample, &total) in group_out.iter_mut().zip(&totals[..group_out.len()]) {
+        for (sample, &total) in group_out.iter_mut().zip(&totals[..group_len]) {
             *sample =
                 T::output(total, Store::Saturating).map_err(|_| ElasticError::SampleConversion)?;
         }

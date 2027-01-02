@@ -1,4 +1,4 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, VecKey};
 use kithara_dsp::StatefulSample;
@@ -6,10 +6,9 @@ use kithara_resampler::glide::GlideSample;
 use kithara_signal::{
     AudioChunkInfo, AudioSpec, ChannelLayout, Chunk, I24, Sample, SampleRepr, U24,
 };
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-use kithara_stretch::ElasticError;
 use kithara_stretch::{
-    ElasticConfig, ElasticPrecisionPolicy, ElasticRequest, ElasticSample, SampleFormat, StretchKind,
+    ElasticConfig, ElasticError, ElasticPrecisionPolicy, ElasticRequest, ElasticSample,
+    SampleFormat, StretchKind,
 };
 use kithara_test_utils::kithara;
 
@@ -17,90 +16,88 @@ use kithara_test_utils::kithara;
 use crate::{Pitch, WarpControls};
 use crate::{TypedWarpRenderer, WarpConfig, build_varispeed_engine_for};
 
-#[derive(Pool)]
-struct TypedWarpPools {
-    raw: PoolSlot<f32>,
-    integer: PoolSlot<VecKey<i128, 8>>,
-    double: PoolSlot<VecKey<f64, 8>>,
-    positions: PoolSlot<VecKey<(usize, f64), 8>>,
-    f32s: PoolSlot<VecKey<Sample<f32>, 8>>,
-    f64s: PoolSlot<VecKey<Sample<f64>, 8>>,
-    i8s: PoolSlot<VecKey<Sample<i8>, 8>>,
-    u8s: PoolSlot<VecKey<Sample<u8>, 8>>,
-    i16s: PoolSlot<VecKey<Sample<i16>, 8>>,
-    u16s: PoolSlot<VecKey<Sample<u16>, 8>>,
-    i24s: PoolSlot<VecKey<Sample<I24>, 8>>,
-    u24s: PoolSlot<VecKey<Sample<U24>, 8>>,
-    i32s: PoolSlot<VecKey<Sample<i32>, 8>>,
-    u32s: PoolSlot<VecKey<Sample<u32>, 8>>,
-    i64s: PoolSlot<VecKey<Sample<i64>, 8>>,
-    u64s: PoolSlot<VecKey<Sample<u64>, 8>>,
+macro_rules! define_typed_pools {
+    ($($name:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Pool)]
+        struct TypedWarpPools {
+            raw: PoolSlot<f32>,
+            integer: PoolSlot<VecKey<i128, 8>>,
+            double: PoolSlot<VecKey<f64, 8>>,
+            positions: PoolSlot<VecKey<(usize, f64), 8>>,
+            $($name: PoolSlot<VecKey<Sample<$ty>, 8>>,)+
+        }
+        fn typed_pools() -> PoolRegion<TypedWarpPools> {
+            let c = PoolConfig::builder().max_buffers(128).build();
+            TypedWarpPools::builder(OverallBudget(32 * 1024 * 1024))
+                .raw(c).integer(c).double(c).positions(c)$(.$name(c))+
+                .build().expect("typed warp pool budget")
+        }
+    };
 }
 
-fn typed_pools() -> PoolRegion<TypedWarpPools> {
-    let config = PoolConfig::builder().max_buffers(128).build();
-    TypedWarpPools::builder(OverallBudget(32 * 1024 * 1024))
-        .raw(config)
-        .integer(config)
-        .double(config)
-        .positions(config)
-        .f32s(config)
-        .f64s(config)
-        .i8s(config)
-        .u8s(config)
-        .i16s(config)
-        .u16s(config)
-        .i24s(config)
-        .u24s(config)
-        .i32s(config)
-        .u32s(config)
-        .i64s(config)
-        .u64s(config)
-        .build()
-        .expect("typed warp pool budget")
-}
+define_typed_pools!(
+    f32s: f32, f64s: f64, i8s: i8, u8s: u8, i16s: i16, u16s: u16,
+    i24s: I24, u24s: U24, i32s: i32, u32s: u32, i64s: i64, u64s: u64,
+);
+
+type Pools = PoolRegion<TypedWarpPools>;
 
 fn stereo_spec() -> AudioSpec {
     AudioSpec::new(
         ChannelLayout::unspecified(2),
-        NonZeroU32::new(48_000).expect("non-zero sample rate"),
+        NonZeroU32::new(48_000).expect("rate"),
     )
 }
 
+fn default_cfg() -> WarpConfig {
+    WarpConfig::builder()
+        .source_block_frames(NonZeroUsize::new(512).expect("block"))
+        .build()
+}
+
 fn make_chunk<T: SampleRepr>(
-    pools: &PoolRegion<TypedWarpPools>,
+    pools: &Pools,
     spec: AudioSpec,
-    frame_offset: u64,
+    offset: u64,
     samples: &[Sample<T>],
 ) -> Chunk<T>
 where
+    Sample<T>: Send + 'static,
     TypedWarpPools: HasPool<VecKey<Sample<T>, 8>>,
 {
-    let channels = usize::from(spec.channels().max(1));
-    let frames = u32::try_from(samples.len() / channels).expect("chunk frame count");
+    let frames =
+        u32::try_from(samples.len() / usize::from(spec.channels().max(1))).expect("frames");
     let mut vec = pools.get::<VecKey<Sample<T>, 8>>();
-    vec.try_reserve(samples.len()).expect("reserve chunk");
-    vec.try_extend(samples.iter().copied())
-        .expect("extend chunk");
-    let timestamp = spec.duration_for(frame_offset).expect("timestamp");
-    let end_timestamp = spec
-        .duration_for(frame_offset + u64::from(frames))
-        .expect("end timestamp");
+    vec.try_reserve(samples.len()).expect("reserve");
+    vec.try_extend(samples.iter().copied()).expect("extend");
     let meta = AudioChunkInfo {
         spec,
         frames,
-        frame_offset,
-        timestamp,
-        end_timestamp,
+        frame_offset: offset,
+        timestamp: spec.duration_for(offset).expect("ts"),
+        end_timestamp: spec.duration_for(offset + u64::from(frames)).expect("end"),
         ..AudioChunkInfo::default()
     };
-    Chunk::new(meta, vec).expect("valid typed chunk")
+    Chunk::new(meta, vec).expect("valid chunk")
 }
 
-fn default_warp_config() -> WarpConfig {
-    WarpConfig::builder()
-        .source_block_frames(NonZeroUsize::new(512).expect("non-zero block"))
-        .build()
+fn new_renderer<T>(
+    cfg: &WarpConfig,
+    spec: AudioSpec,
+    pools: &Pools,
+    policy: ElasticPrecisionPolicy,
+) -> Result<TypedWarpRenderer<TypedWarpPools, T>, ElasticError>
+where
+    T: StatefulSample + Send + Sync,
+    T::History: Send + Default + 'static,
+    T::Storage: Send + Sync,
+    T::DefaultPolicy: Send + Sync,
+    Sample<T>: GlideSample<Output = VecKey<Sample<T>, 8>> + ElasticSample,
+    TypedWarpPools: HasPool<<Sample<T> as GlideSample>::Pool>
+        + HasPool<<Sample<T> as GlideSample>::Positions>
+        + HasPool<VecKey<Sample<T>, 8>>,
+{
+    TypedWarpRenderer::try_new(cfg, spec, pools.clone(), policy)
 }
 
 fn assert_reverse_across_pages<T>(frames: &[[T::Raw; 2]])
@@ -108,222 +105,143 @@ where
     T: StatefulSample + Send + Sync,
     T::History: Send + Default + 'static,
     T::Storage: Send + Sync,
+    T::DefaultPolicy: Send + Sync,
     Sample<T>:
         GlideSample<Output = VecKey<Sample<T>, 8>> + ElasticSample + PartialEq + std::fmt::Debug,
     TypedWarpPools: HasPool<<Sample<T> as GlideSample>::Pool>
         + HasPool<<Sample<T> as GlideSample>::Positions>
         + HasPool<VecKey<Sample<T>, 8>>,
 {
-    let pools = typed_pools();
-    let spec = stereo_spec();
-    let config = default_warp_config();
-    let mid = frames.len() / 2;
-
-    let page0_samples: Vec<Sample<T>> = frames[..mid]
-        .iter()
-        .flat_map(|pair| pair.map(|raw| Sample::<T>::new(raw).expect("valid sample")))
-        .collect();
-    let page1_samples: Vec<Sample<T>> = frames[mid..]
-        .iter()
-        .flat_map(|pair| pair.map(|raw| Sample::<T>::new(raw).expect("valid sample")))
-        .collect();
-
-    let mut renderer = TypedWarpRenderer::<TypedWarpPools, T>::try_new(
-        &config,
-        spec,
-        pools.clone(),
-        ElasticPrecisionPolicy::Exact,
-    )
-    .expect("typed renderer");
-    renderer
-        .push_page(make_chunk(&pools, spec, 0, &page0_samples))
-        .expect("page 0");
-    renderer
-        .push_page(make_chunk(
-            &pools,
-            spec,
-            u64::try_from(mid).expect("mid offset"),
-            &page1_samples,
-        ))
-        .expect("page 1");
-    assert_eq!(renderer.window().page_count(), 2);
-
-    // Identity forward across the page boundary preserves exact sample codes and channel order.
-    let forward = renderer
-        .render_frames(frames.len())
-        .expect("identity forward");
-    let expected_forward: Vec<Sample<T>> = frames
-        .iter()
-        .flat_map(|pair| pair.map(|raw| Sample::<T>::new(raw).expect("valid sample")))
-        .collect();
-    assert_eq!(
-        &*forward.samples().expect("forward slice"),
-        &expected_forward
+    let (pools, spec, cfg, mid) = (
+        typed_pools(),
+        stereo_spec(),
+        default_cfg(),
+        frames.len() / 2,
     );
+    let pack = |s: &[[T::Raw; 2]]| -> Vec<Sample<T>> {
+        s.iter()
+            .flat_map(|p| p.map(|v| Sample::<T>::new(v).expect("s")))
+            .collect()
+    };
+    let mut r = new_renderer::<T>(&cfg, spec, &pools, ElasticPrecisionPolicy::Exact).expect("r");
+    r.push_page(make_chunk(&pools, spec, 0, &pack(&frames[..mid])))
+        .expect("p0");
+    r.push_page(make_chunk(
+        &pools,
+        spec,
+        u64::try_from(mid).expect("m"),
+        &pack(&frames[mid..]),
+    ))
+    .expect("p1");
+    assert_eq!(r.window().page_count(), 2);
 
-    // Integral reverse across the page boundary preserves channel grouping [L, R] and low bits.
-    let last_frame = u64::try_from(frames.len() - 1).expect("last frame");
-    renderer.seek(last_frame).expect("seek to end");
-    renderer.set_speed(-1.0).expect("reverse speed");
-    let reversed_whole = renderer
-        .render_frames(frames.len())
-        .expect("reverse across pages");
-    let expected_reverse: Vec<Sample<T>> = frames
+    let fwd = r.render_frames(frames.len()).expect("identity");
+    assert_eq!(&*fwd.samples().expect("fwd"), &pack(frames));
+    let expected_range = 0..u64::try_from(frames.len()).expect("len");
+    assert_eq!(fwd.meta().frame_range(), expected_range);
+
+    let last = u64::try_from(frames.len() - 1).expect("last");
+    r.seek(last).expect("seek");
+    r.set_speed(-1.0).expect("rev");
+    let rev = r.render_frames(frames.len()).expect("rev");
+    let expected_rev: Vec<Sample<T>> = frames
         .iter()
         .rev()
-        .flat_map(|pair| pair.map(|raw| Sample::<T>::new(raw).expect("valid sample")))
+        .flat_map(|p| p.map(|v| Sample::<T>::new(v).expect("s")))
         .collect();
-    assert_eq!(
-        &*reversed_whole.samples().expect("reverse slice"),
-        &expected_reverse
-    );
+    assert_eq!(&*rev.samples().expect("rev"), &expected_rev);
+    assert_eq!(rev.meta().frame_range(), expected_range);
+    assert!(matches!(
+        r.render_frames(1),
+        Err(ElasticError::SourceHistoryLost { .. })
+    ));
 
-    // Partitioned reverse across the page boundary matches contiguous reverse bit-for-bit.
-    renderer.seek(last_frame).expect("re-seek to end");
-    let part_a = renderer.render_frames(mid - 1).expect("reverse part a");
-    let part_b = renderer
-        .render_frames(frames.len() - (mid - 1))
-        .expect("reverse part b");
+    r.seek(last).expect("re-seek");
+    let a = r.render_frames(mid - 1).expect("a");
+    let b = r.render_frames(frames.len() - (mid - 1)).expect("b");
     let mut combined = Vec::new();
-    combined.extend_from_slice(&part_a.samples().expect("part a"));
-    combined.extend_from_slice(&part_b.samples().expect("part b"));
-    assert_eq!(combined, expected_reverse);
+    combined.extend_from_slice(&a.samples().expect("a"));
+    combined.extend_from_slice(&b.samples().expect("b"));
+    assert_eq!(combined, expected_rev);
 }
 
 #[kithara::test]
-fn typed_identity_and_reverse_across_pages_preserve_low_bits_and_channel_order() {
+fn typed_identity_and_reverse_across_pages_cover_all_12_builtins() {
+    assert_reverse_across_pages::<f32>(&[
+        [0.125, -0.125],
+        [0.125 + f32::EPSILON, -0.125 - f32::EPSILON],
+        [0.25, -0.25],
+        [0.25 + f32::EPSILON, -0.25 - f32::EPSILON],
+    ]);
     assert_reverse_across_pages::<f64>(&[
         [1.0, -1.0],
         [1.0 + f64::EPSILON, -1.0 - f64::EPSILON],
         [1.0 + 2.0 * f64::EPSILON, -1.0 - 2.0 * f64::EPSILON],
         [1.0 + 3.0 * f64::EPSILON, -1.0 - 3.0 * f64::EPSILON],
-        [1.0 + 4.0 * f64::EPSILON, -1.0 - 4.0 * f64::EPSILON],
-        [1.0 + 5.0 * f64::EPSILON, -1.0 - 5.0 * f64::EPSILON],
     ]);
-    assert_reverse_across_pages::<i64>(&[
-        [i64::MAX - 5, i64::MIN + 5],
-        [i64::MAX - 4, i64::MIN + 4],
-        [i64::MAX - 3, i64::MIN + 3],
-        [i64::MAX - 2, i64::MIN + 2],
-        [i64::MAX - 1, i64::MIN + 1],
-        [i64::MAX, i64::MIN],
-    ]);
-    assert_reverse_across_pages::<u64>(&[
-        [u64::MAX - 5, 1],
-        [u64::MAX - 4, 2],
-        [u64::MAX - 3, 3],
-        [u64::MAX - 2, 4],
-        [u64::MAX - 1, 5],
-        [u64::MAX, 6],
-    ]);
-    assert_reverse_across_pages::<i32>(&[
-        [i32::MAX - 5, i32::MIN + 5],
-        [i32::MAX - 4, i32::MIN + 4],
-        [i32::MAX - 3, i32::MIN + 3],
-        [i32::MAX - 2, i32::MIN + 2],
-        [i32::MAX - 1, i32::MIN + 1],
-        [i32::MAX, i32::MIN],
-    ]);
-    assert_reverse_across_pages::<I24>(&[
-        [I24::MAX - 5, I24::MIN + 5],
-        [I24::MAX - 4, I24::MIN + 4],
-        [I24::MAX - 3, I24::MIN + 3],
-        [I24::MAX - 2, I24::MIN + 2],
-        [I24::MAX - 1, I24::MIN + 1],
-        [I24::MAX, I24::MIN],
-    ]);
-    assert_reverse_across_pages::<U24>(&[
-        [U24::MAX - 5, 1],
-        [U24::MAX - 4, 2],
-        [U24::MAX - 3, 3],
-        [U24::MAX - 2, 4],
-        [U24::MAX - 1, 5],
-        [U24::MAX, 6],
-    ]);
-    assert_reverse_across_pages::<i16>(&[
-        [32_760, -32_760],
-        [32_761, -32_761],
-        [32_762, -32_762],
-        [32_763, -32_763],
-        [32_764, -32_764],
-        [32_765, -32_765],
-    ]);
-    assert_reverse_across_pages::<u8>(&[
-        [200, 10],
-        [201, 11],
-        [202, 12],
-        [203, 13],
-        [204, 14],
-        [205, 15],
-    ]);
+    macro_rules! check_ints {
+        ($($ty:ty => $hi:expr, $lo:expr);+ $(;)?) => {
+            $(assert_reverse_across_pages::<$ty>(&[
+                [$hi - 3, $lo + 3], [$hi - 2, $lo + 2], [$hi - 1, $lo + 1], [$hi, $lo],
+            ]);)+
+        };
+    }
+    check_ints!(
+        i8 => i8::MAX, i8::MIN; u8 => u8::MAX, 1_u8;
+        i16 => i16::MAX, i16::MIN; u16 => u16::MAX, 1_u16;
+        I24 => I24::MAX, I24::MIN; U24 => U24::MAX, 1_u32;
+        i32 => i32::MAX, i32::MIN; u32 => u32::MAX, 1_u32;
+        i64 => i64::MAX, i64::MIN; u64 => u64::MAX, 1_u64;
+    );
+}
+
+fn i64_ramp(base: i64, count: usize) -> Vec<Sample<i64>> {
+    (0..count)
+        .flat_map(|i| {
+            let v = base + i64::try_from(i).expect("i") * 2;
+            [Sample::new(v).expect("l"), Sample::new(-v).expect("r")]
+        })
+        .collect()
 }
 
 #[kithara::test]
-fn typed_varispeed_working_interpolation_discriminates_low_bits_and_matches_partitioning() {
-    let pools = typed_pools();
-    let spec = stereo_spec();
-    let config = default_warp_config();
-
-    // Ramp in i64 with step +2 per frame near i64::MAX (impossible to distinguish in f32).
+fn typed_varispeed_crosses_page_boundary_maps_span_and_rejects_missing_pages() {
+    let (pools, spec, cfg) = (typed_pools(), stereo_spec(), default_cfg());
     let base = i64::MAX - 1_000;
-    let total_frames = 64_usize;
-    let all_samples: Vec<Sample<i64>> = (0..total_frames)
-        .flat_map(|i| {
-            let offset = i64::try_from(i).expect("index") * 2;
-            [
-                Sample::<i64>::new(base + offset).expect("left"),
-                Sample::<i64>::new(-(base + offset)).expect("right"),
-            ]
-        })
-        .collect();
+    let all = i64_ramp(base, 64);
+    let mut cont =
+        new_renderer::<i64>(&cfg, spec, &pools, ElasticPrecisionPolicy::Exact).expect("c");
+    cont.push_page(make_chunk(&pools, spec, 0, &all[..64]))
+        .expect("p0");
+    cont.set_speed(0.5).expect("half");
+    assert!(cont.render_frames(80).is_err());
 
-    let mut contiguous = TypedWarpRenderer::<TypedWarpPools, i64>::try_new(
-        &config,
-        spec,
-        pools.clone(),
-        ElasticPrecisionPolicy::Exact,
-    )
-    .expect("contiguous renderer");
-    contiguous
-        .push_page(make_chunk(&pools, spec, 0, &all_samples[..32 * 2]))
-        .expect("page 0");
-    contiguous
-        .push_page(make_chunk(&pools, spec, 32, &all_samples[32 * 2..]))
-        .expect("page 1");
-    contiguous.set_speed(0.5).expect("half speed");
-    let full = contiguous.render_frames(40).expect("contiguous render");
-    let full_slice = full.samples().expect("full slice");
-    // Frame 1 is at source position 0.5 -> exact midpoint between base and base + 2 is base + 1.
-    assert_eq!(full_slice[2].get(), base + 1);
-    assert_eq!(full_slice[3].get(), -(base + 1));
+    cont.seek(0).expect("seek 0");
+    cont.push_page(make_chunk(&pools, spec, 32, &all[64..]))
+        .expect("p1");
+    let full = cont.render_frames(80).expect("full");
+    let full_slice = full.samples().expect("slice");
+    assert_eq!(
+        (full_slice[2].get(), full_slice[3].get()),
+        (base + 1, -(base + 1))
+    );
+    let span = full.meta().source_span.expect("span");
+    assert_eq!(
+        (span.output_frames(), span.source_ratio_at(80)),
+        (80, Some((40, NonZeroU128::MIN)))
+    );
 
-    // Partitioned render across the page boundary produces identical samples.
-    let mut partitioned = TypedWarpRenderer::<TypedWarpPools, i64>::try_new(
-        &config,
-        spec,
-        pools.clone(),
-        ElasticPrecisionPolicy::Exact,
-    )
-    .expect("partitioned renderer");
-    partitioned
-        .push_page(make_chunk(&pools, spec, 0, &all_samples[..32 * 2]))
-        .expect("page 0");
-    partitioned
-        .push_page(make_chunk(&pools, spec, 32, &all_samples[32 * 2..]))
-        .expect("page 1");
-    partitioned.set_speed(0.5).expect("half speed");
+    cont.seek(0).expect("re-seek 0");
     let mut combined = Vec::new();
-    for part in [13, 14, 13] {
-        let chunk = partitioned.render_frames(part).expect("part render");
-        combined.extend_from_slice(&chunk.samples().expect("part slice"));
+    for n in [25, 30, 25] {
+        combined.extend_from_slice(&cont.render_frames(n).expect("part").samples().expect("s"));
     }
     assert_eq!(combined.as_slice(), &*full_slice);
 
-    // Downsampling (speed > 1.0) works across page boundaries without float staging.
-    contiguous.seek(0).expect("seek 0");
-    contiguous.set_speed(1.5).expect("1.5x speed");
-    let fast = contiguous.render_frames(20).expect("downsampled render");
-    assert_eq!(fast.frames().get(), 20);
+    cont.seek(0).expect("seek 0");
+    cont.set_speed(1.5).expect("1.5x");
+    cont.set_terminal_source_end(Some(64));
+    assert_eq!(cont.render_frames(20).expect("fast").frames().get(), 20);
 }
 
 #[kithara::test]
@@ -336,106 +254,64 @@ fn typed_varispeed_engine_processes_wide_samples_without_conversion() {
         .max_source_frames(64)
         .max_output_frames(64)
         .build()
-        .expect("valid elastic config");
-    let mut engine =
-        build_varispeed_engine_for::<Sample<i64>, _>(config).expect("typed varispeed engine");
-    let boundary = engine.capabilities().boundary();
-    assert_eq!(boundary.requested(), SampleFormat::of::<i64>());
-    assert_eq!(boundary.native_audio(), SampleFormat::of::<i64>());
-    assert!(!boundary.requires_conversion());
-
-    let base = i64::MAX - 256;
-    let source: Vec<Sample<i64>> = (0..32)
-        .flat_map(|i| {
-            let v = base + i64::try_from(i).expect("idx") * 2;
-            [
-                Sample::<i64>::new(v).expect("l"),
-                Sample::<i64>::new(-v).expect("r"),
-            ]
-        })
-        .collect();
-    let silence = Sample::<i64>::silence().expect("silence");
-    let mut output = vec![silence; 32 * 2];
+        .expect("config");
+    let mut engine = build_varispeed_engine_for::<Sample<i64>, _>(config).expect("engine");
+    let b = engine.capabilities().boundary();
+    assert_eq!(
+        (b.requested(), b.native_audio(), b.requires_conversion()),
+        (SampleFormat::of::<i64>(), SampleFormat::of::<i64>(), false)
+    );
+    let src = i64_ramp(i64::MAX - 256, 32);
+    let mut out = vec![Sample::<i64>::silence().expect("s"); 64];
     engine
-        .process(
-            ElasticRequest::new(32, 32).expect("unity"),
-            &source,
-            &mut output,
-        )
-        .expect("unity varispeed");
-    assert_eq!(output, source);
+        .process(ElasticRequest::new(32, 32).expect("req"), &src, &mut out)
+        .expect("proc");
+    assert_eq!(out, src);
 }
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 fn verify_typed_keylock_boundary(backend: StretchKind) {
-    let pools = typed_pools();
-    let spec = stereo_spec();
-    let held_config = WarpConfig::builder()
+    let (pools, spec) = (typed_pools(), stereo_spec());
+    let held_cfg = WarpConfig::builder()
         .backend(backend)
         .controls(WarpControls::builder().pitch(Pitch::HELD).build())
         .source_block_frames(NonZeroUsize::new(512).expect("block"))
         .build();
-
-    // Exact mode rejects f64 on f32-only external engines before activation.
-    let err = TypedWarpRenderer::<TypedWarpPools, f64>::try_new(
-        &held_config,
-        spec,
-        pools.clone(),
-        ElasticPrecisionPolicy::Exact,
-    )
-    .err();
+    let expected_err = Some(ElasticError::UnsupportedSampleFormat {
+        requested: SampleFormat::F64,
+        native: SampleFormat::F32,
+    });
     assert_eq!(
-        err,
-        Some(ElasticError::UnsupportedSampleFormat {
-            requested: SampleFormat::F64,
-            native: SampleFormat::F32,
-        })
+        new_renderer::<f64>(&held_cfg, spec, &pools, ElasticPrecisionPolicy::Exact).err(),
+        expected_err
     );
 
-    // Activating keylock mid-stream in exact mode rejects without advancing the cursor.
-    let vinyl_config = WarpConfig::builder()
+    let vinyl_cfg = WarpConfig::builder()
         .backend(backend)
         .source_block_frames(NonZeroUsize::new(512).expect("block"))
         .build();
-    let mut vinyl = TypedWarpRenderer::<TypedWarpPools, f64>::try_new(
-        &vinyl_config,
-        spec,
-        pools.clone(),
-        ElasticPrecisionPolicy::Exact,
-    )
-    .expect("vinyl f64 renderer");
-    vinyl.seek(12).expect("seek 12");
-    let before_cursor = vinyl.cursor();
+    let mut vinyl =
+        new_renderer::<f64>(&vinyl_cfg, spec, &pools, ElasticPrecisionPolicy::Exact).expect("v");
+    vinyl.seek(12).expect("seek");
+    let before = vinyl.cursor();
+    assert_eq!(vinyl.set_pitch(Pitch::HELD).err(), expected_err);
+    assert_eq!(vinyl.cursor(), before);
+
+    let mut adapted =
+        new_renderer::<f64>(&held_cfg, spec, &pools, ElasticPrecisionPolicy::Adapt).expect("a");
+    let caps = adapted.capabilities().expect("caps");
     assert_eq!(
-        vinyl.set_pitch(Pitch::HELD),
-        Err(ElasticError::UnsupportedSampleFormat {
-            requested: SampleFormat::F64,
-            native: SampleFormat::F32,
-        })
+        (caps.boundary().requested(), caps.boundary().native_audio()),
+        (SampleFormat::F64, SampleFormat::F32)
     );
-    assert_eq!(vinyl.cursor(), before_cursor);
+    assert!(caps.boundary().is_narrowing() && caps.boundary().conversion_count() == 2);
 
-    // Adapted mode reports narrowing, compensates latency once, supports seek and flush.
-    let mut adapted = TypedWarpRenderer::<TypedWarpPools, f64>::try_new(
-        &held_config,
-        spec,
-        pools.clone(),
-        ElasticPrecisionPolicy::Adapt,
-    )
-    .expect("adapted f64 keylock renderer");
-    let caps = adapted.capabilities().expect("active elastic capabilities");
-    assert_eq!(caps.boundary().requested(), SampleFormat::F64);
-    assert_eq!(caps.boundary().native_audio(), SampleFormat::F32);
-    assert!(caps.boundary().is_narrowing());
-    assert_eq!(caps.boundary().conversion_count(), 2);
-
-    let total_frames = (caps.latency().first() + caps.latency().second() + 1024).max(2048);
-    let page_frames = total_frames / 2;
-    let make_sine = |start: usize, count: usize| -> Vec<Sample<f64>> {
+    let total = (caps.latency().first() + caps.latency().second() + 2048).max(4096);
+    let mid = total / 2;
+    let sine = |start: usize, count: usize| -> Vec<Sample<f64>> {
         (start..start + count)
             .flat_map(|i| {
-                let phase = f64::from(u32::try_from(i).expect("idx")) * 0.04;
-                let s = phase.sin() * 0.5;
+                let s = (f64::from(u32::try_from(i).expect("i")) * 0.04).sin() * 0.5;
                 [
                     Sample::<f64>::new(s).expect("l"),
                     Sample::<f64>::new(-s).expect("r"),
@@ -444,40 +320,72 @@ fn verify_typed_keylock_boundary(backend: StretchKind) {
             .collect()
     };
     adapted
-        .push_page(make_chunk(&pools, spec, 0, &make_sine(0, page_frames)))
-        .expect("page 0");
+        .push_page(make_chunk(&pools, spec, 0, &sine(0, mid)))
+        .expect("p0");
     adapted
         .push_page(make_chunk(
             &pools,
             spec,
-            u64::try_from(page_frames).expect("offset"),
-            &make_sine(page_frames, total_frames - page_frames),
+            u64::try_from(mid).expect("mid"),
+            &sine(mid, total - mid),
         ))
-        .expect("page 1");
+        .expect("p1");
+    adapted.set_speed(0.5).expect("half");
 
-    let first = adapted
-        .render_frames(256)
-        .expect("first adapted keylock block");
-    assert_eq!(first.frames().get(), 256);
+    let first = adapted.render_frames(256).expect("first");
+    assert_eq!(
+        first.meta().source_span.expect("span").source_ratio_at(256),
+        Some((128, NonZeroU128::MIN))
+    );
 
-    // Seek resets priming and renders cleanly from the new cue.
-    adapted.seek(128).expect("seek 128");
-    let after_seek = adapted
-        .render_frames(256)
-        .expect("post-seek adapted keylock block");
-    assert_eq!(after_seek.frames().get(), 256);
+    adapted.seek(128).expect("seek a");
+    let seek_a = adapted.render_frames(128).expect("a");
+    adapted.seek(128).expect("seek b");
+    let seek_b = adapted.render_frames(128).expect("b");
+    assert_eq!(
+        &*seek_a.samples().expect("a"),
+        &*seek_b.samples().expect("b")
+    );
+    adapted.seek(128).expect("frag");
+    let (fa, fb) = (
+        adapted.render_frames(64).expect("fa"),
+        adapted.render_frames(64).expect("fb"),
+    );
+    assert_eq!(
+        fb.meta().source_span.expect("fs").source_ratio_at(64),
+        seek_a.meta().source_span.expect("cs").source_ratio_at(128)
+    );
+    assert_eq!(fa.frames().get() + fb.frames().get(), 128);
 
-    let silence = Sample::<f64>::silence().expect("silence");
-    let mut tail = vec![silence; 512 * 2];
-    let mut complete = false;
-    for _ in 0..32 {
-        let step = adapted.flush(&mut tail).expect("adapted flush");
-        if step.complete() {
-            complete = true;
-            break;
-        }
-    }
-    assert!(complete);
+    let mut imp =
+        new_renderer::<f64>(&held_cfg, spec, &pools, ElasticPrecisionPolicy::Adapt).expect("imp");
+    let mut pcm = vec![Sample::<f64>::silence().expect("s"); total * 2];
+    let peak = 256_usize;
+    pcm[peak * 2] = Sample::new(0.9).expect("l");
+    pcm[peak * 2 + 1] = Sample::new(0.9).expect("r");
+    imp.push_page(make_chunk(&pools, spec, 0, &pcm))
+        .expect("imp page");
+    let out = imp.render_frames(512).expect("imp out");
+    let (max_idx, max_val) = out
+        .samples()
+        .expect("s")
+        .iter()
+        .step_by(2)
+        .enumerate()
+        .fold((0, 0.0), |(bi, bv), (i, s)| {
+            let v = s.get().abs();
+            if v > bv { (i, v) } else { (bi, bv) }
+        });
+    assert!(max_val > 0.05 && max_idx.abs_diff(peak) <= 128);
+
+    adapted.set_pitch(Pitch::default()).expect("disable");
+    let mut tail = vec![Sample::<f64>::silence().expect("s"); 1024];
+    let inactive = adapted.flush(&mut tail).expect("inactive");
+    assert_eq!((inactive.frames(), inactive.complete()), (0, true));
+
+    adapted.set_pitch(Pitch::HELD).expect("enable");
+    adapted.render_frames(128).expect("render");
+    assert!((0..32).any(|_| adapted.flush(&mut tail).expect("flush").complete()));
 }
 
 #[cfg(feature = "stretch-signalsmith")]

@@ -6,7 +6,8 @@ use num_traits::ToPrimitive;
 use super::ElasticError;
 
 /// Static PCM representation identity at an elastic boundary.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(get, copy)]
 #[non_exhaustive]
 pub struct SampleFormat {
     domain: SampleDomain,
@@ -14,133 +15,91 @@ pub struct SampleFormat {
 }
 
 impl SampleFormat {
-    /// IEEE 754 single-precision float PCM.
     pub const F32: Self = Self::new(SampleDomain::Float, 32);
-    /// IEEE 754 double-precision float PCM.
     pub const F64: Self = Self::new(SampleDomain::Float, 64);
-
-    /// Constructs a sample format descriptor from domain and bit depth.
     #[must_use]
     pub const fn new(domain: SampleDomain, bit_depth: u16) -> Self {
         Self { domain, bit_depth }
     }
-
-    /// Returns the format descriptor for a [`SampleRepr`].
     #[must_use]
     pub const fn of<T: SampleRepr>() -> Self {
         Self::new(T::DOMAIN, T::BIT_DEPTH)
-    }
-
-    /// Returns the bit width of this representation.
-    #[must_use]
-    pub const fn bit_depth(self) -> u16 {
-        self.bit_depth
-    }
-
-    /// Returns the numeric domain of this representation.
-    #[must_use]
-    pub const fn domain(self) -> SampleDomain {
-        self.domain
     }
 
     /// Returns whether converting from `self` to `target` loses precision.
     #[must_use]
     pub const fn is_narrowed_to(self, target: Self) -> bool {
         const F32_BITS: u16 = 32;
-        const F32_SIGNIFICAND: u16 = 24;
+        const F32_SIG: u16 = 24;
         const F64_BITS: u16 = 64;
-        const F64_SIGNIFICAND: u16 = 53;
+        const F64_SIG: u16 = 53;
 
-        if self.bit_depth == target.bit_depth
-            && matches!(
-                (self.domain, target.domain),
-                (SampleDomain::Float, SampleDomain::Float)
-                    | (SampleDomain::SignedInt, SampleDomain::SignedInt)
-                    | (SampleDomain::UnsignedInt, SampleDomain::UnsignedInt)
-            )
-        {
-            return false;
-        }
-        match target.domain {
-            SampleDomain::Float => match self.domain {
-                SampleDomain::Float => self.bit_depth > target.bit_depth,
-                SampleDomain::SignedInt | SampleDomain::UnsignedInt => {
-                    let significand_bits = match target.bit_depth {
-                        F32_BITS => F32_SIGNIFICAND,
-                        F64_BITS => F64_SIGNIFICAND,
-                        _ => 0,
-                    };
-                    self.bit_depth > significand_bits
-                }
-            },
-            SampleDomain::SignedInt | SampleDomain::UnsignedInt => match self.domain {
-                SampleDomain::Float => true,
-                SampleDomain::SignedInt | SampleDomain::UnsignedInt => {
-                    self.bit_depth > target.bit_depth
-                }
-            },
+        match (self.domain, target.domain) {
+            (SampleDomain::Float, SampleDomain::Float) => self.bit_depth > target.bit_depth,
+            (SampleDomain::SignedInt | SampleDomain::UnsignedInt, SampleDomain::Float) => {
+                let sig = match target.bit_depth {
+                    F32_BITS => F32_SIG,
+                    F64_BITS => F64_SIG,
+                    _ => 0,
+                };
+                self.bit_depth > sig
+            }
+            (SampleDomain::Float, SampleDomain::SignedInt | SampleDomain::UnsignedInt) => true,
+            (
+                SampleDomain::SignedInt | SampleDomain::UnsignedInt,
+                SampleDomain::SignedInt | SampleDomain::UnsignedInt,
+            ) => self.bit_depth > target.bit_depth,
         }
     }
 }
 
 impl fmt::Display for SampleFormat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let prefix = match self.domain {
+        let p = match self.domain {
             SampleDomain::Float => "f",
             SampleDomain::SignedInt => "i",
             SampleDomain::UnsignedInt => "u",
         };
-        write!(f, "{prefix}{}", self.bit_depth)
+        write!(f, "{p}{}", self.bit_depth)
     }
 }
 
-/// Admission policy when the requested sample representation differs from a backend's native port.
+/// Admission policy when requested PCM differs from a backend's native port.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum ElasticPrecisionPolicy {
-    /// Reject any representation that the backend does not process natively.
     #[default]
     Exact,
-    /// Permit explicit ingress and egress conversion at the backend's audio boundary.
     Adapt,
 }
 
 /// One explicit sample-representation crossing at an elastic boundary.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(get, copy)]
 #[non_exhaustive]
 pub struct ElasticConversion {
-    from: SampleFormat,
-    to: SampleFormat,
+    from_format: SampleFormat,
+    to_format: SampleFormat,
 }
 
 impl ElasticConversion {
-    /// Constructs a directed conversion descriptor.
     #[must_use]
-    pub const fn new(from: SampleFormat, to: SampleFormat) -> Self {
-        Self { from, to }
+    pub const fn new(from_format: SampleFormat, to_format: SampleFormat) -> Self {
+        Self {
+            from_format,
+            to_format,
+        }
     }
 
-    /// Returns the source sample format.
-    #[must_use]
-    pub const fn from_format(self) -> SampleFormat {
-        self.from
-    }
-
-    /// Returns whether this crossing narrows precision.
     #[must_use]
     pub const fn is_narrowing(self) -> bool {
-        self.from.is_narrowed_to(self.to)
-    }
-
-    /// Returns the destination sample format.
-    #[must_use]
-    pub const fn to_format(self) -> SampleFormat {
-        self.to
+        self.from_format.is_narrowed_to(self.to_format)
     }
 }
 
 /// Representation boundary disclosed by an elastic engine before activation.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(get, copy)]
 #[non_exhaustive]
 pub struct ElasticBoundary {
     requested: SampleFormat,
@@ -151,35 +110,35 @@ pub struct ElasticBoundary {
 }
 
 impl ElasticBoundary {
-    /// Declares a generic engine that processes the requested format natively without a fixed port.
-    #[must_use]
-    pub const fn native(format: SampleFormat) -> Self {
+    const fn parts(
+        requested: SampleFormat,
+        native_audio: SampleFormat,
+        fixed_audio_port: bool,
+        ingress: Option<ElasticConversion>,
+        egress: Option<ElasticConversion>,
+    ) -> Self {
         Self {
-            requested: format,
-            native_audio: format,
-            fixed_audio_port: false,
-            ingress: None,
-            egress: None,
+            requested,
+            native_audio,
+            fixed_audio_port,
+            ingress,
+            egress,
         }
     }
 
-    /// Declares a fixed-port engine whose native audio format matches the requested format.
+    #[must_use]
+    pub const fn native(format: SampleFormat) -> Self {
+        Self::parts(format, format, false, None, None)
+    }
+
     #[must_use]
     pub const fn fixed_native(format: SampleFormat) -> Self {
-        Self {
-            requested: format,
-            native_audio: format,
-            fixed_audio_port: true,
-            ingress: None,
-            egress: None,
-        }
+        Self::parts(format, format, true, None, None)
     }
 
     /// Resolves admission for a fixed-port backend under `policy`.
-    ///
     /// # Errors
-    /// Returns [`ElasticError::UnsupportedSampleFormat`] when `policy` is
-    /// [`ElasticPrecisionPolicy::Exact`] and `requested != native_audio`.
+    /// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode when formats differ.
     pub fn resolve(
         requested: SampleFormat,
         native_audio: SampleFormat,
@@ -193,67 +152,27 @@ impl ElasticBoundary {
                 requested,
                 native: native_audio,
             }),
-            ElasticPrecisionPolicy::Adapt => Ok(Self {
+            ElasticPrecisionPolicy::Adapt => Ok(Self::parts(
                 requested,
                 native_audio,
-                fixed_audio_port: true,
-                ingress: Some(ElasticConversion::new(requested, native_audio)),
-                egress: Some(ElasticConversion::new(native_audio, requested)),
-            }),
+                true,
+                Some(ElasticConversion::new(requested, native_audio)),
+                Some(ElasticConversion::new(native_audio, requested)),
+            )),
         }
     }
 
-    /// Returns the number of explicit format crossings at this boundary.
     #[must_use]
     pub const fn conversion_count(self) -> usize {
-        self.ingress.is_some() as usize + self.egress.is_some() as usize
+        (if self.ingress.is_some() { 1 } else { 0 }) + (if self.egress.is_some() { 1 } else { 0 })
     }
 
-    /// Returns the egress conversion from native audio back to the requested format, if any.
-    #[must_use]
-    pub const fn egress(self) -> Option<ElasticConversion> {
-        self.egress
-    }
-
-    /// Returns whether the underlying engine has a fixed native audio port.
-    #[must_use]
-    pub const fn fixed_audio_port(self) -> bool {
-        self.fixed_audio_port
-    }
-
-    /// Returns the ingress conversion from requested format to native audio, if any.
-    #[must_use]
-    pub const fn ingress(self) -> Option<ElasticConversion> {
-        self.ingress
-    }
-
-    /// Returns whether any boundary crossing narrows precision.
     #[must_use]
     pub const fn is_narrowing(self) -> bool {
-        let ingress = match self.ingress {
-            Some(crossing) => crossing.is_narrowing(),
-            None => false,
-        };
-        let egress = match self.egress {
-            Some(crossing) => crossing.is_narrowing(),
-            None => false,
-        };
-        ingress || egress
+        matches!(self.ingress, Some(c) if c.is_narrowing())
+            || matches!(self.egress, Some(c) if c.is_narrowing())
     }
 
-    /// Returns the native audio buffer format of the underlying engine.
-    #[must_use]
-    pub const fn native_audio(self) -> SampleFormat {
-        self.native_audio
-    }
-
-    /// Returns the sample format requested by the caller.
-    #[must_use]
-    pub const fn requested(self) -> SampleFormat {
-        self.requested
-    }
-
-    /// Returns whether adaptation converts samples across the boundary.
     #[must_use]
     pub const fn requires_conversion(self) -> bool {
         self.ingress.is_some() || self.egress.is_some()
@@ -262,21 +181,17 @@ impl ElasticBoundary {
 
 /// Sample element carried across an [`crate::ElasticEngine`] boundary.
 pub trait ElasticSample: Copy + Send + Sync + 'static {
-    /// Static format descriptor for this sample element.
     const FORMAT: SampleFormat;
 
     /// Converts an `f32` value from a single-precision port into this sample type.
-    ///
     /// # Errors
-    /// Returns [`ElasticError::SampleConversion`] when `value` is not finite or
-    /// the target policy rejects the converted value.
+    /// Returns [`ElasticError::SampleConversion`] if `value` is not finite or rejected.
     fn decode_f32(value: f32) -> Result<Self, ElasticError>;
 
     /// Converts this sample into an `f32` value for a single-precision audio port.
     fn encode_f32(self) -> f32;
 
     /// Returns physical silence for this sample type.
-    ///
     /// # Errors
     /// Returns [`ElasticError::SampleConversion`] if the policy rejects silence.
     fn silence() -> Result<Self, ElasticError>;
@@ -284,73 +199,52 @@ pub trait ElasticSample: Copy + Send + Sync + 'static {
 
 impl ElasticSample for f32 {
     const FORMAT: SampleFormat = SampleFormat::F32;
-
     #[inline]
     fn decode_f32(value: f32) -> Result<Self, ElasticError> {
         Ok(value)
     }
-
     #[inline]
     fn encode_f32(self) -> f32 {
         self
     }
-
     #[inline]
     fn silence() -> Result<Self, ElasticError> {
         Ok(0.0)
     }
 }
 
-impl<P: SamplePolicy<f32> + Send + Sync + 'static> ElasticSample for Sample<f32, P> {
-    const FORMAT: SampleFormat = SampleFormat::F32;
-
-    #[inline]
-    fn decode_f32(value: f32) -> Result<Self, ElasticError> {
-        if !value.is_finite() {
-            return Err(ElasticError::SampleConversion);
+macro_rules! impl_float_elastic_sample {
+    ($ty:ty, $fmt:expr, $decode:expr, $encode:expr) => {
+        impl<P: SamplePolicy<$ty> + Send + Sync + 'static> ElasticSample for Sample<$ty, P> {
+            const FORMAT: SampleFormat = $fmt;
+            #[inline]
+            fn decode_f32(value: f32) -> Result<Self, ElasticError> {
+                if !value.is_finite() {
+                    return Err(ElasticError::SampleConversion);
+                }
+                Self::sanitize($decode(value)).map_err(|_| ElasticError::SampleConversion)
+            }
+            #[inline]
+            fn encode_f32(self) -> f32 {
+                $encode(self.get())
+            }
+            #[inline]
+            fn silence() -> Result<Self, ElasticError> {
+                Self::silence().map_err(|_| ElasticError::SampleConversion)
+            }
         }
-        Self::sanitize(value).map_err(|_| ElasticError::SampleConversion)
-    }
-
-    #[inline]
-    fn encode_f32(self) -> f32 {
-        self.get()
-    }
-
-    #[inline]
-    fn silence() -> Result<Self, ElasticError> {
-        Self::silence().map_err(|_| ElasticError::SampleConversion)
-    }
+    };
 }
 
-impl<P: SamplePolicy<f64> + Send + Sync + 'static> ElasticSample for Sample<f64, P> {
-    const FORMAT: SampleFormat = SampleFormat::F64;
-
-    #[inline]
-    fn decode_f32(value: f32) -> Result<Self, ElasticError> {
-        if !value.is_finite() {
-            return Err(ElasticError::SampleConversion);
-        }
-        Self::sanitize(f64::from(value)).map_err(|_| ElasticError::SampleConversion)
-    }
-
-    #[inline]
-    fn encode_f32(self) -> f32 {
-        self.get()
-            .clamp(f64::from(-f32::MAX), f64::from(f32::MAX))
-            .to_f32()
-            .unwrap_or(0.0)
-    }
-
-    #[inline]
-    fn silence() -> Result<Self, ElasticError> {
-        Self::silence().map_err(|_| ElasticError::SampleConversion)
-    }
-}
+impl_float_elastic_sample!(f32, SampleFormat::F32, |v: f32| v, |v: f32| v);
+impl_float_elastic_sample!(f64, SampleFormat::F64, f64::from, |v: f64| {
+    v.clamp(f64::from(-f32::MAX), f64::from(f32::MAX))
+        .to_f32()
+        .unwrap_or(0.0)
+});
 
 fn int_to_f32<T: IntSample, P: SamplePolicy<T>>(sample: Sample<T, P>) -> f32 {
     const RADIX: f64 = 2.0;
-
     let storage = T::try_from_raw(sample.get()).unwrap_or(T::EQUILIBRIUM);
     let centered = T::to_i128(storage) - T::EQUILIBRIUM_I128;
     let scale = RADIX.powi(i32::from(T::BIT_DEPTH) - 1);
@@ -361,13 +255,11 @@ fn int_to_f32<T: IntSample, P: SamplePolicy<T>>(sample: Sample<T, P>) -> f32 {
 
 fn f32_to_int<T: IntSample, P: SamplePolicy<T>>(value: f32) -> Result<Sample<T, P>, ElasticError> {
     const RADIX: f64 = 2.0;
-
     if !value.is_finite() {
         return Err(ElasticError::SampleConversion);
     }
     let scale = RADIX.powi(i32::from(T::BIT_DEPTH) - 1);
-    let scaled = f64::from(value).clamp(-1.0, 1.0) * scale;
-    let code = scaled
+    let code = (f64::from(value).clamp(-1.0, 1.0) * scale)
         .round()
         .to_i128()
         .ok_or(ElasticError::SampleConversion)?;
@@ -381,17 +273,14 @@ macro_rules! impl_int_elastic_sample {
         $(
             impl<P: SamplePolicy<$ty> + Send + Sync + 'static> ElasticSample for Sample<$ty, P> {
                 const FORMAT: SampleFormat = SampleFormat::of::<$ty>();
-
                 #[inline]
                 fn decode_f32(value: f32) -> Result<Self, ElasticError> {
                     f32_to_int::<$ty, P>(value)
                 }
-
                 #[inline]
                 fn encode_f32(self) -> f32 {
                     int_to_f32::<$ty, P>(self)
                 }
-
                 #[inline]
                 fn silence() -> Result<Self, ElasticError> {
                     Self::silence().map_err(|_| ElasticError::SampleConversion)

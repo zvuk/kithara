@@ -1,4 +1,7 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::{
+    num::{NonZeroU32, NonZeroUsize},
+    ops::{Deref, DerefMut},
+};
 
 use kithara_bufpool::{HasPool, PoolKey};
 use kithara_resampler::{
@@ -11,11 +14,36 @@ use kithara_stretch::{
 };
 use smallvec::SmallVec;
 
+struct BoundedPlane<B> {
+    buffer: B,
+    len: usize,
+}
+
+impl<B> BoundedPlane<B> {
+    const fn new(buffer: B) -> Self {
+        Self { buffer, len: 0 }
+    }
+}
+
+impl<T, B: Deref<Target = [T]>> Deref for BoundedPlane<B> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.buffer[..self.len]
+    }
+}
+
+impl<T, B: DerefMut<Target = [T]>> DerefMut for BoundedPlane<B> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.buffer[..self.len]
+    }
+}
+
 pub(crate) struct VarispeedElastic<T: GlideSample + ElasticSample = f32> {
     capabilities: ElasticCapabilities,
     resampler: GlideResampler<T>,
-    input: SmallVec<[<T::Output as PoolKey>::Buffer; 16]>,
-    output: SmallVec<[<T::Output as PoolKey>::Buffer; 16]>,
+    input: SmallVec<[BoundedPlane<<T::Output as PoolKey>::Buffer>; 8]>,
+    output: SmallVec<[BoundedPlane<<T::Output as PoolKey>::Buffer>; 8]>,
 }
 
 impl<T: GlideSample + ElasticSample> VarispeedElastic<T> {
@@ -67,10 +95,10 @@ impl<T: GlideSample + ElasticSample> VarispeedElastic<T> {
         for _ in 0..channels.get() {
             let source = T::output_buffer(config.pools(), config.max_source_frames())
                 .map_err(|_| ElasticError::PoolCapacity)?;
-            input.push(source);
+            input.push(BoundedPlane::new(source));
             let target = T::output_buffer(config.pools(), config.max_output_frames())
                 .map_err(|_| ElasticError::PoolCapacity)?;
-            output.push(target);
+            output.push(BoundedPlane::new(target));
         }
         let capabilities = Self::capabilities_for(&config)?;
         Ok(Self {
@@ -115,31 +143,27 @@ impl<T: GlideSample + ElasticSample> ElasticEngine<T> for VarispeedElastic<T> {
         let channels = self.input.len();
         let source_frames = request.source_frames();
         let output_frames = request.output_frames();
-        for (channel, samples) in self.input.iter_mut().enumerate() {
-            for (sample, source) in samples[..source_frames]
+        for (channel, plane) in self.input.iter_mut().enumerate() {
+            plane.len = source_frames;
+            for (sample, source) in plane
                 .iter_mut()
                 .zip(source.iter().skip(channel).step_by(channels))
             {
                 *sample = *source;
             }
         }
-        let mut input_slices: SmallVec<[&[T]; 16]> = SmallVec::new();
-        for samples in &self.input {
-            input_slices.push(&samples[..source_frames]);
-        }
-        let mut output_slices: SmallVec<[&mut [T]; 16]> = SmallVec::new();
-        for samples in &mut self.output {
-            output_slices.push(&mut samples[..output_frames]);
+        for plane in &mut self.output {
+            plane.len = output_frames;
         }
         self.resampler
-            .process_exact_span(&input_slices, &mut output_slices)
+            .process_exact_span(&self.input, &mut self.output)
             .map_err(|_| ElasticError::EnginePreparation("Glide varispeed render failed"))?;
-        for (channel, samples) in self.output.iter().enumerate() {
+        for (channel, plane) in self.output.iter().enumerate() {
             for (target, sample) in output
                 .iter_mut()
                 .skip(channel)
                 .step_by(channels)
-                .zip(samples[..output_frames].iter())
+                .zip(plane.iter())
             {
                 *target = *sample;
             }
