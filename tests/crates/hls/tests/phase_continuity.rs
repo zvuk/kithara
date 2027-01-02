@@ -320,10 +320,13 @@ async fn run_case_paced(
             outcome.measured_variants,
         );
     }
-    if matches!(
+    let requests_aac_to_flac = matches!(
         fixture,
         Fixture::AacWithFlacTop | Fixture::EditListedHeV2WithFlacTop
-    ) {
+    ) && scenario
+        .windows(2)
+        .any(|pair| pair[0].0 == AbrMode::manual(0) && pair[1].0 == AbrMode::manual(TOP_VARIANT));
+    if requests_aac_to_flac {
         assert!(
             outcome.seam_transitions.contains(&(0, TOP_VARIANT)),
             "cross-codec test must observe consecutive PCM transition 0 -> {TOP_VARIANT} \
