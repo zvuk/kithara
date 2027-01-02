@@ -432,6 +432,29 @@ pub struct ScriptedScanOutcome {
     pub seam_transitions: Vec<(usize, usize)>,
 }
 
+async fn pace_scripted_chunk(
+    pace: Option<Duration>,
+    pending_target: Option<usize>,
+    abr: Option<&AbrHandle>,
+    chunk: &AudioChunk,
+    frames_this_read: u64,
+) {
+    let switch_pending = pending_target
+        .is_some_and(|target| abr.and_then(AbrHandle::current_variant_index) != Some(target));
+    if let Some(p) = pace {
+        consumer_pace(p).await;
+    } else if switch_pending {
+        let duration = chunk
+            .meta
+            .spec
+            .duration_for(frames_this_read)
+            .expect("PCM chunk duration fits Duration");
+        consumer_pace(duration).await;
+    } else {
+        yield_runnable().await;
+    }
+}
+
 /// Walks `[(payload, seek_fraction)]` with one shared sine-phase anchor.
 pub async fn scripted_phase_scan<T, S, F>(
     audio: &mut LaneAudio<Stream<T>, TestPools>,
@@ -502,21 +525,7 @@ where
                 observed_variants.push(variant);
             }
             let frames_this_read = chunk_frames(&chunk, chan, &label);
-            let switch_pending = pending_target.is_some_and(|target| {
-                abr.as_ref().and_then(AbrHandle::current_variant_index) != Some(target)
-            });
-            if let Some(p) = pace {
-                consumer_pace(p).await;
-            } else if switch_pending {
-                let duration = chunk
-                    .meta
-                    .spec
-                    .duration_for(frames_this_read)
-                    .expect("PCM chunk duration fits Duration");
-                consumer_pace(duration).await;
-            } else {
-                yield_runnable().await;
-            }
+            pace_scripted_chunk(pace, pending_target, abr.as_ref(), &chunk, frames_this_read).await;
             let window_samples = if previous.is_none() {
                 READ_FRAMES_AFTER_SEEK * chan
             } else {
