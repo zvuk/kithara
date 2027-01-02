@@ -654,6 +654,80 @@ fn not_run_row(cohort: &str, corpus: &str, inputs: Vec<String>, reason: &str) ->
     }
 }
 
+fn oracle_window_is_qualified_pass(window: &Value, rate: u32) -> bool {
+    let side_limit = u64::from(rate) * 15 / 2000;
+    let mutual_limit = u64::from(rate) * 15 / 1000;
+    if window["verdict"] != "Passed" {
+        return false;
+    }
+    let Some(sides) = window["sides"].as_array().filter(|sides| sides.len() == 2) else {
+        return false;
+    };
+    let sides_ok = sides.iter().all(|side| {
+        let notes = side["annotations"].as_array().map_or(0, Vec::len);
+        let offsets = side["offsets"].as_array().map_or(0, Vec::len);
+        let candidates = side["candidates"].as_array().map_or(0, Vec::len);
+        let inverted_empty = side["inverted"].as_array().is_some_and(Vec::is_empty);
+        notes >= 4
+            && offsets == notes
+            && candidates == notes
+            && inverted_empty
+            && side["p95"].as_u64().is_some_and(|p| p <= side_limit)
+    });
+    let mutual_ok = window["mutual"]
+        .as_array()
+        .is_some_and(|mutual| mutual.len() >= 4)
+        && window["mutual_p95"]
+            .as_u64()
+            .is_some_and(|p| p <= mutual_limit);
+    sides_ok && mutual_ok
+}
+
+fn validated_queue_verdict(phase: &Value) -> &'static str {
+    let declared = phase["licensed_corpus"].as_str().unwrap_or(STATUS_NOT_RUN);
+    if declared != "passed" {
+        return match declared {
+            "failed" => "failed",
+            "incomplete" => "incomplete",
+            STATUS_NOT_RUN => STATUS_NOT_RUN,
+            _ => "indeterminate",
+        };
+    }
+    let rate = u32::try_from(phase["rate"].as_u64().unwrap_or(0)).unwrap_or(0);
+    if !matches!(rate, 44_100 | 48_000)
+        || phase["annotated_transitions"].as_u64() != Some(4)
+        || phase["qualified_transitions"].as_u64() != Some(4)
+    {
+        return "indeterminate";
+    }
+    let Some(transitions) = phase["transitions"].as_array().filter(|t| t.len() == 4) else {
+        return "indeterminate";
+    };
+    let all_qualified = transitions.iter().all(|transition| {
+        let observed = &transition["observed"];
+        let shifted = &transition["shifted_20ms"];
+        let Some(obs_windows) = observed["windows"].as_array().filter(|w| !w.is_empty()) else {
+            return false;
+        };
+        let Some(shift_windows) = shifted["windows"].as_array() else {
+            return false;
+        };
+        transition["shift_discriminated"] == true
+            && observed["complete"] == true
+            && shifted["complete"] == false
+            && obs_windows.len() == shift_windows.len()
+            && obs_windows
+                .iter()
+                .all(|w| oracle_window_is_qualified_pass(w, rate))
+            && shift_windows.iter().all(|w| w["verdict"] == "Failed")
+    });
+    if all_qualified {
+        "passed"
+    } else {
+        "indeterminate"
+    }
+}
+
 fn queue_capture_matches_notes(phase: &Value, expected: &BTreeMap<String, Value>) -> bool {
     let Some(inputs) = phase["inputs"].as_array() else {
         return false;
@@ -718,12 +792,13 @@ fn find_retained_queue_capture(
             continue;
         };
         let phase = &manifest["evidence"]["queue321_final_checks"]["percussion_phase"];
-        let Some(verdict) = phase["licensed_corpus"].as_str() else {
+        if phase["licensed_corpus"].as_str().is_none() {
             continue;
-        };
+        }
         if !queue_capture_matches_notes(phase, expected_notes) {
             continue;
         }
+        let verdict = validated_queue_verdict(phase);
         let engine = phase["engine"].as_str().unwrap_or(ENGINE_ID).to_owned();
         return Some((output_path, verdict.to_owned(), engine));
     }
@@ -933,19 +1008,52 @@ fn pop_capture_sha256(pair: &Value) -> Option<String> {
     Some(sha256_hex(&bytes))
 }
 
-fn validated_pop_pcm_verdict(pcm: &Value) -> &'static str {
+fn pop_window_matches_overlap(window: &Value, overlap_start: i64, overlap_end: i64) -> bool {
+    const FOUR_BARS_48K: i64 = 384_000;
+
+    let oracle = &window["oracle"];
+    let frames_ok = oracle["frames"]["start"]
+        .as_i64()
+        .zip(oracle["frames"]["end"].as_i64())
+        .is_some_and(|(start, end)| {
+            start >= overlap_start && end <= overlap_end && end - start == FOUR_BARS_48K
+        });
+    let metrics_ok = window["status"] == "passed"
+        && window["common_beat_count"]
+            .as_u64()
+            .is_some_and(|count| count >= 4)
+        && window["left_abs_p95_ms"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=7.5).contains(&v))
+        && window["right_abs_p95_ms"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=7.5).contains(&v))
+        && window["mutual_abs_p95_ms"]
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=15.0).contains(&v));
+    frames_ok && metrics_ok && oracle_window_is_qualified_pass(oracle, 48_000)
+}
+
+fn validated_pop_pcm_verdict(pcm: &Value, host: &Value) -> &'static str {
     if pcm["status"] == "failed" {
         return "failed";
     }
     if pcm["status"] != "passed" {
         return "indeterminate";
     }
+    let Some((overlap_start, overlap_end)) = host["start_frames"][1]
+        .as_i64()
+        .zip(host["outgoing_end_frame"].as_i64())
+        .filter(|(start, end)| end - start >= 384_000)
+    else {
+        return "indeterminate";
+    };
     let Some(windows) = pcm["windows"].as_array().filter(|w| !w.is_empty()) else {
         return "indeterminate";
     };
     let all_windows_passed = windows
         .iter()
-        .all(|w| w["status"] == "passed" && w["oracle"]["verdict"] == "Passed");
+        .all(|w| pop_window_matches_overlap(w, overlap_start, overlap_end));
     let agg = &pcm["aggregate"];
     let count = u64::try_from(windows.len()).ok();
     let complete_agg = agg["status"] == "passed"
@@ -1002,7 +1110,7 @@ fn render_pop_pair_row(
         return failed_pop_row(cohort, engine, inputs, "pair capture_sha256 mismatch");
     }
 
-    let verdict = validated_pop_pcm_verdict(&pair["pcm"]).to_owned();
+    let verdict = validated_pop_pcm_verdict(&pair["pcm"], host).to_owned();
 
     if host["status"] != "captured" {
         return non_captured_pop_row(cohort, engine, inputs, host, verdict);
@@ -1309,11 +1417,19 @@ fn produce_corpus_listening_artifacts(
     })
 }
 
-fn queue_capture_manifest(provenance: &str, attack_frame: u64, verdict: &str) -> Value {
+fn queue_capture_manifest(
+    provenance: &str,
+    attack_frame: u64,
+    verdict: &str,
+    include_phase_reports: bool,
+) -> Value {
+    let mut deck = ControlDeck::new(48_000, Percussion::Kick, 16);
+    deck.render(0);
+    let [observed, shifted] = deck.check_with_twin(&deck);
     let transitions: Vec<Value> = QUEUE_REAL_SOURCES
         .windows(2)
         .map(|pair| {
-            json!({
+            let mut row = json!({
                 "coordinates": [
                     {
                         "fixture": pair[0],
@@ -1328,7 +1444,13 @@ fn queue_capture_manifest(provenance: &str, attack_frame: u64, verdict: &str) ->
                         "annotation_attacks": [[attack_frame, 1]],
                     },
                 ]
-            })
+            });
+            if include_phase_reports {
+                row["observed"] = json!(observed);
+                row["shifted_20ms"] = json!(shifted);
+                row["shift_discriminated"] = json!(true);
+            }
+            row
         })
         .collect();
     json!({
@@ -1336,7 +1458,10 @@ fn queue_capture_manifest(provenance: &str, attack_frame: u64, verdict: &str) ->
             "queue321_final_checks": {
                 "percussion_phase": {
                     "engine": "OfflineHostRender Signalsmith rate",
+                    "rate": 48_000,
                     "inputs": QUEUE_REAL_SOURCES,
+                    "annotated_transitions": 4,
+                    "qualified_transitions": 4,
                     "licensed_corpus": verdict,
                     "transitions": transitions,
                 }
@@ -1597,7 +1722,7 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
         .expect("stale wav path");
     let stale_manifest = audio_artifact_path(
         &stale_set
-            .write_manifest(&queue_capture_manifest("manual-v2", 48_000, "passed"))
+            .write_manifest(&queue_capture_manifest("manual-v2", 48_000, "passed", true))
             .expect("stale manifest"),
     )
     .expect("stale manifest path");
@@ -1609,13 +1734,36 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
         "annotations_ready"
     );
 
+    let unmeasured_set =
+        AudioArtifactSet::new(&capture_root, "queue321-unmeasured", 48_000, 2).expect("set");
+    let mut unmeasured_rec = unmeasured_set.recording("output", Some(2)).expect("rec");
+    unmeasured_rec.push(&[0.25, -0.25, 0.5, -0.5]).expect("pcm");
+    let unmeasured_wav =
+        audio_artifact_path(&AudioArtifactSet::finish(unmeasured_rec).expect("wav")).expect("path");
+    let unmeasured_manifest = audio_artifact_path(
+        &unmeasured_set
+            .write_manifest(&queue_capture_manifest(
+                "manual-v2",
+                24_000,
+                "passed",
+                false,
+            ))
+            .expect("unmeasured manifest"),
+    )
+    .expect("unmeasured manifest path");
+    unmeasured_set
+        .append_index(&unmeasured_manifest, Some(&unmeasured_wav), None)
+        .expect("unmeasured index");
+    let unmeasured = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
+    assert_eq!(unmeasured.numeric_verdict, "indeterminate");
+
     let set = AudioArtifactSet::new(&capture_root, "queue321-real", 48_000, 2).expect("queue set");
     let mut rec = set.recording("output", Some(2)).expect("queue recording");
     rec.push(&[0.25, -0.25, 0.5, -0.5]).expect("queue samples");
     let wav_path =
         audio_artifact_path(&AudioArtifactSet::finish(rec).expect("queue wav")).expect("wav path");
     let manifest_path = audio_artifact_path(
-        &set.write_manifest(&queue_capture_manifest("manual-v2", 24_000, "passed"))
+        &set.write_manifest(&queue_capture_manifest("manual-v2", 24_000, "passed", true))
             .expect("queue manifest"),
     )
     .expect("manifest path");
@@ -1632,7 +1780,12 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     assert_eq!(captured.wav_path.as_deref(), Some(wav_path.as_path()));
 }
 
-fn scored_pop_fixture(corpus_sha256: &str, hash: &str, track_hashes: [&str; 3]) -> Value {
+fn scored_pop_fixture(
+    corpus_sha256: &str,
+    hash: &str,
+    track_hashes: [&str; 3],
+    oracle_window: &Value,
+) -> Value {
     let mut first = json!({
         "from": "101",
         "to": "102",
@@ -1646,15 +1799,19 @@ fn scored_pop_fixture(corpus_sha256: &str, hash: &str, track_hashes: [&str; 3]) 
             "target_bpm": 120.0,
             "decoder_backend": "symphonia",
             "start_frames": [0, 1],
-            "outgoing_end_frame": 3,
-            "frames": 4,
+            "outgoing_end_frame": 384_001,
+            "frames": 384_001,
             "pcm_sha256": hash
         },
         "pcm": {
             "status": "passed",
             "windows": [{
                 "status": "passed",
-                "oracle": { "verdict": "Passed" }
+                "common_beat_count": 8,
+                "left_abs_p95_ms": 0.0,
+                "right_abs_p95_ms": 0.0,
+                "mutual_abs_p95_ms": 0.0,
+                "oracle": oracle_window
             }],
             "aggregate": {
                 "status": "passed",
@@ -1773,6 +1930,33 @@ fn assert_tampered_pop_inputs_fail(
     assert!(replaced_rows[0].wav_path.is_none());
 }
 
+fn measured_pop_backbeat_pcm() -> (Vec<f32>, Value) {
+    let backbeats = pop_backbeats();
+    let beats: Vec<i64> = (0..=16).map(|beat| 1 + i64::from(beat) * 24_000).collect();
+    let attacks: Vec<Attack> = beats[1..16]
+        .iter()
+        .step_by(2)
+        .map(|&host| Attack {
+            source: u64::try_from(host - 1).expect("source frame is nonnegative"),
+            consumed: Some(host),
+            host,
+        })
+        .collect();
+    let deck = Deck {
+        profile: Percussion::Backbeat,
+        pcm: &backbeats,
+        attacks: &attacks,
+    };
+    let measured = measure_phase(48_000, 1..384_001, &beats, &[deck; 2]);
+    assert!(measured.complete);
+    let mut expected_samples = Vec::with_capacity(384_001 * 2);
+    expected_samples.extend_from_slice(&[0.0_f32, 0.0]);
+    for frame in &backbeats {
+        expected_samples.extend_from_slice(frame);
+    }
+    (expected_samples, json!(measured.windows[0]))
+}
+
 #[kithara::test(native)]
 fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_checks() {
     let temp = TestTempDir::new();
@@ -1796,7 +1980,7 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
         "corpus_present_awaiting_capture"
     );
 
-    let expected_samples = [0.25_f32, -0.25, 0.5, -0.5, 0.125, -0.125, 0.0, 0.0];
+    let (expected_samples, oracle_window) = measured_pop_backbeat_pcm();
     let pcm_bytes: Vec<u8> = expected_samples
         .iter()
         .flat_map(|sample| sample.to_le_bytes())
@@ -1817,6 +2001,7 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
             "0000000000000000000000000000000000000000000000000000000000000000",
             &hash,
             track_refs,
+            &oracle_window,
         ))
         .expect("serialize stale report"),
     )
@@ -1830,8 +2015,13 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
     let report_path = pop_dir.join("run1-dev.scored.json");
     fs::write(
         &report_path,
-        serde_json::to_vec(&scored_pop_fixture(&corpus_sha, &hash, track_refs))
-            .expect("serialize scored report"),
+        serde_json::to_vec(&scored_pop_fixture(
+            &corpus_sha,
+            &hash,
+            track_refs,
+            &oracle_window,
+        ))
+        .expect("serialize scored report"),
     )
     .expect("write scored report");
 
@@ -1852,7 +2042,7 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
         2,
     );
     assert_eq!(decoded.len(), expected_samples.len());
-    for (actual, expected) in decoded.iter().zip(expected_samples) {
+    for (actual, expected) in decoded.iter().zip(&expected_samples) {
         assert_eq!(actual.to_bits(), expected.to_bits());
     }
 
