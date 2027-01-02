@@ -40,7 +40,7 @@ impl Overlay {
             Command::Mix(cmd) => Edit::Mix(*cmd),
             Command::Deck {
                 deck,
-                cmd: cmd @ (DeckCmd::SetEqGain { .. } | DeckCmd::SetTempo(_)),
+                cmd: cmd @ (DeckCmd::SetEqGain { .. } | DeckCmd::SetTempo(_) | DeckCmd::ToggleSync),
             } => Edit::Deck(*deck, cmd.clone()),
             Command::App(AppCmd::Configure(change)) => Edit::Host(*change),
             Command::App(AppCmd::Fx(changes)) => Edit::Fx(changes.clone()),
@@ -83,6 +83,7 @@ fn lay_deck(id: DeckId, cmd: &DeckCmd, drawn: &mut EngineSnapshot) {
             }
         }
         DeckCmd::SetTempo(tempo) => deck.tempo = tempo,
+        DeckCmd::ToggleSync => deck.sync_echo = Some(!deck.sync_requested()),
         _ => {}
     }
 }

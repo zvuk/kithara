@@ -116,7 +116,7 @@ impl Fixture {
             audio: AudioNode::new(shown),
             settings: SettingsNode::new(&self.settings, shown),
             decks,
-            clock: ClockNode::new("124.00", 124.0),
+            clock: ClockNode::new("124.00", 124.0, None),
             library: LibraryNode::new(&self.library, true),
             source: SourcesNode::new(&self.library, &self.facts),
             engine,
@@ -156,7 +156,6 @@ impl Fixture {
                     .strip(MixStrip::new(at, count))
                     .eq_bands(eq_bands.clone())
                     .tempo(TempoPercent::DEFAULT)
-                    .synced(false)
                     .settings(TrackSettings::default())
                     .warp_controls_available(true)
                     .state(ui)

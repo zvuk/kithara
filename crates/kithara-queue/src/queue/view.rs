@@ -26,6 +26,8 @@ pub(super) struct DeckObservation {
     pub(super) suspended: bool,
     pub(super) meter_activation: Option<Seq>,
     pub(super) pending_eq_layout: Option<(LayoutRevision, usize)>,
+    pub(super) pending_supersession: Option<(Seq, TrackId, TrackId)>,
+    pub(super) superseded_transition: Option<(TrackId, TrackId)>,
 }
 
 impl DeckObservation {
@@ -37,6 +39,8 @@ impl DeckObservation {
             suspended: false,
             meter_activation: None,
             pending_eq_layout: None,
+            pending_supersession: None,
+            superseded_transition: None,
         }
     }
 }
@@ -95,10 +99,23 @@ where
             .map_or(0.0, |track| track.speed)
     }
 
+    /// The shown speed or its configured default before consumption.
+    #[must_use]
+    pub fn default_rate(&self) -> f32 {
+        self.track
+            .as_ref()
+            .map_or_else(|| self.initial.speed(), |track| track.speed)
+    }
+
     /// True until the queue publishes a filter or route edit or its refusal.
     #[must_use]
     pub fn edit_pending(&self, seq: Seq) -> bool {
         self.deck.pending.iter().any(|(edit, _)| *edit == seq)
+    }
+
+    #[must_use]
+    pub const fn engine_load(&self) -> EngineLoadSnapshot {
+        self.engine_load
     }
 
     /// The observed route, including its value and manual authority, if the unit exists.
@@ -108,6 +125,15 @@ where
             unit,
             target: FxTarget::Route,
         })
+    }
+
+    #[must_use]
+    pub fn is_playing(&self) -> bool {
+        !self.deck.suspended
+            && self
+                .track
+                .as_ref()
+                .is_some_and(|track| matches!(track.status, PlayingStatus::Playing { .. }))
     }
 
     /// Mix settings applied by the deck's last receipt.
@@ -140,6 +166,12 @@ where
                 revision: self.revision,
             },
         })
+    }
+
+    /// Latest future transition replaced before its boundary: `(superseded, replacement)`.
+    #[must_use]
+    pub const fn superseded_transition(&self) -> Option<(TrackId, TrackId)> {
+        self.deck.superseded_transition
     }
 }
 
@@ -242,6 +274,21 @@ where
             .and_then(|track| track.slot)
             .and_then(|slot| self.deck.mixer.slots.get(usize::from(slot.get())).copied());
         let published = self.view.read();
+        if let Some((withdrawn_seq, from, to)) = self.deck.pending_supersession
+            && self
+                .pending_handover
+                .is_none_or(|pending| pending.seq != withdrawn_seq)
+        {
+            self.deck.pending_supersession = None;
+            let applied = self.current == Some(from) && (from != to || self.target.is_none());
+            if !applied {
+                self.deck.superseded_transition = Some((from, to));
+            }
+        }
+        if self.current.is_none() && self.target.is_none() {
+            self.deck.pending_supersession = None;
+            self.deck.superseded_transition = None;
+        }
         let rows = if published.revision == self.tracks.revision() {
             Arc::clone(&published.rows)
         } else {
@@ -286,6 +333,17 @@ where
                 .map_or_else(EngineLoadSnapshot::default, |prep| {
                     prep.engine_load.snapshot()
                 }),
+        }
+    }
+
+    pub(super) fn record_supersession(&mut self, from: TrackId, to: TrackId) {
+        if let Some(pending) = self.pending_handover
+            && pending.item == from
+        {
+            self.deck.pending_supersession = Some((pending.seq, from, to));
+        } else {
+            self.deck.pending_supersession = None;
+            self.deck.superseded_transition = Some((from, to));
         }
     }
 
@@ -891,5 +949,156 @@ mod tests {
         assert!(!latest.edit_pending(second));
         assert_eq!(latest.fx_route(0), Some(ParameterSnapshot::default()));
         assert_eq!(latest.mix_settings().filter(), high_pass);
+    }
+
+    #[kithara::test]
+    fn deferred_supersession_distinguishes_applied_from_stale_handover() {
+        use kithara_command::mailbox;
+        use kithara_play::CrossfadeSettings;
+
+        use super::super::types::{Continuation, PendingHandover, Target};
+        use crate::{AdvanceReason, Transition};
+
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
+        let (postbox, _mailbox) = mailbox::<(), ()>();
+        let seq = postbox.post(()).expect("open").seq();
+        let a = TrackId::allocate();
+        let b = TrackId::allocate();
+
+        let make_target = |to| Target {
+            to,
+            transition: Transition::None,
+            settings: CrossfadeSettings::default(),
+            reason: AdvanceReason::UserSelect,
+            playing: true,
+            bound: None,
+            auto: false,
+            stale: None,
+            continued: None,
+            repeat: None,
+            chained: false,
+            material: None,
+        };
+
+        queue.current = Some(a);
+        queue.target = Some(make_target(b));
+        queue.pending_handover = Some(PendingHandover {
+            seq,
+            item: b,
+            slot: Slot::new(0),
+            replacement: false,
+            reason: AdvanceReason::UserSelect,
+        });
+        let _ = queue.queue_snapshot();
+
+        queue.target = Some(make_target(a));
+        queue.record_supersession(b, a);
+        let while_held = queue.queue_snapshot();
+        assert_eq!(while_held.superseded_transition(), None);
+
+        queue.pending_handover = None;
+        queue.current = Some(b);
+        let applied = queue.queue_snapshot();
+        assert_eq!(applied.superseded_transition(), None);
+
+        let prep_stale = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut stale_queue: Queue<TestPools> =
+            Queue::new(QueueConfig::builder().prep(prep_stale).build());
+        stale_queue.current = Some(a);
+        stale_queue.target = Some(make_target(b));
+        stale_queue.pending_handover = Some(PendingHandover {
+            seq,
+            item: b,
+            slot: Slot::new(0),
+            replacement: false,
+            reason: AdvanceReason::UserSelect,
+        });
+        let _ = stale_queue.queue_snapshot();
+
+        stale_queue.target = Some(make_target(a));
+        stale_queue.record_supersession(b, a);
+        let while_held_stale = stale_queue.queue_snapshot();
+        assert_eq!(while_held_stale.superseded_transition(), None);
+
+        stale_queue.pending_handover = None;
+        let stale = stale_queue.queue_snapshot();
+        assert_eq!(stale.superseded_transition(), Some((b, a)));
+
+        let prep_cancel = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut cancel_queue: Queue<TestPools> =
+            Queue::new(QueueConfig::builder().prep(prep_cancel).build());
+        let player_a: PlayerImpl = PlayerFactory
+            .track(PlayerConfig {
+                item: a,
+                slot: Some(Slot::new(0)),
+                settings: TrackSettings::default(),
+            })
+            .expect("valid track settings");
+        cancel_queue.active.push(super::super::slots::Active {
+            item: a,
+            signal_origin: 1,
+            slot: Slot::new(0),
+            role: Role::Current,
+            track: player_a,
+            load: None,
+        });
+        cancel_queue.current = Some(a);
+        let mut cancel_target = make_target(b);
+        cancel_target.playing = false;
+        cancel_target.continued = Some(Continuation::Pause(seq));
+        cancel_queue.target = Some(cancel_target);
+        let armed_cancel = cancel_queue.queue_snapshot();
+        cancel_queue.view.publish(armed_cancel);
+        let mut rig = kithara_play::mock::DeckRig::<TestPools>::new(DeckMixerConfig::default())
+            .expect("deck rig");
+        rig.with_outbox(|out| cancel_queue.resume_current(kithara_command::When::Next, out))
+            .expect("outbox")
+            .expect("resume_current cancels standing manual target");
+        let cancelled = cancel_queue.queue_snapshot();
+        assert_eq!(cancelled.superseded_transition(), Some((b, a)));
+
+        let prep_refused = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut refused_queue: Queue<TestPools> =
+            Queue::new(QueueConfig::builder().prep(prep_refused).build());
+        refused_queue.current = Some(a);
+        refused_queue.target = Some(make_target(b));
+        refused_queue.pending_handover = Some(PendingHandover {
+            seq,
+            item: b,
+            slot: Slot::new(0),
+            replacement: false,
+            reason: AdvanceReason::UserSelect,
+        });
+        let armed_refused = refused_queue.queue_snapshot();
+        refused_queue.view.publish(armed_refused);
+        refused_queue.target = None;
+        refused_queue.pending_handover = None;
+        let refused = refused_queue.queue_snapshot();
+        assert_eq!(refused.superseded_transition(), None);
+
+        let prep_paused = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut paused_queue: Queue<TestPools> =
+            Queue::new(QueueConfig::builder().prep(prep_paused).build());
+        paused_queue.current = Some(a);
+        let mut paused_target = make_target(b);
+        paused_target.playing = false;
+        paused_target.continued = Some(Continuation::Pause(seq));
+        paused_queue.target = Some(paused_target);
+        let armed_paused = paused_queue.queue_snapshot();
+        paused_queue.view.publish(armed_paused);
+        paused_queue.target = None;
+        let refused_paused = paused_queue.queue_snapshot();
+        assert_eq!(refused_paused.superseded_transition(), None);
     }
 }

@@ -159,6 +159,13 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
         value: ValueKind::Bool,
         scopes: Endpoint::DECK,
     },
+    Endpoint::deck_tl("deck.playback.sync_requested", ValueKind::Bool),
+    Endpoint::deck_tl("deck.playback.sync_status", ValueKind::Text),
+    Endpoint::deck_tl("deck.playback.actual_available", ValueKind::Bool),
+    Endpoint::deck_tl("deck.playback.seek_pending", ValueKind::Bool),
+    Endpoint::deck_tl("deck.playback.transition_superseded", ValueKind::Bool),
+    Endpoint::deck_tl("deck.playback.requested_position_secs", ValueKind::Scalar),
+    Endpoint::telemetry("clock.session_frame", ValueKind::Scalar),
     Endpoint {
         category: EndpointCategory::Telemetry,
         id: "deck.focused",

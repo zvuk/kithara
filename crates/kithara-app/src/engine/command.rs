@@ -2,8 +2,9 @@ use kithara::{
     assets::OfflinePinKey,
     effects::GainDb,
     host::{DeckId, FxSlotChange, HostSettingsChange, OutputDeviceSelection},
-    play::{CrossfadeLength, FilterKnob, PitchStep, RouteKnob},
+    play::{CrossfadeLength, FilterKnob, PitchStep, Position, RouteKnob},
     queue::TrackId,
+    signal::SegmentId,
 };
 use kithara_app_library::{Playable, ResolvedStream};
 use url::Url;
@@ -41,7 +42,12 @@ pub(crate) enum DeckCmd {
     Stop,
     Next,
     Prev,
-    SeekFraction(f64),
+    SeekTrack {
+        item: TrackId,
+        signal_origin: u64,
+        segment: SegmentId,
+        to: Position,
+    },
     #[cfg(not(target_arch = "wasm32"))]
     SeekBy(f64),
     #[cfg(not(target_arch = "wasm32"))]

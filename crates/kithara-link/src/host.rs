@@ -120,8 +120,9 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
     fn set_sync(&mut self, deck: DeckId, on: Option<bool>) -> Result<Option<Seq>, PlayError> {
         let value = if on == Some(true) { 1.0 } else { 0.0 };
         self.with_linked(deck, "sync", value, &mut |member, out, pass| {
-            let on = on.unwrap_or_else(|| !member.sync_requested());
-            if on && !member.synced() {
+            let requested = member.sync_requested();
+            let on = on.unwrap_or(!requested);
+            if on && (!member.synced() || !requested) {
                 member.retime(pass.planned_tempo, &[pass.now], out);
             }
             member.sync(on, out)

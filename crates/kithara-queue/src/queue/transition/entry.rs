@@ -222,10 +222,10 @@ where
         self.check_retarget(request)?;
         let replace_pending_manual =
             matches!(at, When::At(frame) if self.same_frame_pending_manual(id, frame));
-        if self.target.is_some_and(|target| target.auto)
+        let withdrew = self.target.is_some_and(|target| target.auto)
             || replace_pending_manual
-            || reason == AdvanceReason::RemovedCurrent && withdrawn
-        {
+            || reason == AdvanceReason::RemovedCurrent && withdrawn;
+        if withdrew {
             self.withdraw_transition(out)?;
         }
         let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
@@ -252,7 +252,12 @@ where
             .map(LoadState::seq);
         if matches!(at, When::At(_)) && !withdrawn {
             let refused = match self.enter_armed(out) {
-                Ok(Some(sent)) => return Ok(Some(sent)),
+                Ok(Some(sent)) => {
+                    if withdrew && let Some(replaced) = standing {
+                        self.deck.superseded_transition = Some((replaced.to, id));
+                    }
+                    return Ok(Some(sent));
+                }
                 Ok(None) => PlayError::NotReady,
                 Err(error) => error,
             };
@@ -261,9 +266,16 @@ where
             }
             return Err(refused.into());
         }
-        self.enter_armed(out)
-            .map(|sent| sent.or(load))
-            .map_err(Into::into)
+        let sent = self.enter_armed(out)?;
+        if withdrew && let Some(replaced) = standing {
+            if sent.is_some() || replace_pending_manual || self.pending_handover.is_none() {
+                self.deck.pending_supersession = None;
+                self.deck.superseded_transition = Some((replaced.to, id));
+            } else if let Some(pending) = self.pending_handover {
+                self.deck.pending_supersession = Some((pending.seq, replaced.to, id));
+            }
+        }
+        Ok(sent.or(load))
     }
 
     fn retire_replaced_by_exact(
@@ -274,6 +286,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<(), QueueError> {
         if let Some(replaced) = standing {
+            self.deck.superseded_transition = Some((replaced.to, id));
             self.retire_replaced(replaced, out)?;
         }
         if auto {

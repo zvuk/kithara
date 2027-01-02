@@ -65,10 +65,20 @@ impl<'state> ReadRoot<'state> {
             })
             .collect();
 
+        let session_frame = snapshot
+            .decks
+            .iter()
+            .filter_map(|deck| deck.session_frame())
+            .max();
+
         Self {
             audio: AudioNode::new(snapshot),
             decks,
-            clock: ClockNode::new(&cache.master_bpm, f64::from(snapshot.host_settings.tempo())),
+            clock: ClockNode::new(
+                &cache.master_bpm,
+                f64::from(snapshot.host_settings.tempo()),
+                session_frame,
+            ),
             engine,
             library: LibraryNode::new(&state.library, !Kithara::PICKS_FOLDERS),
             settings: SettingsNode::new(&state.settings, snapshot),

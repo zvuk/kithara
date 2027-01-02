@@ -662,12 +662,29 @@ mod tests {
             let duration = rig.queues[0]
                 .duration_seconds()
                 .expect("the queue knows the duration");
+            let ::kithara::queue::QueueCommand::SeekTrack {
+                item,
+                signal_origin,
+                segment,
+                to,
+            } = rig.queues[0]
+                .snapshot()
+                .seek_command(duration * 0.9)
+                .expect("bound seek on loaded track")
+            else {
+                panic!("expected SeekTrack on loaded track");
+            };
 
             let deck = rig.deck("a");
             rig.engine.apply(Envelope {
                 command: Command::Deck {
                     deck,
-                    cmd: DeckCmd::SeekFraction(0.9),
+                    cmd: DeckCmd::SeekTrack {
+                        item,
+                        signal_origin,
+                        segment,
+                        to,
+                    },
                 },
                 seq: 1,
             });

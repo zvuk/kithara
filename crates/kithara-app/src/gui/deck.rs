@@ -1,4 +1,9 @@
-use kithara::{effects::GainDb, play::PitchStep};
+use kithara::{
+    effects::GainDb,
+    events::TrackId,
+    play::{PitchStep, Position},
+    signal::SegmentId,
+};
 
 use crate::{
     deck::{EqMode, TempoPercent},
@@ -23,7 +28,12 @@ pub(crate) enum DeckMsg {
     TogglePlayPause,
     Next,
     Prev,
-    SeekTo(f64),
+    SeekTrack {
+        item: TrackId,
+        signal_origin: u64,
+        segment: SegmentId,
+        to: Position,
+    },
     EqBandChanged(usize, GainDb),
     DeleteTrack,
     SetTempo(TempoPercent),
@@ -37,7 +47,17 @@ pub(crate) fn command(shown: &DeckSnapshot, eq_mode: EqMode, msg: &DeckMsg) -> O
         DeckMsg::TogglePlayPause => DeckCmd::TogglePlay,
         DeckMsg::Next => DeckCmd::Next,
         DeckMsg::Prev => DeckCmd::Prev,
-        DeckMsg::SeekTo(fraction) => DeckCmd::SeekFraction(fraction),
+        DeckMsg::SeekTrack {
+            item,
+            signal_origin,
+            segment,
+            to,
+        } => DeckCmd::SeekTrack {
+            item,
+            signal_origin,
+            segment,
+            to,
+        },
         DeckMsg::EqBandChanged(band, gain) => DeckCmd::SetEqGain {
             band,
             gain,

@@ -4,13 +4,16 @@ use kithara::{
     abr::AbrMode,
     analysis::MusicalKey,
     effects::GainDb,
+    events::TrackId,
     host::{DeckId, FxRackSnapshot, HostSettings, OutputDeviceInfo, OutputDeviceSnapshot},
     platform::sync::Arc,
     play::{
-        EngineLoadSnapshot, FilterKnob, OfflineDownloadStatus, OfflinePinEntry, RouteKnob,
-        SignalPathSnapshot, SourceProtocol, TrackSettings,
+        EngineLoadSnapshot, FilterKnob, OfflineDownloadStatus, OfflinePinEntry, Position,
+        RouteKnob, SignalPathSnapshot, SourceProtocol, SyncObservation, SyncStatus, TrackSettings,
+        TrackSnapshot,
     },
     queue::{TrackEntry, TrackStatus},
+    signal::SessionFrame,
 };
 use num_traits::cast::AsPrimitive;
 
@@ -21,6 +24,7 @@ use crate::{
     broadcast::{BroadcastBindMode, Broadcaster, qr},
     deck::{EqMode, TempoPercent},
     mix::{MixState, MixStrip},
+    pools::AppQueueSnapshot,
     recording::RecordingPhase,
     signal::{SignalOutputContext, SignalPathView, project_deck_signal_path},
     state::{AbrVariant, UiState},
@@ -144,7 +148,8 @@ pub(crate) struct DeckSnapshot {
     pub(crate) current_track_index: Option<usize>,
     pub(crate) tempo: TempoPercent,
     pub(crate) speed: f32,
-    pub(crate) synced: bool,
+    pub(crate) published: Option<Arc<AppQueueSnapshot>>,
+    pub(crate) sync_echo: Option<bool>,
     pub(crate) settings: TrackSettings,
     pub(crate) warp_controls_available: bool,
     pub(crate) playing: bool,
@@ -199,7 +204,7 @@ impl DeckSnapshot {
         strip: MixStrip,
         eq_bands: Vec<GainDb>,
         tempo: TempoPercent,
-        synced: bool,
+        published: Option<Arc<AppQueueSnapshot>>,
         settings: TrackSettings,
         #[builder(default)] warp_controls_available: bool,
         signal_output: Option<&SignalOutputContext>,
@@ -209,26 +214,28 @@ impl DeckSnapshot {
         let signal_path = signal_output.and_then(|out| {
             project_deck_signal_path((state, catalogue, out), (settings, warp_controls_available))
         });
+        let signal_path_view = SignalPathView::from(signal_path.as_ref());
         Self {
             id,
             letter,
             strip,
+            eq_bands,
+            signal_path_view,
+            signal_path,
+            tempo,
+            published,
+            settings,
+            warp_controls_available,
             zero_positions: [0.0; 4],
             routes: [None; 4],
             filter: FilterKnob::DEFAULT,
             analysis: AnalysisView::new(state),
-            eq_bands,
             stream: StreamView::new(state, catalogue),
-            signal_path_view: SignalPathView::from(signal_path.as_ref()),
-            signal_path,
             track_name: state.track_name.clone(),
             tracks: state.tracks.clone(),
             engine_load: state.engine_load,
-            tempo,
             speed: state.speed,
-            synced,
-            settings,
-            warp_controls_available,
+            sync_echo: None,
             current_track_index: state.current_track_index,
             duration: state.duration,
             position: state.position,
@@ -237,6 +244,94 @@ impl DeckSnapshot {
             #[cfg(not(target_arch = "wasm32"))]
             media: DeckMediaSeq::default(),
         }
+    }
+
+    pub(crate) fn actual_position(&self) -> Option<f64> {
+        self.consumed()
+            .map(|track| track.position.as_secs_f64().max(0.0))
+    }
+
+    pub(crate) fn actual_speed(&self) -> Option<f32> {
+        self.consumed().map(|track| track.speed)
+    }
+
+    pub(crate) fn consumed(&self) -> Option<&TrackSnapshot> {
+        self.track().filter(|track| {
+            track.consumed_epoch.is_some()
+                && track
+                    .mark
+                    .is_some_and(|mark| mark.lane.segment == track.segment)
+        })
+    }
+
+    pub(crate) fn published_duration(&self) -> Option<f64> {
+        self.track()
+            .and_then(|track| track.duration)
+            .map(|duration| duration.as_secs_f64())
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+    }
+
+    pub(crate) fn requested_position(&self) -> Option<Position> {
+        self.published
+            .as_deref()
+            .and_then(|snap| snap.requested_position)
+    }
+
+    pub(crate) fn session_frame(&self) -> Option<SessionFrame> {
+        self.published
+            .as_deref()
+            .and_then(|snap| snap.session_frame)
+    }
+
+    pub(crate) fn superseded_transition(&self) -> Option<(TrackId, TrackId)> {
+        self.published
+            .as_deref()
+            .and_then(|snap| snap.superseded_transition())
+    }
+
+    pub(crate) fn sync(&self) -> Option<SyncObservation> {
+        self.track().and_then(|track| track.sync)
+    }
+
+    pub(crate) fn sync_actual(&self) -> bool {
+        self.consumed()
+            .and_then(|track| track.sync)
+            .is_some_and(|sync| {
+                matches!(sync.status, SyncStatus::On | SyncStatus::Correcting { .. })
+            })
+    }
+
+    pub(crate) fn sync_locks_tempo(&self) -> bool {
+        match self.sync().map(|sync| sync.status) {
+            Some(
+                SyncStatus::WaitingForGrid { .. }
+                | SyncStatus::Preparing
+                | SyncStatus::Scheduled { .. }
+                | SyncStatus::Correcting { .. }
+                | SyncStatus::On,
+            ) => true,
+            Some(SyncStatus::Off | SyncStatus::Unsyncable) => false,
+            None => self.sync_requested(),
+        }
+    }
+
+    pub(crate) fn sync_requested(&self) -> bool {
+        if let Some(echo) = self.sync_echo {
+            return echo;
+        }
+        if let Some(sync) = self.sync() {
+            return sync.requested;
+        }
+        self.published
+            .as_deref()
+            .and_then(|snap| snap.sync_default)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn track(&self) -> Option<&TrackSnapshot> {
+        self.published
+            .as_deref()
+            .and_then(|snap| snap.track.as_ref())
     }
 }
 

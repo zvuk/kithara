@@ -18,7 +18,7 @@ use ::kithara::{
         },
     },
     play::TrackSettingsChange,
-    queue::{TrackId, TrackStatus, Transition},
+    queue::{QueueCommand, TrackId, TrackStatus, Transition},
     signal::SessionFrame,
     ui::render::ControlAction,
     warp::{Beat, BeatGrid, BeatGridQuery, BeatGridSnapshot, MapPoint, MapPosition},
@@ -32,7 +32,10 @@ use kithara_test_utils::{kithara, off_thread::OffThread};
 use num_traits::cast::AsPrimitive;
 use url::Url;
 
-use super::owner::mock;
+use super::{
+    command::{Command, DeckCmd, Envelope},
+    owner::mock,
+};
 use crate::{
     analysis::{
         AnalysisHandle, Request, TrackArtifacts,
@@ -582,7 +585,11 @@ async fn a_ready_grid_recovers_sync_smoothly_until_a_seek_aligns_it(rhythm_a_wav
             "the refusal turns the SYNC indicator off",
             Rig::DEADLINE,
             Rig::frame,
-            |rig| !rig.flag("deck.playback.synced@deck=a"),
+            |rig| {
+                !rig.flag("deck.playback.synced@deck=a")
+                    && rig.text("deck.playback.sync_status@deck=a").as_deref()
+                        == Some("SYNC UNAVAILABLE")
+            },
         );
         rig.send("deck-a/tempo", ControlAction::StepScalar(1.0));
         rig.pump();
@@ -654,17 +661,26 @@ async fn a_sync_press_after_a_refusal_shows_sync_on_before_a_grid_arrives(rhythm
             "the refusal turns the SYNC indicator off",
             Rig::DEADLINE,
             Rig::frame,
-            |rig| !rig.flag("deck.playback.synced@deck=a"),
+            |rig| {
+                !rig.flag("deck.playback.synced@deck=a")
+                    && rig.text("deck.playback.sync_status@deck=a").as_deref()
+                        == Some("SYNC UNAVAILABLE")
+            },
         );
 
         rig.send("deck-a/sync", ControlAction::Activate);
         rig.pump();
 
         rig.until(
-            "the press shows SYNC on before a grid arrives",
+            "the press requests SYNC while waiting for a grid",
             Rig::DEADLINE,
             Rig::frame,
-            |rig| rig.flag("deck.playback.synced@deck=a"),
+            |rig| {
+                rig.flag("deck.playback.sync_requested@deck=a")
+                    && !rig.flag("deck.playback.synced@deck=a")
+                    && rig.text("deck.playback.sync_status@deck=a").as_deref()
+                        == Some("SYNC WAITING")
+            },
         );
     })
     .await;
@@ -704,7 +720,11 @@ async fn a_tempo_during_a_refusal_reaches_the_next_track(
             "the refusal turns the SYNC indicator off",
             Rig::DEADLINE,
             Rig::frame,
-            |rig| !rig.flag("deck.playback.synced@deck=a"),
+            |rig| {
+                !rig.flag("deck.playback.synced@deck=a")
+                    && rig.text("deck.playback.sync_status@deck=a").as_deref()
+                        == Some("SYNC UNAVAILABLE")
+            },
         );
         let tempo = Tempo::new(124.0).expect("fixture tempo is in range");
         mock::host(rig)
@@ -1178,7 +1198,7 @@ async fn play_on_a_synced_deck_paused_before_the_first_beat_sounds(rhythm_a_wav:
             Rig::frame,
             |rig| rig.scalar("deck.playback.position_secs@deck=a") < consts::TRACK_FIRST_BEAT,
         );
-        assert!(rig.flag("deck.playback.synced@deck=a"));
+        assert!(rig.flag("deck.playback.sync_requested@deck=a"));
         let paused = peak(rig, consts::PULSE);
         assert!(
             paused < consts::LEVEL_TOLERANCE,
@@ -1275,8 +1295,15 @@ async fn a_synced_deck_shows_the_played_speed_and_keeps_it_when_sync_ends(rhythm
             (
                 rig.text("deck.playback.tempo@deck=a"),
                 rig.text("deck.playback.bpm@deck=a"),
+                rig.flag("deck.playback.actual_available@deck=a"),
+                rig.text("deck.playback.sync_status@deck=a"),
             ),
-            (Some("+5.0%".to_owned()), Some("126.0".to_owned())),
+            (
+                Some("+5.0%".to_owned()),
+                Some("126.0".to_owned()),
+                true,
+                Some("SYNC ON".to_owned()),
+            ),
             "the deck shows the speed the host plays it at"
         );
 
@@ -1748,6 +1775,390 @@ async fn the_transpose_steps_raise_a_playing_tone_a_semitone_a_press(
             readout(rig).as_deref(),
             Some("\u{2212}12"),
             "the steps stop at an octave down"
+        );
+    })
+    .await;
+    rig.close().await;
+}
+
+#[kithara::test(native, tokio)]
+async fn two_sync_presses_before_publication_restore_owner_intent() {
+    let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+        .await
+        .expect("rig fixture is infallible");
+    rig.call(|rig| {
+        rig.frame();
+        assert!(!rig.flag("deck.playback.sync_requested@deck=a"));
+        assert!(!rig.flag("deck.playback.synced@deck=a"));
+
+        rig.send("deck-a/sync", ControlAction::Activate);
+        rig.send("deck-a/sync", ControlAction::Activate);
+        let applied = rig.apply();
+        assert_eq!(applied.len(), 2);
+        rig.engine.publish();
+        rig.frame();
+        assert!(!rig.flag("deck.playback.sync_requested@deck=a"));
+        assert!(!rig.flag("deck.playback.synced@deck=a"));
+
+        rig.send("deck-a/sync", ControlAction::Activate);
+        rig.pump();
+        rig.frame();
+        assert!(rig.flag("deck.playback.sync_requested@deck=a"));
+        assert!(!rig.flag("deck.playback.synced@deck=a"));
+        assert_eq!(
+            rig.text("deck.playback.sync_status@deck=a").as_deref(),
+            Some("SYNC REQUESTED")
+        );
+
+        rig.send("deck-a/sync", ControlAction::Activate);
+        rig.send("deck-a/sync", ControlAction::Activate);
+        let applied = rig.apply();
+        assert_eq!(applied.len(), 2);
+        rig.engine.publish();
+        rig.frame();
+        assert!(rig.flag("deck.playback.sync_requested@deck=a"));
+        assert!(!rig.flag("deck.playback.synced@deck=a"));
+    })
+    .await;
+    rig.close().await;
+}
+
+#[kithara::test(native, tokio, timeout(Long))]
+async fn waiting_for_grid_never_confirms_actual_sync(rhythm_a_wav: String) {
+    let (analysis, requests) = AnalysisHandle::channel(watch::channel(Arc::default()).1);
+    let rig = OffThread::spawn("engine", move || {
+        Ok::<_, Infallible>(Rig::playback_with(analysis).on_device())
+    })
+    .await
+    .expect("rig fixture is infallible");
+    let track = rig
+        .call(move |rig| {
+            rig.queues[0]
+                .append(rhythm_a_wav.as_str())
+                .expect("deck A takes the track")
+        })
+        .await;
+    let (grid_tx, _) = watch::channel(None);
+    let gate = grid_tx.clone();
+    let served = task::spawn(serve_tracks(requests, vec![(track, grid_tx)]));
+    rig.call(|rig| {
+        let tempo = Tempo::new(124.0).expect("fixture tempo is in range");
+        mock::host(rig)
+            .set_tempo(tempo)
+            .expect("the host takes the tempo");
+        rig.send("deck-a/play", ControlAction::Activate);
+        rig.send("deck-a/sync", ControlAction::Activate);
+        rig.pump();
+        rig.until(
+            "deck A waits for its grid without confirming actual SYNC",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.flag("deck.playback.sync_requested@deck=a")
+                    && !rig.flag("deck.playback.synced@deck=a")
+                    && rig.text("deck.playback.sync_status@deck=a").as_deref()
+                        == Some("SYNC WAITING")
+            },
+        );
+        assert!(
+            rig.text("deck.track.source_kind@deck=a")
+                .is_some_and(|text| text.starts_with("SYNC WAITING")),
+            "rendered subtitle reflects waiting status"
+        );
+    })
+    .await;
+    gate.send_replace(Some(fixtures::settled_analysis(rhythm_grid())));
+    rig.call(|rig| {
+        rig.until(
+            "deck A reaches actual SYNC after grid arrival and consumption",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.flag("deck.playback.synced@deck=a")
+                    && rig.flag("deck.playback.actual_available@deck=a")
+            },
+        );
+        let _ = capture(rig, consts::SETTLE);
+        assert_on_host_beats(rig, 124.0, consts::MEASURED_BEATS);
+    })
+    .await;
+    rig.close().await;
+    served.abort();
+}
+
+#[kithara::test(native, tokio)]
+async fn a_loaded_track_has_no_consumed_playhead_before_playback(rhythm_a_wav: String) {
+    let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+        .await
+        .expect("rig fixture is infallible");
+    rig.call(move |rig| {
+        let id = rig.queues[0]
+            .append(rhythm_a_wav.as_str())
+            .expect("deck A takes the track");
+        rig.queues[0].pause();
+        rig.queues[0]
+            .select(id, Transition::None)
+            .expect("deck A loads the track");
+        rig.queues[0].pause();
+        rig.until(
+            "deck A loads the track paused without consuming audio",
+            Rig::DEADLINE,
+            |rig| {
+                let _ = rig.queues[0].tick();
+                rig.engine.publish();
+                rig.frame();
+            },
+            |rig| rig.queues[0].duration_seconds().is_some() && !rig.queues[0].is_playing(),
+        );
+        assert!(!rig.flag("deck.playback.actual_available@deck=a"));
+        assert!(!rig.flag("deck.playback.synced@deck=a"));
+        assert_eq!(
+            rig.text("deck.playback.tempo@deck=a").as_deref(),
+            Some("\u{2014}")
+        );
+        assert_eq!(
+            rig.text("deck.playback.bpm@deck=a").as_deref(),
+            Some("\u{2014}")
+        );
+    })
+    .await;
+    rig.close().await;
+}
+
+#[kithara::test(native, tokio, timeout(Long))]
+async fn a_prepared_deck_joins_a_running_host_without_ui_ticks(
+    rhythm_a_wav: String,
+    rhythm_b_wav: String,
+) {
+    let (analysis, requests) = AnalysisHandle::channel(watch::channel(Arc::default()).1);
+    let rig = OffThread::spawn("engine", move || {
+        Ok::<_, Infallible>(Rig::playback_with(analysis).on_device())
+    })
+    .await
+    .expect("rig fixture is infallible");
+    let (track_a, track_b) = rig
+        .call(move |rig| {
+            let a = rig.queues[0]
+                .append(rhythm_a_wav.as_str())
+                .expect("deck A takes track A");
+            let b = rig.queues[1]
+                .append(rhythm_b_wav.as_str())
+                .expect("deck B takes track B");
+            (a, b)
+        })
+        .await;
+    let (tx_a, _) = watch::channel(Some(fixtures::settled_analysis(rhythm_grid())));
+    let (tx_b, _) = watch::channel(Some(fixtures::settled_analysis(rhythm_grid())));
+    let served = task::spawn(serve_tracks(
+        requests,
+        vec![(track_a, tx_a), (track_b, tx_b)],
+    ));
+    rig.call(|rig| {
+        let tempo = Tempo::new(126.0).expect("fixture tempo is in range");
+        mock::host(rig)
+            .set_tempo(tempo)
+            .expect("the host takes the tempo");
+        rig.send("deck-a/play", ControlAction::Activate);
+        rig.send("deck-a/sync", ControlAction::Activate);
+        rig.pump();
+        rig.until(
+            "deck A runs synced on the host",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| rig.flag("deck.playback.synced@deck=a"),
+        );
+
+        rig.send("deck-b/sync", ControlAction::Activate);
+        rig.send("deck-b/play", ControlAction::Activate);
+        rig.pump();
+        let _ = capture(rig, consts::SETTLE);
+        assert_on_host_beats(rig, 126.0, consts::MEASURED_BEATS);
+        rig.engine.publish();
+        rig.frame();
+        assert!(rig.flag("deck.playback.synced@deck=a"));
+        assert!(rig.flag("deck.playback.synced@deck=b"));
+        assert!(rig.flag("deck.playback.actual_available@deck=b"));
+        assert!(rig.scalar("clock.session_frame") > 0.0);
+    })
+    .await;
+    rig.close().await;
+    served.abort();
+}
+
+#[kithara::test(native, tokio, timeout(Long))]
+async fn a_stale_bound_seek_cannot_move_the_new_receiver(
+    rhythm_a_wav: String,
+    rhythm_b_wav: String,
+) {
+    let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+        .await
+        .expect("rig fixture is infallible");
+    rig.call(move |rig| {
+        let first = rig.queues[0]
+            .append(rhythm_a_wav.as_str())
+            .expect("first track");
+        let second = rig.queues[0]
+            .append(rhythm_b_wav.as_str())
+            .expect("second track");
+        rig.queues[0]
+            .select(first, Transition::None)
+            .expect("load first track");
+        rig.queues[0].play();
+        rig.until(
+            "first track plays with duration",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.queues[0].is_playing()
+                    && rig.queues[0].duration_seconds().is_some()
+                    && rig.flag("deck.playback.actual_available@deck=a")
+            },
+        );
+        let stale = rig.queues[0]
+            .snapshot()
+            .seek_command(1.5)
+            .expect("bound seek on first track");
+        let QueueCommand::SeekTrack {
+            item,
+            signal_origin,
+            segment,
+            to,
+        } = stale
+        else {
+            panic!("expected bound SeekTrack on active track");
+        };
+        rig.queues[0]
+            .select(second, Transition::Crossfade)
+            .expect("crossfade to second track");
+        rig.until(
+            "second track becomes current during active crossfade overlap",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.queues[0].current().map(|track| track.id) == Some(second)
+                    && rig.queues[0].is_crossfading()
+            },
+        );
+        assert!(
+            rig.queues[0].is_crossfading(),
+            "stale seek is sent during active crossfade overlap"
+        );
+        let before = rig.scalar("deck.playback.position_secs@deck=a");
+        let seek_seq_before = rig
+            .snapshots
+            .load()
+            .lettered("a")
+            .expect("deck a")
+            .media
+            .seek_seq;
+        let deck = rig.deck("a");
+        rig.engine.apply(Envelope {
+            command: Command::Deck {
+                deck,
+                cmd: DeckCmd::SeekTrack {
+                    item,
+                    signal_origin,
+                    segment,
+                    to,
+                },
+            },
+            seq: 999,
+        });
+        let _ = capture(rig, consts::PULSE);
+        rig.engine.publish();
+        rig.frame();
+        assert_eq!(
+            rig.snapshots
+                .load()
+                .lettered("a")
+                .expect("deck a")
+                .media
+                .seek_seq,
+            seek_seq_before,
+            "stale overlap seek was rejected by owner"
+        );
+        assert!(
+            !rig.flag("deck.playback.seek_pending@deck=a"),
+            "stale overlap seek left no pending target"
+        );
+        rig.until(
+            "second track confirms consumption without jumping",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.queues[0].current().map(|track| track.id) == Some(second)
+                    && rig.flag("deck.playback.actual_available@deck=a")
+            },
+        );
+        assert!(
+            rig.scalar("deck.playback.position_secs@deck=a") < 1.2,
+            "stale seek for first track did not jump second track from {before}"
+        );
+    })
+    .await;
+    rig.close().await;
+}
+
+#[kithara::test(native, tokio)]
+async fn normalized_seek_and_duration_use_published_track_between_refreshes(rhythm_a_wav: String) {
+    let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+        .await
+        .expect("rig fixture is infallible");
+    rig.call(move |rig| {
+        let id = rig.queues[0]
+            .append(rhythm_a_wav.as_str())
+            .expect("deck A takes the track");
+        rig.queues[0]
+            .select(id, Transition::None)
+            .expect("deck A loads the track");
+        rig.until(
+            "deck A publishes the track duration",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.queues[0]
+                    .snapshot()
+                    .track
+                    .as_ref()
+                    .and_then(|track| track.duration)
+                    .is_some()
+            },
+        );
+        let published_duration = rig.queues[0]
+            .snapshot()
+            .track
+            .as_ref()
+            .and_then(|track| track.duration)
+            .expect("published track duration")
+            .as_secs_f64();
+        rig.shows("a", |state| state.duration = 240.0);
+        rig.frame();
+        assert!(
+            (rig.scalar("deck.playback.duration_secs@deck=a") - published_duration).abs() < 1e-6,
+            "duration read follows published track instead of stale UiState"
+        );
+        let remain = rig
+            .text("deck.playback.remain@deck=a")
+            .expect("remaining time read is present");
+        assert_ne!(
+            remain.as_str(),
+            "\u{2212}04:00",
+            "remaining time follows published track instead of stale 240s UiState"
+        );
+        rig.send("deck-a/wave", ControlAction::SetScalar(0.5));
+        rig.pump();
+        rig.until(
+            "normalized seek targets half of published duration, not stale 240s UiState",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.queues[0]
+                    .snapshot()
+                    .requested_position
+                    .map(|pos| pos.as_secs_f64())
+                    .or_else(|| rig.queues[0].position_seconds())
+                    .is_some_and(|pos| (pos - published_duration * 0.5).abs() < 0.25)
+            },
         );
     })
     .await;

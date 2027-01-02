@@ -4,6 +4,7 @@ use kithara::{
     effects::GainDb,
     host::{HostSettingsChange, OutputDeviceSelection, api::Tempo},
     play::{CrossfadeLength, FilterKnob, PitchStep, RouteKnob},
+    queue::QueueCommand,
     ui::render::{
         ContextRequest, DEFAULT_ZOOM, OpenContext, Scope, UiEvent, WindowCommand, WriteValue, Zoom,
         zoom_in, zoom_out,
@@ -107,7 +108,7 @@ fn deck_write(
     value: WriteValue,
 ) -> Option<Message> {
     let shown = deck_snapshot(state, scope)?;
-    let (deck, letter, synced) = (shown.id, shown.letter, shown.synced);
+    let (deck, letter, locks_tempo) = (shown.id, shown.letter, shown.sync_locks_tempo());
 
     match id {
         "deck.view.zoom_in" | "deck.view.zoom_out" | "deck.view.zoom" | "deck.queue.load"
@@ -128,9 +129,31 @@ fn deck_write(
         ("deck.transport.prev", WriteValue::Trigger) => DeckMsg::Prev,
         ("deck.transport.next", WriteValue::Trigger) => DeckMsg::Next,
         ("deck.transport.seek_normalized", WriteValue::Scalar(position)) => {
-            DeckMsg::SeekTo(position.clamp(0.0, 1.0))
+            if !position.is_finite() {
+                return None;
+            }
+            let published = shown.published.as_deref()?;
+            let duration = published.track.as_ref()?.duration?.as_secs_f64();
+            if !(duration.is_finite() && duration > 0.0) {
+                return None;
+            }
+            let seconds = position.clamp(0.0, 1.0) * duration;
+            match published.seek_command(seconds).ok()? {
+                QueueCommand::SeekTrack {
+                    item,
+                    signal_origin,
+                    segment,
+                    to,
+                } => DeckMsg::SeekTrack {
+                    item,
+                    signal_origin,
+                    segment,
+                    to,
+                },
+                _ => return None,
+            }
         }
-        ("deck.tempo.rate" | "deck.tempo.reset", _) if synced => return None,
+        ("deck.tempo.rate" | "deck.tempo.reset", _) if locks_tempo => return None,
         ("deck.tempo.rate", WriteValue::Step(steps)) => {
             let tempo = f32::from(state.snapshot.deck(deck)?.tempo);
             DeckMsg::SetTempo(TempoPercent::from(steps.mul_add(TEMPO_STEP, tempo)))
@@ -745,11 +768,14 @@ mod tests {
                 press(state, "deck.transport.next@deck=b"),
                 Some(Message::Deck(id, DeckMsg::Next)) if id == b
             ));
-            assert!(matches!(
-                write(state, "deck.transport.seek_normalized@deck=a", WriteValue::Scalar(0.25)),
-                Some(Message::Deck(id, DeckMsg::SeekTo(fraction)))
-                    if id == a && (fraction - 0.25).abs() < f64::EPSILON
-            ));
+            assert!(
+                write(
+                    state,
+                    "deck.transport.seek_normalized@deck=a",
+                    WriteValue::Scalar(0.25)
+                )
+                .is_none()
+            );
             assert!(matches!(
                 write(state, "deck.tempo.rate@deck=a", WriteValue::Step(2.0)),
                 Some(Message::Deck(id, DeckMsg::SetTempo(tempo)))
@@ -785,8 +811,11 @@ mod tests {
             rig.frame();
             let state = &mut rig.ui;
             assert!(
-                state.snapshot.deck(a).is_some_and(|deck| deck.synced),
-                "deck A is synced"
+                state
+                    .snapshot
+                    .deck(a)
+                    .is_some_and(|deck| deck.sync_requested() && !deck.sync_actual()),
+                "deck A requests sync without false actual confirmation"
             );
 
             assert!(write(state, "deck.tempo.rate@deck=a", WriteValue::Step(2.0)).is_none());

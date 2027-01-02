@@ -276,7 +276,7 @@ where
     /// (`Select`, `Previous`, `Next`), not the `Play`/`Pause` transport path.
     /// The request fails with `NotReady` while another transition holds the
     /// deck.
-    fn resume_current(
+    pub(in crate::queue) fn resume_current(
         &mut self,
         at: When<SessionFrame>,
         out: &mut Outbox<'_>,
@@ -288,8 +288,11 @@ where
             return Err(QueueError::NotReady(target.to));
         }
         let sent = self.transport(TrackCommand::Play { at }, out)?;
-        if standing.is_some() {
+        if let Some(replaced) = standing {
             self.cancel_target(out)?;
+            if let Some(current) = self.current {
+                self.record_supersession(replaced.to, current);
+            }
         }
         Ok(sent)
     }
@@ -365,6 +368,7 @@ where
         if matches!(bound, Some(TargetBound::At(_))) {
             return self.enter_exact(target, auto, output, out);
         }
+        let standing = self.target;
         self.cancel_target(out)?;
         if !auto {
             self.release_idle_preloads(id, out)?;
@@ -372,7 +376,12 @@ where
         self.target = Some(target);
         match self.load_track(id, Role::Incoming, output, out) {
             Ok(load) => match self.enter_armed(out) {
-                Ok(sent) => Ok(sent.or(load)),
+                Ok(sent) => {
+                    if let Some(replaced) = standing {
+                        self.record_supersession(replaced.to, id);
+                    }
+                    Ok(sent.or(load))
+                }
                 Err(error) => {
                     self.cancel_target(out)?;
                     Err(error.into())

@@ -1,4 +1,8 @@
-use kithara::ui::render::{Node, ReadValue, Scope};
+use kithara::{
+    signal::SessionFrame,
+    ui::render::{Node, ReadValue, Scope},
+};
+use num_traits::cast::AsPrimitive;
 
 use super::value::Value;
 
@@ -7,11 +11,16 @@ use super::value::Value;
 pub(super) struct ClockNode<'a> {
     bpm: &'a str,
     tempo: f64,
+    session_frame: Option<SessionFrame>,
 }
 
 impl<'a> ClockNode<'a> {
-    pub(super) const fn new(bpm: &'a str, tempo: f64) -> Self {
-        Self { bpm, tempo }
+    pub(super) const fn new(bpm: &'a str, tempo: f64, session_frame: Option<SessionFrame>) -> Self {
+        Self {
+            bpm,
+            tempo,
+            session_frame,
+        }
     }
 }
 
@@ -20,6 +29,7 @@ impl<'a> Node<'a> for ClockNode<'a> {
         let value = match segment {
             "bpm" => ReadValue::Text(self.bpm),
             "tempo" => ReadValue::Scalar(self.tempo),
+            "session_frame" => ReadValue::Scalar(self.session_frame?.get().as_()),
             _ => return None,
         };
         Some(Box::new(Value(value)))
