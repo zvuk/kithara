@@ -1063,6 +1063,43 @@ fn window_slice_has_variation(
         .is_some_and(|slice| has_per_channel_variation(slice, threshold))
 }
 
+fn host_beats_cover_complete_four_bars(
+    host_beats: &[i64],
+    overlap_start: i64,
+    overlap_end: i64,
+) -> bool {
+    let in_overlap = host_beats
+        .iter()
+        .filter(|&&at| overlap_start <= at && at <= overlap_end)
+        .count();
+    if in_overlap < 17 {
+        return false;
+    }
+    let Some(first) = host_beats
+        .windows(17)
+        .find(|b| b[0] >= overlap_start && b[16] <= overlap_end)
+        .map(|b| b[0])
+    else {
+        return false;
+    };
+    let Some(last) = host_beats
+        .windows(17)
+        .rfind(|b| b[0] >= overlap_start && b[16] <= overlap_end)
+        .map(|b| b[16])
+    else {
+        return false;
+    };
+    let leading_ok = first == overlap_start
+        || host_beats
+            .windows(18)
+            .any(|b| b[0] <= overlap_start && b[1] == first && b[17] <= overlap_end);
+    let trailing_ok = last == overlap_end
+        || host_beats
+            .windows(18)
+            .any(|b| b[16] == last && b[17] >= overlap_end);
+    leading_ok && trailing_ok
+}
+
 fn queue_windows_share_consistent_evidence(windows: &[Value]) -> bool {
     for side in 0..2 {
         let mut known: BTreeMap<i64, (&Value, &Value)> = BTreeMap::new();
@@ -1148,6 +1185,7 @@ fn validated_queue_verdict(phase: &Value, wav_samples: &[f32]) -> &'static str {
             || overlap_start < prev_end
             || overlap_end <= overlap_start
             || overlap_end > wav_frames
+            || !host_beats_cover_complete_four_bars(&host_beats, overlap_start, overlap_end)
             || !queue_transition_annotations_match_declared(transition, &host_beats)
         {
             return "indeterminate";
@@ -2900,6 +2938,24 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
     }
     assert_eq!(
         validated_queue_verdict(&contradictory, &wav_samples),
+        "indeterminate"
+    );
+
+    let four_bar = queue_capture_manifest("manual-v2", 0, "passed", true);
+    let four_bar_pcm = four_transition_kick_pcm();
+    let mut short_context =
+        four_bar["evidence"]["queue321_final_checks"]["percussion_phase"].clone();
+    assert_eq!(
+        validated_queue_verdict(&short_context, &four_bar_pcm),
+        "passed"
+    );
+    let end_beat = short_context["transitions"][0]["host_beats"][16]
+        .as_i64()
+        .expect("beat 16")
+        + 1;
+    short_context["transitions"][0]["host_beats"][16] = json!(end_beat);
+    assert_eq!(
+        validated_queue_verdict(&short_context, &four_bar_pcm),
         "indeterminate"
     );
 
