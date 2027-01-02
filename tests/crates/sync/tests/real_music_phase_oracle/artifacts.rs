@@ -1673,6 +1673,25 @@ fn real_music_phase_persistent_producer_publishes_surviving_artifacts_to_configu
     }
 }
 
+fn append_queue_capture(
+    capture_root: &Path,
+    case: &str,
+    samples: &[f32],
+    manifest: &Value,
+) -> (PathBuf, PathBuf) {
+    let set = AudioArtifactSet::new(capture_root, case, 48_000, 2).expect("queue set");
+    let frames = u64::try_from(samples.len() / 2).expect("frames fit u64");
+    let mut rec = set.recording("output", Some(frames)).expect("queue rec");
+    rec.push(samples).expect("queue samples");
+    let wav_path =
+        audio_artifact_path(&AudioArtifactSet::finish(rec).expect("queue wav")).expect("wav path");
+    let manifest_path = audio_artifact_path(&set.write_manifest(manifest).expect("queue manifest"))
+        .expect("manifest path");
+    set.append_index(&manifest_path, Some(&wav_path), None)
+        .expect("queue index");
+    (wav_path, manifest_path)
+}
+
 #[kithara::test(native)]
 fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict() {
     let temp = TestTempDir::new();
@@ -1714,62 +1733,36 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
 
     let capture_root = temp.path().join("queue-capture");
     fs::create_dir_all(&capture_root).expect("create queue capture root");
-    let stale_set =
-        AudioArtifactSet::new(&capture_root, "queue321-stale", 48_000, 2).expect("stale set");
-    let mut stale_rec = stale_set.recording("output", Some(2)).expect("stale rec");
-    stale_rec.push(&[0.1, -0.1, 0.2, -0.2]).expect("stale pcm");
-    let stale_wav = audio_artifact_path(&AudioArtifactSet::finish(stale_rec).expect("stale wav"))
-        .expect("stale wav path");
-    let stale_manifest = audio_artifact_path(
-        &stale_set
-            .write_manifest(&queue_capture_manifest("manual-v2", 48_000, "passed", true))
-            .expect("stale manifest"),
-    )
-    .expect("stale manifest path");
-    stale_set
-        .append_index(&stale_manifest, Some(&stale_wav), None)
-        .expect("stale index");
+    let _ = append_queue_capture(
+        &capture_root,
+        "queue321-stale",
+        &[0.1, -0.1, 0.2, -0.2],
+        &queue_capture_manifest("manual-v2", 48_000, "passed", true),
+    );
     assert_eq!(
         evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root)).status,
         "annotations_ready"
     );
 
-    let unmeasured_set =
-        AudioArtifactSet::new(&capture_root, "queue321-unmeasured", 48_000, 2).expect("set");
-    let mut unmeasured_rec = unmeasured_set.recording("output", Some(2)).expect("rec");
-    unmeasured_rec.push(&[0.25, -0.25, 0.5, -0.5]).expect("pcm");
-    let unmeasured_wav =
-        audio_artifact_path(&AudioArtifactSet::finish(unmeasured_rec).expect("wav")).expect("path");
-    let unmeasured_manifest = audio_artifact_path(
-        &unmeasured_set
-            .write_manifest(&queue_capture_manifest(
-                "manual-v2",
-                24_000,
-                "passed",
-                false,
-            ))
-            .expect("unmeasured manifest"),
-    )
-    .expect("unmeasured manifest path");
-    unmeasured_set
-        .append_index(&unmeasured_manifest, Some(&unmeasured_wav), None)
-        .expect("unmeasured index");
+    let _ = append_queue_capture(
+        &capture_root,
+        "queue321-unmeasured",
+        &[0.25, -0.25, 0.5, -0.5],
+        &queue_capture_manifest("manual-v2", 24_000, "passed", false),
+    );
     let unmeasured = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
     assert_eq!(unmeasured.numeric_verdict, "indeterminate");
 
-    let set = AudioArtifactSet::new(&capture_root, "queue321-real", 48_000, 2).expect("queue set");
-    let mut rec = set.recording("output", Some(2)).expect("queue recording");
-    rec.push(&[0.25, -0.25, 0.5, -0.5]).expect("queue samples");
-    let wav_path =
-        audio_artifact_path(&AudioArtifactSet::finish(rec).expect("queue wav")).expect("wav path");
-    let manifest_path = audio_artifact_path(
-        &set.write_manifest(&queue_capture_manifest("manual-v2", 24_000, "passed", true))
-            .expect("queue manifest"),
-    )
-    .expect("manifest path");
-    set.append_index(&manifest_path, Some(&wav_path), None)
-        .expect("queue index");
-    set.append_index(&manifest_path, None, None)
+    let (wav_path, manifest_path) = append_queue_capture(
+        &capture_root,
+        "queue321-real",
+        &[0.25, -0.25, 0.5, -0.5],
+        &queue_capture_manifest("manual-v2", 24_000, "passed", true),
+    );
+    let recovery =
+        AudioArtifactSet::new(&capture_root, "queue321-recovery", 48_000, 2).expect("recovery set");
+    recovery
+        .append_index(&manifest_path, None, None)
         .expect("recovery entry with null output");
 
     let captured = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
