@@ -1148,7 +1148,8 @@ mod tests {
         let b = TrackId(2);
         let receiver_a = Some((Role::Current, 1));
         let receiver_b = Some((Role::Current, 2));
-        let epoch = queue.deck.mixer.epoch;
+        let epoch = SessionEpoch::new(1);
+        queue.deck.mixer.epoch = Some(epoch);
 
         let mut unstarted = PlayerFactory
             .track(PlayerConfig {
@@ -1211,7 +1212,7 @@ mod tests {
 
         let next_epoch = SessionEpoch::new(999);
         assert_ne!(next_epoch, epoch);
-        queue.deck.mixer.epoch = next_epoch;
+        queue.deck.mixer.epoch = Some(next_epoch);
         assert_eq!(
             queue.confirmed_position(&published, Some(&paused), receiver_a),
             None
