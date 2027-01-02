@@ -5,12 +5,14 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolKey, PoolSlot, VecKey};
-use kithara_resampler::{
-    Resampler, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerMode,
-    ResamplerOptions, ResamplerQuality, ResamplerSettings,
+use kithara_bufpool::{
+    HasPool, OverallBudget, Pool, PoolConfig, PoolKey, PoolRegion, PoolSlot, VecKey,
 };
-use kithara_sample::SampleRepr;
+use kithara_resampler::{
+    BackendDither, DitherRoute, RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError,
+    ResamplerCapabilities, ResamplerMode, ResamplerOptions, ResamplerQuality, ResamplerSettings,
+};
+use kithara_sample::{I24, SampleDomain, SampleRepr, U24};
 use kithara_test_utils::{
     kithara,
     memory::{Counting, measure},
@@ -25,12 +27,15 @@ struct NativePools {
     double: PoolSlot<VecKey<f64, 8>>,
 }
 
-fn settings(chunk: usize) -> ResamplerSettings<NativePools> {
-    let pools = NativePools::builder(OverallBudget(4 * 1024 * 1024))
+fn native_pools() -> PoolRegion<NativePools> {
+    NativePools::builder(OverallBudget(4 * 1024 * 1024))
         .single(PoolConfig::builder().max_buffers(64).build())
         .double(PoolConfig::builder().max_buffers(64).build())
         .build()
-        .expect("native pools");
+        .expect("native pools")
+}
+
+fn settings(chunk: usize) -> ResamplerSettings<NativePools> {
     ResamplerSettings::builder()
         .channels(NonZeroUsize::MIN)
         .mode(ResamplerMode::FixedRatio {
@@ -39,16 +44,16 @@ fn settings(chunk: usize) -> ResamplerSettings<NativePools> {
         })
         .quality(ResamplerQuality::High)
         .options(ResamplerOptions::builder().chunk_size(chunk).build())
-        .pools(pools)
+        .pools(native_pools())
         .build()
 }
 
-fn render<T: Copy + From<f32>>(stream: &mut impl Resampler<T>, input: &[T]) -> Vec<T> {
+fn render<T: Copy + From<f32>, R: Resampler<T>>(stream: &mut R, input: &[T]) -> Vec<T> {
     render_partitioned(stream, input, &[usize::MAX])
 }
 
-fn render_partitioned<T: Copy + From<f32>>(
-    stream: &mut impl Resampler<T>,
+fn render_partitioned<T: Copy + From<f32>, R: Resampler<T>>(
+    stream: &mut R,
     input: &[T],
     partitions: &[usize],
 ) -> Vec<T> {
@@ -118,48 +123,106 @@ fn verify_response<T: Copy + Into<f64>>(output: &[T], delay: usize) {
     assert!(stop < pass * 1.0e-6, "18 kHz power {stop}");
 }
 
-fn check<T, K>(backend: &impl ResamplerBackend<T, K>, delays: [usize; 3], partitions: &[usize])
+fn check<T, K, B>(backend: &B, delays: [usize; 3], partitions: &[usize])
 where
     T: SampleRepr + Copy + From<f32> + Into<f64>,
     K: PoolKey,
+    B: ResamplerBackend<T, K>,
     NativePools: HasPool<K>,
 {
     let flags = ResamplerCapabilities::FIXED_RATIO
         | ResamplerCapabilities::REPORTS_LATENCY
         | ResamplerCapabilities::STANDALONE;
     assert_eq!(backend.capabilities(), flags);
+    assert!(backend.supports_precision::<T>());
+    assert_eq!(backend.dither_state::<T>(), BackendDither::Disabled);
     backend.validate_format::<T>().expect("native format");
-    for result in [
-        backend.validate_format::<i8>(),
-        backend.validate_format::<u8>(),
-        backend.validate_format::<i16>(),
-        backend.validate_format::<u16>(),
-        backend.validate_format::<kithara_sample::I24>(),
-        backend.validate_format::<kithara_sample::U24>(),
-        backend.validate_format::<i32>(),
-        backend.validate_format::<u32>(),
-        backend.validate_format::<i64>(),
-        backend.validate_format::<u64>(),
+    backend
+        .validate_route::<T>(DitherRoute::Forbidden)
+        .expect("forbidden dither route");
+    backend
+        .validate_route::<T>(DitherRoute::DeviceEdge)
+        .expect("device-edge dither route");
+    for (result, expected_domain, expected_bits) in [
+        (backend.validate_format::<i8>(), SampleDomain::SignedInt, 8),
+        (
+            backend.validate_format::<u8>(),
+            SampleDomain::UnsignedInt,
+            8,
+        ),
+        (
+            backend.validate_format::<i16>(),
+            SampleDomain::SignedInt,
+            16,
+        ),
+        (
+            backend.validate_format::<u16>(),
+            SampleDomain::UnsignedInt,
+            16,
+        ),
+        (
+            backend.validate_format::<I24>(),
+            SampleDomain::SignedInt,
+            24,
+        ),
+        (
+            backend.validate_format::<U24>(),
+            SampleDomain::UnsignedInt,
+            24,
+        ),
+        (
+            backend.validate_format::<i32>(),
+            SampleDomain::SignedInt,
+            32,
+        ),
+        (
+            backend.validate_format::<u32>(),
+            SampleDomain::UnsignedInt,
+            32,
+        ),
+        (
+            backend.validate_format::<i64>(),
+            SampleDomain::SignedInt,
+            64,
+        ),
+        (
+            backend.validate_format::<u64>(),
+            SampleDomain::UnsignedInt,
+            64,
+        ),
     ] {
         assert!(matches!(
             result,
-            Err(ResamplerBuildError::UnsupportedFormat { .. })
+            Err(ResamplerBuildError::UnsupportedFormat {
+                backend: name,
+                domain,
+                bits,
+            }) if name == backend.name() && domain == expected_domain && bits == expected_bits
         ));
     }
     assert_ne!(
         backend.supports_format::<f32>(),
         backend.supports_format::<f64>()
     );
-    let mut invalid = settings(256);
-    invalid.mode = ResamplerMode::VariableRatio {
-        sample_rate: NonZeroU32::new(48_000).expect("rate"),
-        initial_ratio: 1.0,
-        glide: None,
-    };
-    assert!(matches!(
-        backend.build(&invalid),
-        Err(ResamplerBuildError::UnsupportedMode { .. })
-    ));
+    assert_ne!(
+        backend.supports_precision::<f32>(),
+        backend.supports_precision::<f64>()
+    );
+    for glide in [
+        None,
+        Some(RatioGlide::new(NonZeroU32::new(16).expect("glide"), 1.25)),
+    ] {
+        let mut invalid = settings(256);
+        invalid.mode = ResamplerMode::VariableRatio {
+            sample_rate: NonZeroU32::new(48_000).expect("rate"),
+            initial_ratio: 1.0,
+            glide,
+        };
+        assert!(matches!(
+            backend.build(&invalid),
+            Err(ResamplerBuildError::UnsupportedMode { .. })
+        ));
+    }
     let signal: Vec<f32> = (0..10_253_u16)
         .map(|i| match i {
             1024 => 1.0,
@@ -274,10 +337,52 @@ fn partial_impulse<T: kithara_resampler::rubato::RubatoSample + From<f32> + Into
 }
 
 #[cfg(feature = "resample-rubato")]
+fn check_rubato_mono_partitions() {
+    use kithara_resampler::{MonoStream, MonoStreamConfig, rubato::RubatoBackend};
+
+    let input: Vec<f32> = (0..(4 * 256 + 13_u16))
+        .map(|i| (std::f32::consts::TAU * f32::from(i) / 32.0).sin() * 0.5)
+        .collect();
+    let run = |partitions: &[usize]| {
+        let config = MonoStreamConfig::builder()
+            .backend(RubatoBackend::new())
+            .source_sample_rate(NonZeroU32::new(48_000).expect("source"))
+            .target_sample_rate(NonZeroU32::new(44_100).expect("target"))
+            .quality(ResamplerQuality::High)
+            .options(ResamplerOptions::builder().chunk_size(256).build())
+            .pools(native_pools())
+            .build();
+        let mut stream = MonoStream::new(config).expect("mono stream");
+        let mut out = Vec::new();
+        let mut rest = input.as_slice();
+        for &size in partitions.iter().cycle() {
+            if rest.is_empty() {
+                break;
+            }
+            let (block, next) = rest.split_at(size.min(rest.len()));
+            stream
+                .push(block.iter().copied(), |samples| {
+                    out.extend_from_slice(samples)
+                })
+                .expect("push");
+            rest = next;
+        }
+        stream
+            .finish(|samples| out.extend_from_slice(samples))
+            .expect("finish");
+        out
+    };
+    let regular = run(&[256]);
+    let varied = run(&[13, 71, 29, 197]);
+    assert_eq!(varied, regular);
+}
+
+#[cfg(feature = "resample-rubato")]
 fn check_rubato() {
     use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig};
     full_quantum_tail::<f32>();
     full_quantum_tail::<f64>();
+    check_rubato_mono_partitions();
     let backend = RubatoBackend::new();
     check(&backend, [64; 3], &[usize::MAX]);
     check(&backend.for_sample::<f64>(), [64; 3], &[usize::MAX]);
@@ -304,6 +409,40 @@ fn check_rubato() {
     }
 }
 
+#[cfg(not(feature = "resample-rubato"))]
+const fn check_rubato() {}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn check_apple_edge_cases(backend: &kithara_resampler::apple::AppleAudioConverterBackend) {
+    let config = settings(256);
+    let mut stream = backend.build(&config).expect("apple stream");
+    let mut input = vec![0.0_f32; 4 * 256 + 13];
+    let impulse = 4 * 256 + 4;
+    input[impulse] = 1.0;
+    let first = render_partitioned(&mut stream, &input, &[17, 113, 31, 251]);
+    let expected = input.len().div_ceil(2);
+    assert!(first.len().abs_diff(expected) <= 1);
+    let peak = impulse / 2;
+    assert!(
+        first[peak.saturating_sub(2)..=(peak + 2).min(first.len() - 1)]
+            .iter()
+            .any(|&sample| sample.abs() > 0.3)
+    );
+    stream.reset();
+    let mut bad_out = vec![0.0_f32; stream.output_frames_max()];
+    assert!(matches!(
+        stream.process_into_buffer(&[&input[..257]], &mut [&mut bad_out]),
+        Err(kithara_resampler::ResamplerError::InvalidBuffer { .. })
+    ));
+    let mut fresh = backend.build(&config).expect("fresh apple stream");
+    let replayed = render_partitioned(&mut stream, &input, &[17, 113, 31, 251]);
+    let reference = render_partitioned(&mut fresh, &input, &[17, 113, 31, 251]);
+    assert_eq!(replayed.len(), reference.len());
+    for (&actual, &expected) in replayed.iter().zip(&reference) {
+        assert!((actual - expected).abs() < 1.0e-6);
+    }
+}
+
 #[kithara::test(native, cfg(not(any(target_os = "macos", target_os = "ios"))))]
 fn fixed_native_response_and_heap() {
     check_rubato();
@@ -314,9 +453,13 @@ fn fixed_native_response_and_heap() {
     let backend = kithara_resampler::apple::AppleAudioConverterBackend::new();
     assert!(matches!(
         backend.validate_format::<f64>(),
-        Err(ResamplerBuildError::UnsupportedFormat { .. })
+        Err(ResamplerBuildError::UnsupportedFormat {
+            backend: "apple-audio-converter",
+            domain: SampleDomain::Float,
+            bits: 64,
+        })
     ));
     check(&backend, [0; 3], &[17, 113, 31, 251]);
-    #[cfg(feature = "resample-rubato")]
+    check_apple_edge_cases(&backend);
     check_rubato();
 }

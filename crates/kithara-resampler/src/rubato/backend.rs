@@ -1,9 +1,13 @@
-use std::marker::PhantomData;
+use std::{any::TypeId, marker::PhantomData};
 
 use kithara_bufpool::HasPool;
+use kithara_sample::SampleRepr;
 
 use super::{RubatoAlgorithm, RubatoConfig, resampler::RubatoResampler};
-use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
+use crate::{
+    BackendDither, DitherRoute, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities,
+    ResamplerSettings,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -39,7 +43,7 @@ impl RubatoBackend<f32> {
 }
 
 /// Native Rubato formats. No integer adapter or dither route is implicit.
-pub trait RubatoSample: rubato::Sample + Send + Sync + 'static {
+pub trait RubatoSample: rubato::Sample + SampleRepr + Send + Sync + 'static {
     type Pool: kithara_bufpool::PoolKey;
 }
 
@@ -82,13 +86,25 @@ impl<T: RubatoSample> ResamplerBackend<T, T::Pool> for RubatoBackend<T> {
             | ResamplerCapabilities::STANDALONE
     }
 
+    fn dither_state<R: SampleRepr>(&self) -> BackendDither {
+        BackendDither::Disabled
+    }
+
     fn name(&self) -> &'static str {
         const BACKEND_RUBATO: &str = "rubato";
 
         BACKEND_RUBATO
     }
 
-    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
-        std::any::TypeId::of::<R>() == std::any::TypeId::of::<T>()
+    fn supports_format<R: SampleRepr>(&self) -> bool {
+        TypeId::of::<R>() == TypeId::of::<T>()
+    }
+
+    fn supports_precision<R: SampleRepr>(&self) -> bool {
+        self.supports_format::<R>()
+    }
+
+    fn validate_binding(&self, dither: DitherRoute) -> Result<(), ResamplerBuildError> {
+        self.validate_route::<T>(dither)
     }
 }

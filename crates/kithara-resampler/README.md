@@ -36,9 +36,12 @@ use caller buffers or scratch from the caller's `PoolRegion`.
 | Rubato FFT | f32 or f64 | Fixed | 16, 32 or 64 frames for 127, 256 or 511 input frames |
 | Glide | Raw f32 or typed float and integer PCM | Fixed, variable and glide | 0 buffered frames |
 
-Each binding accepts one representation. Apple rejects f64. Apple and
-Rubato reject integer PCM and variable rates. Neither backend gives
-integer dither or an implicit precision conversion. Use an explicit
+Each binding accepts one representation and reports its precision and
+internal dither state (`supports_precision`, `dither_state`,
+`validate_route`). Apple rejects f64. Apple and Rubato reject integer
+PCM and variable rates. Preparation rejects backends that narrow
+arithmetic precision or apply unpermitted internal dither under
+`DitherRoute::Forbidden` or `DitherRoute::DeviceEdge`. Use an explicit
 conversion at the caller when a format change is acceptable.
 
 The response tests use a 1.5 kHz pass tone and an 18 kHz stop tone at

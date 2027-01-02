@@ -170,6 +170,10 @@ impl Resampler for AppleResampler {
         self.mode
     }
 
+    fn output_delay(&self) -> usize {
+        0
+    }
+
     fn output_frames_for_input(&self, input_frames: usize) -> usize {
         let Some(input_frames) = input_frames.to_f64() else {
             return usize::MAX;

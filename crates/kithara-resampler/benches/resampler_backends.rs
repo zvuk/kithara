@@ -6,7 +6,9 @@ use kithara_dsp::interp::{Interpolation, sinc_hann_weights, weighted_frames, wei
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use kithara_resampler::apple::AppleAudioConverterBackend;
 #[cfg(feature = "resample-rubato")]
-use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig, RubatoSample};
+use kithara_resampler::rubato::{
+    RubatoAlgorithm, RubatoBackend, RubatoConfig, RubatoResampler, RubatoSample,
+};
 use kithara_resampler::{
     MonoStream, MonoStreamConfig, Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode,
     ResamplerOptions, ResamplerQuality, ResamplerSettings, create_resampler, glide::GlideSample,
@@ -18,6 +20,14 @@ use kithara_resampler::{
 };
 use kithara_sample::{ConvertFrom, RoundNearest, Sample, SampleRepr};
 use num_traits::cast::ToPrimitive;
+#[cfg(feature = "resample-rubato")]
+use rubato::{
+    WindowFunction,
+    interpolation::{get_nearest_times_4, interp_cubic},
+    sinc_interpolator::{
+        AvxSample, NeonSample, ScalarInterpolator, SincInterpolator, SseSample, make_interpolator,
+    },
+};
 
 #[derive(Pool)]
 pub(crate) struct BenchPools {
@@ -585,7 +595,14 @@ metabench::main!(
         APPLE_AUDIO_CONVERTER,
         GLIDE_STEADY,
         GLIDE_EXACT,
-        GLIDE_RAMP
+        GLIDE_RAMP,
+        TYPED_GLIDE_STARTUP,
+        TYPED_GLIDE_STEADY,
+        TYPED_GLIDE_RAMP,
+        TYPED_GLIDE_DRAIN,
+        TYPED_RUBATO_STARTUP,
+        TYPED_RUBATO_STEADY,
+        TYPED_RUBATO_DRAIN
     ],
     allocator = std::alloc::System,
 );
@@ -599,7 +616,14 @@ metabench::main!(
         GLIDE,
         GLIDE_STEADY,
         GLIDE_EXACT,
-        GLIDE_RAMP
+        GLIDE_RAMP,
+        TYPED_GLIDE_STARTUP,
+        TYPED_GLIDE_STEADY,
+        TYPED_GLIDE_RAMP,
+        TYPED_GLIDE_DRAIN,
+        TYPED_RUBATO_STARTUP,
+        TYPED_RUBATO_STEADY,
+        TYPED_RUBATO_DRAIN
     ],
     allocator = std::alloc::System,
 );
@@ -615,17 +639,19 @@ struct TypedBenchPools {
     integer: PoolSlot<VecKey<i128, 8>>,
     positions: PoolSlot<VecKey<(usize, f64), 8>>,
     double: PoolSlot<VecKey<f64, 8>>,
+    i16_output: PoolSlot<VecKey<Sample<i16>, 8>>,
     integer_output: PoolSlot<VecKey<Sample<i64>, 8>>,
     double_output: PoolSlot<VecKey<Sample<f64>, 8>>,
 }
 
 fn typed_pools() -> PoolRegion<TypedBenchPools> {
     let pool = PoolConfig::builder().max_buffers(64).build();
-    TypedBenchPools::builder(OverallBudget(16 * 1024 * 1024))
+    TypedBenchPools::builder(OverallBudget(32 * 1024 * 1024))
         .samples(pool)
         .integer(pool)
         .double(pool)
         .positions(pool)
+        .i16_output(pool)
         .integer_output(pool)
         .double_output(pool)
         .build()
@@ -796,8 +822,82 @@ where
     });
 }
 
-fn bench_glide_adaptation<S: SampleRepr>(c: &mut Criterion, name: &str, input: &[Sample<S>])
+fn adapt_to_f32<S: SampleRepr>(src: &[Sample<S>], dst: &mut [f32])
 where
+    Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
+{
+    for (out, &sample) in dst.iter_mut().zip(std::hint::black_box(src)) {
+        *out = Sample::<f32>::convert_from(sample, RoundNearest)
+            .expect("input conversion")
+            .get();
+    }
+}
+
+fn adapt_from_f32<S: SampleRepr>(src: &[f32], dst: &mut [Sample<S>])
+where
+    Sample<S>: ConvertFrom<Sample<f32>, RoundNearest>,
+{
+    for (out, &sample) in dst.iter_mut().zip(src) {
+        *out = Sample::<f32>::new(sample)
+            .expect("finite output")
+            .try_convert(RoundNearest)
+            .expect("output conversion");
+    }
+}
+
+fn adapt_f64_to_f32(src: &[f64], dst: &mut [f32]) {
+    for (out, &sample) in dst.iter_mut().zip(std::hint::black_box(src)) {
+        *out = Sample::<f32>::convert_from(
+            Sample::<f64>::new(sample).expect("finite f64"),
+            RoundNearest,
+        )
+        .expect("f64 to f32")
+        .get();
+    }
+}
+
+fn adapt_f32_to_f64(src: &[f32], dst: &mut [f64]) {
+    for (out, &sample) in dst.iter_mut().zip(src) {
+        *out = f64::from(sample);
+    }
+}
+
+fn build_rubato_high<T>(pools: PoolRegion<TypedBenchPools>) -> RubatoResampler<T>
+where
+    T: RubatoSample,
+    TypedBenchPools: HasPool<T::Pool>,
+{
+    let mode = ResamplerMode::FixedRatio {
+        source_sample_rate: non_zero_u32(48_000),
+        target_sample_rate: non_zero_u32(44_100),
+    };
+    let config = typed_config(RubatoBackend::new().for_sample::<T>(), mode, pools);
+    create_resampler(&config).unwrap_or_else(|err| panic!("typed Rubato: {err}"))
+}
+
+fn drain_tail_via_f32(
+    resampler: &mut RubatoResampler<f32>,
+    single_out: &mut [f32],
+    output: &mut [f64],
+) -> usize {
+    let mut total = 0;
+    for _ in 0..64 {
+        let produced = drain_mono(resampler, single_out);
+        if produced == 0 {
+            return total;
+        }
+        adapt_f32_to_f64(&single_out[..produced], &mut output[..produced]);
+        total += produced;
+    }
+    panic!("tail did not drain")
+}
+
+fn bench_glide_adaptation<S: SampleRepr>(
+    c: &mut Criterion,
+    name: &str,
+    input: &[Sample<S>],
+    tolerance: f32,
+) where
     Sample<S>: GlideSample + ConvertFrom<Sample<f32>, RoundNearest>,
     Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
     TypedBenchPools: HasPool<<Sample<S> as GlideSample>::Pool>
@@ -806,10 +906,11 @@ where
 {
     let pools = typed_pools();
     let mut native = build_typed_glide::<Sample<S>>(pools.clone(), 1.25);
-    let mut adapted = build_typed_glide::<f32>(pools, 1.25);
+    let mut adapted = build_typed_glide::<f32>(pools.clone(), 1.25);
+    let out_max = native.output_frames_max().max(adapted.output_frames_max());
     let mut single_in = vec![0.0_f32; input.len()];
-    let mut single_out = vec![0.0_f32; 819];
-    let mut direct = vec![input[0]; single_out.len()];
+    let mut single_out = vec![0.0_f32; out_max];
+    let mut direct = vec![input[0]; 819];
     let mut converted = direct.clone();
     let mut render_native = |dst: &mut [Sample<S>]| {
         native
@@ -817,31 +918,16 @@ where
             .expect("native span");
     };
     let mut render_adapted = |dst: &mut [Sample<S>]| {
-        for (out, &src) in single_in.iter_mut().zip(std::hint::black_box(input)) {
-            *out = Sample::<f32>::convert_from(src, RoundNearest)
-                .expect("input conversion")
-                .get();
-        }
+        adapt_to_f32(input, &mut single_in);
         adapted
-            .process_exact_span(&[single_in.as_slice()], &mut [single_out.as_mut_slice()])
+            .process_exact_span(&[single_in.as_slice()], &mut [&mut single_out[..dst.len()]])
             .expect("adapted span");
-        for (out, &src) in dst.iter_mut().zip(&single_out) {
-            *out = Sample::<f32>::new(src)
-                .expect("finite output")
-                .try_convert(RoundNearest)
-                .expect("output conversion");
-        }
+        adapt_from_f32(&single_out[..dst.len()], dst);
     };
     render_native(&mut direct);
     render_adapted(&mut converted);
-    for (&a, &b) in direct.iter().zip(&converted) {
-        let level = |x| {
-            Sample::<f32>::convert_from(x, RoundNearest)
-                .expect("level")
-                .get()
-        };
-        assert!((level(a) - level(b)).abs() < 1.0e-5);
-    }
+    assert_samples_close(&direct, &converted, tolerance);
+
     let mut group = c.benchmark_group(format!("resampler_adaptation/glide_quadratic_rbj/{name}"));
     group.bench_function("native", |b| {
         b.iter(|| {
@@ -855,7 +941,823 @@ where
             std::hint::black_box(&converted);
         });
     });
+    group.bench_function("startup/native", |b| {
+        b.iter(|| build_typed_glide::<Sample<S>>(pools.clone(), 1.25));
+    });
+    group.bench_function("startup/via_f32", |b| {
+        b.iter(|| {
+            (
+                build_typed_glide::<f32>(pools.clone(), 1.25),
+                vec![0.0_f32; input.len()],
+                vec![0.0_f32; out_max],
+            )
+        });
+    });
+    bench_glide_adaptation_steady_and_ramp(&mut group, &pools, input, tolerance);
+    bench_glide_adaptation_drain(&mut group, &pools, input);
     group.finish();
+}
+
+fn assert_samples_close<S: SampleRepr>(left: &[Sample<S>], right: &[Sample<S>], tolerance: f32)
+where
+    Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
+{
+    assert_eq!(left.len(), right.len());
+    for (&a, &b) in left.iter().zip(right) {
+        let level = |x| {
+            Sample::<f32>::convert_from(x, RoundNearest)
+                .expect("level")
+                .get()
+        };
+        assert!((level(a) - level(b)).abs() < tolerance);
+    }
+}
+
+fn bench_glide_adaptation_steady_and_ramp<M, S>(
+    group: &mut criterion::BenchmarkGroup<'_, M>,
+    pools: &PoolRegion<TypedBenchPools>,
+    input: &[Sample<S>],
+    tolerance: f32,
+) where
+    M: Measurement,
+    S: SampleRepr,
+    Sample<S>: GlideSample + ConvertFrom<Sample<f32>, RoundNearest>,
+    Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
+    TypedBenchPools: HasPool<<Sample<S> as GlideSample>::Pool>
+        + HasPool<<Sample<S> as GlideSample>::Positions>
+        + HasPool<<Sample<S> as GlideSample>::Output>,
+{
+    let mut steady_native = build_typed_glide::<Sample<S>>(pools.clone(), 1.25);
+    let mut steady_adapted = build_typed_glide::<f32>(pools.clone(), 1.25);
+    let out_max = steady_native
+        .output_frames_max()
+        .max(steady_adapted.output_frames_max());
+    let mut native_out = vec![input[0]; out_max];
+    let mut adapted_out = vec![input[0]; out_max];
+    let mut single_in = vec![0.0_f32; input.len()];
+    let mut single_out = vec![0.0_f32; out_max];
+
+    let native_counts = process_mono(&mut steady_native, input, &mut native_out);
+    adapt_to_f32(input, &mut single_in);
+    let adapted_counts = process_mono(&mut steady_adapted, &single_in, &mut single_out);
+    adapt_from_f32(
+        &single_out[..adapted_counts.second()],
+        &mut adapted_out[..adapted_counts.second()],
+    );
+    assert_eq!(native_counts, adapted_counts);
+    assert_samples_close(
+        &native_out[..native_counts.second()],
+        &adapted_out[..adapted_counts.second()],
+        tolerance,
+    );
+
+    group.bench_function("steady/native", |b| {
+        b.iter(|| {
+            let counts = process_mono(
+                &mut steady_native,
+                std::hint::black_box(input),
+                &mut native_out,
+            );
+            std::hint::black_box((counts, &native_out[..counts.second()]));
+        });
+    });
+    group.bench_function("steady/via_f32", |b| {
+        b.iter(|| {
+            adapt_to_f32(input, &mut single_in);
+            let counts = process_mono(&mut steady_adapted, &single_in, &mut single_out);
+            adapt_from_f32(
+                &single_out[..counts.second()],
+                &mut adapted_out[..counts.second()],
+            );
+            std::hint::black_box((counts, &adapted_out[..counts.second()]));
+        });
+    });
+    group.bench_function("glide/native", |b| {
+        b.iter_batched_ref(
+            || build_typed_glide::<Sample<S>>(pools.clone(), 1.25),
+            |ramp| {
+                apply_glide(ramp, 0.8);
+                let counts = process_mono(ramp, input, &mut native_out);
+                std::hint::black_box((counts, &native_out[..counts.second()]));
+            },
+            BatchSize::PerIteration,
+        );
+    });
+    group.bench_function("glide/via_f32", |b| {
+        b.iter_batched_ref(
+            || build_typed_glide::<f32>(pools.clone(), 1.25),
+            |ramp| {
+                apply_glide(ramp, 0.8);
+                adapt_to_f32(input, &mut single_in);
+                let counts = process_mono(ramp, &single_in, &mut single_out);
+                adapt_from_f32(
+                    &single_out[..counts.second()],
+                    &mut adapted_out[..counts.second()],
+                );
+                std::hint::black_box((counts, &adapted_out[..counts.second()]));
+            },
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+fn bench_glide_adaptation_drain<M, S>(
+    group: &mut criterion::BenchmarkGroup<'_, M>,
+    pools: &PoolRegion<TypedBenchPools>,
+    input: &[Sample<S>],
+) where
+    M: Measurement,
+    S: SampleRepr,
+    Sample<S>: GlideSample + ConvertFrom<Sample<f32>, RoundNearest>,
+    Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
+    TypedBenchPools: HasPool<<Sample<S> as GlideSample>::Pool>
+        + HasPool<<Sample<S> as GlideSample>::Positions>
+        + HasPool<<Sample<S> as GlideSample>::Output>,
+{
+    let out_max = build_typed_glide::<Sample<S>>(pools.clone(), 1.25).output_frames_max();
+    let mut native_out = vec![input[0]; out_max];
+    let mut adapted_out = vec![input[0]; out_max];
+    let mut single_in = vec![0.0_f32; input.len()];
+    let mut single_out = vec![0.0_f32; out_max];
+    let tail = &input[..consts::IRREGULAR];
+    group.bench_function("drain/native", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut stream = build_typed_glide::<Sample<S>>(pools.clone(), 1.25);
+                process_mono(&mut stream, input, &mut native_out);
+                stream
+            },
+            |stream| {
+                let flushed = flush_mono(stream, tail, &mut native_out);
+                let drained = drain_mono(stream, &mut native_out);
+                std::hint::black_box((flushed, drained, &native_out[..flushed.second()]));
+            },
+            BatchSize::PerIteration,
+        );
+    });
+    group.bench_function("drain/via_f32", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut stream = build_typed_glide::<f32>(pools.clone(), 1.25);
+                adapt_to_f32(input, &mut single_in);
+                process_mono(&mut stream, &single_in, &mut single_out);
+                stream
+            },
+            |stream| {
+                adapt_to_f32(tail, &mut single_in[..tail.len()]);
+                let flushed = flush_mono(stream, &single_in[..tail.len()], &mut single_out);
+                adapt_from_f32(
+                    &single_out[..flushed.second()],
+                    &mut adapted_out[..flushed.second()],
+                );
+                let drained = drain_mono(stream, &mut single_out);
+                std::hint::black_box((flushed, drained, &adapted_out[..flushed.second()]));
+            },
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+fn bench_rubato_adaptation(c: &mut Criterion, input: &[f64]) {
+    let pools = typed_pools();
+    let mut native = build_rubato_high::<f64>(pools.clone());
+    let mut adapted = build_rubato_high::<f32>(pools.clone());
+    let frames = native.input_frames_next();
+    let out_max = native.output_frames_max().max(adapted.output_frames_max());
+    let block = &input[..frames];
+    let mut native_out = vec![0.0_f64; out_max];
+    let mut adapted_out = vec![0.0_f64; out_max];
+    let mut single_in = vec![0.0_f32; frames];
+    let mut single_out = vec![0.0_f32; out_max];
+
+    let native_counts = process_mono(&mut native, block, &mut native_out);
+    adapt_f64_to_f32(block, &mut single_in);
+    let adapted_counts = process_mono(&mut adapted, &single_in, &mut single_out);
+    adapt_f32_to_f64(
+        &single_out[..adapted_counts.second()],
+        &mut adapted_out[..adapted_counts.second()],
+    );
+    assert_eq!(native_counts, adapted_counts);
+    for (&a, &b) in native_out[..native_counts.second()]
+        .iter()
+        .zip(&adapted_out[..adapted_counts.second()])
+    {
+        assert!((a - b).abs() < 1.0e-5);
+    }
+
+    let mut group = c.benchmark_group("resampler_adaptation/rubato_high_blackman_harris2/f64");
+    group.bench_function("startup/native", |b| {
+        b.iter(|| build_rubato_high::<f64>(pools.clone()));
+    });
+    group.bench_function("startup/via_f32", |b| {
+        b.iter(|| {
+            (
+                build_rubato_high::<f32>(pools.clone()),
+                vec![0.0_f32; frames],
+                vec![0.0_f32; out_max],
+            )
+        });
+    });
+    group.bench_function("steady/native", |b| {
+        b.iter(|| {
+            let counts = process_mono(&mut native, std::hint::black_box(block), &mut native_out);
+            std::hint::black_box((counts, &native_out[..counts.second()]));
+        });
+    });
+    group.bench_function("steady/via_f32", |b| {
+        b.iter(|| {
+            adapt_f64_to_f32(block, &mut single_in);
+            let counts = process_mono(&mut adapted, &single_in, &mut single_out);
+            adapt_f32_to_f64(
+                &single_out[..counts.second()],
+                &mut adapted_out[..counts.second()],
+            );
+            std::hint::black_box((counts, &adapted_out[..counts.second()]));
+        });
+    });
+    let tail = &block[..consts::IRREGULAR];
+    group.bench_function("drain/native", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut stream = build_rubato_high::<f64>(pools.clone());
+                let mut scratch = vec![0.0_f64; out_max];
+                flush_mono(&mut stream, tail, &mut scratch);
+                (stream, scratch)
+            },
+            |(stream, scratch)| {
+                let drained = drain_tail(stream, scratch);
+                assert!(drained > 0, "missing Rubato f64 tail");
+                std::hint::black_box(drained)
+            },
+            BatchSize::PerIteration,
+        );
+    });
+    group.bench_function("drain/via_f32", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut stream = build_rubato_high::<f32>(pools.clone());
+                let mut f32_in = vec![0.0_f32; tail.len()];
+                let mut f32_out = vec![0.0_f32; out_max];
+                let f64_out = vec![0.0_f64; out_max];
+                adapt_f64_to_f32(tail, &mut f32_in);
+                flush_mono(&mut stream, &f32_in, &mut f32_out);
+                (stream, f32_out, f64_out)
+            },
+            |(stream, f32_out, f64_out)| {
+                let drained = drain_tail_via_f32(stream, f32_out, f64_out);
+                assert!(drained > 0, "missing Rubato adapted tail");
+                std::hint::black_box(drained)
+            },
+            BatchSize::PerIteration,
+        );
+    });
+    group.finish();
+}
+
+fn read_rubato_sinc_batch<T, I>(interp: &I, wave: &[T], positions: &[f64], dst: &mut [T])
+where
+    T: rubato::Sample,
+    I: SincInterpolator<T>,
+{
+    let half = (interp.nbr_points() / 2).to_f64().expect("half taps");
+    let phases = interp.nbr_sincs();
+    let phases_f64 = phases.to_f64().expect("phases");
+    let phases_isize = isize::try_from(phases).expect("phases isize");
+    let shift = half - 1.0 + 1.0 / phases_f64;
+    for (out, &pos) in dst.iter_mut().zip(std::hint::black_box(positions)) {
+        let t = pos - shift;
+        let mut nearest = [(0_isize, 0_isize); 4];
+        get_nearest_times_4(t, phases_isize, &mut nearest);
+        let mut points = [T::coerce_from(0.0); 4];
+        for (point, (index, subindex)) in points.iter_mut().zip(nearest) {
+            let idx = usize::try_from(index).expect("non-negative sinc index");
+            let sub = usize::try_from(subindex).expect("non-negative sinc subindex");
+            *point = interp.get_sinc_interpolated(wave, idx, sub);
+        }
+        let frac = T::coerce_from((t * phases_f64).fract());
+        *out = interp_cubic(frac, &points);
+    }
+}
+
+fn bench_rubato_sinc_reads_typed<T>(c: &mut Criterion, name: &str)
+where
+    T: rubato::Sample + AvxSample + SseSample + NeonSample + ToPrimitive + Copy,
+{
+    const FRAMES: usize = 524_288;
+    const READS: usize = 8_192;
+    const TAPS: usize = 128;
+    const PHASES: usize = 256;
+    const CUTOFF: f32 = 0.95;
+
+    let pad = TAPS;
+    let mut wave = vec![T::coerce_from(0.0); FRAMES + 2 * pad];
+    for (idx, slot) in wave[pad..pad + FRAMES].iter_mut().enumerate() {
+        let angle = std::f64::consts::TAU * 997.0 * idx.to_f64().expect("frame") / 48_000.0;
+        *slot = T::coerce_from(angle.sin() * 0.5);
+    }
+    let scalar =
+        ScalarInterpolator::<T>::new(TAPS, PHASES, CUTOFF, WindowFunction::BlackmanHarris2);
+    let simd = make_interpolator::<T>(
+        TAPS,
+        1.0,
+        Some(CUTOFF),
+        PHASES,
+        WindowFunction::BlackmanHarris2,
+    );
+    let pad_f64 = pad.to_f64().expect("pad");
+    let span_f64 = (FRAMES - 4).to_f64().expect("span");
+    let sequential: Vec<f64> = (0..READS)
+        .map(|i| pad_f64 + (i.to_f64().expect("read") * 1.013) % span_f64)
+        .collect();
+    let scattered: Vec<f64> = (0..READS)
+        .map(|i| {
+            let frame = (i * 104_729) % (FRAMES - 4);
+            let frac = (i * 13 % 1024).to_f64().expect("frac") / 1024.0;
+            pad_f64 + frame.to_f64().expect("frame") + frac
+        })
+        .collect();
+
+    let mut group = c.benchmark_group(format!("resampler_reads/rubato_sinc_128/{name}"));
+    group.throughput(Throughput::Elements(READS.to_u64().expect("read count")));
+    for (case, positions) in [("sequential", &sequential), ("scattered", &scattered)] {
+        let mut control = vec![T::coerce_from(0.0); READS];
+        let mut candidate = vec![T::coerce_from(0.0); READS];
+        read_rubato_sinc_batch(&scalar, &wave, positions, &mut control);
+        read_rubato_sinc_batch(&simd, &wave, positions, &mut candidate);
+        for (&a, &b) in control.iter().zip(&candidate) {
+            let diff = (a.to_f64().expect("scalar") - b.to_f64().expect("simd")).abs();
+            assert!(diff < 1.0e-5, "rubato sinc parity drift {diff}");
+        }
+        group.bench_function(format!("{case}/scalar"), |b| {
+            b.iter(|| {
+                read_rubato_sinc_batch(&scalar, &wave, positions, &mut control);
+                std::hint::black_box(&control);
+            });
+        });
+        group.bench_function(format!("{case}/simd"), |b| {
+            b.iter(|| {
+                read_rubato_sinc_batch(&simd, &wave, positions, &mut candidate);
+                std::hint::black_box(&candidate);
+            });
+        });
+    }
+    group.finish();
+}
+
+struct GlideNativeState<S: SampleRepr>
+where
+    Sample<S>: GlideSample,
+{
+    resampler: GlideResampler<Sample<S>>,
+    input: Vec<Sample<S>>,
+    output: Vec<Sample<S>>,
+}
+
+impl<S: SampleRepr> GlideNativeState<S>
+where
+    Sample<S>: GlideSample,
+    TypedBenchPools: HasPool<<Sample<S> as GlideSample>::Pool>
+        + HasPool<<Sample<S> as GlideSample>::Positions>
+        + HasPool<<Sample<S> as GlideSample>::Output>,
+{
+    fn startup(pools: PoolRegion<TypedBenchPools>) -> Self {
+        Self {
+            resampler: build_typed_glide::<Sample<S>>(pools, 1.25),
+            input: Vec::new(),
+            output: Vec::new(),
+        }
+    }
+
+    fn prepared(
+        pools: PoolRegion<TypedBenchPools>,
+        full: &[Sample<S>],
+        warm: bool,
+        frames: usize,
+    ) -> Self {
+        let mut resampler = build_typed_glide::<Sample<S>>(pools, 1.25);
+        let mut output = vec![full[0]; resampler.output_frames_max()];
+        if warm {
+            process_mono(&mut resampler, full, &mut output);
+        }
+        Self {
+            resampler,
+            input: full[..frames].to_vec(),
+            output,
+        }
+    }
+
+    fn steady(&mut self) {
+        let counts = process_mono(&mut self.resampler, &self.input, &mut self.output);
+        std::hint::black_box((counts, &self.output[..counts.second()]));
+    }
+
+    fn ramp(&mut self) {
+        apply_glide(&mut self.resampler, 0.8);
+        self.steady();
+    }
+
+    fn drain(&mut self) {
+        let flushed = flush_mono(&mut self.resampler, &self.input, &mut self.output);
+        let drained = drain_mono(&mut self.resampler, &mut self.output);
+        std::hint::black_box((flushed, drained, &self.output[..flushed.second()]));
+    }
+}
+
+struct GlideAdaptedState<S: SampleRepr> {
+    resampler: GlideResampler<f32>,
+    input: Vec<Sample<S>>,
+    single_in: Vec<f32>,
+    single_out: Vec<f32>,
+    output: Vec<Sample<S>>,
+}
+
+impl<S: SampleRepr> GlideAdaptedState<S>
+where
+    Sample<S>: ConvertFrom<Sample<f32>, RoundNearest>,
+    Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
+{
+    fn startup(pools: PoolRegion<TypedBenchPools>) -> Self {
+        let resampler = build_typed_glide::<f32>(pools, 1.25);
+        let out_max = resampler.output_frames_max();
+        Self {
+            resampler,
+            input: Vec::new(),
+            single_in: vec![0.0_f32; consts::TYPED_BLOCK],
+            single_out: vec![0.0_f32; out_max],
+            output: Vec::new(),
+        }
+    }
+
+    fn prepared(
+        pools: PoolRegion<TypedBenchPools>,
+        full: &[Sample<S>],
+        warm: bool,
+        frames: usize,
+    ) -> Self {
+        let mut resampler = build_typed_glide::<f32>(pools, 1.25);
+        let out_max = resampler.output_frames_max();
+        let mut single_in = vec![0.0_f32; consts::TYPED_BLOCK];
+        let mut single_out = vec![0.0_f32; out_max];
+        if warm {
+            adapt_to_f32(full, &mut single_in);
+            process_mono(&mut resampler, &single_in, &mut single_out);
+        }
+        Self {
+            resampler,
+            input: full[..frames].to_vec(),
+            single_in: vec![0.0_f32; frames],
+            single_out,
+            output: vec![full[0]; out_max],
+        }
+    }
+
+    fn steady(&mut self) {
+        adapt_to_f32(&self.input, &mut self.single_in);
+        let counts = process_mono(&mut self.resampler, &self.single_in, &mut self.single_out);
+        adapt_from_f32(
+            &self.single_out[..counts.second()],
+            &mut self.output[..counts.second()],
+        );
+        std::hint::black_box((counts, &self.output[..counts.second()]));
+    }
+
+    fn ramp(&mut self) {
+        apply_glide(&mut self.resampler, 0.8);
+        self.steady();
+    }
+
+    fn drain(&mut self) {
+        adapt_to_f32(&self.input, &mut self.single_in);
+        let flushed = flush_mono(&mut self.resampler, &self.single_in, &mut self.single_out);
+        adapt_from_f32(
+            &self.single_out[..flushed.second()],
+            &mut self.output[..flushed.second()],
+        );
+        let drained = drain_mono(&mut self.resampler, &mut self.single_out);
+        std::hint::black_box((flushed, drained, &self.output[..flushed.second()]));
+    }
+}
+
+enum TypedGlideWorkload {
+    I64Native(GlideNativeState<i64>),
+    I64ViaF32(GlideAdaptedState<i64>),
+    F64Native(GlideNativeState<f64>),
+    F64ViaF32(GlideAdaptedState<f64>),
+}
+
+fn typed_wave_f64(frames: usize) -> Vec<Sample<f64>> {
+    (0..frames)
+        .map(|i| {
+            let level = (i.to_f64().expect("frame") * 0.017).sin() * 0.5;
+            Sample::<f64>::new(level).expect("wave")
+        })
+        .collect()
+}
+
+fn typed_wave_i64(frames: usize) -> Vec<Sample<i64>> {
+    typed_wave_f64(frames)
+        .into_iter()
+        .map(|x| x.try_convert(RoundNearest).expect("i64 wave"))
+        .collect()
+}
+
+fn build_typed_glide_workload(
+    case: usize,
+    pools: PoolRegion<TypedBenchPools>,
+    warm: bool,
+    tail_only: bool,
+) -> TypedGlideWorkload {
+    let frames = if tail_only {
+        consts::IRREGULAR
+    } else {
+        consts::TYPED_BLOCK
+    };
+    match case {
+        0 => TypedGlideWorkload::I64Native(GlideNativeState::prepared(
+            pools,
+            &typed_wave_i64(consts::TYPED_BLOCK),
+            warm,
+            frames,
+        )),
+        1 => TypedGlideWorkload::I64ViaF32(GlideAdaptedState::prepared(
+            pools,
+            &typed_wave_i64(consts::TYPED_BLOCK),
+            warm,
+            frames,
+        )),
+        2 => TypedGlideWorkload::F64Native(GlideNativeState::prepared(
+            pools,
+            &typed_wave_f64(consts::TYPED_BLOCK),
+            warm,
+            frames,
+        )),
+        _ => TypedGlideWorkload::F64ViaF32(GlideAdaptedState::prepared(
+            pools,
+            &typed_wave_f64(consts::TYPED_BLOCK),
+            warm,
+            frames,
+        )),
+    }
+}
+
+fn run_typed_glide_steady(mut workload: TypedGlideWorkload) -> TypedGlideWorkload {
+    match &mut workload {
+        TypedGlideWorkload::I64Native(state) => state.steady(),
+        TypedGlideWorkload::I64ViaF32(state) => state.steady(),
+        TypedGlideWorkload::F64Native(state) => state.steady(),
+        TypedGlideWorkload::F64ViaF32(state) => state.steady(),
+    }
+    workload
+}
+
+fn run_typed_glide_ramp(mut workload: TypedGlideWorkload) -> TypedGlideWorkload {
+    match &mut workload {
+        TypedGlideWorkload::I64Native(state) => state.ramp(),
+        TypedGlideWorkload::I64ViaF32(state) => state.ramp(),
+        TypedGlideWorkload::F64Native(state) => state.ramp(),
+        TypedGlideWorkload::F64ViaF32(state) => state.ramp(),
+    }
+    workload
+}
+
+fn run_typed_glide_drain(mut workload: TypedGlideWorkload) -> TypedGlideWorkload {
+    match &mut workload {
+        TypedGlideWorkload::I64Native(state) => state.drain(),
+        TypedGlideWorkload::I64ViaF32(state) => state.drain(),
+        TypedGlideWorkload::F64Native(state) => state.drain(),
+        TypedGlideWorkload::F64ViaF32(state) => state.drain(),
+    }
+    workload
+}
+
+struct TypedStartupSetup {
+    case: usize,
+    pools: PoolRegion<TypedBenchPools>,
+}
+
+fn typed_glide_startup_prepare(case: usize) -> TypedStartupSetup {
+    TypedStartupSetup {
+        case,
+        pools: typed_pools(),
+    }
+}
+
+fn typed_glide_steady_prepare(case: usize) -> TypedGlideWorkload {
+    build_typed_glide_workload(case, typed_pools(), true, false)
+}
+
+fn typed_glide_ramp_prepare(case: usize) -> TypedGlideWorkload {
+    build_typed_glide_workload(case, typed_pools(), false, false)
+}
+
+fn typed_glide_drain_prepare(case: usize) -> TypedGlideWorkload {
+    build_typed_glide_workload(case, typed_pools(), true, true)
+}
+
+#[metabench::benchmark(TYPED_GLIDE_STARTUP, "resampler_adaptation/glide_quadratic_rbj", "startup", gungraun_setup = typed_glide_startup_prepare)]
+#[bench::i64_native(0_usize)]
+#[bench::i64_via_f32(1_usize)]
+#[bench::f64_native(2_usize)]
+#[bench::f64_via_f32(3_usize)]
+fn native_typed_glide_startup(setup: TypedStartupSetup) -> TypedGlideWorkload {
+    match setup.case {
+        0 => TypedGlideWorkload::I64Native(GlideNativeState::startup(setup.pools)),
+        1 => TypedGlideWorkload::I64ViaF32(GlideAdaptedState::startup(setup.pools)),
+        2 => TypedGlideWorkload::F64Native(GlideNativeState::startup(setup.pools)),
+        _ => TypedGlideWorkload::F64ViaF32(GlideAdaptedState::startup(setup.pools)),
+    }
+}
+
+#[metabench::benchmark(TYPED_GLIDE_STEADY, "resampler_adaptation/glide_quadratic_rbj", "steady", gungraun_setup = typed_glide_steady_prepare)]
+#[bench::i64_native(0_usize)]
+#[bench::i64_via_f32(1_usize)]
+#[bench::f64_native(2_usize)]
+#[bench::f64_via_f32(3_usize)]
+fn native_typed_glide_steady(workload: TypedGlideWorkload) -> TypedGlideWorkload {
+    run_typed_glide_steady(workload)
+}
+
+#[metabench::benchmark(TYPED_GLIDE_RAMP, "resampler_adaptation/glide_quadratic_rbj", "glide", gungraun_setup = typed_glide_ramp_prepare)]
+#[bench::i64_native(0_usize)]
+#[bench::i64_via_f32(1_usize)]
+#[bench::f64_native(2_usize)]
+#[bench::f64_via_f32(3_usize)]
+fn native_typed_glide_ramp(workload: TypedGlideWorkload) -> TypedGlideWorkload {
+    run_typed_glide_ramp(workload)
+}
+
+#[metabench::benchmark(TYPED_GLIDE_DRAIN, "resampler_adaptation/glide_quadratic_rbj", "drain", gungraun_setup = typed_glide_drain_prepare)]
+#[bench::i64_native(0_usize)]
+#[bench::i64_via_f32(1_usize)]
+#[bench::f64_native(2_usize)]
+#[bench::f64_via_f32(3_usize)]
+fn native_typed_glide_drain(workload: TypedGlideWorkload) -> TypedGlideWorkload {
+    run_typed_glide_drain(workload)
+}
+
+enum TypedRubatoWorkload {
+    F64Native {
+        resampler: RubatoResampler<f64>,
+        input: Vec<f64>,
+        output: Vec<f64>,
+    },
+    F64ViaF32 {
+        resampler: RubatoResampler<f32>,
+        input: Vec<f64>,
+        single_in: Vec<f32>,
+        single_out: Vec<f32>,
+        output: Vec<f64>,
+    },
+}
+
+fn build_typed_rubato_workload(
+    case: usize,
+    pools: PoolRegion<TypedBenchPools>,
+    prime_drain: bool,
+) -> TypedRubatoWorkload {
+    let input: Vec<f64> = typed_wave_f64(consts::TYPED_BLOCK)
+        .into_iter()
+        .map(Sample::get)
+        .collect();
+    if case == 0 {
+        let mut resampler = build_rubato_high::<f64>(pools);
+        let frames = resampler.input_frames_next();
+        let mut output = vec![0.0_f64; resampler.output_frames_max()];
+        if prime_drain {
+            flush_mono(&mut resampler, &input[..consts::IRREGULAR], &mut output);
+        } else {
+            process_mono(&mut resampler, &input[..frames], &mut output);
+        }
+        TypedRubatoWorkload::F64Native {
+            resampler,
+            input: input[..frames].to_vec(),
+            output,
+        }
+    } else {
+        let mut resampler = build_rubato_high::<f32>(pools);
+        let frames = resampler.input_frames_next();
+        let out_max = resampler.output_frames_max();
+        let mut single_in = vec![0.0_f32; frames];
+        let mut single_out = vec![0.0_f32; out_max];
+        if prime_drain {
+            adapt_f64_to_f32(
+                &input[..consts::IRREGULAR],
+                &mut single_in[..consts::IRREGULAR],
+            );
+            flush_mono(
+                &mut resampler,
+                &single_in[..consts::IRREGULAR],
+                &mut single_out,
+            );
+        } else {
+            adapt_f64_to_f32(&input[..frames], &mut single_in);
+            process_mono(&mut resampler, &single_in, &mut single_out);
+        }
+        TypedRubatoWorkload::F64ViaF32 {
+            resampler,
+            input: input[..frames].to_vec(),
+            single_in,
+            single_out,
+            output: vec![0.0_f64; out_max],
+        }
+    }
+}
+
+fn typed_rubato_startup_prepare(case: usize) -> TypedStartupSetup {
+    TypedStartupSetup {
+        case,
+        pools: typed_pools(),
+    }
+}
+
+fn typed_rubato_steady_prepare(case: usize) -> TypedRubatoWorkload {
+    build_typed_rubato_workload(case, typed_pools(), false)
+}
+
+fn typed_rubato_drain_prepare(case: usize) -> TypedRubatoWorkload {
+    build_typed_rubato_workload(case, typed_pools(), true)
+}
+
+#[metabench::benchmark(TYPED_RUBATO_STARTUP, "resampler_adaptation/rubato_high_blackman_harris2", "startup", gungraun_setup = typed_rubato_startup_prepare)]
+#[bench::f64_native(0_usize)]
+#[bench::f64_via_f32(1_usize)]
+fn native_typed_rubato_startup(setup: TypedStartupSetup) -> TypedRubatoWorkload {
+    if setup.case == 0 {
+        TypedRubatoWorkload::F64Native {
+            resampler: build_rubato_high::<f64>(setup.pools),
+            input: Vec::new(),
+            output: Vec::new(),
+        }
+    } else {
+        let resampler = build_rubato_high::<f32>(setup.pools);
+        let frames = resampler.input_frames_next();
+        let out_max = resampler.output_frames_max();
+        TypedRubatoWorkload::F64ViaF32 {
+            resampler,
+            input: Vec::new(),
+            single_in: vec![0.0_f32; frames],
+            single_out: vec![0.0_f32; out_max],
+            output: Vec::new(),
+        }
+    }
+}
+
+#[metabench::benchmark(TYPED_RUBATO_STEADY, "resampler_adaptation/rubato_high_blackman_harris2", "steady", gungraun_setup = typed_rubato_steady_prepare)]
+#[bench::f64_native(0_usize)]
+#[bench::f64_via_f32(1_usize)]
+fn native_typed_rubato_steady(mut workload: TypedRubatoWorkload) -> TypedRubatoWorkload {
+    match &mut workload {
+        TypedRubatoWorkload::F64Native {
+            resampler,
+            input,
+            output,
+        } => {
+            let counts = process_mono(resampler, input, output);
+            std::hint::black_box((counts, &output[..counts.second()]));
+        }
+        TypedRubatoWorkload::F64ViaF32 {
+            resampler,
+            input,
+            single_in,
+            single_out,
+            output,
+        } => {
+            adapt_f64_to_f32(input, single_in);
+            let counts = process_mono(resampler, single_in, single_out);
+            adapt_f32_to_f64(
+                &single_out[..counts.second()],
+                &mut output[..counts.second()],
+            );
+            std::hint::black_box((counts, &output[..counts.second()]));
+        }
+    }
+    workload
+}
+
+#[metabench::benchmark(TYPED_RUBATO_DRAIN, "resampler_adaptation/rubato_high_blackman_harris2", "drain", gungraun_setup = typed_rubato_drain_prepare)]
+#[bench::f64_native(0_usize)]
+#[bench::f64_via_f32(1_usize)]
+fn native_typed_rubato_drain(mut workload: TypedRubatoWorkload) -> TypedRubatoWorkload {
+    match &mut workload {
+        TypedRubatoWorkload::F64Native {
+            resampler, output, ..
+        } => {
+            let drained = drain_tail(resampler, output);
+            assert!(drained > 0, "missing Rubato f64 tail");
+            std::hint::black_box(drained);
+        }
+        TypedRubatoWorkload::F64ViaF32 {
+            resampler,
+            single_out,
+            output,
+            ..
+        } => {
+            let drained = drain_tail_via_f32(resampler, single_out, output);
+            assert!(drained > 0, "missing Rubato adapted tail");
+            std::hint::black_box(drained);
+        }
+    }
+    workload
 }
 
 fn bench_glide_reads(c: &mut Criterion) {
@@ -1082,22 +1984,27 @@ fn native_precision_controls(c: &mut Criterion) {
     bench_adaptation::<f64, f32>(c, "f64_to_f32", double);
     bench_adaptation::<f32, f64>(c, "f32_to_f64", single);
     bench_adaptation::<f32, i64>(c, "f32_to_i64", single);
-    let wave: Vec<_> = (0..consts::TYPED_BLOCK)
-        .map(|i| {
-            let level = (i.to_f64().expect("frame") * 0.017).sin() * 0.5;
-            Sample::<f64>::new(level).expect("wave")
-        })
+    let wave = typed_wave_f64(consts::TYPED_BLOCK);
+    let raw_wave: Vec<f64> = wave.iter().copied().map(Sample::get).collect();
+    let pcm16: Vec<Sample<i16>> = wave
+        .iter()
+        .map(|&x| x.try_convert(RoundNearest).expect("i16 code"))
         .collect();
     let codes: Vec<Sample<i64>> = wave
         .iter()
         .map(|&x| x.try_convert(RoundNearest).expect("code"))
         .collect();
-    bench_glide_adaptation(c, "f64", &wave);
-    bench_glide_adaptation(c, "i64", &codes);
+    bench_glide_adaptation(c, "i16", &pcm16, 1.0e-4);
+    bench_glide_adaptation(c, "f64", &wave, 1.0e-5);
+    bench_glide_adaptation(c, "i64", &codes, 1.0e-5);
+    bench_rubato_adaptation(c, &raw_wave);
     bench_glide_reads(c);
+    bench_rubato_sinc_reads_typed::<f32>(c, "f32");
+    bench_rubato_sinc_reads_typed::<f64>(c, "f64");
     bench_tap_reads(c);
     bench_rubato_partitions(c);
     bench_glide_paths(c, "f32", 0.25_f32);
+    bench_glide_paths(c, "i16", pcm16[0]);
     bench_glide_paths(c, "i64", integer);
     bench_glide_paths(c, "f64", double);
     bench_rubato_high(c, "f32", 0.25_f32, 0.0_f32);

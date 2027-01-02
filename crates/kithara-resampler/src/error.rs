@@ -13,6 +13,23 @@ pub enum ResamplerBuildError {
         bits: u16,
     },
 
+    #[error(
+        "resampler backend {backend} accepts {domain:?} {bits}-bit PCM without native precision"
+    )]
+    UnqualifiedPrecision {
+        backend: &'static str,
+        domain: kithara_sample::SampleDomain,
+        bits: u16,
+    },
+
+    #[error("resampler backend {backend} reports {state:?} dither for {domain:?} {bits}-bit PCM")]
+    HiddenDither {
+        backend: &'static str,
+        domain: kithara_sample::SampleDomain,
+        bits: u16,
+        state: crate::BackendDither,
+    },
+
     #[error("invalid {resource} sample rate for resampler: {rate}")]
     InvalidSampleRate { resource: &'static str, rate: u32 },
 

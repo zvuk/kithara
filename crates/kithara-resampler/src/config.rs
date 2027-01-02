@@ -7,7 +7,9 @@ use kithara_bufpool::{PoolKey, PoolRegion};
 use kithara_config::Config;
 use serde::Deserialize;
 
-use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerMode};
+use crate::{
+    DitherRoute, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerMode,
+};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +66,8 @@ pub struct ResamplerSettings<S> {
     pub options: ResamplerOptions,
     #[config(skip = "used to prepare the resampler", builder(default))]
     pub quality: ResamplerQuality,
+    #[config(skip = "route dither contract for preparation", builder(default))]
+    pub dither: DitherRoute,
 }
 
 impl<S> fmt::Debug for ResamplerSettings<S> {
@@ -74,6 +78,7 @@ impl<S> fmt::Debug for ResamplerSettings<S> {
             .field("mode", &self.mode)
             .field("options", &self.options)
             .field("quality", &self.quality)
+            .field("dither", &self.dither)
             .finish_non_exhaustive()
     }
 }
@@ -84,8 +89,8 @@ impl<S> ResamplerSettings<S> {
     /// # Errors
     ///
     /// Returns [`ResamplerBuildError`] when the selected backend does not
-    /// support the requested placement or mode, or when numeric tunables are
-    /// invalid.
+    /// support the requested placement, mode, precision, or dither route, or
+    /// when numeric tunables are invalid.
     pub fn validate<B, T, K: PoolKey, P: PoolKey, O: PoolKey>(
         &self,
         backend: &B,
@@ -93,7 +98,8 @@ impl<S> ResamplerSettings<S> {
     where
         B: ResamplerBackend<T, K, P, O>,
     {
-        validate_settings(backend.name(), backend.capabilities(), self)
+        validate_settings(backend.name(), backend.capabilities(), self)?;
+        backend.validate_binding(self.dither)
     }
 }
 
@@ -216,15 +222,20 @@ fn validate_ratio(resource: &'static str, ratio: f64) -> Result<(), ResamplerBui
 
 #[cfg(test)]
 mod tests {
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::{
+        any::TypeId,
+        num::{NonZeroU32, NonZeroUsize},
+    };
 
     use kithara_bufpool::HasPool;
+    use kithara_sample::{SampleDomain, SampleRepr};
     use kithara_test_utils::kithara;
 
     use crate::{
-        ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerConfig,
-        ResamplerMode, ResamplerOptions, ResamplerSettings,
+        BackendDither, DitherRoute, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities,
+        ResamplerConfig, ResamplerMode, ResamplerOptions, ResamplerSettings,
         backend::NoResampler,
+        create_resampler,
         test_pools::{TestPools, pools},
     };
 
@@ -265,6 +276,63 @@ mod tests {
         fn name(&self) -> &'static str {
             "test"
         }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct QuantizedBackend {
+        precision_qualified: bool,
+        dither: BackendDither,
+    }
+
+    impl ResamplerBackend for QuantizedBackend {
+        type Resampler = NoResampler;
+
+        fn build<S>(
+            &self,
+            settings: &ResamplerSettings<S>,
+        ) -> Result<Self::Resampler, ResamplerBuildError>
+        where
+            S: HasPool<f32>,
+        {
+            settings.validate(self)?;
+            Ok(NoResampler)
+        }
+
+        fn capabilities(&self) -> ResamplerCapabilities {
+            ResamplerCapabilities::FIXED_RATIO | ResamplerCapabilities::STANDALONE
+        }
+
+        fn dither_state<R: SampleRepr>(&self) -> BackendDither {
+            self.dither
+        }
+
+        fn name(&self) -> &'static str {
+            "quantized-probe"
+        }
+
+        fn supports_format<R: SampleRepr>(&self) -> bool {
+            TypeId::of::<R>() == TypeId::of::<i16>() || TypeId::of::<R>() == TypeId::of::<f64>()
+        }
+
+        fn supports_precision<R: SampleRepr>(&self) -> bool {
+            self.precision_qualified && self.supports_format::<R>()
+        }
+
+        fn validate_binding(&self, dither: DitherRoute) -> Result<(), ResamplerBuildError> {
+            self.validate_route::<i16>(dither)
+        }
+    }
+
+    fn fixed_settings(dither: DitherRoute) -> ResamplerSettings<TestPools> {
+        ResamplerSettings::builder()
+            .channels(stereo())
+            .mode(ResamplerMode::FixedRatio {
+                source_sample_rate: sample_rate(44_100),
+                target_sample_rate: sample_rate(48_000),
+            })
+            .dither(dither)
+            .pools(pools())
+            .build()
     }
 
     fn sample_rate(value: u32) -> NonZeroU32 {
@@ -378,15 +446,118 @@ mod tests {
 
     #[kithara::test(native)]
     fn absent_backend_declares_no_pcm_format() {
+        assert!(!crate::NoResamplerBackend.supports_precision::<f32>());
         assert!(crate::NoResamplerBackend.validate_format::<f32>().is_err());
         assert!(crate::NoResamplerBackend.validate_format::<i64>().is_err());
+    }
+
+    #[kithara::test(native)]
+    fn hidden_dither_is_rejected_unless_disabled_or_allowed() {
+        for state in [BackendDither::Active, BackendDither::Unverified] {
+            let backend = QuantizedBackend {
+                precision_qualified: true,
+                dither: state,
+            };
+            for route in [DitherRoute::Forbidden, DitherRoute::DeviceEdge] {
+                assert!(matches!(
+                    backend.validate_route::<i16>(route),
+                    Err(ResamplerBuildError::HiddenDither {
+                        backend: "quantized-probe",
+                        domain: SampleDomain::SignedInt,
+                        bits: 16,
+                        state: actual,
+                    }) if actual == state
+                ));
+                let config = ResamplerConfig::builder()
+                    .backend(backend)
+                    .settings(fixed_settings(route))
+                    .build();
+                assert!(matches!(
+                    create_resampler(&config),
+                    Err(ResamplerBuildError::HiddenDither { state: actual, .. }) if actual == state
+                ));
+            }
+            let allowed = ResamplerConfig::builder()
+                .backend(backend)
+                .settings(fixed_settings(DitherRoute::Allowed))
+                .build();
+            assert!(create_resampler(&allowed).is_ok());
+        }
+
+        let disabled = QuantizedBackend {
+            precision_qualified: true,
+            dither: BackendDither::Disabled,
+        };
+        for route in [
+            DitherRoute::Forbidden,
+            DitherRoute::DeviceEdge,
+            DitherRoute::Allowed,
+        ] {
+            disabled
+                .validate_route::<i16>(route)
+                .expect("disabled dither must pass");
+            let config = ResamplerConfig::builder()
+                .backend(disabled)
+                .settings(fixed_settings(route))
+                .build();
+            assert!(create_resampler(&config).is_ok());
+        }
+    }
+
+    #[kithara::test(native)]
+    fn supported_io_format_without_qualified_precision_is_rejected() {
+        let backend = QuantizedBackend {
+            precision_qualified: false,
+            dither: BackendDither::Disabled,
+        };
+        assert!(backend.supports_format::<f64>());
+        assert!(!backend.supports_precision::<f64>());
+        assert!(matches!(
+            backend.validate_format::<f64>(),
+            Err(ResamplerBuildError::UnqualifiedPrecision {
+                backend: "quantized-probe",
+                domain: SampleDomain::Float,
+                bits: 64,
+            })
+        ));
+        assert!(matches!(
+            backend.validate_route::<i16>(DitherRoute::Allowed),
+            Err(ResamplerBuildError::UnqualifiedPrecision {
+                backend: "quantized-probe",
+                domain: SampleDomain::SignedInt,
+                bits: 16,
+            })
+        ));
+        assert!(matches!(
+            backend.validate_format::<i64>(),
+            Err(ResamplerBuildError::UnsupportedFormat {
+                backend: "quantized-probe",
+                domain: SampleDomain::SignedInt,
+                bits: 64,
+            })
+        ));
+        let config = ResamplerConfig::builder()
+            .backend(backend)
+            .settings(fixed_settings(DitherRoute::Allowed))
+            .build();
+        assert!(matches!(
+            create_resampler(&config),
+            Err(ResamplerBuildError::UnqualifiedPrecision { .. })
+        ));
     }
 
     #[kithara::test(platform = apple, native)]
     fn apple_rejects_unqualified_precision_before_creation() {
         let backend = crate::apple::AppleAudioConverterBackend::new();
+        assert!(backend.supports_precision::<f32>());
+        assert!(!backend.supports_precision::<f64>());
+        assert_eq!(backend.dither_state::<f32>(), BackendDither::Disabled);
         backend.validate_format::<f32>().expect("native format");
+        backend
+            .validate_route::<f32>(DitherRoute::DeviceEdge)
+            .expect("device-edge dither route");
         assert!(backend.validate_format::<f64>().is_err());
+        assert!(backend.validate_format::<i16>().is_err());
         assert!(backend.validate_format::<i64>().is_err());
     }
 }
