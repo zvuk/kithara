@@ -106,10 +106,10 @@ pub trait ResamplerBackend<
         let state = self.dither_state::<R>();
         if !dither.allows_internal_dither() && state != BackendDither::Disabled {
             return Err(ResamplerBuildError::HiddenDither {
+                state,
                 backend: self.name(),
                 domain: R::DOMAIN,
                 bits: R::BIT_DEPTH,
-                state,
             });
         }
         Ok(())
