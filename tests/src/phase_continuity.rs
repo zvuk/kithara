@@ -3,13 +3,16 @@
 use std::f64::consts::{PI, TAU};
 
 use kithara::{
-    audio::{AudioControl, AudioRead, ReadOutcome},
+    abr::AbrHandle,
+    audio::{AudioControl, AudioRead, AudioSession, ChunkOutcome},
     events::EventBus,
     platform::{
+        flash::ambient_snapshot,
         thread::paced_backoff,
         time::{Duration, sleep},
+        tokio::task::yield_runnable,
     },
-    signal::SourceSpan,
+    signal::{AudioChunk, AudioSpec, SourceSpan},
     stream::{Stream, StreamType},
 };
 use kithara_test_utils::Xorshift64;
@@ -114,26 +117,18 @@ pub fn measure_phase_rad_window(mono: &[f64], delta_rad: f64) -> (f64, f64) {
 
 /// `flash(true)` keeps `paced_backoff` on the virtual clock instead of sleeping 1 ms.
 #[kithara::flash(true)]
-fn read_block<T>(
+fn read_chunk<T>(
     audio: &mut LaneAudio<Stream<T>, TestPools>,
-    buf: &mut [f32],
     label: &str,
-) -> Option<(usize, SourceSpan)>
+) -> Option<Box<AudioChunk>>
 where
     T: StreamType<Events = EventBus>,
 {
     let mut retries = 0usize;
     loop {
-        match audio.read(buf) {
-            Ok(ReadOutcome::Frames {
-                count, source_span, ..
-            }) => {
-                return Some((
-                    count.get(),
-                    source_span.expect("phase read has source geometry"),
-                ));
-            }
-            Ok(ReadOutcome::Pending { .. }) => {
+        match audio.next_chunk() {
+            Ok(ChunkOutcome::Chunk(chunk)) => return Some(chunk),
+            Ok(ChunkOutcome::Pending { .. }) => {
                 retries += 1;
                 assert!(
                     retries < READ_PENDING_RETRIES,
@@ -141,31 +136,20 @@ where
                 );
                 paced_backoff(READ_PENDING_POLL);
             }
-            Ok(ReadOutcome::Eof { .. }) => return None,
+            Ok(ChunkOutcome::Eof { .. }) => return None,
             Err(e) => panic!("{label}: read error: {e}"),
         }
     }
 }
 
-/// Retries reads instead of awaiting `OutputAvailable` to avoid draining events.
+/// Retries chunk reads instead of awaiting `OutputAvailable` to avoid draining events.
 #[kithara::flash(true)]
-pub async fn read_block_async<A: AudioRead>(
-    audio: &mut A,
-    buf: &mut [f32],
-    label: &str,
-) -> Option<(usize, SourceSpan)> {
+pub async fn read_chunk_async<A: AudioRead>(audio: &mut A, label: &str) -> Option<Box<AudioChunk>> {
     let mut retries = 0usize;
     loop {
-        match audio.read(buf) {
-            Ok(ReadOutcome::Frames {
-                count, source_span, ..
-            }) => {
-                return Some((
-                    count.get(),
-                    source_span.expect("phase read has source geometry"),
-                ));
-            }
-            Ok(ReadOutcome::Pending { reason, .. }) => {
+        match audio.next_chunk() {
+            Ok(ChunkOutcome::Chunk(chunk)) => return Some(chunk),
+            Ok(ChunkOutcome::Pending { reason, .. }) => {
                 retries += 1;
                 assert!(
                     retries < READ_PENDING_RETRIES,
@@ -174,15 +158,31 @@ pub async fn read_block_async<A: AudioRead>(
                 );
                 sleep(READ_PENDING_POLL).await;
             }
-            Ok(ReadOutcome::Eof { .. }) => return None,
+            Ok(ChunkOutcome::Eof { .. }) => return None,
             Err(e) => panic!("{label}: read error: {e}"),
         }
     }
 }
 
+fn chunk_frames(chunk: &AudioChunk, chan: usize, label: &str) -> u64 {
+    assert_eq!(
+        chunk.samples.len() % chan,
+        0,
+        "{label}: PCM sample count is not a whole number of frames",
+    );
+    let pcm_frames = (chunk.samples.len() / chan) as u64;
+    assert_eq!(
+        u64::from(chunk.meta.frames),
+        pcm_frames,
+        "{label}: chunk metadata frame count differs from PCM samples",
+    );
+    pcm_frames
+}
+
 pub fn check_source_continuity(
-    previous: &mut Option<SourceSpan>,
+    previous: &mut Option<(SourceSpan, Duration)>,
     span: SourceSpan,
+    origin: Duration,
     frames: u64,
     sine: SinePhaseSpec,
     label: &str,
@@ -218,22 +218,24 @@ pub fn check_source_continuity(
             .expect("unity endpoint ratio"),
         "{label}: source clock does not advance one frame per PCM frame",
     );
-    if let Some(prior) = *previous {
-        let (prior_end, prior_denominator) = prior
-            .source_ratio_at(prior.output_frames())
-            .expect("previous source end");
+    let spec = AudioSpec::mono(span.sample_rate());
+    let start_content =
+        spec.elapsed_since(origin, span.position_at(0).expect("exact source start"));
+    if let Some((prior, prior_origin)) = *previous {
+        let prior_spec = AudioSpec::mono(prior.sample_rate());
+        let prior_end = prior_spec.elapsed_since(
+            prior_origin,
+            prior
+                .position_at(prior.output_frames())
+                .expect("previous source end"),
+        );
         assert_eq!(
-            prior_end
-                .checked_mul(denominator.get())
-                .expect("previous source endpoint ratio"),
-            start
-                .checked_mul(prior_denominator.get())
-                .expect("next source endpoint ratio"),
-            "{label}: source clock is discontinuous: {prior:?} -> {span:?}",
+            prior_end, start_content,
+            "{label}: source clock is discontinuous: {prior:?} (origin {prior_origin:?}) -> {span:?} (origin {origin:?})",
         );
     }
-    *previous = Some(span);
-    span.seconds_at(0).expect("exact source time")
+    *previous = Some((span, origin));
+    start_content.as_secs_f64()
 }
 
 #[kithara::flash(true)]
@@ -321,7 +323,6 @@ where
     let chan = sine.channels as usize;
     let total_frames = total_frames_truth.saturating_sub(SAFETY_END_MARGIN_FRAMES);
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
-    let mut buf = vec![0.0_f32; want_samples];
     let mut consumed: u64 = 0;
     let mut next_scan_at: u64 = E2E_SCAN_INTERVAL_FRAMES;
     let mut previous = None;
@@ -329,17 +330,29 @@ where
     let mut drifts: Vec<PhaseDrift> = Vec::new();
 
     while consumed < total_frames {
-        let Some((n, span)) = read_block(audio, &mut buf, &format!("e2e@frame{consumed}")) else {
+        let Some(chunk) = read_chunk(audio, &format!("e2e@frame{consumed}")) else {
             break;
         };
-        let frames_this_read = (n / chan) as u64;
-        let source_seconds =
-            check_source_continuity(&mut previous, span, frames_this_read, sine, "e2e phase");
+        let span = chunk
+            .meta
+            .source_geometry()
+            .expect("phase read has source geometry");
+        let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
+        let frames_this_read = chunk_frames(&chunk, chan, "e2e phase");
+        let source_seconds = check_source_continuity(
+            &mut previous,
+            span,
+            origin,
+            frames_this_read,
+            sine,
+            "e2e phase",
+        );
+        let window = chunk.samples.len().min(want_samples);
         if consumed >= next_scan_at
             && let Some(drift) = check_against_previous(
                 &mut anchor,
                 source_seconds,
-                &buf[..n],
+                &chunk.samples[..window],
                 chan,
                 sine,
                 "e2e phase",
@@ -370,7 +383,6 @@ where
     let chan = sine.channels as usize;
     let max_seek_secs = total_secs - 1.0;
     let want_samples = READ_FRAMES_AFTER_SEEK * chan;
-    let mut buf = vec![0.0_f32; want_samples];
     let mut rng = Xorshift64::new(rng_seed);
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
@@ -383,22 +395,64 @@ where
             .unwrap_or_else(|e| panic!("seek #{i} to {pos_secs:.3}s failed: {e}"));
         on_seek(i);
         let label = format!("seek#{i}@{pos_secs:.3}s");
-        let (n, span) = read_block(audio, &mut buf, &label)
+        let chunk = read_chunk(audio, &label)
             .unwrap_or_else(|| panic!("{label}: unexpected EOF immediately after seek"));
+        let span = chunk
+            .meta
+            .source_geometry()
+            .expect("phase read has source geometry");
+        let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
+        let frames_this_read = chunk_frames(&chunk, chan, &label);
         assert_eq!(
             span.position_at(0),
             Some(requested),
             "{label}: wrong seek entry"
         );
         let source_seconds =
-            check_source_continuity(&mut None, span, (n / chan) as u64, sine, &label);
-        if let Some(drift) =
-            check_against_previous(&mut anchor, source_seconds, &buf[..n], chan, sine, &label)
-        {
+            check_source_continuity(&mut None, span, origin, frames_this_read, sine, &label);
+        let window = chunk.samples.len().min(want_samples);
+        if let Some(drift) = check_against_previous(
+            &mut anchor,
+            source_seconds,
+            &chunk.samples[..window],
+            chan,
+            sine,
+            &label,
+        ) {
             drifts.push(drift);
         }
     }
     drifts
+}
+
+#[derive(Debug, Default)]
+pub struct ScriptedScanOutcome {
+    pub drifts: Vec<PhaseDrift>,
+    pub measured_variants: Vec<usize>,
+    pub seam_transitions: Vec<(usize, usize)>,
+}
+
+async fn pace_scripted_chunk(
+    pace: Option<Duration>,
+    pending_target: Option<usize>,
+    abr: Option<&AbrHandle>,
+    chunk: &AudioChunk,
+    frames_this_read: u64,
+) {
+    let switch_pending = pending_target
+        .is_some_and(|target| abr.and_then(AbrHandle::current_variant_index) != Some(target));
+    if let Some(p) = pace {
+        consumer_pace(p).await;
+    } else if switch_pending {
+        let duration = chunk
+            .meta
+            .spec
+            .duration_for(frames_this_read)
+            .expect("PCM chunk duration fits Duration");
+        consumer_pace(duration).await;
+    } else {
+        yield_runnable().await;
+    }
 }
 
 /// Walks `[(payload, seek_fraction)]` with one shared sine-phase anchor.
@@ -409,10 +463,10 @@ pub async fn scripted_phase_scan<T, S, F>(
     scenario: &[(S, f64)],
     pace: Option<Duration>,
     mut switch: F,
-) -> Vec<PhaseDrift>
+) -> ScriptedScanOutcome
 where
     T: StreamType<Events = EventBus>,
-    F: FnMut(&S),
+    F: FnMut(&S) -> Option<usize>,
 {
     assert!(
         !scenario.is_empty(),
@@ -427,10 +481,13 @@ where
             .min(max_seek_frame)
     };
 
+    let abr = audio.abr_handle();
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
-    let mut buf = vec![0.0_f32; want_samples];
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
+    let mut observed_variants: Vec<usize> = Vec::new();
+    let mut measured_variants: Vec<usize> = Vec::new();
+    let mut seam_transitions: Vec<(usize, usize)> = Vec::new();
 
     for (i, (payload, at_frac)) in scenario.iter().enumerate() {
         let seek_frame = frame_at(*at_frac);
@@ -439,8 +496,8 @@ where
         audio
             .seek(requested)
             .unwrap_or_else(|e| panic!("step #{i} seek to {seek_secs:.3}s failed: {e}"));
-        switch(payload);
         wait_for_preload(audio, &format!("step #{i}")).await;
+        let pending_target = switch(payload).filter(|_| !ambient_snapshot());
 
         let stop_frame = scenario
             .get(i + 1)
@@ -450,20 +507,30 @@ where
         let mut consumed = seek_frame;
         let mut next_scan_at = seek_frame;
         let mut previous = None;
+        let mut prev_variant: Option<usize> = None;
+        let mut step_measured = false;
         loop {
-            let read_samples = if previous.is_none() {
+            let chunk = read_chunk_async(audio, &label).await.unwrap_or_else(|| {
+                panic!("{label}: unexpected EOF at frame {consumed} before stop_frame {stop_frame}")
+            });
+            let span = chunk
+                .meta
+                .source_geometry()
+                .expect("phase read has source geometry");
+            let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
+            let variant = chunk.meta.variant_index;
+            if let Some(variant) = variant
+                && !observed_variants.contains(&variant)
+            {
+                observed_variants.push(variant);
+            }
+            let frames_this_read = chunk_frames(&chunk, chan, &label);
+            pace_scripted_chunk(pace, pending_target, abr.as_ref(), &chunk, frames_this_read).await;
+            let window_samples = if previous.is_none() {
                 READ_FRAMES_AFTER_SEEK * chan
             } else {
                 want_samples
             };
-            let Some((n, span)) = read_block_async(audio, &mut buf[..read_samples], &label).await
-            else {
-                break;
-            };
-            if let Some(p) = pace {
-                consumer_pace(p).await;
-            }
-            let frames_this_read = (n / chan) as u64;
             if previous.is_none() && !requested.is_zero() {
                 assert_eq!(
                     span.position_at(0),
@@ -471,28 +538,75 @@ where
                     "{label}: wrong seek entry"
                 );
             }
-            let source_seconds =
-                check_source_continuity(&mut previous, span, frames_this_read, sine, &label);
-            if consumed >= next_scan_at {
+            let had_previous = previous.is_some();
+            let source_seconds = check_source_continuity(
+                &mut previous,
+                span,
+                origin,
+                frames_this_read,
+                sine,
+                &label,
+            );
+            let variant_changed = prev_variant.is_some() && variant != prev_variant;
+            if had_previous
+                && let (Some(from), Some(to)) = (prev_variant, variant)
+                && from != to
+                && !seam_transitions.contains(&(from, to))
+            {
+                seam_transitions.push((from, to));
+            }
+            prev_variant = variant;
+            if consumed >= next_scan_at || variant_changed {
+                let window = chunk.samples.len().min(window_samples);
+                let prev_anchor = anchor;
                 if let Some(drift) = check_against_previous(
                     &mut anchor,
                     source_seconds,
-                    &buf[..n],
+                    &chunk.samples[..window],
                     chan,
                     sine,
                     &label,
                 ) {
                     drifts.push(drift);
                 }
-                next_scan_at = next_scan_at.saturating_add(E2E_SCAN_INTERVAL_FRAMES);
+                if anchor != prev_anchor {
+                    step_measured = true;
+                    if let Some(variant) = variant
+                        && !measured_variants.contains(&variant)
+                    {
+                        measured_variants.push(variant);
+                    }
+                }
+                if consumed >= next_scan_at {
+                    next_scan_at = next_scan_at.saturating_add(E2E_SCAN_INTERVAL_FRAMES);
+                }
             }
             consumed += frames_this_read;
             if consumed >= stop_frame {
                 break;
             }
         }
+        assert!(
+            step_measured,
+            "{label}: step produced no audible sine window",
+        );
     }
-    drifts
+    assert!(
+        anchor.is_some(),
+        "scripted phase scan must measure at least one audible sine window",
+    );
+    for variant in &observed_variants {
+        assert!(
+            measured_variants.contains(variant),
+            "decoded variant {variant} produced no audible sine window \
+             (measured={measured_variants:?}, observed={observed_variants:?})",
+        );
+    }
+    ScriptedScanOutcome {
+        drifts,
+        measured_variants,
+        seam_transitions,
+    }
 }
 
 pub use crate::mock::wait_for_preload;
@@ -671,8 +785,10 @@ mod tests {
             0x3f18d2e7, 0x3f2563ed,
         ]
         .map(f32::from_bits);
-        let first_seconds = check_source_continuity(&mut None, first, 16, sine, "first");
-        let second_seconds = check_source_continuity(&mut None, second, 16, sine, "second");
+        let first_seconds =
+            check_source_continuity(&mut None, first, Duration::ZERO, 16, sine, "first");
+        let second_seconds =
+            check_source_continuity(&mut None, second, Duration::ZERO, 16, sine, "second");
         let mut anchor = None;
         assert!(
             check_against_previous(&mut anchor, first_seconds, &pcm_first, 1, sine, "first")
@@ -712,7 +828,14 @@ mod tests {
             .expect("first fractional window");
         let next = SourceSpan::try_from((4065, 4, denominator, rate, 16))
             .expect("adjacent fractional window");
-        check_source_continuity(&mut Some(first), next, 16, sine, "joined");
+        check_source_continuity(
+            &mut Some((first, Duration::ZERO)),
+            next,
+            Duration::ZERO,
+            16,
+            sine,
+            "joined",
+        );
         for origin in [4061, 4069] {
             let wrong = SourceSpan::try_from((origin, 4, denominator, rate, 16))
                 .expect("shifted fractional window");
@@ -720,11 +843,91 @@ mod tests {
                 kithara_test_utils::hang::with_expected_panic_dump_suppressed(
                     &["source clock is discontinuous"],
                     || std::panic::catch_unwind(|| {
-                        check_source_continuity(&mut Some(first), wrong, 16, sine, "wrong join");
+                        check_source_continuity(
+                            &mut Some((first, Duration::ZERO)),
+                            wrong,
+                            Duration::ZERO,
+                            16,
+                            sine,
+                            "wrong join",
+                        );
                     }),
                 )
                 .is_err(),
                 "a source jump must fail even when PCM follows the same jump",
+            );
+        }
+    }
+
+    #[kithara::test]
+    fn content_time_joins_across_origin_change_and_rejects_one_frame_step() {
+        let sine = SinePhaseSpec::default_440();
+        let rate = NonZeroU32::new(sine.sample_rate).expect("sine rate");
+        let spec = AudioSpec::mono(rate);
+        let aac_origin = spec.duration_for(1_024).expect("aac origin");
+        let flac_origin = Duration::ZERO;
+        let content_seam = 1_388_907_u64;
+        let aac_end_raw = content_seam + 1_024;
+        let aac_block =
+            SourceSpan::new(aac_end_raw - 16, aac_end_raw, rate, 16).expect("outgoing AAC block");
+        let flac_block = SourceSpan::new(content_seam, content_seam + 16, rate, 16)
+            .expect("incoming FLAC block");
+        assert_eq!(
+            aac_block.end() - flac_block.start(),
+            1_024,
+            "raw positions step by the origin difference",
+        );
+
+        let mut previous = None;
+        let aac_seconds =
+            check_source_continuity(&mut previous, aac_block, aac_origin, 16, sine, "aac");
+        let flac_seconds =
+            check_source_continuity(&mut previous, flac_block, flac_origin, 16, sine, "flac");
+        let expected_step = 16.0 / f64::from(sine.sample_rate);
+        assert!(
+            ((flac_seconds - aac_seconds) - expected_step).abs() < 1e-6,
+            "content time advances by the outgoing block: {aac_seconds} -> {flac_seconds}",
+        );
+
+        let floored_denominator = NonZeroU128::new(1_000_000_000).expect("nanosecond denominator");
+        let floored_end = u128::from(aac_end_raw) * floored_denominator.get() - 13_900;
+        let floored_start = floored_end - 16 * floored_denominator.get();
+        let floored_aac = SourceSpan::try_from((
+            floored_start,
+            floored_denominator.get(),
+            floored_denominator,
+            rate,
+            16,
+        ))
+        .expect("nanosecond-floored AAC block");
+        check_source_continuity(
+            &mut Some((floored_aac, aac_origin)),
+            flac_block,
+            flac_origin,
+            16,
+            sine,
+            "floored grid join",
+        );
+
+        for shifted_start in [content_seam - 1, content_seam + 1] {
+            let shifted = SourceSpan::new(shifted_start, shifted_start + 16, rate, 16)
+                .expect("shifted FLAC block");
+            assert!(
+                kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                    &["source clock is discontinuous"],
+                    || std::panic::catch_unwind(|| {
+                        check_source_continuity(
+                            &mut Some((aac_block, aac_origin)),
+                            shifted,
+                            flac_origin,
+                            16,
+                            sine,
+                            "one-frame content step",
+                        );
+                    }),
+                )
+                .is_err(),
+                "a one-frame content-time step must fail the seam check",
             );
         }
     }

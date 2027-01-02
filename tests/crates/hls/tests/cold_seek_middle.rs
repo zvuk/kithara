@@ -12,7 +12,7 @@ use kithara::{
         tokio::sync::broadcast::error::RecvError,
     },
     play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
+    queue::{Queue, QueueConfig, QueueControl, TrackSource, TrackStatus, Transition},
 };
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
@@ -214,17 +214,21 @@ async fn run_seek_scenario(ladders: &[Ladder], select_index: usize, backend: Sto
                 .expect("append cold-seek track"),
         );
     }
+    for (index, &track_id) in ids.iter().enumerate() {
+        if let Some(TrackStatus::Failed(err)) = queue.track(track_id).map(|entry| entry.status) {
+            panic!("track #{index} ({track_id:?}) failed before Loaded: {err}");
+        }
+        wait_for_loaded_event(
+            &mut rx,
+            &queue,
+            track_id,
+            Duration::from_secs(30),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("track #{index} ({track_id:?}) never reached Loaded: {e}"));
+    }
     let selected_id = ids[select_index];
-
-    wait_for_loaded_event(
-        &mut rx,
-        &queue,
-        selected_id,
-        Duration::from_secs(30),
-        Duration::from_millis(500),
-    )
-    .await
-    .unwrap_or_else(|e| panic!("selected track never reached Loaded: {e}"));
 
     queue
         .run(move |q| q.select(selected_id, Transition::None))
@@ -287,7 +291,6 @@ async fn run_seek_scenario(ladders: &[Ladder], select_index: usize, backend: Sto
 
     tick_handle.stop().await;
     queue.close().await;
-    let _ = ids;
 }
 
 #[kithara::test(
@@ -303,23 +306,15 @@ async fn queue_seek_at_index(#[case] ladders: &[Ladder], #[case] index: usize) {
     run_seek_scenario(ladders, index, StorageBackend::Memory).await;
 }
 
-/// Two concurrent `Queue::append` calls for the exact same HLS URL
-/// must both succeed. A cold-cache race corrupts the playlist body when one
-/// loader writes segment bytes into the master playlist file
-/// (`Playlist parsing error: expected #EXTM3U at the start of "\0\0..."`).
-///
-/// Fix is a proper downloader-level request coalescer (single-flight
-/// layer between `PeerHandle::execute` and the HTTP client).
-///
-/// Without `#[ignore]` this pins a real regression: until the coalescer exists,
-/// this test fails under `just test` and keeps the bug visible.
+/// Two concurrent `Queue::append` calls for one HLS URL on a cold disk cache
+/// must both parse their playlists. The first track must play from the middle
+/// seek target without corrupt bytes.
 #[kithara::test(
     tracing("kithara_queue=debug,kithara_hls=debug,kithara_stream=debug"),
     tokio,
     multi_thread,
     timeout(Long)
 )]
-#[ignore = "run: just test run --lane=hls --run-ignored=only '--narrow=package(=kithara-hls-tests) & test(=cold_seek_middle::queue_seek_same_url_twice_index0)'"]
 async fn queue_seek_same_url_twice_index0(temp_dir: TestTempDir) {
     run_seek_scenario(
         &[Ladder::Plain, Ladder::Plain],

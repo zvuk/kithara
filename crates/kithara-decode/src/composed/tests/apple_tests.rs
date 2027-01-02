@@ -2,7 +2,10 @@ use std::io::Cursor;
 
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{AudioCodec, SegmentDescriptor};
-use kithara_test_fixtures::assets::he_aac_v1;
+use kithara_test_fixtures::{
+    asset::Asset,
+    assets::{he_aac_v1, he_aac_v2},
+};
 use kithara_test_utils::kithara;
 
 use super::{ComposedDecoder, DecoderRuntime};
@@ -20,8 +23,13 @@ use crate::{
 };
 
 #[kithara::test(platform = apple)]
-fn native_he_aac_warmup_keeps_the_composed_timeline_across_reset() {
-    let bytes = he_aac_v1().bytes();
+#[case::he_v1(he_aac_v1(), AudioCodec::AacHe)]
+#[case::he_v2(he_aac_v2(), AudioCodec::AacHeV2)]
+fn native_he_aac_warmup_keeps_the_composed_timeline_across_reset(
+    #[case] asset: Asset,
+    #[case] expected_codec: AudioCodec,
+) {
+    let bytes = asset.bytes();
     let region = pools();
     let init = parse_init(bytes, &region).expect("HE-AAC init");
     let mp4 = re_mp4::Mp4::read_bytes(bytes).expect("HE-AAC file");
@@ -41,7 +49,7 @@ fn native_he_aac_warmup_keeps_the_composed_timeline_across_reset() {
     let demuxer = Fmp4SegmentDemuxer::open(source, layout, region, None).expect("HE-AAC demuxer");
     let codec =
         AppleCodec::open_with_config(demuxer.track_info(), true, None).expect("HE-AAC converter");
-    assert_eq!(codec.decoded_codec(), Some(AudioCodec::AacHe));
+    assert_eq!(codec.decoded_codec(), Some(expected_codec));
     assert_eq!(codec.native_sample_rate(), Some(codec.spec().sample_rate));
     assert_eq!(
         codec.spec().sample_rate.get(),
@@ -55,10 +63,18 @@ fn native_he_aac_warmup_keeps_the_composed_timeline_across_reset() {
                 DecoderSeekOutcome::Landed { .. }
             ));
         }
-        let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("HE-AAC output") else {
-            panic!("expected HE-AAC PCM");
-        };
-        assert!(chunk.frames() > 0);
-        assert_eq!(decoder.timeline_gap_frames(), 0);
+        let mut expected_offset = None;
+        for _ in 0..4 {
+            let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("HE-AAC output")
+            else {
+                panic!("expected HE-AAC PCM");
+            };
+            assert!(chunk.frames() > 0);
+            if let Some(expected) = expected_offset {
+                assert_eq!(chunk.meta.frame_offset, expected);
+            }
+            expected_offset = Some(chunk.meta.frame_offset + u64::from(chunk.meta.frames));
+            assert_eq!(decoder.timeline_gap_frames(), 0);
+        }
     }
 }
