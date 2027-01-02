@@ -1024,12 +1024,12 @@ enum TypedGainPrepared {
     F32FloatEntry(Vec<f32>),
     F32TypedDefault(Vec<Sample<f32>>),
     F32FloatScaleAdd {
-        src: Vec<f32>,
         acc: Vec<f32>,
+        src: Vec<f32>,
     },
     F32TypedScaleAddDefault {
-        src: Vec<Sample<f32>>,
         acc: Vec<Sample<f32>>,
+        src: Vec<Sample<f32>>,
     },
     F64TypedDefault(Vec<Sample<f64>>),
     I16TypedDefault(Vec<Sample<i16>>),
@@ -1148,14 +1148,14 @@ fn native_typed_gain(mut prepared: TypedGainPrepared) -> TypedGainPrepared {
                     .expect("scale"),
             );
         }
-        TypedGainPrepared::F32FloatScaleAdd { src, acc } => {
+        TypedGainPrepared::F32FloatScaleAdd { acc, src } => {
             std::hint::black_box(kithara_dsp::scale_add(
                 std::hint::black_box(src),
                 0.5,
                 std::hint::black_box(acc),
             ));
         }
-        TypedGainPrepared::F32TypedScaleAddDefault { src, acc } => {
+        TypedGainPrepared::F32TypedScaleAddDefault { acc, src } => {
             std::hint::black_box(
                 pcm::scale_add(
                     std::hint::black_box(src),
