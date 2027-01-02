@@ -543,7 +543,7 @@ mod sources {
     pub(super) type TrackAnalysisState = ArtifactState<TrackAnalysis<Option<NonZeroU32>>>;
 
     pub(super) struct RecordSources {
-        analysis: ArtifactState<TrackAnalysis>,
+        analysis: TrackAnalysisState,
         analysis_read: Option<ArtifactClaim>,
         beat_grid: BeatGridSlot,
         beat_grid_read: Option<ArtifactClaim>,
