@@ -1,10 +1,13 @@
-use std::marker::PhantomData;
+use std::{any::TypeId, marker::PhantomData};
 
 use kithara_bufpool::HasPool;
 use kithara_dsp::interp::Interpolation;
+use kithara_sample::SampleRepr;
 
 use super::{GlideConfig, resampler::GlideResampler, sample::GlideSample};
-use crate::{ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings};
+use crate::{
+    BackendDither, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -67,13 +70,21 @@ impl<T: GlideSample> ResamplerBackend<T, T::Pool, T::Positions, T::Output> for G
             | ResamplerCapabilities::STANDALONE
     }
 
+    fn dither_state<R: SampleRepr>(&self) -> BackendDither {
+        BackendDither::Disabled
+    }
+
     fn name(&self) -> &'static str {
         const BACKEND_GLIDE: &str = "glide";
 
         BACKEND_GLIDE
     }
 
-    fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
-        std::any::TypeId::of::<R>() == std::any::TypeId::of::<T::Repr>()
+    fn supports_format<R: SampleRepr>(&self) -> bool {
+        TypeId::of::<R>() == TypeId::of::<T::Repr>()
+    }
+
+    fn supports_precision<R: SampleRepr>(&self) -> bool {
+        self.supports_format::<R>()
     }
 }

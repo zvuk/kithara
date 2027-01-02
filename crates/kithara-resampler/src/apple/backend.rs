@@ -1,8 +1,12 @@
+use std::any::TypeId;
+
 use kithara_bufpool::HasPool;
+use kithara_sample::SampleRepr;
 
 use super::resampler::AppleResampler;
 use crate::{
-    ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerMode, ResamplerSettings,
+    BackendDither, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerMode,
+    ResamplerSettings,
 };
 
 mod consts {
@@ -56,7 +60,19 @@ impl ResamplerBackend for AppleAudioConverterBackend {
             | ResamplerCapabilities::STANDALONE
     }
 
+    fn dither_state<R: SampleRepr>(&self) -> BackendDither {
+        BackendDither::Disabled
+    }
+
     fn name(&self) -> &'static str {
         consts::BACKEND_APPLE
+    }
+
+    fn supports_format<R: SampleRepr>(&self) -> bool {
+        TypeId::of::<R>() == TypeId::of::<f32>()
+    }
+
+    fn supports_precision<R: SampleRepr>(&self) -> bool {
+        self.supports_format::<R>()
     }
 }
