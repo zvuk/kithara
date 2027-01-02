@@ -33,6 +33,38 @@ pub(crate) const DEFAULT_MIN_OBSERVATIONS: u64 = 32;
 pub(crate) const PROBE_BIN_NAME: &str = "callback_tail_probe";
 pub(crate) const PROBE_EXIT_PCM_FAILED: i32 = 1;
 pub(crate) const PROBE_EXIT_UNAVAILABLE: i32 = 2;
+pub(crate) const PROFILE_WORKLOAD_NAME: &str = "audio-callback-tails";
+pub(crate) const PROFILE_SCENARIO: &str = "realtime-device-metronome";
+pub(crate) const PROFILE_DURATION_MS: u64 = 1_500;
+pub(crate) const PROFILE_PCM_MIN_PEAK: f32 = 1e-4;
+pub(crate) const PROFILE_PCM_MAX_PEAK: f32 = 1.0;
+pub(crate) const PROFILE_PCM_CHECKS: &str =
+    "non-empty, finite, unclipped, peak in (1e-4, 1.0], finite RMS";
+pub(crate) const MAX_EVENT_LOG_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_PARSED_EVENTS: usize = (DEFAULT_MAX_INTERVALS * 2) + DEFAULT_MAX_OPEN_STREAMS;
+pub(crate) const PROFILE_BUILD_PROFILE: &str = "release";
+pub(crate) const PROFILE_BUILD_PACKAGE: &str = "kithara-integration-tests";
+pub(crate) const PROFILE_BUILD_FEATURES: &[&str] = &["all", "usdt"];
+pub(crate) const PROFILE_TOPOLOGY_SESSION_THREAD: &str = "host-deck-session";
+pub(crate) const PROFILE_TOPOLOGY_CALLBACK_SCOPE: &str =
+    "outer CPAL CoreAudio callback (entry through final sample conversion)";
+pub(crate) const PROFILE_TOPOLOGY_SEPARATE_SCOPES: &[&str] = &[
+    "source_wait",
+    "worker_busy",
+    "process_thread_budget",
+    "offline_render",
+    "mobile_runtime_inventory",
+];
+pub(crate) const PROFILE_OVERHEAD_MECHANISM: &str = "macos-dtrace-usdt-raw-fire_5";
+pub(crate) const PROFILE_OVERHEAD_NOTE: &str = "raw USDT trap cost is included in measured callback durations; never mix instrumented and uninstrumented runs";
+pub(crate) const DTRACE_RECORDER_ERRORS: &[&str] = &[
+    "error on enabled probe ID",
+    "failed to establish drop handler",
+    "failed to initialize dtrace",
+    "invalid probe specifier",
+    "processing aborted",
+    "requires additional privileges",
+];
 pub(crate) const PERCENTILE_P50: (usize, usize) = (50, 100);
 pub(crate) const PERCENTILE_P95: (usize, usize) = (95, 100);
 pub(crate) const PERCENTILE_P99: (usize, usize) = (99, 100);
