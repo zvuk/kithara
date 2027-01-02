@@ -6,10 +6,11 @@ use std::{
 };
 
 use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, VecKey};
+use kithara_dsp::interp::Interpolation;
 use kithara_resampler::{
     BackendDither, DitherRoute, RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError,
     ResamplerCapabilities, ResamplerMode, ResamplerOptions, ResamplerSettings,
-    glide::{GlideBackend, GlideSample},
+    glide::{GlideBackend, GlideConfig, GlideSample},
 };
 use kithara_sample::{Sample, SampleDomain};
 use kithara_test_utils::{
@@ -121,9 +122,12 @@ where
     let mut rendered = Vec::with_capacity(input.len() * 2);
     let (_, heap) = measure(|| {
         let mut offset = 0;
+        let mut steps = 0;
         let mut in_iter = in_sizes.iter().cycle();
         let mut out_iter = out_sizes.iter().cycle();
         while offset < input.len() {
+            steps += 1;
+            assert!(steps <= input.len() * 8, "stream made no progress");
             let take = (input.len() - offset)
                 .min(stream.input_frames_next())
                 .min(*in_iter.next().expect("input partition"));
@@ -137,17 +141,14 @@ where
                 stream.process_into_buffer(&[slice], &mut [&mut scratch[..cap]])
             }
             .expect("glide stream");
+            assert!(
+                done.first() > 0 || done.second() > 0,
+                "partitioned stream stalled at offset {offset}"
+            );
             offset += done.first();
             rendered.extend_from_slice(&scratch[..done.second()]);
-            if done.first() == 0 && done.second() == 0 {
-                let final_done = stream
-                    .flush_into_buffer(&[&input[offset..]], &mut [&mut scratch])
-                    .expect("glide final flush");
-                offset += final_done.first();
-                rendered.extend_from_slice(&scratch[..final_done.second()]);
-                break;
-            }
         }
+        assert_eq!(offset, input.len(), "all input frames must be consumed");
         for _ in 0..3 {
             assert_eq!(
                 stream
@@ -204,7 +205,43 @@ where
     let mut live = backend.build(&settings).expect("live glide");
     assert_eq!(live.output_delay(), 0);
     let first = stream_partitioned(&mut live, input, zero, &[13, 29, 7, 19], &[5, 11, 3, 17]);
+    let mut reference_filtered = backend.build(&settings).expect("reference filtered");
+    let full_cap = reference_filtered.output_frames_max();
+    let unpartitioned_filtered = stream_partitioned(
+        &mut reference_filtered,
+        input,
+        zero,
+        &[input.len()],
+        &[full_cap],
+    );
     assert!(!first.is_empty());
+    assert_eq!(first.len(), unpartitioned_filtered.len());
+
+    let linear_backend = GlideBackend::with_config(
+        GlideConfig::builder()
+            .interpolation(Interpolation::Linear)
+            .anti_alias(false)
+            .build(),
+    )
+    .for_sample::<T>();
+    let mut linear_part = linear_backend.build(&settings).expect("linear partitioned");
+    let mut linear_whole = linear_backend.build(&settings).expect("linear whole");
+    let linear_cap = linear_whole.output_frames_max();
+    let partitioned_linear = stream_partitioned(
+        &mut linear_part,
+        input,
+        zero,
+        &[13, 29, 7, 19],
+        &[5, 11, 3, 17],
+    );
+    let whole_linear = stream_partitioned(
+        &mut linear_whole,
+        input,
+        zero,
+        &[input.len()],
+        &[linear_cap],
+    );
+    assert_eq!(partitioned_linear, whole_linear);
 
     live.reset();
     let mut fresh = backend.build(&settings).expect("fresh glide");

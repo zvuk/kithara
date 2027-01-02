@@ -5,7 +5,7 @@ use kithara_sample::SampleRepr;
 
 use super::{RubatoAlgorithm, RubatoConfig, resampler::RubatoResampler};
 use crate::{
-    BackendDither, DitherRoute, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities,
+    BackendDither, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSample,
     ResamplerSettings,
 };
 
@@ -43,7 +43,9 @@ impl RubatoBackend<f32> {
 }
 
 /// Native Rubato formats. No integer adapter or dither route is implicit.
-pub trait RubatoSample: rubato::Sample + SampleRepr + Send + Sync + 'static {
+pub trait RubatoSample:
+    rubato::Sample + SampleRepr + ResamplerSample + Send + Sync + 'static
+{
     type Pool: kithara_bufpool::PoolKey;
 }
 
@@ -102,9 +104,5 @@ impl<T: RubatoSample> ResamplerBackend<T, T::Pool> for RubatoBackend<T> {
 
     fn supports_precision<R: SampleRepr>(&self) -> bool {
         self.supports_format::<R>()
-    }
-
-    fn validate_binding(&self, dither: DitherRoute) -> Result<(), ResamplerBuildError> {
-        self.validate_route::<T>(dither)
     }
 }

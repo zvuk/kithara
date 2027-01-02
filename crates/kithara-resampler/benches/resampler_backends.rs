@@ -1074,45 +1074,17 @@ fn bench_glide_adaptation_drain<M, S>(
         + HasPool<<Sample<S> as GlideSample>::Positions>
         + HasPool<<Sample<S> as GlideSample>::Output>,
 {
-    let out_max = build_typed_glide::<Sample<S>>(pools.clone(), 1.25).output_frames_max();
-    let mut native_out = vec![input[0]; out_max];
-    let mut adapted_out = vec![input[0]; out_max];
-    let mut single_in = vec![0.0_f32; input.len()];
-    let mut single_out = vec![0.0_f32; out_max];
-    let tail = &input[..consts::IRREGULAR];
     group.bench_function("drain/native", |b| {
         b.iter_batched_ref(
-            || {
-                let mut stream = build_typed_glide::<Sample<S>>(pools.clone(), 1.25);
-                process_mono(&mut stream, input, &mut native_out);
-                stream
-            },
-            |stream| {
-                let flushed = flush_mono(stream, tail, &mut native_out);
-                let drained = drain_mono(stream, &mut native_out);
-                std::hint::black_box((flushed, drained, &native_out[..flushed.second()]));
-            },
+            || GlideNativeState::prepared(pools.clone(), input, true, consts::IRREGULAR),
+            GlideNativeState::drain,
             BatchSize::PerIteration,
         );
     });
     group.bench_function("drain/via_f32", |b| {
         b.iter_batched_ref(
-            || {
-                let mut stream = build_typed_glide::<f32>(pools.clone(), 1.25);
-                adapt_to_f32(input, &mut single_in);
-                process_mono(&mut stream, &single_in, &mut single_out);
-                stream
-            },
-            |stream| {
-                adapt_to_f32(tail, &mut single_in[..tail.len()]);
-                let flushed = flush_mono(stream, &single_in[..tail.len()], &mut single_out);
-                adapt_from_f32(
-                    &single_out[..flushed.second()],
-                    &mut adapted_out[..flushed.second()],
-                );
-                let drained = drain_mono(stream, &mut single_out);
-                std::hint::black_box((flushed, drained, &adapted_out[..flushed.second()]));
-            },
+            || GlideAdaptedState::prepared(pools.clone(), input, true, consts::IRREGULAR),
+            GlideAdaptedState::drain,
             BatchSize::PerIteration,
         );
     });
@@ -1175,13 +1147,12 @@ fn bench_rubato_adaptation(c: &mut Criterion, input: &[f64]) {
             std::hint::black_box((counts, &adapted_out[..counts.second()]));
         });
     });
-    let tail = &block[..consts::IRREGULAR];
     group.bench_function("drain/native", |b| {
         b.iter_batched_ref(
             || {
                 let mut stream = build_rubato_high::<f64>(pools.clone());
                 let mut scratch = vec![0.0_f64; out_max];
-                flush_mono(&mut stream, tail, &mut scratch);
+                flush_mono(&mut stream, block, &mut scratch);
                 (stream, scratch)
             },
             |(stream, scratch)| {
@@ -1196,10 +1167,10 @@ fn bench_rubato_adaptation(c: &mut Criterion, input: &[f64]) {
         b.iter_batched_ref(
             || {
                 let mut stream = build_rubato_high::<f32>(pools.clone());
-                let mut f32_in = vec![0.0_f32; tail.len()];
+                let mut f32_in = vec![0.0_f32; block.len()];
                 let mut f32_out = vec![0.0_f32; out_max];
                 let f64_out = vec![0.0_f64; out_max];
-                adapt_f64_to_f32(tail, &mut f32_in);
+                adapt_f64_to_f32(block, &mut f32_in);
                 flush_mono(&mut stream, &f32_in, &mut f32_out);
                 (stream, f32_out, f64_out)
             },
@@ -1257,7 +1228,7 @@ where
     }
     let scalar =
         ScalarInterpolator::<T>::new(TAPS, PHASES, CUTOFF, WindowFunction::BlackmanHarris2);
-    let simd = make_interpolator::<T>(
+    let auto = make_interpolator::<T>(
         TAPS,
         1.0,
         Some(CUTOFF),
@@ -1283,9 +1254,9 @@ where
         let mut control = vec![T::coerce_from(0.0); READS];
         let mut candidate = vec![T::coerce_from(0.0); READS];
         read_rubato_sinc_batch(&scalar, &wave, positions, &mut control);
-        read_rubato_sinc_batch(&simd, &wave, positions, &mut candidate);
+        read_rubato_sinc_batch(&auto, &wave, positions, &mut candidate);
         for (&a, &b) in control.iter().zip(&candidate) {
-            let diff = (a.to_f64().expect("scalar") - b.to_f64().expect("simd")).abs();
+            let diff = (a.to_f64().expect("scalar") - b.to_f64().expect("auto")).abs();
             assert!(diff < 1.0e-5, "rubato sinc parity drift {diff}");
         }
         group.bench_function(format!("{case}/scalar"), |b| {
@@ -1294,9 +1265,9 @@ where
                 std::hint::black_box(&control);
             });
         });
-        group.bench_function(format!("{case}/simd"), |b| {
+        group.bench_function(format!("{case}/auto"), |b| {
             b.iter(|| {
-                read_rubato_sinc_batch(&simd, &wave, positions, &mut candidate);
+                read_rubato_sinc_batch(&auto, &wave, positions, &mut candidate);
                 std::hint::black_box(&candidate);
             });
         });
@@ -1624,7 +1595,7 @@ fn build_typed_rubato_workload(
         let frames = resampler.input_frames_next();
         let mut output = vec![0.0_f64; resampler.output_frames_max()];
         if prime_drain {
-            flush_mono(&mut resampler, &input[..consts::IRREGULAR], &mut output);
+            flush_mono(&mut resampler, &input[..frames], &mut output);
         } else {
             process_mono(&mut resampler, &input[..frames], &mut output);
         }
@@ -1639,18 +1610,10 @@ fn build_typed_rubato_workload(
         let out_max = resampler.output_frames_max();
         let mut single_in = vec![0.0_f32; frames];
         let mut single_out = vec![0.0_f32; out_max];
+        adapt_f64_to_f32(&input[..frames], &mut single_in);
         if prime_drain {
-            adapt_f64_to_f32(
-                &input[..consts::IRREGULAR],
-                &mut single_in[..consts::IRREGULAR],
-            );
-            flush_mono(
-                &mut resampler,
-                &single_in[..consts::IRREGULAR],
-                &mut single_out,
-            );
+            flush_mono(&mut resampler, &single_in, &mut single_out);
         } else {
-            adapt_f64_to_f32(&input[..frames], &mut single_in);
             process_mono(&mut resampler, &single_in, &mut single_out);
         }
         TypedRubatoWorkload::F64ViaF32 {

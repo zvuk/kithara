@@ -5,8 +5,8 @@ use kithara_sample::SampleRepr;
 
 use super::resampler::AppleResampler;
 use crate::{
-    BackendDither, DitherRoute, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities,
-    ResamplerMode, ResamplerSettings,
+    BackendDither, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerMode,
+    ResamplerSettings,
 };
 
 mod consts {
@@ -74,9 +74,5 @@ impl ResamplerBackend for AppleAudioConverterBackend {
 
     fn supports_precision<R: SampleRepr>(&self) -> bool {
         self.supports_format::<R>()
-    }
-
-    fn validate_binding(&self, dither: DitherRoute) -> Result<(), ResamplerBuildError> {
-        self.validate_route::<f32>(dither)
     }
 }

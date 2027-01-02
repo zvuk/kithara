@@ -1,16 +1,37 @@
 use std::any::TypeId;
 
 use kithara_bufpool::{HasPool, PoolKey};
-use kithara_sample::SampleRepr;
+use kithara_sample::{Sample, SampleDomain, SamplePolicy, SampleRepr};
 
 use crate::{
     BackendDither, DitherRoute, Resampler, ResamplerBuildError, ResamplerCapabilities,
     ResamplerSettings,
 };
 
+/// Map a resampler plane element type to its canonical [`SampleRepr`].
+pub trait ResamplerSample {
+    type Repr: SampleRepr;
+}
+
+impl ResamplerSample for f32 {
+    type Repr = Self;
+}
+
+impl ResamplerSample for f64 {
+    type Repr = Self;
+}
+
+impl<R: SampleRepr, P: SamplePolicy<R>> ResamplerSample for Sample<R, P> {
+    type Repr = R;
+}
+
 /// Backends can share one pool key or use separate history, position and output keys.
-pub trait ResamplerBackend<T = f32, K: PoolKey = f32, P: PoolKey = K, O: PoolKey = K>:
-    Clone + Send + Sync + 'static
+pub trait ResamplerBackend<
+    T: ResamplerSample = f32,
+    K: PoolKey = f32,
+    P: PoolKey = K,
+    O: PoolKey = K,
+>: Clone + Send + Sync + 'static
 {
     type Resampler: Resampler<T>;
 
@@ -36,12 +57,15 @@ pub trait ResamplerBackend<T = f32, K: PoolKey = f32, P: PoolKey = K, O: PoolKey
 
     /// Whether this binding preserves native arithmetic precision for `R`.
     fn supports_precision<R: SampleRepr>(&self) -> bool {
-        self.supports_format::<R>()
+        TypeId::of::<R>() == TypeId::of::<f32>() && self.supports_format::<R>()
     }
 
     /// Internal dither state reported by this backend for `R`.
     fn dither_state<R: SampleRepr>(&self) -> BackendDither {
-        BackendDither::Disabled
+        match R::DOMAIN {
+            SampleDomain::Float => BackendDither::Disabled,
+            SampleDomain::SignedInt | SampleDomain::UnsignedInt => BackendDither::Unverified,
+        }
     }
 
     /// Reject a format, precision, or dither mismatch before any stream state exists.
@@ -98,8 +122,7 @@ pub trait ResamplerBackend<T = f32, K: PoolKey = f32, P: PoolKey = K, O: PoolKey
     /// Returns [`ResamplerBuildError`] when the binding narrows precision or
     /// applies disallowed internal dither.
     fn validate_binding(&self, dither: DitherRoute) -> Result<(), ResamplerBuildError> {
-        let _ = dither;
-        Ok(())
+        self.validate_route::<T::Repr>(dither)
     }
 }
 
@@ -138,10 +161,6 @@ impl ResamplerBackend for NoResamplerBackend {
 
     fn supports_precision<R: SampleRepr>(&self) -> bool {
         false
-    }
-
-    fn validate_binding(&self, dither: DitherRoute) -> Result<(), ResamplerBuildError> {
-        self.validate_route::<f32>(dither)
     }
 }
 

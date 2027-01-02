@@ -113,13 +113,12 @@ impl ScratchKey for f32 {
 
 /// Storage and arithmetic binding for native Glide processing.
 #[doc(hidden)]
-pub trait GlideSample: Copy + Send + Sync + 'static {
+pub trait GlideSample: crate::ResamplerSample + Copy + Send + Sync + 'static {
     type Filter: WindowFilter<Self::Working>;
     type Output: PoolKey<Buffer: DerefMut<Target = [Self]> + Send + 'static>;
     type Pool: ScratchKey<Buffer: DerefMut<Target = [Self::Working]> + Send + 'static>;
     type Position: Copy + Send + 'static;
     type Positions: ScratchKey<Buffer: DerefMut<Target = [Self::Position]> + Send + 'static>;
-    type Repr: kithara_sample::SampleRepr;
     type Working: Copy + Send + 'static;
     const POSITION_WIDTH: usize;
 
@@ -145,7 +144,6 @@ impl GlideSample for f32 {
     type Pool = Self;
     type Position = Self;
     type Positions = Self;
-    type Repr = Self;
     type Working = Self;
     const POSITION_WIDTH: usize = 2;
 
@@ -199,7 +197,6 @@ where
     type Pool = VecKey<T::History, 8>;
     type Position = (usize, f64);
     type Positions = VecKey<Self::Position, 8>;
-    type Repr = T;
     type Working = T::History;
     const POSITION_WIDTH: usize = 1;
 

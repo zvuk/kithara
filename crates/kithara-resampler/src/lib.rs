@@ -19,7 +19,7 @@ pub mod rubato;
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod traits;
 
-pub use backend::{NoResamplerBackend, ResamplerBackend};
+pub use backend::{NoResamplerBackend, ResamplerBackend, ResamplerSample};
 pub use capabilities::{BackendDither, DitherRoute, ResamplerCapabilities};
 pub use config::{
     RatioGlide, ResamplerConfig, ResamplerOptions, ResamplerQuality, ResamplerSettings,

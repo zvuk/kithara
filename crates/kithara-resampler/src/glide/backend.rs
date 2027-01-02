@@ -6,8 +6,7 @@ use kithara_sample::SampleRepr;
 
 use super::{GlideConfig, resampler::GlideResampler, sample::GlideSample};
 use crate::{
-    BackendDither, DitherRoute, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities,
-    ResamplerSettings,
+    BackendDither, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerSettings,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -87,9 +86,5 @@ impl<T: GlideSample> ResamplerBackend<T, T::Pool, T::Positions, T::Output> for G
 
     fn supports_precision<R: SampleRepr>(&self) -> bool {
         self.supports_format::<R>()
-    }
-
-    fn validate_binding(&self, dither: DitherRoute) -> Result<(), ResamplerBuildError> {
-        self.validate_route::<T::Repr>(dither)
     }
 }

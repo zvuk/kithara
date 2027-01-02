@@ -10,7 +10,8 @@ use kithara_bufpool::{
 };
 use kithara_resampler::{
     BackendDither, DitherRoute, RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError,
-    ResamplerCapabilities, ResamplerMode, ResamplerOptions, ResamplerQuality, ResamplerSettings,
+    ResamplerCapabilities, ResamplerMode, ResamplerOptions, ResamplerQuality, ResamplerSample,
+    ResamplerSettings,
 };
 use kithara_sample::{I24, SampleDomain, SampleRepr, U24};
 use kithara_test_utils::{
@@ -125,7 +126,7 @@ fn verify_response<T: Copy + Into<f64>>(output: &[T], delay: usize) {
 
 fn check<T, K, B>(backend: &B, delays: [usize; 3], partitions: &[usize])
 where
-    T: SampleRepr + Copy + From<f32> + Into<f64>,
+    T: ResamplerSample + SampleRepr + Copy + From<f32> + Into<f64>,
     K: PoolKey,
     B: ResamplerBackend<T, K>,
     NativePools: HasPool<K>,
@@ -373,6 +374,7 @@ fn check_rubato_mono_partitions() {
         out
     };
     let regular = run(&[256]);
+    assert_eq!(regular.len(), (input.len() * 147 + 80) / 160);
     let varied = run(&[13, 71, 29, 197]);
     assert_eq!(varied, regular);
 }
