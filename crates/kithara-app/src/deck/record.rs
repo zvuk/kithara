@@ -372,11 +372,12 @@ impl DeckRecord {
             Some(amount)
         });
         let filter = published.mix_settings().filter();
+        let sync_default = matches!(published.sync_default, Some(true));
         let sync_owns_tempo = published
             .track
             .as_ref()
             .and_then(|track| track.sync)
-            .map_or(published.sync_default == Some(true), |sync| {
+            .map_or(sync_default, |sync| {
                 matches!(
                     sync.status,
                     SyncStatus::WaitingForGrid { .. }
