@@ -752,6 +752,41 @@ fn apply_glide<T: GlideSample>(resampler: &mut GlideResampler<T>, target: f64) {
     apply_glide_frames(resampler, 1_024, target);
 }
 
+fn process_ramp_block<T: GlideSample>(
+    resampler: &mut GlideResampler<T>,
+    input: &[T],
+    output: &mut [T],
+) -> (usize, usize) {
+    let mut consumed = 0;
+    let mut produced = 0;
+    while consumed < input.len() && produced < output.len() {
+        let done = process_mono(resampler, &input[consumed..], &mut output[produced..]);
+        if done.first() == 0 && done.second() == 0 {
+            break;
+        }
+        consumed += done.first();
+        produced += done.second();
+    }
+    (consumed, produced)
+}
+
+fn process_ramp_via_f32<S: SampleRepr>(
+    resampler: &mut GlideResampler<f32>,
+    input: &[Sample<S>],
+    single_in: &mut [f32],
+    single_out: &mut [f32],
+    output: &mut [Sample<S>],
+) -> (usize, usize)
+where
+    Sample<S>: ConvertFrom<Sample<f32>, RoundNearest>,
+    Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
+{
+    adapt_to_f32(input, single_in);
+    let (consumed, produced) = process_ramp_block(resampler, single_in, single_out);
+    adapt_from_f32(&single_out[..produced], &mut output[..produced]);
+    (consumed, produced)
+}
+
 fn bench_glide_paths<T>(c: &mut Criterion, name: &str, fill: T)
 where
     T: GlideSample + Copy,
@@ -1021,21 +1056,22 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
     let mut check_ramp_adapted = build_typed_glide::<f32>(pools.clone(), 1.25);
     apply_glide_frames(&mut check_ramp_native, consts::ADAPT_RAMP_FRAMES, 0.8);
     apply_glide_frames(&mut check_ramp_adapted, consts::ADAPT_RAMP_FRAMES, 0.8);
-    let ramp_native_counts = process_mono(&mut check_ramp_native, input, &mut native_out);
-    adapt_to_f32(input, &mut single_in);
-    let ramp_adapted_counts = process_mono(&mut check_ramp_adapted, &single_in, &mut single_out);
-    adapt_from_f32(
-        &single_out[..ramp_adapted_counts.second()],
-        &mut adapted_out[..ramp_adapted_counts.second()],
+    let ramp_native_counts = process_ramp_block(&mut check_ramp_native, input, &mut native_out);
+    let ramp_adapted_counts = process_ramp_via_f32(
+        &mut check_ramp_adapted,
+        input,
+        &mut single_in,
+        &mut single_out,
+        &mut adapted_out,
     );
     assert_eq!(ramp_native_counts, ramp_adapted_counts);
     assert!(
-        ramp_native_counts.second() > usize::try_from(consts::ADAPT_RAMP_FRAMES).expect("ramp"),
-        "ramp must complete inside the measured block"
+        ramp_native_counts.1 > usize::try_from(consts::ADAPT_RAMP_FRAMES).expect("ramp"),
+        "ramp must complete past the retune boundary"
     );
     assert_samples_close(
-        &native_out[..ramp_native_counts.second()],
-        &adapted_out[..ramp_adapted_counts.second()],
+        &native_out[..ramp_native_counts.1],
+        &adapted_out[..ramp_adapted_counts.1],
         tolerance,
     );
 
@@ -1065,8 +1101,8 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
             || build_typed_glide::<Sample<S>>(pools.clone(), 1.25),
             |ramp| {
                 apply_glide_frames(ramp, consts::ADAPT_RAMP_FRAMES, 0.8);
-                let counts = process_mono(ramp, input, &mut native_out);
-                std::hint::black_box((counts, &native_out[..counts.second()]));
+                let counts = process_ramp_block(ramp, input, &mut native_out);
+                std::hint::black_box((counts, &native_out[..counts.1]));
             },
             BatchSize::PerIteration,
         );
@@ -1076,13 +1112,14 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
             || build_typed_glide::<f32>(pools.clone(), 1.25),
             |ramp| {
                 apply_glide_frames(ramp, consts::ADAPT_RAMP_FRAMES, 0.8);
-                adapt_to_f32(input, &mut single_in);
-                let counts = process_mono(ramp, &single_in, &mut single_out);
-                adapt_from_f32(
-                    &single_out[..counts.second()],
-                    &mut adapted_out[..counts.second()],
+                let counts = process_ramp_via_f32(
+                    ramp,
+                    input,
+                    &mut single_in,
+                    &mut single_out,
+                    &mut adapted_out,
                 );
-                std::hint::black_box((counts, &adapted_out[..counts.second()]));
+                std::hint::black_box((counts, &adapted_out[..counts.1]));
             },
             BatchSize::PerIteration,
         );
@@ -1353,7 +1390,8 @@ where
 
     fn ramp(&mut self) {
         apply_glide_frames(&mut self.resampler, consts::ADAPT_RAMP_FRAMES, 0.8);
-        self.steady();
+        let counts = process_ramp_block(&mut self.resampler, &self.input, &mut self.output);
+        std::hint::black_box((counts, &self.output[..counts.1]));
     }
 
     fn drain(&mut self) {
@@ -1423,7 +1461,14 @@ where
 
     fn ramp(&mut self) {
         apply_glide_frames(&mut self.resampler, consts::ADAPT_RAMP_FRAMES, 0.8);
-        self.steady();
+        let counts = process_ramp_via_f32(
+            &mut self.resampler,
+            &self.input,
+            &mut self.single_in,
+            &mut self.single_out,
+            &mut self.output,
+        );
+        std::hint::black_box((counts, &self.output[..counts.1]));
     }
 
     fn drain(&mut self) {
