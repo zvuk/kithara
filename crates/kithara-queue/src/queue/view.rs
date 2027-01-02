@@ -953,7 +953,7 @@ mod tests {
 
     #[kithara::test]
     fn deferred_supersession_distinguishes_applied_from_stale_handover() {
-        use kithara_command::mailbox;
+        use kithara_command::{When, mailbox};
         use kithara_play::CrossfadeSettings;
 
         use super::super::types::{Continuation, PendingHandover, Target};
@@ -1058,7 +1058,7 @@ mod tests {
         cancel_queue.view.publish(armed_cancel);
         let mut rig = kithara_play::mock::DeckRig::<TestPools>::new(DeckMixerConfig::default())
             .expect("deck rig");
-        rig.with_outbox(|out| cancel_queue.resume_current(kithara_command::When::Next, out))
+        rig.with_outbox(|out| cancel_queue.resume_current(When::Next, out))
             .expect("outbox")
             .expect("resume_current cancels standing manual target");
         let cancelled = cancel_queue.queue_snapshot();

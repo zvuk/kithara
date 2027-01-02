@@ -533,7 +533,7 @@ mod tests {
             CrossfadeLength::Seconds, CrossfadeSettings, OfflineDownloadStatus,
             SignalPathStage::DynamicsAndMix,
         },
-        queue::{QueueControl, Transition},
+        queue::{QueueCommand, QueueControl, Transition},
     };
     use kithara_config::ConfigOwner;
     use kithara_test_utils::{kithara, off_thread::OffThread};
@@ -662,7 +662,7 @@ mod tests {
             let duration = rig.queues[0]
                 .duration_seconds()
                 .expect("the queue knows the duration");
-            let ::kithara::queue::QueueCommand::SeekTrack {
+            let QueueCommand::SeekTrack {
                 item,
                 signal_origin,
                 segment,

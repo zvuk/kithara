@@ -30,7 +30,7 @@ use crate::{
     config::AppConfig,
     engine::DeckSnapshot,
     mix::MixStrip,
-    pools::{self, AppHost, AppQueue, AppQueueControl, AppQueueSnapshot},
+    pools::{self, AppHost, AppPools, AppQueue, AppQueueControl, AppQueueSnapshot},
     signal::{SignalOutputContext, applied_eq_active, loaded_signal_origin},
     state::{GridPost, StateController},
 };
@@ -236,7 +236,7 @@ impl DeckRecord {
         Ok(admitted)
     }
 
-    fn seek_bound(&mut self, command: QueueCommand<crate::pools::AppPools>) {
+    fn seek_bound(&mut self, command: QueueCommand<AppPools>) {
         let mut ticket = match self.queue().post(command) {
             Ok(ticket) => ticket,
             Err(error) => {

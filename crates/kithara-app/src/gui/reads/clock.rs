@@ -29,7 +29,7 @@ impl<'a> Node<'a> for ClockNode<'a> {
         let value = match segment {
             "bpm" => ReadValue::Text(self.bpm),
             "tempo" => ReadValue::Scalar(self.tempo),
-            "session_frame" => ReadValue::Scalar(self.session_frame?.get().as_()),
+            "session_frame" => ReadValue::Scalar(i64::from(self.session_frame?).as_()),
             _ => return None,
         };
         Some(Box::new(Value(value)))

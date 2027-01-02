@@ -506,7 +506,8 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
         scheduled_track.consumed_epoch, None,
         "scheduled future launch is not actual before consumption"
     );
-    let scheduled_u64 = u64::try_from(scheduled_at.get()).expect("non-negative scheduled frame");
+    let scheduled_u64 =
+        u64::try_from(i64::from(scheduled_at)).expect("non-negative scheduled frame");
     while rig.position + u64::from(consts::BLOCK_FRAMES) <= scheduled_u64 {
         rig.block().await;
         assert!(
@@ -569,7 +570,12 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
         "third deck source position advances without UI cadence"
     );
     let elapsed_session = f64::from(
-        i32::try_from(third_frame_after.get() - third_frame_before.get()).expect("frame delta"),
+        u32::try_from(
+            third_frame_after
+                .frames_since(third_frame_before)
+                .expect("forward session frame"),
+        )
+        .expect("frame delta"),
     ) / f64::from(consts::SAMPLE_RATE);
     let observed_ratio = (advanced_track.position - pos_before).as_secs_f64() / elapsed_session;
     assert!(

@@ -249,7 +249,7 @@ fn format_sync(deck: &DeckSnapshot) -> String {
         Some(SyncStatus::Off) => "SYNC OFF".to_owned(),
         Some(SyncStatus::WaitingForGrid { .. }) => "SYNC WAITING".to_owned(),
         Some(SyncStatus::Preparing) => "SYNC PREPARING".to_owned(),
-        Some(SyncStatus::Scheduled { at }) => format!("SYNC AT {}", at.get()),
+        Some(SyncStatus::Scheduled { at }) => format!("SYNC AT {}", i64::from(at)),
         Some(SyncStatus::Correcting { .. }) => "SYNC CORRECTING".to_owned(),
         Some(SyncStatus::On) => {
             if deck.sync_actual() {

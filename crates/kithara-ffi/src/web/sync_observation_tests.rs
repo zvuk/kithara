@@ -16,7 +16,7 @@ use ::kithara::{
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     },
     play::{
         Bound, DeckPart, Outbox, PlayError, PlayWorker, PlayWorkerConfig, Player, PlayerConfig,
@@ -562,7 +562,7 @@ async fn web_linked_worker_bridge_stays_nonblocking_while_engine_is_busy_and_cle
         .expect("queue accepts stale seek post");
     wasm::tick_and_poll(&receiver);
     let refusal = stale_ticket
-        .wait_until_async(::kithara::platform::time::Instant::now() + DEADLINE)
+        .wait_until_async(Instant::now() + DEADLINE)
         .await;
     assert!(
         matches!(refusal, Ok(Err(Refused::Owner(_)))),
