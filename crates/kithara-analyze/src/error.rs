@@ -14,4 +14,10 @@ pub enum RunError {
     Task(#[from] JoinError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("beat detector initialization failed: {0}")]
+    BeatInit(String),
+    #[error(transparent)]
+    AnalysisJson(#[from] kithara::analysis::AnalysisJsonError),
+    #[error(transparent)]
+    Blob(#[from] kithara::analysis::BlobError),
 }

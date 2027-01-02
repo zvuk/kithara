@@ -1,20 +1,27 @@
 use std::num::NonZeroU32;
 
+use kithara_beat::BeatDetectError;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
 use rangemap::RangeSet;
-use tracing::warn;
 
 use super::{BeatSlotOutput, Intake, Opens};
 pub(crate) use crate::beat::{DetectOutput, DetectRequest};
 use crate::{
-    BlobError,
-    beat::{BeatAnalyzer, BeatDetector, BeatPassConfig, GridParams},
+    BlobError, PassError,
+    beat::{BeatAnalyzer, BeatDetector, BeatPassConfig, BeatPassError, GridParams},
     config::BeatAnalysisConfig,
     model::detector as default_beat_detector,
     progress::BeatResume,
 };
+
+fn pass_error(error: BeatPassError) -> PassError {
+    match error {
+        BeatPassError::Detector(error) => PassError::Beat(error),
+        BeatPassError::Resample { reason } => PassError::Beat(BeatDetectError::Detect { reason }),
+    }
+}
 
 pub(crate) type Detector = Arc<dyn BeatDetector>;
 
@@ -69,21 +76,32 @@ where
         }
     }
 
-    pub(crate) fn take_detector<S>(&mut self, pools: &PoolRegion<S>) -> Option<Detector>
+    pub(crate) fn take_detector<S>(
+        &mut self,
+        pools: &PoolRegion<S>,
+    ) -> Result<Option<Detector>, BeatDetectError>
     where
         S: HasPool<f32> + Send + Sync + 'static,
     {
-        let config = self.0.as_ref()?;
-        let detector = match config.detector.clone()? {
-            DetectorConfig::Default => default_beat_detector(&config.resampler, pools),
+        let Some(config) = self.0.as_ref() else {
+            return Ok(None);
+        };
+        let Some(state) = config.detector.clone() else {
+            return Ok(None);
+        };
+        let detector = match state {
+            DetectorConfig::Default => default_beat_detector(&config.resampler, pools)?,
             DetectorConfig::Ready(detector) => Some(detector),
         };
-        if let Some(detector) = &detector {
-            self.0.as_mut()?.detector = Some(DetectorConfig::Ready(detector.clone()));
-        } else {
-            self.0 = None;
+        match &detector {
+            Some(detector) => {
+                if let Some(config) = self.0.as_mut() {
+                    config.detector = Some(DetectorConfig::Ready(detector.clone()));
+                }
+            }
+            None => self.0 = None,
         }
-        detector
+        Ok(detector)
     }
 
     pub(crate) fn with_default(&mut self, resampler: BeatAnalysisConfig<B>) {
@@ -118,18 +136,19 @@ impl<B> Slot<B>
 where
     B: ResamplerBackend,
 {
-    pub(crate) fn apply_detection(&mut self, output: DetectOutput) {
+    pub(crate) fn apply_detection(&mut self, output: DetectOutput) -> Result<(), PassError> {
         if let Some(analyzer) = &mut self.0 {
             analyzer.apply_detection(output);
         }
-        self.close_if_failed();
+        self.check_failure()
     }
 
-    fn close_if_failed(&mut self) {
-        if let Some(error) = self.0.as_ref().and_then(BeatAnalyzer::failure) {
-            warn!(?error, "beat analysis failed; the pass reads on without it");
+    fn check_failure(&mut self) -> Result<(), PassError> {
+        if let Some(error) = self.0.as_mut().and_then(BeatAnalyzer::take_failure) {
             self.0 = None;
+            return Err(pass_error(error));
         }
+        Ok(())
     }
 
     pub(crate) fn coverage<'a>(&'a self, seen: &'a RangeSet<u64>) -> &'a RangeSet<u64> {
@@ -152,13 +171,16 @@ where
         &mut self,
         pools: &PoolRegion<S>,
         trailing: bool,
-    ) -> Option<DetectRequest>
+    ) -> Result<Option<DetectRequest>, PassError>
     where
         S: HasPool<f32>,
     {
-        let request = self.0.as_mut()?.prepare_detection(pools, trailing);
-        self.close_if_failed();
-        request
+        let request = self
+            .0
+            .as_mut()
+            .and_then(|analyzer| analyzer.prepare_detection(pools, trailing));
+        self.check_failure()?;
+        Ok(request)
     }
 
     pub(crate) fn push<S>(
@@ -169,12 +191,12 @@ where
         at: u64,
         opens: Opens,
         detector: Option<&mut Detector>,
-    ) -> bool
+    ) -> Result<bool, PassError>
     where
         S: HasPool<f32>,
     {
         let Some(analyzer) = &mut self.0 else {
-            return false;
+            return Ok(false);
         };
         let took = match detector {
             Some(detector) => {
@@ -182,8 +204,8 @@ where
             }
             None => analyzer.push_interleaved_deferred(pools, pcm, channels, at, opens),
         };
-        self.close_if_failed();
-        took
+        self.check_failure()?;
+        Ok(took)
     }
 
     pub(crate) fn restore<S>(
@@ -205,24 +227,26 @@ where
         detector: Option<&mut Detector>,
         ending: bool,
         extent: Option<u64>,
-    ) -> Option<BeatSlotOutput>
+    ) -> Result<Option<BeatSlotOutput>, PassError>
     where
         S: HasPool<f32>,
     {
-        let analyzer = self.0.as_mut()?;
+        let Some(analyzer) = self.0.as_mut() else {
+            return Ok(None);
+        };
         let grid = match detector {
             Some(detector) => analyzer.snapshot(pools, detector.as_ref(), ending),
             None => analyzer.snapshot_deferred(ending),
         };
         match grid {
-            Ok((artifact, observations)) => Some(BeatSlotOutput {
+            Ok((artifact, observations)) => Ok(Some(BeatSlotOutput {
                 artifact,
                 observations,
                 unanalysed: analyzer.unanalysed(extent),
-            }),
+            })),
             Err(error) => {
-                warn!(?error, "beat analysis failed; leaving the beat slot empty");
-                None
+                self.0 = None;
+                Err(pass_error(error))
             }
         }
     }

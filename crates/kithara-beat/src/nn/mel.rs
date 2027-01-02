@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use kithara_bufpool::{HasPool, PoolRegion};
 use smallvec::smallvec;
 
@@ -15,13 +17,20 @@ impl TryFrom<&[u8]> for MelExtractor {
     type Error = BeatError;
 
     fn try_from(bytes: &[u8]) -> Result<Self, BeatError> {
-        Ok(Self {
-            model: RtenModel::try_from(("mel", bytes))?,
-        })
+        Self::with_threads(bytes, None)
     }
 }
 
 impl MelExtractor {
+    pub(crate) fn with_threads(
+        bytes: &[u8],
+        threads: Option<NonZeroUsize>,
+    ) -> Result<Self, BeatError> {
+        Ok(Self {
+            model: RtenModel::with_threads("mel", bytes, threads)?,
+        })
+    }
+
     pub(crate) fn extract<S>(
         &self,
         samples: &[f32],

@@ -44,9 +44,15 @@ async fn full_selection_settles_at_the_decoded_native_rate() {
     assert!(analysis.waveform().is_some());
     assert!(analysis.beat().is_some());
     assert!(analysis.key().is_some());
+    assert!(analysis.energy().is_some());
+    assert!(analysis.loudness().is_some());
+    assert!(analysis.active_bounds().is_some());
     assert!(analysis.fingerprint().waveform().is_some());
     assert!(analysis.fingerprint().beat().is_some());
     assert!(analysis.fingerprint().key().is_some());
+    assert!(analysis.fingerprint().energy().is_some());
+    assert!(analysis.fingerprint().loudness().is_some());
+    assert!(analysis.fingerprint().bounds().is_some());
 }
 
 #[kithara::test(tokio, native)]
@@ -232,4 +238,85 @@ async fn selection_and_fold_preserve_the_requested_density() {
     assert_eq!(waves[0].1, 64);
     assert_eq!(waves[1].0, waves[0].0.div_ceil(10));
     assert_eq!(waves[1].1, waves[0].1 * 10);
+}
+
+#[kithara::test(tokio, native, timeout(Long))]
+async fn artifact_subsets_enable_only_the_requested_analyzers() {
+    let path = assets::fused_seam_second_wav_default()
+        .path()
+        .expect("fixture");
+    let source = path.to_str().expect("path");
+    let track = Track::try_from(source).expect("track");
+    let scope = CancelScope::new(None);
+    for (artifacts, waveform, beat, key, energy, loudness, bounds) in [
+        (
+            "waveform,beat,key,energy,loudness,bounds",
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+        ),
+        ("beat", false, true, false, false, false, false),
+        ("key", false, false, true, false, false, false),
+        (
+            "beat,key,energy,loudness,bounds",
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+        ),
+        ("bounds", false, false, false, false, false, true),
+    ] {
+        let args =
+            Args::try_parse_from(["analyze", "--artifacts", artifacts, source]).expect("args");
+        let engine = Engine::try_new(&args, super::jobs(&args).expect("jobs"), scope.token())
+            .expect("engine");
+        let outcome = engine.analyze(&track).await.expect("source");
+        let AnalysisOutcome::Complete(progress) = outcome else {
+            panic!("settles: {outcome:?}")
+        };
+        let analysis = progress.analysis();
+        assert_eq!(analysis.waveform().is_some(), waveform, "{artifacts}");
+        assert_eq!(analysis.beat().is_some(), beat, "{artifacts}");
+        assert_eq!(analysis.key().is_some(), key, "{artifacts}");
+        assert_eq!(analysis.energy().is_some(), energy, "{artifacts}");
+        assert_eq!(analysis.loudness().is_some(), loudness, "{artifacts}");
+        assert_eq!(
+            analysis.fingerprint().loudness().is_some(),
+            loudness,
+            "{artifacts}"
+        );
+        assert_eq!(analysis.active_bounds().is_some(), bounds, "{artifacts}");
+    }
+}
+
+#[kithara::test(tokio, native, timeout(Long))]
+async fn energy_step_selects_the_snapped_window_count() {
+    let path = assets::fused_seam_second_wav_default()
+        .path()
+        .expect("fixture");
+    let source = path.to_str().expect("path");
+    let args = Args::try_parse_from([
+        "analyze",
+        "--artifacts",
+        "energy",
+        "--energy-step-ms",
+        "250",
+        source,
+    ])
+    .expect("args");
+    let scope = CancelScope::new(None);
+    let engine =
+        Engine::try_new(&args, super::jobs(&args).expect("jobs"), scope.token()).expect("engine");
+    let track = Track::try_from(source).expect("track");
+    let outcome = engine.analyze(&track).await.expect("source");
+    let AnalysisOutcome::Complete(progress) = outcome else {
+        panic!("settles: {outcome:?}")
+    };
+    let energy = progress.analysis().energy().expect("energy");
+    assert_eq!(energy.step_frames().get(), 256 * 48);
 }

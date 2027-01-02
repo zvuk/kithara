@@ -1,5 +1,6 @@
 use std::{
     io::Write,
+    num::NonZeroU32,
     process::{Command, Output, Stdio},
 };
 
@@ -73,6 +74,12 @@ fn document(directory: &TestTempDir, id: &str) -> TrackAnalysis {
     TrackAnalysis::try_from(bytes.as_slice()).expect("an analysis document")
 }
 
+fn json_document(directory: &TestTempDir, id: &str) -> TrackAnalysis<Option<NonZeroU32>> {
+    let text =
+        std::fs::read_to_string(directory.path().join(format!("{id}.json"))).expect("JSON record");
+    TrackAnalysis::from_json(&text).expect("JSON v1")
+}
+
 /// The stderr line that names `id`.
 fn diagnostic(output: &Output, id: &str) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -129,8 +136,11 @@ fn stdout_is_exactly_one_complete_json_line_per_track() {
     assert_eq!(records.len(), 2);
     for record in records {
         assert_eq!(record["status"], "complete");
-        assert!(record["waveform"].is_object());
-        assert!(record["key"].is_object());
+        assert!(record["analysis"]["waveform"].is_object());
+        assert!(record["analysis"]["key"].is_object());
+        assert!(record["analysis"]["energy"].is_object());
+        assert!(record["analysis"]["loudness"].is_object());
+        assert!(record["analysis"]["bounds"].is_object());
     }
 }
 
@@ -160,10 +170,10 @@ fn directory_contains_only_complete_named_records() {
     files.sort();
     assert_eq!(files, ["one.json", "two.json"]);
     for id in ["one", "two"] {
-        let bytes = std::fs::read(directory.path().join(format!("{id}.json"))).expect("record");
-        let record: Value = serde_json::from_slice(&bytes).expect("complete JSON");
-        assert_eq!(record["id"], id);
-        assert_eq!(record["status"], "complete");
+        let analysis = json_document(&directory, id);
+        assert_eq!(analysis.token().as_str(), id);
+        assert!(analysis.is_complete());
+        assert!(analysis.waveform().is_some());
     }
 }
 
@@ -203,22 +213,22 @@ fn output_aliases_never_silently_replace_records() {
                 .expect("first output record");
             let second_bytes = std::fs::read(directory.path().join(format!("{second}.json")))
                 .expect("second output record");
-            let record: Value = serde_json::from_slice(&first_bytes).expect("complete JSON");
+            let analysis =
+                TrackAnalysis::from_json(std::str::from_utf8(&first_bytes).expect("utf8"))
+                    .expect("JSON v1");
             assert_eq!(files.len(), 1);
             assert_eq!(first_bytes, second_bytes);
-            let surviving_id = record["id"].as_str().expect("record ID");
+            let surviving_id = analysis.token().as_str();
             assert!([first, second].contains(&surviving_id));
-            assert_eq!(record["status"], "complete");
+            assert!(analysis.is_complete());
             assert_eq!(output.status.code(), Some(1));
         } else {
             assert_eq!(output.status.code(), Some(0));
             assert_eq!(files.len(), 2);
             for id in [first, second] {
-                let bytes = std::fs::read(directory.path().join(format!("{id}.json")))
-                    .expect("output record");
-                let record: Value = serde_json::from_slice(&bytes).expect("complete JSON");
-                assert_eq!(record["id"], id);
-                assert_eq!(record["status"], "complete");
+                let analysis = json_document(&directory, id);
+                assert_eq!(analysis.token().as_str(), id);
+                assert!(analysis.is_complete());
             }
         }
     }
@@ -337,11 +347,18 @@ fn binary_records_are_analysis_documents_with_every_selected_artifact() {
     assert_eq!(one.token().as_str(), "one");
     assert!(one.is_complete());
     assert!(one.waveform().is_some());
-    assert!(one.beat().is_some());
+    assert!(one.beat().is_none());
+    assert!(one.grid().is_some());
     assert!(one.key().is_some());
+    assert!(one.energy().is_some());
+    assert!(one.loudness().is_some());
+    assert!(one.active_bounds().is_some());
     assert!(one.fingerprint().waveform().is_some());
     assert!(one.fingerprint().beat().is_some());
     assert!(one.fingerprint().key().is_some());
+    assert!(one.fingerprint().energy().is_some());
+    assert!(one.fingerprint().loudness().is_some());
+    assert!(one.fingerprint().bounds().is_some());
     assert_eq!(document(&directory, "two").token().as_str(), "two");
 }
 
@@ -372,7 +389,8 @@ fn a_beat_and_key_binary_record_has_no_waveform() {
     let one = document(&directory, "one");
     assert!(one.waveform().is_none());
     assert_eq!(one.fingerprint().waveform(), None);
-    assert!(one.beat().is_some());
+    assert!(one.beat().is_none());
+    assert!(one.grid().is_some());
     assert!(one.key().is_some());
 }
 
@@ -387,13 +405,13 @@ fn an_mp3_with_codec_delay_is_complete_on_its_original_source_clock() {
         String::from_utf8_lossy(&output.stderr)
     );
     let record: Value = serde_json::from_slice(&output.stdout).expect("JSON record");
-    let origin = record["source"]["media_origin_s"]
+    let origin = record["analysis"]["origin"]
         .as_f64()
         .expect("known media origin");
     assert!(origin > 0.0, "precondition: the MP3 has codec delay");
     assert_eq!(record["status"], "complete");
-    assert_eq!(record["missing"], json!([]));
-    assert_eq!(record["coverage"][0][0], 0);
+    assert!(record["analysis"].get("missing").is_none());
+    assert!(record["analysis"]["extent"].as_u64().expect("extent") > 0);
 
     let directory = TestTempDir::new();
     let output = invoke(
@@ -416,10 +434,7 @@ fn an_mp3_with_codec_delay_is_complete_on_its_original_source_clock() {
     let analysis = document(&directory, "mp3");
     assert!(analysis.is_complete(), "{:?}", analysis.missing());
     assert!(analysis.missing().is_empty());
-    assert_eq!(
-        analysis.extent(),
-        record["source"]["extent_frames"].as_u64()
-    );
+    assert_eq!(analysis.extent(), record["analysis"]["extent"].as_u64());
     assert_eq!(
         analysis
             .media_origin()
@@ -712,4 +727,202 @@ fn a_failed_publication_leaves_no_partial_or_temporary_record() {
         .map(|entry| entry.expect("entry").file_name())
         .collect();
     assert_eq!(files, ["one.json"]);
+}
+
+#[kithara::test(native, flash(false))]
+fn usage_rejects_a_zero_energy_step() {
+    let path = assets::sine_wav_a440_2s().path().expect("fixture");
+    let output = invoke(&["--energy-step-ms", "0", path.to_str().expect("path")], "");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+}
+
+#[kithara::test(native, flash(false), timeout(Long))]
+fn json_artifact_subsets_keep_only_the_selected_fields() {
+    let path = assets::fused_seam_second_wav_default()
+        .path()
+        .expect("fixture");
+    let source = path.to_str().expect("path");
+    for (artifacts, waveform, grid, key, energy, loudness, bounds) in [
+        (
+            "waveform,beat,key,energy,loudness,bounds",
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+        ),
+        ("beat", false, true, false, false, false, false),
+        ("key", false, false, true, false, false, false),
+        (
+            "beat,key,energy,loudness,bounds",
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+        ),
+        ("bounds", false, false, false, false, false, true),
+    ] {
+        let output = invoke(&["--artifacts", artifacts, source], "");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let record: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+        let analysis = &record["analysis"];
+        assert_eq!(analysis.get("waveform").is_some(), waveform, "{artifacts}");
+        if grid {
+            assert!(
+                analysis.get("grid").is_some() || record.get("grid_unavailable").is_some(),
+                "{artifacts}"
+            );
+        } else {
+            assert!(analysis.get("grid").is_none(), "{artifacts}");
+            assert!(record.get("grid_unavailable").is_none(), "{artifacts}");
+        }
+        assert_eq!(analysis.get("key").is_some(), key, "{artifacts}");
+        assert_eq!(analysis.get("energy").is_some(), energy, "{artifacts}");
+        assert_eq!(analysis.get("loudness").is_some(), loudness, "{artifacts}");
+        assert_eq!(analysis.get("bounds").is_some(), bounds, "{artifacts}");
+    }
+}
+
+#[kithara::test(native, flash(false), timeout(Long))]
+fn directory_json_round_trips_through_from_json() {
+    let path = assets::sine_wav_a440_2s().path().expect("fixture");
+    let directory = TestTempDir::new();
+    let output = invoke(
+        &[
+            "--artifacts",
+            "waveform,key",
+            "--out",
+            directory.path().to_str().expect("path"),
+            path.to_str().expect("path"),
+        ],
+        "",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let id = path.file_stem().expect("stem").to_str().expect("id");
+    let analysis = json_document(&directory, id);
+    assert_eq!(analysis.token().as_str(), id);
+    assert!(analysis.waveform().is_some());
+    assert!(analysis.key().is_some());
+}
+
+#[kithara::test(native, flash(false))]
+fn a_missing_json_directory_source_writes_no_file_and_is_named_on_stderr() {
+    let path = assets::sine_wav_a440_2s().path().expect("fixture");
+    let directory = TestTempDir::new();
+    let output = invoke(
+        &[
+            "--jobs",
+            "1",
+            "--artifacts",
+            "waveform",
+            "--out",
+            directory.path().to_str().expect("path"),
+            "-",
+        ],
+        &records(&[
+            json!({"id":"one","src":path}),
+            json!({"id":"two","src":path.with_file_name("absent-export-json.wav")}),
+            json!({"id":"three","src":path}),
+        ]),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(file_names(&directory), ["one.json", "three.json"]);
+    let two = diagnostic(&output, "two");
+    assert!(two.contains("failed"), "{two}");
+    assert!(two.contains("absent-export-json.wav"), "{two}");
+    assert!(two.contains("cause="), "{two}");
+}
+
+#[kithara::test(native, flash(false), timeout(Long))]
+fn binary_raw_beats_stay_out_unless_requested() {
+    let rhythm = assets::rhythm_wav_deck_a_120bpm_48k()
+        .path()
+        .expect("fixture");
+    let source = rhythm.to_str().expect("path");
+    let id = rhythm.file_stem().expect("stem").to_str().expect("id");
+    let omitted = TestTempDir::new();
+    let output = invoke(
+        &[
+            "--artifacts",
+            "beat",
+            "--format",
+            "binary",
+            "--out",
+            omitted.path().to_str().expect("path"),
+            source,
+        ],
+        "",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let without = document(&omitted, id);
+    assert!(without.beat().is_none());
+    assert!(without.grid().is_some());
+
+    let included = TestTempDir::new();
+    let output = invoke(
+        &[
+            "--artifacts",
+            "beat",
+            "--include-raw-beats",
+            "--format",
+            "binary",
+            "--out",
+            included.path().to_str().expect("path"),
+            source,
+        ],
+        "",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let with = document(&included, id);
+    assert!(with.beat().is_some());
+}
+
+#[kithara::test(native, flash(false), cfg(not(feature = "beat-cuda")))]
+fn cuda_backend_without_the_feature_is_a_usage_error() {
+    let path = assets::sine_wav_a440_2s().path().expect("fixture");
+    let output = invoke(
+        &["--beat-backend", "cuda", path.to_str().expect("path")],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("beat-cuda"));
+}
+
+#[kithara::test(native, flash(false), cfg(feature = "beat-cuda"))]
+fn cuda_backend_with_a_missing_runtime_library_fails_startup() {
+    let path = assets::sine_wav_a440_2s().path().expect("fixture");
+    let output = invoke(
+        &[
+            "--beat-backend",
+            "cuda",
+            "--ort-library",
+            "/nonexistent/libonnxruntime.so",
+            path.to_str().expect("path"),
+        ],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
 }

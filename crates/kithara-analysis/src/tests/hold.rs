@@ -76,7 +76,10 @@ fn run(
     stop: &mut dyn FnMut(&AnalysisProgress) -> bool,
 ) -> Result<AnalysisProgress, Livelock> {
     let mut builder = builder(pools.clone());
-    let detector = builder.take_detector().expect("a detector is configured");
+    let detector = builder
+        .take_detector()
+        .expect("the fixture detector builds")
+        .expect("a detector is configured");
     let (tx, results) = watch::channel::<Option<AnalysisProgress>>(None);
     let (_writer, ingest) = ring::open_for(pools, rate()).expect("test ring fits the pools");
     let job = Job {

@@ -103,9 +103,8 @@ impl LoudnessResume {
         let channels = self
             .layout
             .map_or(0, |layout| usize::from(layout.channels()));
-        if channels > 0 {
-            let history =
-                u64::try_from(local.history.len() / channels).map_err(|_| BlobError::TooLarge)?;
+        if let Some(frames) = local.history.len().checked_div(channels) {
+            let history = u64::try_from(frames).map_err(|_| BlobError::TooLarge)?;
             if !analysis
                 .coverage()
                 .covers(&(local.next - history..local.next))

@@ -119,7 +119,7 @@ impl LoudnessAnalyzer {
     }
 
     pub(crate) fn validate_input(&self, pcm: &[f32], range: &Range<u64>) -> Result<(), PassError> {
-        if (self.local.is_some() || self.summary)
+        if (self.local.is_some() || self.summary || self.bounds)
             && !range.is_empty()
             && pcm.iter().any(|sample| !sample.is_finite())
         {
@@ -349,7 +349,7 @@ impl LoudnessAnalyzer {
         if let Some(local) = &mut self.local {
             local.push(pcm, at, layout, &self.true_peak.filter)?;
         }
-        if !self.summary {
+        if !self.summary && !self.bounds {
             return Ok(());
         }
         if let Some(stream) = &self.weighted {
@@ -707,13 +707,14 @@ impl LoudnessAnalyzer {
     where
         S: HasPool<f32>,
     {
-        if !self.summary {
-            return Ok(None);
-        }
         /// Gating blocks span four 100 ms segments.
         const MOMENTARY_SEGMENTS: usize = 4;
         const INTEGRATED_RELATIVE_LU: f64 = -10.0;
         const RANGE_RELATIVE_LU: f64 = -20.0;
+
+        if !self.summary {
+            return Ok(None);
+        }
 
         let momentary = || self.blocks(MOMENTARY_SEGMENTS);
         let Some(threshold) = gate(momentary(), INTEGRATED_RELATIVE_LU) else {

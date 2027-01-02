@@ -2,7 +2,6 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
 use kithara_resampler::{ResamplerBackend, ResamplerQuality};
 use sha2::{Digest, Sha256};
-use tracing::warn;
 
 use crate::{
     BeatAnalysisConfig,
@@ -15,17 +14,11 @@ use crate::{
 pub(crate) fn detector<B, S>(
     config: &BeatAnalysisConfig<B>,
     pools: &PoolRegion<S>,
-) -> Option<Arc<dyn crate::beat::BeatDetector>>
+) -> Result<Option<Arc<dyn crate::beat::BeatDetector>>, kithara_beat::BeatDetectError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    match build_detector(SELECTED_DETECTOR, config, pools) {
-        Ok(detector) => Some(Arc::from(detector)),
-        Err(e) => {
-            warn!(?e, "beat detector init failed; beat analysis disabled");
-            None
-        }
-    }
+    build_detector(SELECTED_DETECTOR, config, pools).map(|detector| Some(Arc::from(detector)))
 }
 
 pub(crate) fn tag<B>(config: &BeatAnalysisConfig<B>) -> String
@@ -124,6 +117,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "beat-cuda")]
+    use std::num::NonZeroUsize;
+
     use kithara_resampler::NoResamplerBackend;
     use kithara_test_utils::kithara;
 
@@ -195,8 +191,43 @@ mod tests {
         cuda.beat = kithara_beat::BeatConfig::builder()
             .backend(kithara_beat::BeatBackend::Cuda { device_id: 7 })
             .ort_library_path(std::path::PathBuf::from("/custom/onnxruntime"))
-            .build();
+            .cuda_batch_size(NonZeroUsize::new(16).expect("batch size is non-zero"))
+            .maybe_rten_threads(Some(
+                NonZeroUsize::new(4).expect("thread count is non-zero"),
+            ))
+            .build()
+            .with_tf32(true);
         assert_eq!(tag(&cpu), tag(&cuda));
+    }
+
+    #[kithara::test(native, cfg(feature = "beat-cuda"))]
+    fn a_detector_the_caller_cannot_run_is_refused_not_dropped() {
+        let pools = kithara_test_utils::bufpool::pools();
+        let mut cuda = config();
+        cuda.beat = kithara_beat::BeatConfig::builder()
+            .backend(kithara_beat::BeatBackend::Cuda { device_id: 0 })
+            .build();
+        assert!(
+            matches!(
+                detector(&cuda, &pools),
+                Err(kithara_beat::BeatDetectError::Init { .. })
+            ),
+            "a CUDA detector without a caller environment must fail, not disable beat analysis"
+        );
+        assert!(
+            matches!(
+                crate::AnalysisWorker::try_new(
+                    crate::AnalysisWorkerConfig::for_builder(
+                        crate::AnalyzerBuilder::<NoResamplerBackend, _>::new(pools)
+                            .with_beat_config(cuda)
+                            .with_beat(),
+                    )
+                    .build(),
+                ),
+                Err(kithara_beat::BeatDetectError::Init { .. })
+            ),
+            "the worker must refuse a detector it cannot build before it starts a dispatcher"
+        );
     }
 
     #[kithara::test(native)]

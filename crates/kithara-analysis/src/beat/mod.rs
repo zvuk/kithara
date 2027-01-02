@@ -9,6 +9,7 @@ mod runs;
 pub(crate) use analyzer::{BeatAnalyzer, BeatPassConfig, DetectOutput, DetectRequest};
 #[cfg(feature = "beat-backend")]
 pub(crate) use backend::{BeatDetectorKind, SELECTED_DETECTOR, build_detector};
+pub(crate) use detector::BeatPassError;
 #[cfg(feature = "beat-backend")]
 pub(crate) use grid::GRID_SEMANTICS_TAG;
 pub(crate) use grid::GridParams;

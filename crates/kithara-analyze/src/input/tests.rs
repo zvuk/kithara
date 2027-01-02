@@ -71,9 +71,55 @@ fn invalid_options_are_usage_errors() {
         ["--format", "binary"],
         ["--waveform-fold", "0"],
         ["--jobs", "0"],
+        ["--energy-step-ms", "0"],
+        ["--cuda-batch-size", "0"],
+        ["--beat-backend", "tpu"],
     ] {
         assert!(Args::try_parse_from(["analyze", "one.wav", options[0], options[1]]).is_err());
     }
+}
+
+#[kithara::test]
+fn default_artifacts_include_energy_loudness_and_bounds() {
+    let args = Args::try_parse_from(["analyze", "one.wav"]).expect("arguments");
+    assert_eq!(
+        args.artifacts,
+        [
+            super::Artifact::Waveform,
+            super::Artifact::Beat,
+            super::Artifact::Key,
+            super::Artifact::Energy,
+            super::Artifact::Loudness,
+            super::Artifact::Bounds,
+        ]
+    );
+    assert_eq!(args.energy_step_ms.get(), 250);
+    assert!(!args.include_raw_beats);
+}
+
+#[kithara::test]
+fn oversized_cuda_batch_size_is_a_usage_error() {
+    let args =
+        Args::try_parse_from(["analyze", "--cuda-batch-size", "65", "one.wav"]).expect("arguments");
+    let error = Batch::try_new(args, Cursor::new("")).expect_err("oversized batch");
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
+}
+
+#[kithara::test]
+fn empty_artifacts_are_a_usage_error() {
+    if let Ok(args) = Args::try_parse_from(["analyze", "--artifacts", "", "one.wav"]) {
+        let error = Batch::try_new(args, Cursor::new("")).expect_err("empty artifacts");
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    }
+}
+
+#[kithara::test(cfg(not(feature = "beat-cuda")))]
+fn cuda_backend_requires_the_beat_cuda_feature() {
+    let args =
+        Args::try_parse_from(["analyze", "--beat-backend", "cuda", "one.wav"]).expect("arguments");
+    let error = Batch::try_new(args, Cursor::new("")).expect_err("cuda without feature");
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    assert!(error.to_string().contains("beat-cuda"));
 }
 
 #[kithara::test]

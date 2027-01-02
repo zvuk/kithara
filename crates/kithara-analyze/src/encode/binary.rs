@@ -1,23 +1,22 @@
 use std::io::{Error, ErrorKind};
 
-use kithara::analysis::AnalysisOutcome;
+use kithara::analysis::{AnalysisOutcome, JsonFields};
 use tracing::warn;
 
 use crate::{RunError, analysis::OpenError, input::Track};
 
-/// The analysis document of a settled pass, complete or not. A failed or
-/// cancelled pass has no document: its status and cause go to the log.
 pub(crate) fn binary(
     track: &Track,
     result: &Result<AnalysisOutcome, OpenError>,
+    fields: JsonFields,
+    include_raw_beats: bool,
 ) -> Result<Option<Vec<u8>>, RunError> {
     match result {
         Ok(AnalysisOutcome::Complete(progress) | AnalysisOutcome::Incomplete(progress)) => {
             let mut bytes = Vec::new();
             progress
                 .analysis()
-                .write_to(&mut bytes)
-                .map_err(Error::other)?;
+                .write_with_fields(&mut bytes, fields, include_raw_beats)?;
             Ok(Some(bytes))
         }
         Ok(AnalysisOutcome::Failed { error, .. }) => {

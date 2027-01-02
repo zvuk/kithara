@@ -1,14 +1,16 @@
-use kithara_beat::{BEAT_MODEL_BYTES, BeatDetectError, BeatThis, MEL_MODEL_BYTES};
+use kithara_beat::{BEAT_MODEL_BYTES, BeatDetectError, BeatDetector, BeatThis, MEL_MODEL_BYTES};
 use kithara_bufpool::{HasPool, PoolRegion};
+#[cfg(all(not(target_arch = "wasm32"), feature = "beat-cuda"))]
+use kithara_platform::sync::Arc;
 
 use crate::BeatAnalysisConfig;
 
 pub(super) fn detector<B, S>(
     config: &BeatAnalysisConfig<B>,
     pools: &PoolRegion<S>,
-) -> Result<BeatThis<S>, BeatDetectError>
+) -> Result<Box<dyn BeatDetector>, BeatDetectError>
 where
-    S: HasPool<f32>,
+    S: HasPool<f32> + Send + Sync + 'static,
 {
     let builder = BeatThis::builder()
         .mel_model(MEL_MODEL_BYTES)
@@ -19,9 +21,23 @@ where
     #[cfg(feature = "beat-cuda")]
     let builder = builder.maybe_environment(config.cuda_environment().as_ref());
 
-    builder.build().map_err(|e| BeatDetectError::Init {
+    let beat_this = builder.build().map_err(|e| BeatDetectError::Init {
         reason: e.to_string(),
-    })
+    })?;
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "beat-cuda"))]
+    if matches!(
+        config.beat().backend(),
+        kithara_beat::BeatBackend::Cuda { .. }
+    ) && config.beat().cuda_batch_size().get() > 1
+    {
+        return Ok(Box::new(super::batch::BatchBeatDetector::new(
+            Arc::new(beat_this),
+            config.beat().cuda_batch_size(),
+        )?));
+    }
+
+    Ok(Box::new(beat_this))
 }
 
 #[cfg(test)]

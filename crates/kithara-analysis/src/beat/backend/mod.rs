@@ -1,3 +1,9 @@
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    feature = "beat-nn",
+    any(feature = "beat-cuda", all(test, feature = "beat-nn-small"))
+))]
+mod batch;
 mod build;
 #[cfg(feature = "beat-dsp")]
 mod dsp;

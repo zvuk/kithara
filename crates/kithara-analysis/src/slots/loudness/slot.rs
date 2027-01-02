@@ -14,10 +14,15 @@ use crate::{
 pub(crate) struct Slot(Option<LoudnessAnalyzer>);
 
 impl Slot {
-    /// A meter when `enabled`; it measures the active bounds when `bounds`
-    /// holds, that is when no energy pass owns them.
-    pub(crate) fn new(rate: NonZeroU32, enabled: bool, bounds: bool) -> Self {
-        Self(enabled.then(|| LoudnessAnalyzer::new(rate, bounds)))
+    /// A meter when `summary` or `bounds` is requested; `summary` enables the
+    /// gated loudness summary while `bounds` measures active bounds when no
+    /// energy pass owns them.
+    pub(crate) fn new(rate: NonZeroU32, summary: bool, bounds: bool) -> Self {
+        Self((summary || bounds).then(|| {
+            let mut meter = LoudnessAnalyzer::new(rate, bounds);
+            meter.summary = summary;
+            meter
+        }))
     }
 
     pub(crate) fn with_local(mut self, rate: NonZeroU32, enabled: bool) -> Self {

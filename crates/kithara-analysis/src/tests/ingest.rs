@@ -37,7 +37,9 @@ fn a_range_the_beat_pass_turned_down_is_told_apart_from_one_it_has(analysis_pcm:
     let step = u64::try_from(second).unwrap_or(1);
     let pools = pools();
     let mut builder = builder(&pools);
-    let mut detector = builder.take_detector();
+    let mut detector = builder
+        .take_detector()
+        .expect("the fixture detector builds");
     let mut extent = Extent::default();
     let mut pass = builder
         .build(
@@ -455,7 +457,7 @@ pub(crate) mod local_peak_rms {
             .expect("origin");
         let mut pcm = LocalPcm::Priming.frames(origin_frames);
         pcm.extend(LocalPcm::Half.frames(u64::from(RATE)));
-        let bars = vec![origin_frames..total];
+        let bars = std::iter::once(origin_frames..total).collect();
         let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
         let built = builder(&pools).with_weighted_loudness(preparation);
         let mut baseline = built
@@ -559,7 +561,7 @@ pub(crate) mod local_peak_rms {
         let pcm = LocalPcm::Half.frames(frames);
         let mut samples = pcm.clone();
         samples.push(0.75);
-        let bars = vec![0..frames];
+        let bars = std::iter::once(0..frames).collect();
         let preparation = crate::WeightedPreparation::new(7, bars).expect("bar");
         let built = builder(&pools).with_weighted_loudness(preparation);
         let mut expected_pass = built

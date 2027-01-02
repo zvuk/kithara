@@ -14,7 +14,7 @@ where
 {
     match kind {
         #[cfg(feature = "beat-nn")]
-        BeatDetectorKind::NnBeatThis => Ok(Box::new(super::nn::detector(config, pools)?)),
+        BeatDetectorKind::NnBeatThis => super::nn::detector(config, pools),
         #[cfg(feature = "beat-dsp")]
         BeatDetectorKind::DspSpectral => Ok(Box::new(super::dsp::detector(config, pools)?)),
     }

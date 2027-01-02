@@ -5,7 +5,7 @@ use kithara_resampler::ResamplerBackend;
 use rangemap::RangeSet;
 
 use super::{BeatSlotOutput, Intake, Opens};
-use crate::{BeatAnalysisConfig, BlobError, progress::BeatResume};
+use crate::{BeatAnalysisConfig, BlobError, PassError, progress::BeatResume};
 
 pub(crate) type Detector = ();
 
@@ -39,11 +39,14 @@ where
 
     pub(crate) fn set_resampler(&mut self, _resampler: BeatAnalysisConfig<B>) {}
 
-    pub(crate) fn take_detector<S>(&mut self, _pools: &PoolRegion<S>) -> Option<Detector>
+    pub(crate) fn take_detector<S>(
+        &mut self,
+        _pools: &PoolRegion<S>,
+    ) -> Result<Option<Detector>, kithara_beat::BeatDetectError>
     where
         S: HasPool<f32> + Send + Sync + 'static,
     {
-        None
+        Ok(None)
     }
 
     pub(crate) fn with_default(&mut self, _resampler: BeatAnalysisConfig<B>) {}
@@ -58,7 +61,9 @@ impl<B> Slot<B>
 where
     B: ResamplerBackend,
 {
-    pub(crate) fn apply_detection(&mut self, _output: DetectOutput) {}
+    pub(crate) fn apply_detection(&mut self, _output: DetectOutput) -> Result<(), PassError> {
+        Ok(())
+    }
 
     pub(crate) const fn coverage<'a>(&'a self, seen: &'a RangeSet<u64>) -> &'a RangeSet<u64> {
         seen
@@ -72,11 +77,11 @@ where
         &mut self,
         _pools: &PoolRegion<S>,
         _trailing: bool,
-    ) -> Option<DetectRequest>
+    ) -> Result<Option<DetectRequest>, PassError>
     where
         S: HasPool<f32>,
     {
-        None
+        Ok(None)
     }
 
     pub(crate) fn push<S>(
@@ -87,11 +92,11 @@ where
         _at: u64,
         _opens: Opens,
         _detector: Option<&mut Detector>,
-    ) -> bool
+    ) -> Result<bool, PassError>
     where
         S: HasPool<f32>,
     {
-        false
+        Ok(false)
     }
 
     pub(crate) fn restore<S>(
@@ -111,11 +116,11 @@ where
         _detector: Option<&mut Detector>,
         _ending: bool,
         _extent: Option<u64>,
-    ) -> Option<BeatSlotOutput>
+    ) -> Result<Option<BeatSlotOutput>, PassError>
     where
         S: HasPool<f32>,
     {
-        None
+        Ok(None)
     }
 
     pub(crate) const fn write_resume(&mut self) -> Option<Vec<u8>> {

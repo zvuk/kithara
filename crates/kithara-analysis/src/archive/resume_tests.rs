@@ -29,6 +29,7 @@ fn configured(pools: Pools) -> (AnalyzerBuilder<NoResamplerBackend, TestPools>, 
         .with_beat_detector(beat_detector(), GridParams::default());
     let detector = builder
         .take_detector()
+        .expect("the fixture detector builds")
         .expect("fixture detector is configured");
     (builder, detector)
 }
@@ -261,7 +262,7 @@ fn percussion_resume_matches_uninterrupted_at_48khz() {
             AnalyzerBuilder::<kithara_resampler::rubato::RubatoBackend, _>::new(pools.clone())
                 .with_waveform(NonZeroU32::MIN)
                 .with_beat_detector(beat_detector(), GridParams::default());
-        let mut det = b.take_detector();
+        let mut det = b.take_detector().expect("the fixture detector builds");
         let mut pass = file.map_or_else(
             || {
                 b.build(sr, "perc-resume".into(), 0, AnalysisDemand::ALL)

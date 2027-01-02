@@ -6,9 +6,9 @@ use crate::BeatAnalysisConfig;
 pub(crate) fn detector<B, S>(
     _config: &BeatAnalysisConfig<B>,
     _pools: &PoolRegion<S>,
-) -> Option<Arc<dyn crate::beat::BeatDetector>>
+) -> Result<Option<Arc<dyn crate::beat::BeatDetector>>, kithara_beat::BeatDetectError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    None
+    Ok(None)
 }
