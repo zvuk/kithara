@@ -146,19 +146,16 @@ async fn render_loop(
     pcm
 }
 
-/// Render `block_budget` blocks and return the second half, the part a level
-/// verdict judges; the first half carries the switch's own start. The judged
-/// half must play: every block sounds and the producer never starves, because
-/// a zero-filled block would pass for the track falling silent.
-async fn judged_half(
+/// Render `block_budget` blocks and verify that every block sounds without
+/// producer starvation.
+async fn judged_blocks(
     queue: &QueueControl<TestPools>,
     harness: &OfflinePlayer,
     block_budget: usize,
     track: &str,
 ) -> Vec<f32> {
-    let _ = render_loop(queue, harness, block_budget / 2).await;
     let underruns = harness.metrics().underruns();
-    let judged = render_loop(queue, harness, block_budget - block_budget / 2).await;
+    let judged = render_loop(queue, harness, block_budget).await;
     for (block, samples) in judged
         .chunks(BLOCK_FRAMES * usize::from(CHANNELS))
         .enumerate()
@@ -175,6 +172,20 @@ async fn judged_half(
         "{track}: the judged window must not conceal producer starvation"
     );
     judged
+}
+
+/// Render `block_budget` blocks and return the second half, the part a level
+/// verdict judges; the first half carries the switch's own start. The judged
+/// half must play: every block sounds and the producer never starves, because
+/// a zero-filled block would pass for the track falling silent.
+async fn judged_half(
+    queue: &QueueControl<TestPools>,
+    harness: &OfflinePlayer,
+    block_budget: usize,
+    track: &str,
+) -> Vec<f32> {
+    let _ = render_loop(queue, harness, block_budget / 2).await;
+    judged_blocks(queue, harness, block_budget - block_budget / 2, track).await
 }
 
 fn played_to_end(events: &mut EventReceiver<TestEvent>) -> bool {
@@ -424,11 +435,13 @@ async fn reselect_playing_track_cancels_pending_switch() {
         "re-selecting the playing track must cancel the pending switch"
     );
 
-    let after_pcm = render_loop(&queue, &harness, WARMUP_BLOCKS).await;
-    assert!(
-        first_onset_frame(&after_pcm, 0.005).is_some(),
-        "track A must keep playing uninterrupted"
-    );
+    let _ = judged_blocks(
+        &queue,
+        &harness,
+        WARMUP_BLOCKS,
+        "re-selected playing track A",
+    )
+    .await;
     drop(queue);
     harness.close().await;
 }

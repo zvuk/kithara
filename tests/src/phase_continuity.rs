@@ -3,13 +3,13 @@
 use std::f64::consts::{PI, TAU};
 
 use kithara::{
-    audio::{AudioControl, AudioRead, ReadOutcome},
+    audio::{AudioControl, AudioRead, AudioSession, ReadOutcome},
     events::EventBus,
     platform::{
         thread::paced_backoff,
         time::{Duration, sleep},
     },
-    signal::SourceSpan,
+    signal::{AudioSpec, SourceSpan},
     stream::{Stream, StreamType},
 };
 use kithara_test_utils::Xorshift64;
@@ -181,8 +181,9 @@ pub async fn read_block_async<A: AudioRead>(
 }
 
 pub fn check_source_continuity(
-    previous: &mut Option<SourceSpan>,
+    previous: &mut Option<(SourceSpan, Duration)>,
     span: SourceSpan,
+    origin: Duration,
     frames: u64,
     sine: SinePhaseSpec,
     label: &str,
@@ -218,22 +219,24 @@ pub fn check_source_continuity(
             .expect("unity endpoint ratio"),
         "{label}: source clock does not advance one frame per PCM frame",
     );
-    if let Some(prior) = *previous {
-        let (prior_end, prior_denominator) = prior
-            .source_ratio_at(prior.output_frames())
-            .expect("previous source end");
+    let spec = AudioSpec::mono(span.sample_rate());
+    let start_content =
+        spec.elapsed_since(origin, span.position_at(0).expect("exact source start"));
+    if let Some((prior, prior_origin)) = *previous {
+        let prior_spec = AudioSpec::mono(prior.sample_rate());
+        let prior_end = prior_spec.elapsed_since(
+            prior_origin,
+            prior
+                .position_at(prior.output_frames())
+                .expect("previous source end"),
+        );
         assert_eq!(
-            prior_end
-                .checked_mul(denominator.get())
-                .expect("previous source endpoint ratio"),
-            start
-                .checked_mul(prior_denominator.get())
-                .expect("next source endpoint ratio"),
-            "{label}: source clock is discontinuous: {prior:?} -> {span:?}",
+            prior_end, start_content,
+            "{label}: source clock is discontinuous: {prior:?} (origin {prior_origin:?}) -> {span:?} (origin {origin:?})",
         );
     }
-    *previous = Some(span);
-    span.seconds_at(0).expect("exact source time")
+    *previous = Some((span, origin));
+    start_content.as_secs_f64()
 }
 
 #[kithara::flash(true)]
@@ -332,9 +335,16 @@ where
         let Some((n, span)) = read_block(audio, &mut buf, &format!("e2e@frame{consumed}")) else {
             break;
         };
+        let origin = audio.media_origin().unwrap_or(Duration::ZERO);
         let frames_this_read = (n / chan) as u64;
-        let source_seconds =
-            check_source_continuity(&mut previous, span, frames_this_read, sine, "e2e phase");
+        let source_seconds = check_source_continuity(
+            &mut previous,
+            span,
+            origin,
+            frames_this_read,
+            sine,
+            "e2e phase",
+        );
         if consumed >= next_scan_at
             && let Some(drift) = check_against_previous(
                 &mut anchor,
@@ -385,13 +395,14 @@ where
         let label = format!("seek#{i}@{pos_secs:.3}s");
         let (n, span) = read_block(audio, &mut buf, &label)
             .unwrap_or_else(|| panic!("{label}: unexpected EOF immediately after seek"));
+        let origin = audio.media_origin().unwrap_or(Duration::ZERO);
         assert_eq!(
             span.position_at(0),
             Some(requested),
             "{label}: wrong seek entry"
         );
         let source_seconds =
-            check_source_continuity(&mut None, span, (n / chan) as u64, sine, &label);
+            check_source_continuity(&mut None, span, origin, (n / chan) as u64, sine, &label);
         if let Some(drift) =
             check_against_previous(&mut anchor, source_seconds, &buf[..n], chan, sine, &label)
         {
@@ -460,6 +471,7 @@ where
             else {
                 break;
             };
+            let origin = audio.media_origin().unwrap_or(Duration::ZERO);
             if let Some(p) = pace {
                 consumer_pace(p).await;
             }
@@ -471,8 +483,14 @@ where
                     "{label}: wrong seek entry"
                 );
             }
-            let source_seconds =
-                check_source_continuity(&mut previous, span, frames_this_read, sine, &label);
+            let source_seconds = check_source_continuity(
+                &mut previous,
+                span,
+                origin,
+                frames_this_read,
+                sine,
+                &label,
+            );
             if consumed >= next_scan_at {
                 if let Some(drift) = check_against_previous(
                     &mut anchor,
@@ -671,8 +689,10 @@ mod tests {
             0x3f18d2e7, 0x3f2563ed,
         ]
         .map(f32::from_bits);
-        let first_seconds = check_source_continuity(&mut None, first, 16, sine, "first");
-        let second_seconds = check_source_continuity(&mut None, second, 16, sine, "second");
+        let first_seconds =
+            check_source_continuity(&mut None, first, Duration::ZERO, 16, sine, "first");
+        let second_seconds =
+            check_source_continuity(&mut None, second, Duration::ZERO, 16, sine, "second");
         let mut anchor = None;
         assert!(
             check_against_previous(&mut anchor, first_seconds, &pcm_first, 1, sine, "first")
@@ -712,7 +732,14 @@ mod tests {
             .expect("first fractional window");
         let next = SourceSpan::try_from((4065, 4, denominator, rate, 16))
             .expect("adjacent fractional window");
-        check_source_continuity(&mut Some(first), next, 16, sine, "joined");
+        check_source_continuity(
+            &mut Some((first, Duration::ZERO)),
+            next,
+            Duration::ZERO,
+            16,
+            sine,
+            "joined",
+        );
         for origin in [4061, 4069] {
             let wrong = SourceSpan::try_from((origin, 4, denominator, rate, 16))
                 .expect("shifted fractional window");
@@ -720,11 +747,91 @@ mod tests {
                 kithara_test_utils::hang::with_expected_panic_dump_suppressed(
                     &["source clock is discontinuous"],
                     || std::panic::catch_unwind(|| {
-                        check_source_continuity(&mut Some(first), wrong, 16, sine, "wrong join");
+                        check_source_continuity(
+                            &mut Some((first, Duration::ZERO)),
+                            wrong,
+                            Duration::ZERO,
+                            16,
+                            sine,
+                            "wrong join",
+                        );
                     }),
                 )
                 .is_err(),
                 "a source jump must fail even when PCM follows the same jump",
+            );
+        }
+    }
+
+    #[kithara::test]
+    fn content_time_joins_across_origin_change_and_rejects_one_frame_step() {
+        let sine = SinePhaseSpec::default_440();
+        let rate = NonZeroU32::new(sine.sample_rate).expect("sine rate");
+        let spec = AudioSpec::mono(rate);
+        let aac_origin = spec.duration_for(1_024).expect("aac origin");
+        let flac_origin = Duration::ZERO;
+        let content_seam = 1_388_907_u64;
+        let aac_end_raw = content_seam + 1_024;
+        let aac_block =
+            SourceSpan::new(aac_end_raw - 16, aac_end_raw, rate, 16).expect("outgoing AAC block");
+        let flac_block = SourceSpan::new(content_seam, content_seam + 16, rate, 16)
+            .expect("incoming FLAC block");
+        assert_eq!(
+            aac_block.end() - flac_block.start(),
+            1_024,
+            "raw positions step by the origin difference",
+        );
+
+        let mut previous = None;
+        let aac_seconds =
+            check_source_continuity(&mut previous, aac_block, aac_origin, 16, sine, "aac");
+        let flac_seconds =
+            check_source_continuity(&mut previous, flac_block, flac_origin, 16, sine, "flac");
+        let expected_step = 16.0 / f64::from(sine.sample_rate);
+        assert!(
+            ((flac_seconds - aac_seconds) - expected_step).abs() < 1e-6,
+            "content time advances by the outgoing block: {aac_seconds} -> {flac_seconds}",
+        );
+
+        let floored_denominator = NonZeroU128::new(1_000_000_000).expect("nanosecond denominator");
+        let floored_end = u128::from(aac_end_raw) * floored_denominator.get() - 13_900;
+        let floored_start = floored_end - 16 * floored_denominator.get();
+        let floored_aac = SourceSpan::try_from((
+            floored_start,
+            floored_denominator.get(),
+            floored_denominator,
+            rate,
+            16,
+        ))
+        .expect("nanosecond-floored AAC block");
+        check_source_continuity(
+            &mut Some((floored_aac, aac_origin)),
+            flac_block,
+            flac_origin,
+            16,
+            sine,
+            "floored grid join",
+        );
+
+        for shifted_start in [content_seam - 1, content_seam + 1] {
+            let shifted = SourceSpan::new(shifted_start, shifted_start + 16, rate, 16)
+                .expect("shifted FLAC block");
+            assert!(
+                kithara_test_utils::hang::with_expected_panic_dump_suppressed(
+                    &["source clock is discontinuous"],
+                    || std::panic::catch_unwind(|| {
+                        check_source_continuity(
+                            &mut Some((aac_block, aac_origin)),
+                            shifted,
+                            flac_origin,
+                            16,
+                            sine,
+                            "one-frame content step",
+                        );
+                    }),
+                )
+                .is_err(),
+                "a one-frame content-time step must fail the seam check",
             );
         }
     }

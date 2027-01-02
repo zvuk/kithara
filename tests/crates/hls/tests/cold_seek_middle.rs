@@ -303,23 +303,16 @@ async fn queue_seek_at_index(#[case] ladders: &[Ladder], #[case] index: usize) {
     run_seek_scenario(ladders, index, StorageBackend::Memory).await;
 }
 
-/// Two concurrent `Queue::append` calls for the exact same HLS URL
-/// must both succeed. A cold-cache race corrupts the playlist body when one
-/// loader writes segment bytes into the master playlist file
-/// (`Playlist parsing error: expected #EXTM3U at the start of "\0\0..."`).
-///
-/// Fix is a proper downloader-level request coalescer (single-flight
-/// layer between `PeerHandle::execute` and the HTTP client).
-///
-/// Without `#[ignore]` this pins a real regression: until the coalescer exists,
-/// this test fails under `just test` and keeps the bug visible.
+/// Two concurrent `Queue::append` calls for the same HLS URL on a cold disk
+/// cache must both parse their playlists, and the first track must play from
+/// the middle seek target without observing another resource's bytes or a
+/// partially overwritten body.
 #[kithara::test(
     tracing("kithara_queue=debug,kithara_hls=debug,kithara_stream=debug"),
     tokio,
     multi_thread,
     timeout(Long)
 )]
-#[ignore = "run: just test run --lane=hls --run-ignored=only '--narrow=package(=kithara-hls-tests) & test(=cold_seek_middle::queue_seek_same_url_twice_index0)'"]
 async fn queue_seek_same_url_twice_index0(temp_dir: TestTempDir) {
     run_seek_scenario(
         &[Ladder::Plain, Ladder::Plain],

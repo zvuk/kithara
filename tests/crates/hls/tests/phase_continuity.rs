@@ -620,11 +620,16 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
             if previous.is_none() {
                 assert_eq!(span.position_at(0), Some(target), "FLAC seek landing");
             }
-            let seconds =
-                check_source_continuity(&mut previous, span, frames, sine, "FLAC seek phase");
             let origin = audio.media_origin().expect("FLAC content zero");
             assert_eq!(origin, Duration::ZERO);
-            let seconds = seconds - origin.as_secs_f64();
+            let seconds = check_source_continuity(
+                &mut previous,
+                span,
+                origin,
+                frames,
+                sine,
+                "FLAC seek phase",
+            );
             assert!(
                 check_against_previous(
                     &mut flac_reference,
@@ -709,20 +714,14 @@ async fn phase_continuity_hls_diag_paced(
     .await;
 }
 
-/// Pins uncompensated decoder-warmup phase drifts at HLS seek and switch seams.
-/// Drifts appear only when repositioning because codec delay is absent from output:
+/// Pins content-time phase continuity across cross-codec switches and
+/// HE-AAC v2 seeks on HLS streams.
 ///
-/// - **Cross-codec switch** (`cross_codec_switch_*`): AAC->FLAC drops ~1024 samples
-///   (one AAC access unit), jumping `21.878 = 1024 mod (44100/440)`. Both backends.
-/// - **Edit-listed switch** (`edit_listed_he_v2_to_flac_*`): HE-AAC v2 -> FLAC with
-///   `elst` delays still steps back by codec delay (6144 Symphonia, 7106 Apple).
-/// - **In-variant seek** (`he_v2_in_variant_seek_apple`): HE-AAC v2 Apple seek drifts
-///   ~40 samples; SBR/PS warmup is missing outside variant-switch recreate.
-///
-/// Ignored until decoder-owned warmup lands; run with `--run-ignored`. Does not
-/// cover the 1-5 s cpal FLAC forward jump (offline repro stays green).
+/// Content time (source position minus `media_origin`) must stay continuous
+/// and keep the 440 Hz tone phase across AAC-LC to FLAC switches (plain and
+/// AES-128 encrypted), edit-listed HE-AAC v2 to FLAC switches, and in-variant
+/// HE-AAC v2 seeks on Apple decoders.
 #[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(1))]
-#[ignore = "run: just test run --lane=hls --run-ignored=only '--narrow=package(=kithara-hls-tests) & test(~phase_continuity_hls_known_warmup_drift)'"]
 #[case::cross_codec_switch_apple_drm(platform = apple, Fixture::AacWithFlacTop,
         DecoderBackend::Apple,
         true,
@@ -740,7 +739,7 @@ async fn phase_continuity_hls_diag_paced(
     true,
     switch_to_top_mid(),
         mixed_encrypted_source().await)]
-#[case::cross_codec_androiditch_android_drm(platform = android,
+#[case::cross_codec_switch_android_drm(platform = android,
     Fixture::AacWithFlacTop,
     DecoderBackend::default(),
     true,
@@ -751,7 +750,7 @@ async fn phase_continuity_hls_diag_paced(
     false,
     switch_to_top_mid(),
         mixed_high_source().await)]
-#[case::cross_codec_androiditch_android_plain(platform = android,
+#[case::cross_codec_switch_android_plain(platform = android,
     Fixture::AacWithFlacTop,
     DecoderBackend::default(),
     false,
@@ -774,7 +773,7 @@ async fn phase_continuity_hls_diag_paced(
         apple::one_seek(),
         he_source().await,
     )]
-async fn phase_continuity_hls_known_warmup_drift(
+async fn phase_continuity_hls_codec_seam(
     #[case] fixture: Fixture,
     #[case] backend: DecoderBackend,
     #[case] drm: bool,
