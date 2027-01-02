@@ -69,7 +69,7 @@ fn grid() -> BeatGridModel {
         state: BeatGridState::Final,
         duration: None,
         bpm: 120.0,
-        beats: (0..32u32)
+        beats: (0..260u32)
             .map(|ordinal| GridBeat {
                 at: f64::from(ordinal) * 0.5,
                 ordinal: i64::from(ordinal),
@@ -429,8 +429,14 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
             true,
             "the first tempo revision reaches both decks",
             |snapshot| {
-                let b_accepted = control_b
-                    .snapshot()
+                let b_snap = control_b.snapshot();
+                assert!(
+                    snapshot.current.is_some() && b_snap.current.is_some(),
+                    "sounding deck ended during first tempo negotiation (a={:?}, b={:?})",
+                    snapshot.track.as_ref().and_then(|track| track.sync),
+                    b_snap.track.as_ref().and_then(|track| track.sync),
+                );
+                let b_accepted = b_snap
                     .track
                     .as_ref()
                     .and_then(|track| track.sync)
@@ -466,16 +472,32 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
         .wait(
             &control_a,
             true,
-            "the second tempo revision reaches the deck",
+            "the second tempo revision reaches both decks",
             |snapshot| {
-                snapshot
+                let b_snap = control_b.snapshot();
+                assert!(
+                    snapshot.current.is_some() && b_snap.current.is_some(),
+                    "sounding deck ended during second tempo negotiation (a={:?}, b={:?})",
+                    snapshot.track.as_ref().and_then(|track| track.sync),
+                    b_snap.track.as_ref().and_then(|track| track.sync),
+                );
+                let b_retimed = b_snap
                     .track
                     .as_ref()
                     .and_then(|track| track.sync)
                     .is_some_and(|sync| {
                         matches!(sync.status, SyncStatus::On)
                             && sync.accepted.is_some_and(|accepted| accepted != before)
-                    })
+                    });
+                b_retimed
+                    && snapshot
+                        .track
+                        .as_ref()
+                        .and_then(|track| track.sync)
+                        .is_some_and(|sync| {
+                            matches!(sync.status, SyncStatus::On)
+                                && sync.accepted.is_some_and(|accepted| accepted != before)
+                        })
             },
         )
         .await;
@@ -839,6 +861,8 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         matches!(first_outcome, Some(Ok(Some(_)))),
         "the first future crossfade is admitted with a pending handover: {first_outcome:?}"
     );
+    rig.block().await;
+    rig.block().await;
 
     let replacement_arm = control
         .post(QueueCommand::Next {

@@ -1842,11 +1842,21 @@ async fn waiting_for_grid_never_confirms_actual_sync(rhythm_a_wav: String) {
     let gate = grid_tx.clone();
     let served = task::spawn(serve_tracks(requests, vec![(track, grid_tx)]));
     rig.call(|rig| {
+        rig.send("deck-a/play", ControlAction::Activate);
+        rig.pump();
+        rig.until(
+            "deck A plays on the host clock before sync",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.flag("deck.playback.actual_available@deck=a")
+                    && rig.scalar("clock.session_frame") > 0.0
+            },
+        );
         let tempo = Tempo::new(124.0).expect("fixture tempo is in range");
         mock::host(rig)
             .set_tempo(tempo)
             .expect("the host takes the tempo");
-        rig.send("deck-a/play", ControlAction::Activate);
         rig.send("deck-a/sync", ControlAction::Activate);
         rig.pump();
         rig.until(
