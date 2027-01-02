@@ -415,7 +415,7 @@ fn check_rubato() {
 const fn check_rubato() {}
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn check_apple_edge_cases(backend: &kithara_resampler::apple::AppleAudioConverterBackend) {
+fn check_apple_edge_cases(backend: kithara_resampler::apple::AppleAudioConverterBackend) {
     let config = settings(256);
     let mut stream = backend.build(&config).expect("apple stream");
     let mut input = vec![0.0_f32; 4 * 256 + 13];
@@ -462,6 +462,6 @@ fn fixed_native_response_and_heap() {
         })
     ));
     check(&backend, [0; 3], &[17, 113, 31, 251]);
-    check_apple_edge_cases(&backend);
+    check_apple_edge_cases(backend);
     check_rubato();
 }
