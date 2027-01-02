@@ -72,6 +72,10 @@ where
         Self { config }
     }
 
+    pub(super) const fn config(&self) -> &'a ResourceConfig<S, B> {
+        self.config
+    }
+
     /// Headers a track artifact sends to `url`. The audio source's credentials
     /// belong to the audio host. Artifacts from other hosts fetch plain, so no
     /// token can leak to a third host.
@@ -169,19 +173,17 @@ where
         T: ArtifactDocument + Send + 'static,
         F: FnOnce(&T) -> Result<(), String> + Send + 'static,
     {
-        self.read_stored_resource(
-            &AssetResource::Url(url.clone()),
-            url,
-            headers,
-            cancel,
-            check,
-        )
-        .await
+        check_scheme::<T>(url)?;
+        let key = self
+            .config
+            .asset_key(&AssetResource::Url(url.clone()))
+            .map_err(|error| fetch_failure::<T>(url, error))?;
+        self.read_stored_key(key, url, headers, cancel, check).await
     }
 
-    pub(super) async fn read_stored_resource<T, F>(
+    pub(super) async fn read_stored_key<T, F>(
         &self,
-        resource: &AssetResource,
+        key: ResourceKey,
         url: &Url,
         headers: Option<&Headers>,
         cancel: &CancelToken,
@@ -193,10 +195,6 @@ where
     {
         check_scheme::<T>(url)?;
         let store = self.config.store();
-        let key = self
-            .config
-            .asset_key(resource)
-            .map_err(|error| fetch_failure::<T>(url, error))?;
         loop {
             match store
                 .acquire_resource(&key, None)

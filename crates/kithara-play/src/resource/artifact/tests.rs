@@ -27,7 +27,7 @@ use url::Url;
 
 use super::{
     AnalysisFormat, AnalysisSource, ArtifactDocument, ArtifactLoadError, ArtifactRequest,
-    BeatGridSource, Cover, MAX_ARTIFACT_BYTES, analysis::analysis_store_resource,
+    BeatGridSource, Cover, MAX_ARTIFACT_BYTES, analysis::analysis_store_key,
 };
 use crate::{
     resource::{ResourceConfig, ResourceSrc},
@@ -1149,11 +1149,7 @@ async fn read_analysis_rejects_mismatched_format_without_fallback(temp_dir: Test
         ));
     }
 
-    let bin_key = config
-        .asset_key(&analysis_store_resource(
-            &json_server.url(),
-            AnalysisFormat::Binary,
-        ))
+    let bin_key = analysis_store_key(&config, &json_server.url(), AnalysisFormat::Binary)
         .expect("BUG: store key mints");
     assert!(!matches!(
         config.store().resource_state(&bin_key),
@@ -1351,4 +1347,50 @@ async fn read_analysis_cache_keys_isolate_binary_and_json_on_same_url(temp_dir: 
     assert_eq!(cached_bin.revision(), expected.revision());
     assert_eq!(cached_json.revision(), expected.revision());
     assert_eq!(*hits.lock(), 2);
+}
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_two_tracks_with_different_audio_urls_share_one_download(
+    temp_dir: TestTempDir,
+) {
+    let expected = analysis_with_grid_and_key();
+    let served = Served::holding_first(json_document(&expected).into_bytes()).await;
+    let store = disk_store(&temp_dir);
+    let track_a = track(
+        ResourceSrc::Url(Url::parse("https://audio.example/track-a.mp3").expect("BUG: valid URL")),
+        store.clone(),
+    );
+    let track_b = track(
+        ResourceSrc::Url(Url::parse("https://audio.example/track-b.mp3").expect("BUG: valid URL")),
+        store,
+    );
+    let source = AnalysisSource::Url {
+        url: served.url(),
+        format: AnalysisFormat::Json,
+        headers: None,
+    };
+    let cancel = CancelToken::never();
+    let fetch_a = track_a.artifact_fetch();
+    let fetch_b = track_b.artifact_fetch();
+
+    let (first, second) = tokio::join!(fetch_a.read_analysis(&source, &cancel), async {
+        served.arrived().await;
+        let mut joined = pin!(fetch_b.read_analysis(&source, &cancel));
+        assert!(
+            futures::poll!(joined.as_mut()).is_pending(),
+            "the second track joins the shared in-flight download"
+        );
+        served.release.open();
+        joined.await
+    });
+
+    assert_eq!(
+        first.expect("BUG: first track decodes").revision(),
+        expected.revision()
+    );
+    assert_eq!(
+        second.expect("BUG: second track decodes").revision(),
+        expected.revision()
+    );
+    assert_eq!(served.requests.count(), 1);
 }

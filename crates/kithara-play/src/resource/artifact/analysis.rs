@@ -2,13 +2,15 @@ use std::{num::NonZeroU32, path::PathBuf};
 
 use bytes::Bytes;
 use kithara_analysis::{KeyEstimate, TrackAnalysis};
-use kithara_assets::AssetResource;
+use kithara_assets::{AssetResource, AssetSource, ResourceKey};
 use kithara_bufpool::HasPool;
+use kithara_file::File;
 use kithara_net::Headers;
 use kithara_platform::{CancelToken, sync::Arc, tokio::task};
 use url::Url;
 
 use super::{ArtifactDocument, ArtifactFetch, ArtifactLoadError, MAX_ARTIFACT_BYTES};
+use crate::resource::ResourceConfig;
 
 /// Wire format for a track analysis document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,16 +51,43 @@ impl ArtifactDocument for JsonAnalysisDocument {
     }
 }
 
-pub(super) fn analysis_store_resource(url: &Url, format: AnalysisFormat) -> AssetResource {
+pub(super) fn analysis_store_key<S, B: Default>(
+    config: &ResourceConfig<S, B>,
+    url: &Url,
+    format: AnalysisFormat,
+) -> Result<ResourceKey, ArtifactLoadError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     let mut normalized = url.clone();
     normalized.set_fragment(None);
-    AssetResource::Named {
+    let source = AssetSource::Remote {
+        discriminator: None,
+        url: normalized.clone(),
+    };
+    let scope =
+        config
+            .store()
+            .scope::<File<S>>(&source)
+            .map_err(|error| ArtifactLoadError::Fetch {
+                kind: TrackAnalysis::KIND,
+                src: url.to_string(),
+                reason: error.to_string(),
+            })?;
+    let resource = AssetResource::Named {
         namespace: match format {
             AnalysisFormat::Binary => "analysis-bin".to_owned(),
             AnalysisFormat::Json => "analysis-json".to_owned(),
         },
         name: normalized.as_str().to_owned(),
-    }
+    };
+    scope
+        .key(&resource)
+        .map_err(|error| ArtifactLoadError::Fetch {
+            kind: TrackAnalysis::KIND,
+            src: url.to_string(),
+            reason: error.to_string(),
+        })
 }
 
 impl<S, B: Default> ArtifactFetch<'_, S, B>
@@ -95,11 +124,11 @@ where
                 format,
                 headers,
             } => {
-                let resource = analysis_store_resource(url, *format);
+                let key = analysis_store_key(self.config(), url, *format)?;
                 match format {
                     AnalysisFormat::Binary => {
-                        self.read_stored_resource::<TrackAnalysis, _>(
-                            &resource,
+                        self.read_stored_key::<TrackAnalysis, _>(
+                            key,
                             url,
                             headers.as_ref(),
                             cancel,
@@ -108,8 +137,8 @@ where
                         .await
                     }
                     AnalysisFormat::Json => self
-                        .read_stored_resource::<JsonAnalysisDocument, _>(
-                            &resource,
+                        .read_stored_key::<JsonAnalysisDocument, _>(
+                            key,
                             url,
                             headers.as_ref(),
                             cancel,
