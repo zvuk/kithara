@@ -15,7 +15,6 @@ pub struct SampleFormat {
     #[field(get, copy)]
     bit_depth: u16,
 }
-
 impl SampleFormat {
     pub const F32: Self = Self::new(SampleDomain::Float, 32);
     pub const F64: Self = Self::new(SampleDomain::Float, 64);
@@ -27,7 +26,6 @@ impl SampleFormat {
     pub const fn of<T: SampleRepr>() -> Self {
         Self::new(T::DOMAIN, T::BIT_DEPTH)
     }
-
     /// Returns whether converting from `self` to `target` loses precision.
     #[must_use]
     pub const fn is_narrowed_to(self, target: Self) -> bool {
@@ -49,7 +47,6 @@ impl SampleFormat {
         }
     }
 }
-
 impl fmt::Display for SampleFormat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let p = match self.domain {
@@ -60,7 +57,6 @@ impl fmt::Display for SampleFormat {
         write!(f, "{p}{}", self.bit_depth)
     }
 }
-
 /// Admission policy when requested PCM differs from a backend's native port.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 #[non_exhaustive]
@@ -69,7 +65,6 @@ pub enum ElasticPrecisionPolicy {
     Exact,
     Adapt,
 }
-
 /// One explicit sample-representation crossing at an elastic boundary.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(get)]
@@ -80,7 +75,6 @@ pub struct ElasticConversion {
     #[field(get, copy)]
     to_format: SampleFormat,
 }
-
 impl ElasticConversion {
     #[must_use]
     pub const fn new(from_format: SampleFormat, to_format: SampleFormat) -> Self {
@@ -110,7 +104,6 @@ pub struct ElasticBoundary {
     #[field(get, copy)]
     egress: Option<ElasticConversion>,
 }
-
 impl ElasticBoundary {
     const fn parts(
         requested: SampleFormat,

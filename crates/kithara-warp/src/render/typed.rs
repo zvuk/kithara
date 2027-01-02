@@ -155,7 +155,6 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         }
     }
 }
-
 impl<T: StatefulSample, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
     /// Renders forward or reverse fractional varispeed frames into `output`.
     /// # Errors
@@ -204,7 +203,6 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         Ok(((pos_num, pos_den), exhausted))
     }
 }
-
 fn prepare_vec<S, T, P>(
     pools: &PoolRegion<S>,
     len: usize,
@@ -223,7 +221,6 @@ where
         .map_err(|_| ElasticError::PoolCapacity)?;
     Ok(vec)
 }
-
 fn step_from_speed(speed: f64) -> Result<(i128, NonZeroU128), ElasticError> {
     const DEN: u128 = 1 << 24;
     if !speed.is_finite() || speed == 0.0 {
@@ -240,7 +237,6 @@ fn step_from_speed(speed: f64) -> Result<(i128, NonZeroU128), ElasticError> {
         .ok_or(ElasticError::InvalidRate(speed))?;
     Ok((scaled, den))
 }
-
 fn mapped_meta(
     spec: AudioSpec,
     start: (u128, NonZeroU128),
@@ -268,7 +264,6 @@ fn mapped_meta(
         ..AudioChunkInfo::default()
     })
 }
-
 struct ElasticState<T: SampleRepr, P: SamplePolicy<T>> {
     engine: Box<dyn ElasticEngine<Sample<T, P>>>,
     primed: bool,
@@ -281,7 +276,6 @@ struct ElasticState<T: SampleRepr, P: SamplePolicy<T>> {
     cached_offset: usize,
     cached_len: usize,
 }
-
 impl<T: SampleRepr, P: SamplePolicy<T>> ElasticState<T, P> {
     fn drain_cached(&mut self, dst: &mut [Sample<T, P>], ch: usize) -> usize {
         let avail = self.cached_len.saturating_sub(self.cached_offset);
@@ -297,7 +291,6 @@ impl<T: SampleRepr, P: SamplePolicy<T>> ElasticState<T, P> {
         take
     }
 }
-
 /// Typed PCM warp renderer supporting exact identity, integral reverse, typed varispeed,
 /// and explicit elastic boundaries without implicit float normalization.
 #[derive(fieldwork::Fieldwork)]
@@ -322,7 +315,6 @@ pub struct TypedWarpRenderer<
     tap_scratch: PooledVec<Sample<T, P>, 8>,
     elastic: Option<ElasticState<T, P>>,
 }
-
 impl<S, T, P> TypedWarpRenderer<S, T, P>
 where
     T: StatefulSample + Send + Sync,
