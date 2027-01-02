@@ -1033,24 +1033,36 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
         .output_frames_max()
         .max(steady_adapted.output_frames_max())
         .max(consts::TYPED_BLOCK * 2);
+    let len = input.len();
+    let mut ring = Vec::with_capacity(len * 2);
+    ring.extend_from_slice(input);
+    ring.extend_from_slice(input);
     let mut native_out = vec![input[0]; out_max];
     let mut adapted_out = vec![input[0]; out_max];
-    let mut single_in = vec![0.0_f32; input.len()];
+    let mut single_in = vec![0.0_f32; len];
     let mut single_out = vec![0.0_f32; out_max];
 
-    let native_counts = process_mono(&mut steady_native, input, &mut native_out);
-    adapt_to_f32(input, &mut single_in);
-    let adapted_counts = process_mono(&mut steady_adapted, &single_in, &mut single_out);
-    adapt_from_f32(
-        &single_out[..adapted_counts.second()],
-        &mut adapted_out[..adapted_counts.second()],
-    );
-    assert_eq!(native_counts, adapted_counts);
-    assert_samples_close(
-        &native_out[..native_counts.second()],
-        &adapted_out[..adapted_counts.second()],
-        tolerance,
-    );
+    let mut native_off = 0_usize;
+    let mut adapted_off = 0_usize;
+    for _ in 0..2 {
+        let native_slice = &ring[native_off..native_off + len];
+        let adapted_slice = &ring[adapted_off..adapted_off + len];
+        let native_counts = process_mono(&mut steady_native, native_slice, &mut native_out);
+        adapt_to_f32(adapted_slice, &mut single_in);
+        let adapted_counts = process_mono(&mut steady_adapted, &single_in, &mut single_out);
+        adapt_from_f32(
+            &single_out[..adapted_counts.second()],
+            &mut adapted_out[..adapted_counts.second()],
+        );
+        assert_eq!(native_counts, adapted_counts);
+        assert_samples_close(
+            &native_out[..native_counts.second()],
+            &adapted_out[..adapted_counts.second()],
+            tolerance,
+        );
+        native_off = (native_off + native_counts.first()) % len;
+        adapted_off = (adapted_off + adapted_counts.first()) % len;
+    }
 
     let mut check_ramp_native = build_typed_glide::<Sample<S>>(pools.clone(), 1.25);
     let mut check_ramp_adapted = build_typed_glide::<f32>(pools.clone(), 1.25);
@@ -1077,22 +1089,26 @@ fn bench_glide_adaptation_steady_and_ramp<M, S>(
 
     group.bench_function("steady/native", |b| {
         b.iter(|| {
+            let slice = &ring[native_off..native_off + len];
             let counts = process_mono(
                 &mut steady_native,
-                std::hint::black_box(input),
+                std::hint::black_box(slice),
                 &mut native_out,
             );
+            native_off = (native_off + counts.first()) % len;
             std::hint::black_box((counts, &native_out[..counts.second()]));
         });
     });
     group.bench_function("steady/via_f32", |b| {
         b.iter(|| {
-            adapt_to_f32(input, &mut single_in);
+            let slice = &ring[adapted_off..adapted_off + len];
+            adapt_to_f32(slice, &mut single_in);
             let counts = process_mono(&mut steady_adapted, &single_in, &mut single_out);
             adapt_from_f32(
                 &single_out[..counts.second()],
                 &mut adapted_out[..counts.second()],
             );
+            adapted_off = (adapted_off + counts.first()) % len;
             std::hint::black_box((counts, &adapted_out[..counts.second()]));
         });
     });
@@ -1373,12 +1389,17 @@ where
         let mut resampler = build_typed_glide::<Sample<S>>(pools, 1.25);
         let out_cap = resampler.output_frames_max().max(consts::TYPED_BLOCK * 2);
         let mut output = vec![full[0]; out_cap];
-        if warm {
-            process_mono(&mut resampler, full, &mut output);
-        }
+        let mut ring = Vec::with_capacity(full.len() * 2);
+        ring.extend_from_slice(full);
+        ring.extend_from_slice(full);
+        let start = if warm {
+            process_mono(&mut resampler, full, &mut output).first()
+        } else {
+            0
+        };
         Self {
             resampler,
-            input: full[..frames].to_vec(),
+            input: ring[start..start + frames].to_vec(),
             output,
         }
     }
@@ -1436,13 +1457,18 @@ where
         let out_max = resampler.output_frames_max().max(consts::TYPED_BLOCK * 2);
         let mut single_in = vec![0.0_f32; consts::TYPED_BLOCK];
         let mut single_out = vec![0.0_f32; out_max];
-        if warm {
+        let mut ring = Vec::with_capacity(full.len() * 2);
+        ring.extend_from_slice(full);
+        ring.extend_from_slice(full);
+        let start = if warm {
             adapt_to_f32(full, &mut single_in);
-            process_mono(&mut resampler, &single_in, &mut single_out);
-        }
+            process_mono(&mut resampler, &single_in, &mut single_out).first()
+        } else {
+            0
+        };
         Self {
             resampler,
-            input: full[..frames].to_vec(),
+            input: ring[start..start + frames].to_vec(),
             single_in: vec![0.0_f32; frames],
             single_out,
             output: vec![full[0]; out_max],
@@ -1491,10 +1517,11 @@ enum TypedGlideWorkload {
 }
 
 fn typed_wave_f64(frames: usize) -> Vec<Sample<f64>> {
+    let period = consts::TYPED_BLOCK.to_f64().expect("block");
     (0..frames)
         .map(|i| {
-            let level = (i.to_f64().expect("frame") * 0.017).sin() * 0.5;
-            Sample::<f64>::new(level).expect("wave")
+            let phase = std::f64::consts::TAU * 16.0 * i.to_f64().expect("frame") / period;
+            Sample::<f64>::new(phase.sin() * 0.5).expect("wave")
         })
         .collect()
 }
