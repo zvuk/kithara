@@ -130,19 +130,13 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
         source: &[T],
         discarded_output: &mut [T],
     ) -> Result<(), ElasticError> {
-        self.capabilities.validate_prime(
-            request,
-            source_history.len(),
-            source_lookahead.len(),
-            source.len(),
-            discarded_output.len(),
-        )?;
         let (h, l, s, d) = (
             source_history.len(),
             source_lookahead.len(),
             source.len(),
             discarded_output.len(),
         );
+        self.capabilities.validate_prime(request, h, l, s, d)?;
         if s > self.source_scratch.len()
             || d > self.output_scratch.len()
             || h > self.history_scratch.len()

@@ -302,18 +302,18 @@ fn reverse_meta(
     low: u64,
     out_frames: usize,
 ) -> Result<AudioChunkInfo, ElasticError> {
-    let frames_u32: u32 = cast(out_frames)?;
-    let end = ovf(low.checked_add(u64::from(frames_u32)))?;
+    let frames: u32 = cast(out_frames)?;
+    let end = ovf(low.checked_add(u64::from(frames)))?;
+    let to_dur = |f| {
+        spec.duration_for(f)
+            .map_err(|_| ElasticError::SampleCountOverflow)
+    };
     Ok(AudioChunkInfo {
         spec,
-        frames: frames_u32,
+        frames,
         frame_offset: low,
-        timestamp: spec
-            .duration_for(low)
-            .map_err(|_| ElasticError::SampleCountOverflow)?,
-        end_timestamp: spec
-            .duration_for(end)
-            .map_err(|_| ElasticError::SampleCountOverflow)?,
+        timestamp: to_dur(low)?,
+        end_timestamp: to_dur(end)?,
         ..AudioChunkInfo::default()
     })
 }
@@ -432,9 +432,6 @@ where
     /// # Errors
     /// Returns [`ElasticError`] when frames are missing, exhausted, or rejected.
     pub fn render_frames(&mut self, output_frames: usize) -> Result<Chunk<T, P>, ElasticError> {
-        if output_frames == 0 {
-            return Err(ElasticError::EmptyOutput);
-        }
         let samples = ovf(output_frames.checked_mul(self.window.channels()))?;
         let mut output = prepare_vec::<S, T, P>(&self.pools, samples, false)?;
         let meta = self.render_into(&mut output)?;

@@ -124,15 +124,11 @@ where
             .collect()
     };
     let mut r = new_renderer::<T>(&cfg, spec, &pools, ElasticPrecisionPolicy::Exact).expect("r");
+    let mid_u64 = u64::try_from(mid).expect("m");
     r.push_page(make_chunk(&pools, spec, 0, &pack(&frames[..mid])))
         .expect("p0");
-    r.push_page(make_chunk(
-        &pools,
-        spec,
-        u64::try_from(mid).expect("m"),
-        &pack(&frames[mid..]),
-    ))
-    .expect("p1");
+    r.push_page(make_chunk(&pools, spec, mid_u64, &pack(&frames[mid..])))
+        .expect("p1");
     assert_eq!(r.window().page_count(), 2);
 
     let fwd = r.render_frames(frames.len()).expect("identity");
