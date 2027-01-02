@@ -26,7 +26,7 @@ use kithara::{
     },
     signal::{AudioSpec, SessionFrame},
 };
-use kithara_command::{Refused, When};
+use kithara_command::{Refused, Ticket, When};
 use kithara_test_fixtures::{asset::Asset, assets};
 use kithara_test_utils::{
     TestTempDir,
@@ -79,18 +79,39 @@ fn grid() -> BeatGridModel {
     .expect("two-beat spacing is a grid")
 }
 
+type TicketOutcome<R, T> = Result<Result<T, Refused<R>>, Ticket<R, T>>;
+
+#[kithara::allow_block]
+fn settle_ticket<R, T>(ticket: Ticket<R, T>) -> TicketOutcome<R, T> {
+    ticket.wait_until(Instant::now() + consts::SETTLE)
+}
+
 struct Rig {
-    host: Host<TestPools, Session>,
+    host: Option<Host<TestPools, Session>>,
     trajectory: TempoTrajectory,
-    worker: PlayWorker<TestPools>,
-    store: AssetStore<TestPools>,
+    worker: Option<PlayWorker<TestPools>>,
+    store: Option<AssetStore<TestPools>>,
     decks: Vec<(DeckId, QueueControl<TestPools>)>,
     position: u64,
     last_peak: f32,
-    _store_dir: TestTempDir,
+    store_dir: Option<TestTempDir>,
+}
+
+impl Drop for Rig {
+    #[kithara::allow_block]
+    fn drop(&mut self) {
+        self.decks.clear();
+        drop(self.host.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.shutdown_and_join();
+        }
+        drop(self.store.take());
+        drop(self.store_dir.take());
+    }
 }
 
 impl Rig {
+    #[kithara::allow_block]
     fn new(count: usize) -> Self {
         let region = pools();
         let store_dir = TestTempDir::new();
@@ -110,14 +131,14 @@ impl Rig {
         )
         .expect("a linked offline Host");
         let mut rig = Self {
-            host,
             trajectory,
-            worker,
-            store,
+            host: Some(host),
+            worker: Some(worker),
+            store: Some(store),
             decks: Vec::new(),
             position: 0,
             last_peak: 0.0,
-            _store_dir: store_dir,
+            store_dir: Some(store_dir),
         };
         for _ in 0..count {
             let _ = rig.insert();
@@ -141,35 +162,50 @@ impl Rig {
                     })
                     .build(),
             )
-            .prep(ResourcePrep::builder().worker(self.worker.clone()).build())
-            .store(self.store.clone())
+            .prep(
+                ResourcePrep::builder()
+                    .worker(self.worker.as_ref().expect("rig open").clone())
+                    .build(),
+            )
+            .store(self.store.as_ref().expect("rig open").clone())
             .max_concurrent_loads(NonZeroUsize::new(8).expect("loader cap"))
             .build(),
         )
     }
 
+    #[kithara::allow_block]
     fn insert(&mut self) -> (DeckId, QueueControl<TestPools>) {
         let deck = self.deck();
-        let owned = self.host.insert(deck).expect("a linked deck registers");
+        let owned = self
+            .host
+            .as_mut()
+            .expect("rig open")
+            .insert(deck)
+            .expect("a linked deck registers");
         let handle = (owned.id(), owned.control().clone());
         self.decks.push(handle.clone());
         handle
     }
 
-    async fn block(&mut self) {
-        let rate = NonZeroU32::new(self.host.output_sample_rate().output())
-            .expect("a non-zero output rate");
+    #[kithara::allow_block]
+    fn render_block(&mut self) {
+        let host = self.host.as_mut().expect("rig open");
+        let rate =
+            NonZeroU32::new(host.output_sample_rate().output()).expect("a non-zero output rate");
         let request = OfflineRenderRequest::builder()
             .spec(AudioSpec::stereo(rate))
             .frames(self.position..self.position + u64::from(consts::BLOCK_FRAMES))
             .build();
         let cancel = CancelScope::new(None);
         let mut sink = PeakSink::default();
-        self.host
-            .render(&request, &cancel.token(), &mut sink)
+        host.render(&request, &cancel.token(), &mut sink)
             .expect("the offline Host renders a block");
         self.last_peak = sink.peak;
         self.position += u64::from(consts::BLOCK_FRAMES);
+    }
+
+    async fn block(&mut self) {
+        self.render_block();
         sleep(Duration::from_secs_f64(
             f64::from(consts::BLOCK_FRAMES) / f64::from(consts::SAMPLE_RATE),
         ))
@@ -205,17 +241,27 @@ impl Rig {
         }
     }
 
+    #[kithara::allow_block]
     fn ask(&mut self, command: LinkedHostCommand<TestPools>) {
-        let _ = self.host.ask(command).expect("the Host admits a command");
+        let _ = self
+            .host
+            .as_mut()
+            .expect("rig open")
+            .ask(command)
+            .expect("the Host admits a command");
     }
 
-    async fn prepare(&mut self, control: &QueueControl<TestPools>, asset: &Asset) -> TrackId {
+    async fn prepare(&mut self, control: &QueueControl<TestPools>, asset: Asset) -> TrackId {
         let id = TrackId::allocate();
-        let path = asset
-            .path()
-            .expect("a fixture path")
-            .to_string_lossy()
-            .into_owned();
+        let path = kithara::platform::tokio::task::spawn_blocking(move || {
+            asset
+                .path()
+                .expect("a fixture path")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .await
+        .expect("the fixture path task completes");
         let _ = control
             .post(QueueCommand::Append {
                 id,
@@ -251,19 +297,25 @@ impl Rig {
         .await;
     }
 
-    async fn close(self) {
-        let Self {
-            host,
-            decks,
-            worker,
-            ..
-        } = self;
-        drop(decks);
-        drop(host);
-        kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join())
-            .await
-            .expect("the join task completes")
-            .expect("the playback worker returns its tasks");
+    async fn close(mut self) {
+        let decks = std::mem::take(&mut self.decks);
+        let host = self.host.take();
+        let worker = self.worker.take();
+        let store = self.store.take();
+        let store_dir = self.store_dir.take();
+        kithara::platform::tokio::task::spawn_blocking(move || {
+            drop(decks);
+            drop(host);
+            let joined = worker.as_ref().map(PlayWorker::shutdown_and_join);
+            drop(worker);
+            drop(store);
+            drop(store_dir);
+            joined
+        })
+        .await
+        .expect("the join task completes")
+        .expect("worker present")
+        .expect("the playback worker returns its tasks");
     }
 }
 
@@ -273,10 +325,10 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
     let (deck_a, control_a) = rig.decks[0].clone();
     let (deck_b, control_b) = rig.decks[1].clone();
     let first = rig
-        .prepare(&control_a, &assets::constant_wav_quiet_120s())
+        .prepare(&control_a, assets::constant_wav_quiet_120s())
         .await;
     let second = rig
-        .prepare(&control_b, &assets::constant_wav_quiet_120s())
+        .prepare(&control_b, assets::constant_wav_quiet_120s())
         .await;
     rig.start(&control_a, first).await;
     rig.start(&control_b, second).await;
@@ -437,7 +489,7 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
     let before_third_peak = rig.last_peak;
     let (deck_c, control_c) = rig.insert();
     let third = rig
-        .prepare(&control_c, &assets::constant_wav_loud_30s())
+        .prepare(&control_c, assets::constant_wav_loud_30s())
         .await;
     let _ = control_c
         .post(QueueCommand::Select {
@@ -478,10 +530,7 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
         })
         .expect("schedule exact future launch");
     assert!(
-        matches!(
-            play_ticket.wait_until(Instant::now() + consts::SETTLE),
-            Ok(Ok(_))
-        ),
+        matches!(settle_ticket(play_ticket), Ok(Ok(_))),
         "owner admits scheduled third-deck launch"
     );
     let scheduled = rig
@@ -617,7 +666,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
     let mut rig = Rig::new(1);
     let control = rig.decks[0].1.clone();
     let first = rig
-        .prepare(&control, &assets::constant_wav_quiet_120s())
+        .prepare(&control, assets::constant_wav_quiet_120s())
         .await;
     let _ = control
         .post(QueueCommand::Select {
@@ -702,9 +751,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         .snapshot()
         .seek_command(2.0)
         .expect("a seek bound to the shown voice");
-    let second = rig
-        .prepare(&control, &assets::constant_wav_loud_30s())
-        .await;
+    let second = rig.prepare(&control, assets::constant_wav_loud_30s()).await;
     let _ = control
         .post(QueueCommand::Select {
             id: second,
@@ -731,10 +778,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         "the replaced voice drops its pending seek"
     );
 
-    let refusal = control
-        .post(stale)
-        .expect("the queue accepts the post")
-        .wait_until(Instant::now() + consts::SETTLE);
+    let refusal = settle_ticket(control.post(stale).expect("the queue accepts the post"));
     assert!(
         matches!(refusal, Ok(Err(Refused::Owner(_)))),
         "a seek bound to the replaced voice cannot reach the new one"
@@ -750,7 +794,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
     );
 
     let third = rig
-        .prepare(&control, &assets::constant_wav_quiet_30s())
+        .prepare(&control, assets::constant_wav_quiet_30s())
         .await;
     let _ = control
         .post(QueueCommand::Play { at: When::Next })
@@ -778,10 +822,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("the queue arms a future crossfade");
     assert!(
-        matches!(
-            first_arm.wait_until(Instant::now() + consts::SETTLE),
-            Ok(Ok(_))
-        ),
+        matches!(settle_ticket(first_arm), Ok(Ok(_))),
         "the first future transition is admitted"
     );
 
@@ -792,10 +833,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("the queue arms the same-frame replacement");
     assert!(
-        matches!(
-            replacement_arm.wait_until(Instant::now() + consts::SETTLE),
-            Ok(Ok(_))
-        ),
+        matches!(settle_ticket(replacement_arm), Ok(Ok(_))),
         "the same-frame hard cut replaces the pending crossfade"
     );
 
@@ -832,7 +870,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         "the hard-cut replacement executes without the superseded 1s crossfade"
     );
 
-    let fourth = rig.prepare(&control, &assets::constant_wav_loud_8s()).await;
+    let fourth = rig.prepare(&control, assets::constant_wav_loud_8s()).await;
     let next_at = SessionFrame::new(
         i64::try_from(rig.position + consts::LEAD_FRAMES).expect("future session frame"),
     );
@@ -843,10 +881,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("arm future transition to fourth");
     assert!(
-        matches!(
-            armed_fourth.wait_until(Instant::now() + consts::SETTLE),
-            Ok(Ok(_))
-        ),
+        matches!(settle_ticket(armed_fourth), Ok(Ok(_))),
         "future transition to fourth is admitted"
     );
     rig.wait(
@@ -863,10 +898,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("immediate Select replaces armed future transition");
     assert!(
-        matches!(
-            immediate_replace.wait_until(Instant::now() + consts::SETTLE),
-            Ok(Ok(_))
-        ),
+        matches!(settle_ticket(immediate_replace), Ok(Ok(_))),
         "immediate Select is admitted"
     );
     let immediate_superseded = rig
@@ -897,10 +929,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("arm future transition before resume_current");
     assert!(
-        matches!(
-            armed_before_resume.wait_until(Instant::now() + consts::SETTLE),
-            Ok(Ok(_))
-        ),
+        matches!(settle_ticket(armed_before_resume), Ok(Ok(_))),
         "future transition before resume_current is admitted"
     );
     let resume_current = control
@@ -910,10 +939,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("Select(current) cancels armed future transition via resume_current");
     assert!(
-        matches!(
-            resume_current.wait_until(Instant::now() + consts::SETTLE),
-            Ok(Ok(_))
-        ),
+        matches!(settle_ticket(resume_current), Ok(Ok(_))),
         "resume_current is admitted"
     );
     let resumed = rig
