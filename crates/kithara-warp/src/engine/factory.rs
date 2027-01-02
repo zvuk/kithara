@@ -75,16 +75,7 @@ pub fn build_varispeed_engine<S>(
 where
     S: HasPool<f32>,
 {
-    if config
-        .backend()
-        .capabilities()
-        .contains(BackendCapabilities::RATE)
-    {
-        VarispeedElastic::<f32>::prepare(&config)
-            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>)
-    } else {
-        build_engine(config)
-    }
+    build_varispeed_engine_for::<f32, S>(config)
 }
 
 /// Prepares the typed varispeed engine for sample element `T`.

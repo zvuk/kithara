@@ -297,7 +297,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> ElasticState<T, P> {
 /// Typed PCM warp renderer supporting exact identity, integral reverse, typed varispeed,
 /// and explicit elastic boundaries without implicit float normalization.
 #[derive(fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
+#[fieldwork(opt_in, get, set)]
 #[non_exhaustive]
 pub struct TypedWarpRenderer<
     S,
@@ -314,6 +314,7 @@ pub struct TypedWarpRenderer<
     #[field(get, copy)]
     cursor: (u128, NonZeroU128),
     reverse_exhausted: bool,
+    #[field(set(chain = false))]
     terminal_source_end: Option<u64>,
     tap_scratch: PooledVec<Sample<T, P>, 8>,
     elastic: Option<ElasticState<T, P>>,
@@ -505,9 +506,20 @@ where
         }
         Ok(())
     }
-    pub const fn set_terminal_source_end(&mut self, end: Option<u64>) {
-        self.terminal_source_end = end;
-    }
+}
+
+impl<S, T, P> TypedWarpRenderer<S, T, P>
+where
+    T: StatefulSample + Send + Sync,
+    T::History: Send + Default + 'static,
+    T::Storage: Send + Sync,
+    P: SamplePolicy<T> + Send + Sync + 'static,
+    Sample<T, P>: GlideSample<Output = VecKey<Sample<T, P>, 8>> + ElasticSample,
+    S: HasPool<f32>
+        + HasPool<<Sample<T, P> as GlideSample>::Pool>
+        + HasPool<<Sample<T, P> as GlideSample>::Positions>
+        + HasPool<VecKey<Sample<T, P>, 8>>,
+{
     fn check_window_range(&self, start: i64, frames: usize) -> Result<(), ElasticError> {
         if frames == 0 {
             return Ok(());
@@ -646,6 +658,27 @@ where
         let seg = *plan.segments().first().ok_or(ElasticError::EmptySpanPlan)?;
         Ok((seg.request(), seg.source_start(), plan.cursor()))
     }
+    fn copy_prime_inputs(
+        &self,
+        el: &mut ElasticState<T, P>,
+        cue: i64,
+        lat_in: usize,
+        warm_in: usize,
+    ) -> Result<(usize, usize), ElasticError> {
+        let ch = self.window.channels();
+        let lat_in_i64: i64 = cast(lat_in)?;
+        let (h, w) = (ovf(lat_in.checked_mul(ch))?, ovf(warm_in.checked_mul(ch))?);
+        let (hist, look) = el
+            .prime
+            .get_mut(..ovf(h.checked_add(h))?)
+            .ok_or(ElasticError::PoolCapacity)?
+            .split_at_mut(h);
+        self.copy_window_range(cue - lat_in_i64, hist, h)?;
+        self.copy_window_range(cue, look, h)?;
+        self.copy_window_range(cue + lat_in_i64, &mut el.source, w)?;
+        Ok((h, w))
+    }
+
     fn prime_elastic(
         &self,
         el: &mut ElasticState<T, P>,
@@ -657,22 +690,11 @@ where
             (el.feed, el.primed) = (cue, true);
             return Ok(());
         }
-        let ch = self.window.channels();
-        let (lat_in_i64, warm_in) = (cast::<usize, i64>(lat_in)?, self.warm_in_frames(lat_out)?);
-        let (h, w, d) = (
-            ovf(lat_in.checked_mul(ch))?,
-            ovf(warm_in.checked_mul(ch))?,
-            ovf(lat_out.checked_mul(ch))?,
-        );
-        let (hist, look) = el
-            .prime
-            .get_mut(..ovf(h.checked_add(h))?)
-            .ok_or(ElasticError::PoolCapacity)?
-            .split_at_mut(h);
-        self.copy_window_range(cue - lat_in_i64, hist, h)?;
-        self.copy_window_range(cue, look, h)?;
-        self.copy_window_range(cue + lat_in_i64, &mut el.source, w)?;
+        let warm_in = self.warm_in_frames(lat_out)?;
+        let (h, w) = self.copy_prime_inputs(el, cue, lat_in, warm_in)?;
+        let d = ovf(lat_out.checked_mul(self.window.channels()))?;
         let discard = el.discard.get_mut(..d).ok_or(ElasticError::PoolCapacity)?;
+        let (hist, look) = el.prime[..h * 2].split_at(h);
         el.engine.prime(
             ElasticRequest::new(warm_in, lat_out)?,
             hist,
