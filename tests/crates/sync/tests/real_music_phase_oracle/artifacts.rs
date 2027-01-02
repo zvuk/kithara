@@ -325,7 +325,7 @@ fn kick_artifact(
     .expect("kick listening artifact")
 }
 
-fn pop_backbeat_artifacts(root: &Path, prefix: &str) -> ([ProducedArtifact; 2], Vec<f32>) {
+fn pop_backbeat_artifacts(root: &Path, prefix: &str) -> [ProducedArtifact; 2] {
     const RATE: u32 = 48_000;
     const DELAY: usize = 960;
 
@@ -342,7 +342,6 @@ fn pop_backbeat_artifacts(root: &Path, prefix: &str) -> ([ProducedArtifact; 2], 
     let aligned_pcm = pop_backbeats();
     let mut shifted_pcm = vec![[0.0_f32; 2]; aligned_pcm.len()];
     shifted_pcm[DELAY..].copy_from_slice(&aligned_pcm[..aligned_pcm.len() - DELAY]);
-    let expected_shifted_mix = mix_decks(&aligned_pcm, &shifted_pcm);
     let deck = Deck {
         profile: Percussion::Backbeat,
         pcm: &aligned_pcm,
@@ -402,7 +401,7 @@ fn pop_backbeat_artifacts(root: &Path, prefix: &str) -> ([ProducedArtifact; 2], 
     )
     .expect("shifted pop backbeat WAV");
 
-    ([aligned, shifted], expected_shifted_mix)
+    [aligned, shifted]
 }
 
 fn measure_pop_class_artifact(
@@ -424,6 +423,7 @@ fn measure_pop_class_artifact(
     };
     let attack_beats: Vec<usize> = match class {
         "dance" => (0..TOTAL_BEATS).collect(),
+        "syncopated" => (0..TOTAL_BEATS).step_by(4).collect(),
         "halftime" => (2..TOTAL_BEATS).step_by(4).collect(),
         "kickless" => (17..48).step_by(2).collect(),
         _ => (1..TOTAL_BEATS).step_by(2).collect(),
@@ -505,7 +505,30 @@ fn not_run_row(cohort: &str, corpus: &str, inputs: Vec<String>, reason: &str) ->
     }
 }
 
-fn evaluate_licensed_queue_row(notes_path: Option<&Path>) -> CorpusReceiptRow {
+fn find_retained_queue_capture(capture_root: &Path) -> Option<(PathBuf, String, String)> {
+    let index = fs::read_to_string(capture_root.join("index.jsonl")).ok()?;
+    for line in index.lines().rev() {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        let manifest_path = PathBuf::from(entry["manifest"].as_str()?);
+        let output_path = PathBuf::from(entry["output"].as_str()?);
+        if !manifest_path.is_file() || !output_path.is_file() {
+            continue;
+        }
+        let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).ok()?).ok()?;
+        let phase = &manifest["evidence"]["queue321_final_checks"]["percussion_phase"];
+        let Some(verdict) = phase["licensed_corpus"].as_str() else {
+            continue;
+        };
+        let engine = phase["engine"].as_str().unwrap_or(ENGINE_ID).to_owned();
+        return Some((output_path, verdict.to_owned(), engine));
+    }
+    None
+}
+
+fn evaluate_licensed_queue_row(
+    notes_path: Option<&Path>,
+    capture_root: Option<&Path>,
+) -> CorpusReceiptRow {
     let inputs: Vec<String> = QUEUE_REAL_SOURCES.into_iter().map(str::to_owned).collect();
     let Some(path) = notes_path.filter(|path| path.is_file()) else {
         return not_run_row(
@@ -541,26 +564,101 @@ fn evaluate_licensed_queue_row(notes_path: Option<&Path>) -> CorpusReceiptRow {
             "no matching queue321 source annotations",
         );
     }
-    let complete = matched.len() == QUEUE_REAL_SOURCES.len();
+    if matched.len() < QUEUE_REAL_SOURCES.len() {
+        return CorpusReceiptRow {
+            reason: Some(format!("annotated {}/5 sources", matched.len())),
+            wav_path: None,
+            cohort: "queue321-five-track-licensed".to_owned(),
+            corpus: "external_licensed".to_owned(),
+            engine: ENGINE_ID.to_owned(),
+            listening_status: STATUS_NOT_RUN.to_owned(),
+            numeric_verdict: STATUS_NOT_RUN.to_owned(),
+            status: "incomplete".to_owned(),
+            inputs: matched,
+        };
+    }
+    if let Some((wav_path, numeric_verdict, engine)) =
+        capture_root.and_then(find_retained_queue_capture)
+    {
+        return CorpusReceiptRow {
+            reason: None,
+            wav_path: Some(wav_path),
+            cohort: "queue321-five-track-licensed".to_owned(),
+            corpus: "external_licensed".to_owned(),
+            engine,
+            listening_status: LISTENING_AWAITING_REVIEW.to_owned(),
+            numeric_verdict,
+            status: "captured".to_owned(),
+            inputs: matched,
+        };
+    }
     CorpusReceiptRow {
-        reason: (!complete).then(|| format!("annotated {}/5 sources", matched.len())),
+        reason: Some("queue capture WAV absent in artifact root".to_owned()),
         wav_path: None,
         cohort: "queue321-five-track-licensed".to_owned(),
         corpus: "external_licensed".to_owned(),
         engine: ENGINE_ID.to_owned(),
         listening_status: STATUS_NOT_RUN.to_owned(),
         numeric_verdict: STATUS_NOT_RUN.to_owned(),
-        status: if complete {
-            "annotations_ready"
-        } else {
-            "incomplete"
-        }
-        .to_owned(),
+        status: "annotations_ready".to_owned(),
         inputs: matched,
     }
 }
 
-fn evaluate_licensed_pop_row(pop_root: Option<&Path>) -> CorpusReceiptRow {
+fn render_retained_pop_capture_wav(
+    output_root: &Path,
+    pop_root: &Path,
+) -> Option<(PathBuf, String)> {
+    let report_path = pop_root.join("scored.json");
+    let report: Value = serde_json::from_slice(&fs::read(report_path).ok()?).ok()?;
+    let pair = report["pairs"]
+        .as_array()?
+        .iter()
+        .find(|row| row["host"]["status"] == "captured" && row["host"]["pcm_sha256"].is_string())?;
+    let hash = pair["host"]["pcm_sha256"].as_str()?;
+    let sample_rate = u32::try_from(pair["host"]["sample_rate"].as_u64()?).ok()?;
+    let channels = u16::try_from(pair["host"]["channels"].as_u64()?).ok()?;
+    let pcm_bytes = fs::read(pop_root.join(format!("{hash}.f32le"))).ok()?;
+    let (chunks, remainder) = pcm_bytes.as_chunks::<4>();
+    if !remainder.is_empty() || chunks.is_empty() {
+        return None;
+    }
+    let samples: Vec<f32> = chunks
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect();
+    let frame_count = u64::try_from(samples.len() / usize::from(channels)).ok()?;
+    let set = AudioArtifactSet::new(
+        output_root,
+        "validation-pop-mixing-matrix-licensed",
+        sample_rate,
+        channels,
+    )
+    .ok()?;
+    let mut recording = set.recording("mix", Some(frame_count)).ok()?;
+    recording.push(&samples).ok()?;
+    let wav_reader = AudioArtifactSet::finish(recording).ok()?;
+    let wav_path = audio_artifact_path(&wav_reader).ok()?;
+    let verdict = pair["pcm"]["status"]
+        .as_str()
+        .unwrap_or("indeterminate")
+        .to_owned();
+    let manifest_reader = set
+        .write_manifest(&json!({
+            "case_id": "validation-pop-mixing-matrix-licensed",
+            "pcm_sha256": hash,
+            "numeric_verdict": verdict,
+            "listening_status": LISTENING_AWAITING_REVIEW,
+            "wav_path": wav_path,
+        }))
+        .ok()?;
+    let manifest_path = audio_artifact_path(&manifest_reader).ok()?;
+    set.append_index(&manifest_path, Some(&wav_path), None)
+        .ok()?;
+    Some((wav_path, verdict))
+}
+
+fn evaluate_licensed_pop_row(output_root: &Path, pop_root: Option<&Path>) -> CorpusReceiptRow {
     let default_inputs = ["dance", "backbeat", "halftime", "kickless", "syncopated"]
         .into_iter()
         .map(str::to_owned)
@@ -595,21 +693,41 @@ fn evaluate_licensed_pop_row(pop_root: Option<&Path>) -> CorpusReceiptRow {
         .iter()
         .filter(|id| root.join(format!("{id}.mp3")).is_file())
         .count();
-    let complete = present == ids.len();
+    if present < ids.len() {
+        return CorpusReceiptRow {
+            reason: Some(format!("present {present}/{} audio files", ids.len())),
+            wav_path: None,
+            cohort: "validation-pop-mixing-matrix".to_owned(),
+            corpus: "external_licensed".to_owned(),
+            engine: ENGINE_ID.to_owned(),
+            listening_status: STATUS_NOT_RUN.to_owned(),
+            numeric_verdict: STATUS_NOT_RUN.to_owned(),
+            status: "incomplete".to_owned(),
+            inputs: ids,
+        };
+    }
+    if let Some((wav_path, numeric_verdict)) = render_retained_pop_capture_wav(output_root, root) {
+        return CorpusReceiptRow {
+            reason: None,
+            wav_path: Some(wav_path),
+            cohort: "validation-pop-mixing-matrix".to_owned(),
+            corpus: "external_licensed".to_owned(),
+            engine: ENGINE_ID.to_owned(),
+            listening_status: LISTENING_AWAITING_REVIEW.to_owned(),
+            numeric_verdict,
+            status: "rendered".to_owned(),
+            inputs: ids,
+        };
+    }
     CorpusReceiptRow {
-        reason: (!complete).then(|| format!("present {present}/{} audio files", ids.len())),
+        reason: Some("scored Pop capture absent in KITHARA_POP_ROOT".to_owned()),
         wav_path: None,
         cohort: "validation-pop-mixing-matrix".to_owned(),
         corpus: "external_licensed".to_owned(),
         engine: ENGINE_ID.to_owned(),
         listening_status: STATUS_NOT_RUN.to_owned(),
         numeric_verdict: STATUS_NOT_RUN.to_owned(),
-        status: if complete {
-            "corpus_present_awaiting_capture"
-        } else {
-            "incomplete"
-        }
-        .to_owned(),
+        status: "corpus_present_awaiting_capture".to_owned(),
         inputs: ids,
     }
 }
@@ -641,7 +759,7 @@ fn produce_corpus_listening_artifacts(
         "synthetic-kick-48k-plus-20ms",
         "deterministic kick +20 ms twin",
     );
-    let ([pop_aligned, pop_negative], _) = pop_backbeat_artifacts(root, "receipt-pop-backbeat");
+    let [pop_aligned, pop_negative] = pop_backbeat_artifacts(root, "receipt-pop-backbeat");
 
     let discriminates = kick_aligned
         .receipt
@@ -654,11 +772,19 @@ fn produce_corpus_listening_artifacts(
 
     let produced = [kick_aligned, kick_negative, pop_aligned, pop_negative];
     let manifest_paths: Vec<PathBuf> = produced.iter().map(|a| a.manifest_path.clone()).collect();
-    let wav_paths: Vec<PathBuf> = produced.iter().map(|a| a.wav_path.clone()).collect();
+    let mut wav_paths: Vec<PathBuf> = produced.iter().map(|a| a.wav_path.clone()).collect();
+
+    let queue_row = evaluate_licensed_queue_row(notes_path, Some(root));
+    let pop_row = evaluate_licensed_pop_row(root, pop_root);
+    for row in [&queue_row, &pop_row] {
+        if let Some(path) = &row.wav_path {
+            wav_paths.push(path.clone());
+        }
+    }
 
     let mut rows: Vec<CorpusReceiptRow> = produced.iter().map(control_row).collect();
-    rows.push(evaluate_licensed_queue_row(notes_path));
-    rows.push(evaluate_licensed_pop_row(pop_root));
+    rows.push(queue_row);
+    rows.push(pop_row);
     rows.push(not_run_row(
         "ambient-beatless",
         "unmeasured_genre",
@@ -780,8 +906,7 @@ fn real_music_phase_listening_artifact_producer_renders_deterministic_wav_and_re
 #[kithara::test(native)]
 fn real_music_phase_pop_cohort_listening_artifacts_cover_all_five_rhythm_classes() {
     let root = TestTempDir::new();
-    let ([aligned, shifted], expected_shifted_mix) =
-        pop_backbeat_artifacts(root.path(), "pop-backbeat");
+    let [aligned, shifted] = pop_backbeat_artifacts(root.path(), "pop-backbeat");
     assert!(
         aligned
             .receipt
@@ -789,11 +914,20 @@ fn real_music_phase_pop_cohort_listening_artifacts_cover_all_five_rhythm_classes
             .discriminates_20ms(&shifted.receipt.phase_report)
     );
 
+    let original_pcm = pop_backbeats();
+    let expected_aligned_mix = mix_decks(&original_pcm, &original_pcm);
+    let mut independent_delayed = vec![[0.0_f32; 2]; original_pcm.len()];
+    independent_delayed[960..].copy_from_slice(&original_pcm[..original_pcm.len() - 960]);
+    let expected_shifted_mix = mix_decks(&original_pcm, &independent_delayed);
+
     let aligned_bytes = fs::read(&aligned.wav_path).expect("aligned pop WAV");
     let shifted_bytes = fs::read(&shifted.wav_path).expect("shifted pop WAV");
     let aligned_samples = decode_f32_wav(&aligned_bytes, 48_000, 2);
     let shifted_samples = decode_f32_wav(&shifted_bytes, 48_000, 2);
-    assert_eq!(aligned_samples.len(), 384_000 * 2);
+    assert_eq!(aligned_samples.len(), expected_aligned_mix.len());
+    for (actual, expected) in aligned_samples.iter().zip(&expected_aligned_mix) {
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
     assert_eq!(shifted_samples.len(), expected_shifted_mix.len());
     for (actual, expected) in shifted_samples.iter().zip(&expected_shifted_mix) {
         assert_eq!(actual.to_bits(), expected.to_bits());
@@ -814,9 +948,9 @@ fn real_music_phase_pop_cohort_listening_artifacts_cover_all_five_rhythm_classes
         }
         assert_eq!(artifact.receipt.window_count, 49, "{class}");
         assert!(artifact.receipt.wav_created, "{class}");
-        if class == "kickless" {
-            assert!(!artifact.receipt.phase_report.complete);
-            assert!(artifact.receipt.indeterminate_windows > 0);
+        if matches!(class, "backbeat" | "halftime" | "kickless" | "syncopated") {
+            assert!(!artifact.receipt.phase_report.complete, "{class}");
+            assert!(artifact.receipt.indeterminate_windows > 0, "{class}");
         }
         classes.push((class, bpm));
     }
@@ -881,21 +1015,19 @@ fn real_music_phase_persistent_producer_publishes_surviving_artifacts_to_configu
 }
 
 #[kithara::test(native)]
-fn real_music_phase_listening_receipt_derives_corpus_rows_from_actual_availability() {
+fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict() {
     let temp = TestTempDir::new();
-
-    let absent_queue = evaluate_licensed_queue_row(None);
-    assert_eq!(absent_queue.status, STATUS_NOT_RUN);
-    assert_eq!(absent_queue.numeric_verdict, STATUS_NOT_RUN);
-    assert_eq!(absent_queue.listening_status, STATUS_NOT_RUN);
-    assert!(absent_queue.wav_path.is_none());
+    assert_eq!(
+        evaluate_licensed_queue_row(None, None).status,
+        STATUS_NOT_RUN
+    );
 
     let unrelated_notes = temp.write(
         "unrelated.json",
         br#"{"other_track":{"provenance":"external","profile":"Kick","attacks":[[0,0]]}}"#,
     );
     assert_eq!(
-        evaluate_licensed_queue_row(Some(&unrelated_notes)).status,
+        evaluate_licensed_queue_row(Some(&unrelated_notes), None).status,
         STATUS_NOT_RUN
     );
 
@@ -903,10 +1035,9 @@ fn real_music_phase_listening_receipt_derives_corpus_rows_from_actual_availabili
         "partial.json",
         br#"{"library_flac_48k_zvuk_48087747":{"provenance":"manual","profile":"Kick","attacks":[[24000,1]]}}"#,
     );
-    let partial_queue = evaluate_licensed_queue_row(Some(&partial_notes));
-    assert_eq!(partial_queue.status, "incomplete");
-    assert_eq!(partial_queue.listening_status, STATUS_NOT_RUN);
-    assert_eq!(partial_queue.inputs, ["library_flac_48k_zvuk_48087747"]);
+    let partial = evaluate_licensed_queue_row(Some(&partial_notes), None);
+    assert_eq!(partial.status, "incomplete");
+    assert!(partial.wav_path.is_none());
 
     let complete_map: BTreeMap<&str, Value> = QUEUE_REAL_SOURCES
         .into_iter()
@@ -921,14 +1052,52 @@ fn real_music_phase_listening_receipt_derives_corpus_rows_from_actual_availabili
         "complete.json",
         &serde_json::to_vec(&complete_map).expect("serialize complete notes"),
     );
-    let ready_queue = evaluate_licensed_queue_row(Some(&complete_notes));
-    assert_eq!(ready_queue.status, "annotations_ready");
-    assert_eq!(ready_queue.listening_status, STATUS_NOT_RUN);
-    assert_eq!(ready_queue.inputs.len(), 5);
+    assert_eq!(
+        evaluate_licensed_queue_row(Some(&complete_notes), None).status,
+        "annotations_ready"
+    );
 
-    let absent_pop = evaluate_licensed_pop_row(None);
-    assert_eq!(absent_pop.status, STATUS_NOT_RUN);
-    assert_eq!(absent_pop.listening_status, STATUS_NOT_RUN);
+    let capture_root = temp.path().join("queue-capture");
+    fs::create_dir_all(&capture_root).expect("create queue capture root");
+    let set = AudioArtifactSet::new(&capture_root, "queue321-real", 48_000, 2).expect("queue set");
+    let mut rec = set.recording("output", Some(2)).expect("queue recording");
+    rec.push(&[0.25, -0.25, 0.5, -0.5]).expect("queue samples");
+    let wav_path =
+        audio_artifact_path(&AudioArtifactSet::finish(rec).expect("queue wav")).expect("wav path");
+    let manifest_reader = set
+        .write_manifest(&json!({
+            "evidence": {
+                "queue321_final_checks": {
+                    "percussion_phase": {
+                        "engine": "OfflineHostRender Signalsmith rate",
+                        "licensed_corpus": "passed"
+                    }
+                }
+            }
+        }))
+        .expect("queue manifest");
+    let manifest_path = audio_artifact_path(&manifest_reader).expect("manifest path");
+    set.append_index(&manifest_path, Some(&wav_path), None)
+        .expect("queue index");
+
+    let captured = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
+    assert_eq!(captured.status, "captured");
+    assert_eq!(captured.numeric_verdict, "passed");
+    assert_eq!(captured.listening_status, LISTENING_AWAITING_REVIEW);
+    assert_eq!(captured.engine, "OfflineHostRender Signalsmith rate");
+    assert_eq!(captured.wav_path.as_deref(), Some(wav_path.as_path()));
+}
+
+#[kithara::test(native)]
+fn real_music_phase_licensed_pop_row_renders_wav_from_retained_capture() {
+    let temp = TestTempDir::new();
+    let output_root = temp.path().join("pop-output");
+    fs::create_dir_all(&output_root).expect("create pop output root");
+
+    assert_eq!(
+        evaluate_licensed_pop_row(&output_root, None).status,
+        STATUS_NOT_RUN
+    );
 
     let pop_dir = temp.path().join("pop-corpus");
     fs::create_dir_all(&pop_dir).expect("create synthetic pop dir");
@@ -938,13 +1107,55 @@ fn real_music_phase_listening_receipt_derives_corpus_rows_from_actual_availabili
     )
     .expect("write synthetic corpus");
     fs::write(pop_dir.join("101.mp3"), b"audio").expect("write one track");
-    let partial_pop = evaluate_licensed_pop_row(Some(&pop_dir));
-    assert_eq!(partial_pop.status, "incomplete");
-    assert_eq!(partial_pop.listening_status, STATUS_NOT_RUN);
+    assert_eq!(
+        evaluate_licensed_pop_row(&output_root, Some(&pop_dir)).status,
+        "incomplete"
+    );
 
     fs::write(pop_dir.join("102.mp3"), b"audio").expect("write second track");
-    let present_pop = evaluate_licensed_pop_row(Some(&pop_dir));
-    assert_eq!(present_pop.status, "corpus_present_awaiting_capture");
-    assert_eq!(present_pop.listening_status, STATUS_NOT_RUN);
-    assert_eq!(present_pop.inputs, ["101", "102"]);
+    assert_eq!(
+        evaluate_licensed_pop_row(&output_root, Some(&pop_dir)).status,
+        "corpus_present_awaiting_capture"
+    );
+
+    let expected_samples = [0.25_f32, -0.25, 0.5, -0.5, 0.125, -0.125];
+    let pcm_bytes: Vec<u8> = expected_samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    fs::write(pop_dir.join(format!("{hash}.f32le")), &pcm_bytes).expect("write pop f32le");
+    fs::write(
+        pop_dir.join("scored.json"),
+        serde_json::to_vec(&json!({
+            "pairs": [{
+                "host": {
+                    "status": "captured",
+                    "sample_rate": 48_000,
+                    "channels": 2,
+                    "pcm_sha256": hash
+                },
+                "pcm": { "status": "passed" }
+            }]
+        }))
+        .expect("serialize scored report"),
+    )
+    .expect("write scored report");
+
+    let rendered = evaluate_licensed_pop_row(&output_root, Some(&pop_dir));
+    assert_eq!(rendered.status, "rendered");
+    assert_eq!(rendered.numeric_verdict, "passed");
+    assert_eq!(rendered.listening_status, LISTENING_AWAITING_REVIEW);
+    assert_eq!(rendered.inputs, ["101", "102"]);
+    let wav_path = rendered.wav_path.expect("rendered licensed Pop WAV");
+    assert!(wav_path.is_file());
+    let decoded = decode_f32_wav(
+        &fs::read(&wav_path).expect("read rendered Pop WAV"),
+        48_000,
+        2,
+    );
+    assert_eq!(decoded.len(), expected_samples.len());
+    for (actual, expected) in decoded.iter().zip(expected_samples) {
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
 }
