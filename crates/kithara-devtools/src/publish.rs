@@ -155,7 +155,7 @@ fn run_dry_run(order: &[String], hack_crate: &str, no_verify: bool) -> Result<()
         .target_directory;
     let verification = fresh_verification_target(target.as_std_path())?;
     let target_dir = verification
-        .path()
+        .path
         .to_str()
         .context("the verification target is not UTF-8")?;
     let args = PublishMode::DryRun { target_dir }.cargo_args(no_verify);
@@ -424,12 +424,6 @@ enum PublishMode<'a> {
 
 struct VerificationTarget {
     path: PathBuf,
-}
-
-impl VerificationTarget {
-    fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 impl Drop for VerificationTarget {
@@ -841,14 +835,14 @@ mod tests {
         let target = tempfile::tempdir().expect("target");
         let physical_target = target.path().canonicalize().expect("canonical target");
         let earlier = fresh_verification_target(target.path()).expect("earlier run");
-        fs::write(earlier.path().join("libdep.rlib"), b"earlier").expect("earlier build");
+        fs::write(earlier.path.join("libdep.rlib"), b"earlier").expect("earlier build");
 
         let fresh = fresh_verification_target(target.path()).expect("fresh target");
 
-        assert_ne!(fresh.path(), earlier.path());
-        assert!(fresh.path().starts_with(&physical_target));
-        assert_eq!(fs::read_dir(fresh.path()).expect("read target").count(), 0);
-        let ended = earlier.path().to_path_buf();
+        assert_ne!(fresh.path, earlier.path);
+        assert!(fresh.path.starts_with(&physical_target));
+        assert_eq!(fs::read_dir(&fresh.path).expect("read target").count(), 0);
+        let ended = earlier.path.clone();
         drop(earlier);
         assert!(!ended.exists());
         assert!(fresh_verification_target(&target.path().join("absent")).is_ok());
@@ -866,7 +860,7 @@ mod tests {
         let alias = targets.path().join("build");
         std::os::unix::fs::symlink(&first, &alias)?;
         let verification = fresh_verification_target(&alias)?;
-        let original = verification.path().canonicalize()?;
+        let original = verification.path.canonicalize()?;
         assert!(original.starts_with(first.canonicalize()?));
 
         let staged = targets.path().join("next-build");
@@ -878,7 +872,7 @@ mod tests {
         fs::create_dir(&decoy)?;
         fs::write(decoy.join("keep"), b"second target")?;
 
-        fs::write(verification.path().join("after-retarget"), b"first target")?;
+        fs::write(verification.path.join("after-retarget"), b"first target")?;
         assert!(
             original.join("after-retarget").is_file(),
             "verification writes must stay in the original leased directory"
