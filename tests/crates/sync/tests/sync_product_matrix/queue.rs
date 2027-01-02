@@ -1256,6 +1256,8 @@ fn queue_phase(
                 .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
                 .collect::<Vec<_>>()
         });
+        let overlap_start = range.start;
+        let overlap_end = range.end;
         let [observed, shifted] = measure_with_twin(
             RATE,
             range,
@@ -1281,6 +1283,8 @@ fn queue_phase(
         }
         transitions.push(serde_json::json!({
             "request": frame(data.next_requests[index].1), "coordinates": coordinates,
+            "overlap_frames": {"start": overlap_start, "end": overlap_end},
+            "first_host_beat": first,
             "host_beats": beats, "observed": observed, "shifted_20ms": shifted,
             "host_controls": host_phase_controls(grid, first - 16),
             "shift_discriminated": discriminated,
