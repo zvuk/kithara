@@ -1,3 +1,3 @@
-mod artifacts;
+pub(crate) mod artifacts;
 mod controls;
 mod deck;

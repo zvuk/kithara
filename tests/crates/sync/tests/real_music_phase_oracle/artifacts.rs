@@ -180,6 +180,14 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+pub(crate) fn pcm_f32_sha256_hex(samples: &[f32]) -> String {
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    sha256_hex(&bytes)
+}
+
 #[derive(Serialize)]
 struct DeckIdentity {
     profile: Percussion,
@@ -735,7 +743,47 @@ fn twin_window_discriminates_20ms(original: &Value, twin: &Value, rate: u32) -> 
     })
 }
 
-fn validated_queue_verdict(phase: &Value, wav_path: &Path) -> &'static str {
+fn queue_transition_annotations_match_declared(transition: &Value) -> bool {
+    let Some(coords) = transition["coordinates"]
+        .as_array()
+        .filter(|c| c.len() == 2)
+    else {
+        return false;
+    };
+    let Some(windows) = transition["observed"]["windows"]
+        .as_array()
+        .filter(|w| !w.is_empty())
+    else {
+        return false;
+    };
+    for side in 0..2 {
+        let Some(declared) = coords[side]["annotation_attacks"].as_array() else {
+            return false;
+        };
+        let declared_sources: Vec<u64> = declared
+            .iter()
+            .filter_map(|pair| pair.as_array()?.first()?.as_u64())
+            .collect();
+        if declared_sources.len() != declared.len() || declared_sources.len() < 4 {
+            return false;
+        }
+        for window in windows {
+            let Some(notes) = window["sides"][side]["annotations"].as_array() else {
+                return false;
+            };
+            if !notes.iter().all(|note| {
+                note["source"]
+                    .as_u64()
+                    .is_some_and(|src| declared_sources.contains(&src))
+            }) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn validated_queue_verdict(phase: &Value, wav_frames: i64) -> &'static str {
     let declared = phase["licensed_corpus"].as_str().unwrap_or(STATUS_NOT_RUN);
     if declared != "passed" {
         return match declared {
@@ -752,9 +800,6 @@ fn validated_queue_verdict(phase: &Value, wav_path: &Path) -> &'static str {
     {
         return "indeterminate";
     }
-    let Some(wav_frames) = wav_frame_count(wav_path, rate, 2) else {
-        return "indeterminate";
-    };
     let Some(transitions) = phase["transitions"].as_array().filter(|t| t.len() == 4) else {
         return "indeterminate";
     };
@@ -771,6 +816,13 @@ fn validated_queue_verdict(phase: &Value, wav_path: &Path) -> &'static str {
         else {
             return "indeterminate";
         };
+        let Some(host_beats) = transition["host_beats"]
+            .as_array()
+            .and_then(|arr| arr.iter().map(Value::as_i64).collect::<Option<Vec<i64>>>())
+            .filter(|beats| beats.len() >= 17)
+        else {
+            return "indeterminate";
+        };
         let Some(first_start) = obs_windows[0]["frames"]["start"].as_i64() else {
             return "indeterminate";
         };
@@ -783,13 +835,27 @@ fn validated_queue_verdict(phase: &Value, wav_path: &Path) -> &'static str {
             || first_start < prev_end
             || last_end <= first_start
             || last_end > wav_frames
+            || !queue_transition_annotations_match_declared(transition)
         {
             return "indeterminate";
         }
-        let windows_ok = obs_windows.iter().zip(shift_windows).all(|(orig, twin)| {
-            oracle_window_is_qualified_pass(orig, rate)
-                && twin_window_discriminates_20ms(orig, twin, rate)
-        });
+        let empty = Deck {
+            profile: Percussion::Kick,
+            pcm: &[],
+            attacks: &[],
+        };
+        let expected = measure_phase(rate, first_start..last_end, &host_beats, &[empty; 2]);
+        let windows_ok = obs_windows.len() == expected.windows.len()
+            && obs_windows
+                .iter()
+                .zip(shift_windows.iter().zip(&expected.windows))
+                .all(|(orig, (twin, exp))| {
+                    orig["frames"]["start"].as_i64() == Some(exp.frames.start)
+                        && orig["frames"]["end"].as_i64() == Some(exp.frames.end)
+                        && exp.frames.end <= wav_frames
+                        && oracle_window_is_qualified_pass(orig, rate)
+                        && twin_window_discriminates_20ms(orig, twin, rate)
+                });
         if !windows_ok {
             return "indeterminate";
         }
@@ -835,6 +901,45 @@ fn queue_capture_matches_notes(phase: &Value, expected: &BTreeMap<String, Value>
         })
 }
 
+fn queue_wav_matches_manifest(
+    manifest: &Value,
+    phase: &Value,
+    output_str: &str,
+    output_path: &Path,
+    rate: u32,
+) -> Option<i64> {
+    if manifest["output"].as_str() != Some(output_str) {
+        return None;
+    }
+    let wav_frames = wav_frame_count(output_path, rate, 2)?;
+    let wav_frames_u64 = u64::try_from(wav_frames).ok()?;
+    if manifest["frames"].as_u64() != Some(wav_frames_u64)
+        || manifest["evidence"]["queue321_final_checks"]["frames"].as_u64() != Some(wav_frames_u64)
+    {
+        return None;
+    }
+    let master_sha = phase["master_pcm_sha256"].as_str()?;
+    let output_sha = phase["output_pcm_sha256"].as_str();
+    let wav_bytes = fs::read(output_path).ok()?;
+    let pcm_bytes = wav_bytes.get(44..)?;
+    let actual_pcm_sha = sha256_hex(pcm_bytes);
+    if actual_pcm_sha != master_sha && output_sha != Some(actual_pcm_sha.as_str()) {
+        return None;
+    }
+    let (chunks, _) = pcm_bytes.as_chunks::<4>();
+    let mut min_sample = f32::INFINITY;
+    let mut max_sample = f32::NEG_INFINITY;
+    for chunk in chunks {
+        let sample = f32::from_le_bytes(*chunk);
+        if !sample.is_finite() {
+            return None;
+        }
+        min_sample = min_sample.min(sample);
+        max_sample = max_sample.max(sample);
+    }
+    ((max_sample - min_sample) > 0.01).then_some(wav_frames)
+}
+
 fn find_retained_queue_capture(
     capture_root: &Path,
     expected_notes: &BTreeMap<String, Value>,
@@ -868,7 +973,13 @@ fn find_retained_queue_capture(
         if !queue_capture_matches_notes(phase, expected_notes) {
             continue;
         }
-        let verdict = validated_queue_verdict(phase, &output_path);
+        let rate = u32::try_from(phase["rate"].as_u64().unwrap_or(0)).unwrap_or(0);
+        let Some(wav_frames) =
+            queue_wav_matches_manifest(&manifest, phase, output_str, &output_path, rate)
+        else {
+            continue;
+        };
+        let verdict = validated_queue_verdict(phase, wav_frames);
         let engine = phase["engine"].as_str().unwrap_or(ENGINE_ID).to_owned();
         return Some((output_path, verdict.to_owned(), engine));
     }
@@ -1500,14 +1611,22 @@ fn produce_corpus_listening_artifacts(
     })
 }
 
+fn queue_eight_attacks(offset_frame: u64) -> Vec<[u64; 2]> {
+    (1_u64..16)
+        .step_by(2)
+        .map(|beat| [offset_frame + beat * 24_000, beat])
+        .collect()
+}
+
 fn queue_capture_manifest(
     provenance: &str,
-    attack_frame: u64,
+    attack_offset: u64,
     verdict: &str,
     include_phase_reports: bool,
 ) -> Value {
     let mut base = ControlDeck::new(48_000, Percussion::Kick, 16);
     base.render(0);
+    let declared_attacks = queue_eight_attacks(attack_offset);
     let transitions: Vec<Value> = QUEUE_REAL_SOURCES
         .windows(2)
         .enumerate()
@@ -1518,7 +1637,7 @@ fn queue_capture_manifest(
                 .iter()
                 .step_by(2)
                 .map(|&host| Attack {
-                    source: u64::try_from(host - start).expect("source offset"),
+                    source: attack_offset + u64::try_from(host - start).expect("source offset"),
                     consumed: Some(host),
                     host,
                 })
@@ -1531,18 +1650,19 @@ fn queue_capture_manifest(
             let [observed, shifted] =
                 measure_with_twin(48_000, start..start + 384_000, &beats, [deck; 2]);
             let mut row = json!({
+                "host_beats": beats,
                 "coordinates": [
                     {
                         "fixture": pair[0],
                         "annotation_source": provenance,
                         "annotation_profile": "Kick",
-                        "annotation_attacks": [[attack_frame, 1]],
+                        "annotation_attacks": declared_attacks,
                     },
                     {
                         "fixture": pair[1],
                         "annotation_source": provenance,
                         "annotation_profile": "Kick",
-                        "annotation_attacks": [[attack_frame, 1]],
+                        "annotation_attacks": declared_attacks,
                     },
                 ]
             });
@@ -1786,11 +1906,31 @@ fn append_queue_capture(
     rec.push(samples).expect("queue samples");
     let wav_path =
         audio_artifact_path(&AudioArtifactSet::finish(rec).expect("queue wav")).expect("wav path");
-    let manifest_path = audio_artifact_path(&set.write_manifest(manifest).expect("queue manifest"))
+    let pcm_sha = pcm_f32_sha256_hex(samples);
+    let mut bound = manifest.clone();
+    bound["output"] = json!(wav_path);
+    bound["frames"] = json!(frames);
+    bound["evidence"]["queue321_final_checks"]["frames"] = json!(frames);
+    bound["evidence"]["queue321_final_checks"]["percussion_phase"]["master_pcm_sha256"] =
+        json!(pcm_sha);
+    bound["evidence"]["queue321_final_checks"]["percussion_phase"]["output_pcm_sha256"] =
+        json!(pcm_sha);
+    let manifest_path = audio_artifact_path(&set.write_manifest(&bound).expect("queue manifest"))
         .expect("manifest path");
     set.append_index(&manifest_path, Some(&wav_path), None)
         .expect("queue index");
     (wav_path, manifest_path)
+}
+
+fn four_transition_kick_pcm() -> Vec<f32> {
+    let mut kick_deck = ControlDeck::new(48_000, Percussion::Kick, 16);
+    kick_deck.render(0);
+    let one_transition_pcm = mix_decks(&kick_deck.pcm, &kick_deck.pcm);
+    let mut full_queue_pcm = Vec::with_capacity(one_transition_pcm.len() * 4);
+    for _ in 0..4 {
+        full_queue_pcm.extend_from_slice(&one_transition_pcm);
+    }
+    full_queue_pcm
 }
 
 #[kithara::test(native)]
@@ -1818,12 +1958,13 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     assert_eq!(partial.status, "incomplete");
     assert!(partial.wav_path.is_none());
 
+    let declared_attacks = queue_eight_attacks(0);
     let complete_map: BTreeMap<&str, Value> = QUEUE_REAL_SOURCES
         .into_iter()
         .map(|name| {
             (
                 name,
-                json!({"provenance":"manual-v2","profile":"Kick","attacks":[[24000,1]]}),
+                json!({"provenance":"manual-v2","profile":"Kick","attacks":declared_attacks}),
             )
         })
         .collect();
@@ -1838,7 +1979,7 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
         &capture_root,
         "queue321-stale",
         &[0.1, -0.1, 0.2, -0.2],
-        &queue_capture_manifest("manual-v2", 48_000, "passed", true),
+        &queue_capture_manifest("manual-v2", 24_000, "passed", true),
     );
     assert_eq!(
         evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root)).status,
@@ -1849,7 +1990,7 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
         &capture_root,
         "queue321-unmeasured",
         &[0.25, -0.25, 0.5, -0.5],
-        &queue_capture_manifest("manual-v2", 24_000, "passed", false),
+        &queue_capture_manifest("manual-v2", 0, "passed", false),
     );
     let unmeasured = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
     assert_eq!(unmeasured.numeric_verdict, "indeterminate");
@@ -1858,17 +1999,17 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
         &capture_root,
         "queue321-short-wav",
         &[0.25, -0.25, 0.5, -0.5],
-        &queue_capture_manifest("manual-v2", 24_000, "passed", true),
+        &queue_capture_manifest("manual-v2", 0, "passed", true),
     );
     let short_wav = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
     assert_eq!(short_wav.numeric_verdict, "indeterminate");
 
-    let full_queue_pcm = vec![0.125_f32; 4 * 384_000 * 2];
+    let full_queue_pcm = four_transition_kick_pcm();
     let (wav_path, manifest_path) = append_queue_capture(
         &capture_root,
         "queue321-real",
         &full_queue_pcm,
-        &queue_capture_manifest("manual-v2", 24_000, "passed", true),
+        &queue_capture_manifest("manual-v2", 0, "passed", true),
     );
     let recovery =
         AudioArtifactSet::new(&capture_root, "queue321-recovery", 48_000, 2).expect("recovery set");
@@ -1882,6 +2023,12 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     assert_eq!(captured.listening_status, LISTENING_AWAITING_REVIEW);
     assert_eq!(captured.engine, "OfflineHostRender Signalsmith rate");
     assert_eq!(captured.wav_path.as_deref(), Some(wav_path.as_path()));
+
+    let mut substituted = fs::read(&wav_path).expect("read queue wav");
+    substituted[44] ^= 0x01;
+    fs::write(&wav_path, &substituted).expect("substitute queue wav payload");
+    let tampered = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
+    assert_ne!(tampered.numeric_verdict, "passed");
 }
 
 fn scored_pop_fixture(

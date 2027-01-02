@@ -1296,6 +1296,8 @@ fn queue_phase(
         "method": "captured Master minus other native references at consumed spans",
         "engine": "OfflineHostRender Signalsmith rate", "rate": RATE, "channels": 2,
         "inputs": REAL_SOURCES,
+        "master_pcm_sha256": crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(&data.pcm),
+        "output_pcm_sha256": crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(&data.output),
         "annotations_present": !notes.is_empty(),
         "annotated_transitions": annotated_transitions,
         "qualified_transitions": qualified_transitions,
