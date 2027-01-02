@@ -1,24 +1,24 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use kithara_bufpool::{HasPool, SampleBuffer};
+use kithara_bufpool::{HasPool, PoolKey};
 use kithara_resampler::{
     Resampler, ResamplerBackend, ResamplerMode, ResamplerOptions, ResamplerSettings,
-    glide::{GlideBackend, GlideResampler},
+    glide::{GlideBackend, GlideResampler, GlideSample},
 };
 use kithara_stretch::{
-    BackendCapabilities, ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticEngine,
-    ElasticError, ElasticLatency, ElasticRequest,
+    BackendCapabilities, ElasticBoundary, ElasticCapabilities, ElasticConfig, ElasticDrain,
+    ElasticEngine, ElasticError, ElasticLatency, ElasticRequest, ElasticSample,
 };
 use smallvec::SmallVec;
 
-pub(crate) struct VarispeedElastic {
+pub(crate) struct VarispeedElastic<T: GlideSample + ElasticSample = f32> {
     capabilities: ElasticCapabilities,
-    resampler: GlideResampler,
-    input: SmallVec<[SampleBuffer; 8]>,
-    output: SmallVec<[SampleBuffer; 8]>,
+    resampler: GlideResampler<T>,
+    input: SmallVec<[<T::Output as PoolKey>::Buffer; 16]>,
+    output: SmallVec<[<T::Output as PoolKey>::Buffer; 16]>,
 }
 
-impl VarispeedElastic {
+impl<T: GlideSample + ElasticSample> VarispeedElastic<T> {
     pub(crate) fn capabilities_for<S>(
         config: &ElasticConfig<S>,
     ) -> Result<ElasticCapabilities, ElasticError> {
@@ -28,22 +28,13 @@ impl VarispeedElastic {
             config,
             ElasticLatency::new(0, 0),
             BackendCapabilities::RATE,
-        ))
-    }
-}
-
-impl ElasticEngine for VarispeedElastic {
-    fn capabilities(&self) -> ElasticCapabilities {
-        self.capabilities
+        )
+        .with_boundary(ElasticBoundary::native(T::FORMAT)))
     }
 
-    fn flush(&mut self, _output: &mut [f32]) -> Result<ElasticDrain, ElasticError> {
-        Ok(ElasticDrain::new(0, true))
-    }
-
-    fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
+    pub(crate) fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
     where
-        S: HasPool<f32>,
+        S: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
     {
         let channels =
             NonZeroUsize::new(config.channels()).ok_or(ElasticError::InvalidChannelCount)?;
@@ -68,22 +59,17 @@ impl ElasticEngine for VarispeedElastic {
             .options(options)
             .build();
         let resampler = GlideBackend::new()
+            .for_sample::<T>()
             .build(&settings)
             .map_err(|_| ElasticError::EnginePreparation("Glide varispeed preparation failed"))?;
         let mut input = SmallVec::with_capacity(channels.get());
         let mut output = SmallVec::with_capacity(channels.get());
         for _ in 0..channels.get() {
-            let mut source = config.pools().get::<f32>();
-            source
-                .ensure_len(config.max_source_frames())
+            let source = T::output_buffer(config.pools(), config.max_source_frames())
                 .map_err(|_| ElasticError::PoolCapacity)?;
-            source.shrink_to_fit();
             input.push(source);
-            let mut target = config.pools().get::<f32>();
-            target
-                .ensure_len(config.max_output_frames())
+            let target = T::output_buffer(config.pools(), config.max_output_frames())
                 .map_err(|_| ElasticError::PoolCapacity)?;
-            target.shrink_to_fit();
             output.push(target);
         }
         let capabilities = Self::capabilities_for(&config)?;
@@ -94,14 +80,24 @@ impl ElasticEngine for VarispeedElastic {
             output,
         })
     }
+}
+
+impl<T: GlideSample + ElasticSample> ElasticEngine<T> for VarispeedElastic<T> {
+    fn capabilities(&self) -> ElasticCapabilities {
+        self.capabilities
+    }
+
+    fn flush(&mut self, _output: &mut [T]) -> Result<ElasticDrain, ElasticError> {
+        Ok(ElasticDrain::new(0, true))
+    }
 
     fn prime(
         &mut self,
         _request: ElasticRequest,
-        _source_history: &[f32],
-        _source_lookahead: &[f32],
-        _source: &[f32],
-        _discarded_output: &mut [f32],
+        _source_history: &[T],
+        _source_lookahead: &[T],
+        _source: &[T],
+        _discarded_output: &mut [T],
     ) -> Result<(), ElasticError> {
         Err(ElasticError::EnginePreparation(
             "zero-latency varispeed does not require priming",
@@ -111,39 +107,39 @@ impl ElasticEngine for VarispeedElastic {
     fn process(
         &mut self,
         request: ElasticRequest,
-        source: &[f32],
-        output: &mut [f32],
+        source: &[T],
+        output: &mut [T],
     ) -> Result<(), ElasticError> {
         self.capabilities
             .validate(request, source.len(), output.len())?;
         let channels = self.input.len();
+        let source_frames = request.source_frames();
+        let output_frames = request.output_frames();
         for (channel, samples) in self.input.iter_mut().enumerate() {
-            samples
-                .ensure_len(request.source_frames())
-                .map_err(|_| ElasticError::PoolCapacity)?;
-            samples.truncate(request.source_frames());
-            for (sample, source) in samples
+            for (sample, source) in samples[..source_frames]
                 .iter_mut()
                 .zip(source.iter().skip(channel).step_by(channels))
             {
                 *sample = *source;
             }
         }
+        let mut input_slices: SmallVec<[&[T]; 16]> = SmallVec::new();
+        for samples in &self.input {
+            input_slices.push(&samples[..source_frames]);
+        }
+        let mut output_slices: SmallVec<[&mut [T]; 16]> = SmallVec::new();
         for samples in &mut self.output {
-            samples
-                .ensure_len(request.output_frames())
-                .map_err(|_| ElasticError::PoolCapacity)?;
-            samples.truncate(request.output_frames());
+            output_slices.push(&mut samples[..output_frames]);
         }
         self.resampler
-            .process_exact_span(&self.input, &mut self.output)
+            .process_exact_span(&input_slices, &mut output_slices)
             .map_err(|_| ElasticError::EnginePreparation("Glide varispeed render failed"))?;
         for (channel, samples) in self.output.iter().enumerate() {
             for (target, sample) in output
                 .iter_mut()
                 .skip(channel)
                 .step_by(channels)
-                .zip(samples.iter())
+                .zip(samples[..output_frames].iter())
             {
                 *target = *sample;
             }

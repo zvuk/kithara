@@ -3,10 +3,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use kithara_bufpool::HasPool;
 use kithara_signal::FrameCount;
 use kithara_stretch::{
-    ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticEngine, ElasticError, ElasticRequest,
+    ElasticCapabilities, ElasticDrain, ElasticEngine, ElasticError, ElasticRequest,
 };
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
@@ -58,12 +57,6 @@ impl Drop for TrackedEngine {
 }
 
 impl ElasticEngine for TrackedEngine {
-    fn prepare<S: HasPool<f32>>(_: ElasticConfig<S>) -> Result<Self, ElasticError> {
-        Err(ElasticError::EnginePreparation(
-            "tracking wraps a prepared engine",
-        ))
-    }
-
     delegate::delegate! {
         to self.inner {
             fn capabilities(&self) -> ElasticCapabilities;

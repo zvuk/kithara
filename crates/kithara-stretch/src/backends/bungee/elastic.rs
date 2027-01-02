@@ -3,8 +3,8 @@ use num_traits::ToPrimitive;
 
 use super::stream::StreamCore;
 use crate::{
-    ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticEngine, ElasticError, ElasticLatency,
-    ElasticRequest, elastic::PitchScale,
+    ElasticBoundary, ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticEngine, ElasticError,
+    ElasticLatency, ElasticRequest, ElasticSample, SampleFormat, elastic::PitchScale,
 };
 
 /// Exact-span Bungee engine.
@@ -26,14 +26,39 @@ pub struct BungeeElastic {
 }
 
 impl BungeeElastic {
-    /// Reports capabilities using the native engine's prepared geometry.
+    /// Reports capabilities using the native `f32` engine's prepared geometry.
     ///
     /// # Errors
     /// Returns an error when the engine cannot prepare the configured shape.
     pub fn capabilities_for<S: HasPool<f32>>(
         config: &ElasticConfig<S>,
     ) -> Result<ElasticCapabilities, ElasticError> {
-        Self::prepare_from_config(config).map(|engine| engine.capabilities())
+        Self::capabilities_for_sample::<f32, S>(config)
+    }
+
+    /// Reports capabilities for sample element `T`, enforcing precision admission before activation.
+    ///
+    /// # Errors
+    /// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for non-`f32` samples,
+    /// or returns the native preparation error.
+    pub fn capabilities_for_sample<T: ElasticSample, S: HasPool<f32>>(
+        config: &ElasticConfig<S>,
+    ) -> Result<ElasticCapabilities, ElasticError> {
+        let boundary =
+            ElasticBoundary::resolve(T::FORMAT, SampleFormat::F32, config.precision_policy())?;
+        Self::prepare_from_config(config)
+            .map(|engine| engine.capabilities().with_boundary(boundary))
+    }
+
+    /// Allocates and initializes a native `f32` Bungee engine.
+    ///
+    /// # Errors
+    /// Returns [`ElasticError`] when native preparation or pool allocation fails.
+    pub fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
+    where
+        S: HasPool<f32>,
+    {
+        Self::prepare_from_config(&config)
     }
 
     fn exact_tail_frames(&self, request: ElasticRequest) -> Result<usize, ElasticError> {
@@ -134,7 +159,8 @@ impl BungeeElastic {
             config.shape(),
             latency,
             crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
-        );
+        )
+        .with_boundary(ElasticBoundary::fixed_native(SampleFormat::F32));
         Ok(Self {
             core,
             capabilities,
@@ -226,13 +252,6 @@ impl ElasticEngine for BungeeElastic {
             self.reset_rate();
         }
         Ok(chunk)
-    }
-
-    fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
-    where
-        S: HasPool<f32>,
-    {
-        Self::prepare_from_config(&config)
     }
 
     fn prime(

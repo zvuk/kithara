@@ -1,3 +1,5 @@
+use super::SampleFormat;
+
 /// Error from elastic planning, engine preparation, or processing.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -115,4 +117,13 @@ pub enum ElasticError {
     /// The prepared rate envelope had no headroom for continuous correction.
     #[error("elastic phase error {error} cannot be corrected inside the prepared rate envelope")]
     PhaseCorrectionUnavailable { error: f64 },
+    /// The selected backend does not process the requested sample format natively in exact mode.
+    #[error("elastic backend native audio port is {native}; exact mode rejects {requested}")]
+    UnsupportedSampleFormat {
+        requested: SampleFormat,
+        native: SampleFormat,
+    },
+    /// A sample could not be represented at the boundary's format or policy.
+    #[error("elastic sample conversion failed")]
+    SampleConversion,
 }

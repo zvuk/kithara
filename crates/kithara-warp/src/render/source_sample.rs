@@ -1,7 +1,9 @@
 use kithara_dsp::{
-    interp,
+    StatefulSample, interp,
     interp::{sinc_hann_weights, weighted_frames, weighted_run},
+    pcm::Store,
 };
+use kithara_signal::{Sample, SamplePolicy, SampleSlice};
 use kithara_stretch::ElasticError;
 use num_traits::{AsPrimitive, ToPrimitive};
 
@@ -220,6 +222,106 @@ fn normalize(totals: &[f64], weights: f64, output: &mut [f32]) -> Result<(), Ela
         *sample = (total / weights)
             .to_f32()
             .ok_or(ElasticError::SampleCountOverflow)?;
+    }
+    Ok(())
+}
+
+/// Samples one typed frame at continuous coordinate `(source, fraction)` using
+/// exact whole-frame copy at integer phase, typed linear interpolation at
+/// `speed <= 1.0`, or normalized sinc-Hann working accumulation at `speed > 1.0`.
+pub(super) fn source_frame_typed<'a, T, P>(
+    first: i64,
+    last: Option<i64>,
+    (source, fraction): (i64, f64),
+    speed: f64,
+    frame_at: impl Fn(i64) -> Result<SampleSlice<'a, T, P>, ElasticError>,
+    tap_scratch: &mut [Sample<T, P>],
+    output: &mut [Sample<T, P>],
+) -> Result<(), ElasticError>
+where
+    T: StatefulSample,
+    P: SamplePolicy<T>,
+{
+    let channels = output.len();
+    let sample_frame = |offset: i64| {
+        let frame = source
+            .checked_add(offset)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        Ok::<_, ElasticError>(
+            last.map_or_else(|| frame.max(first), |last| frame.clamp(first, last)),
+        )
+    };
+    if speed <= 1.0 {
+        let current_idx = sample_frame(0)?;
+        let current = frame_at(current_idx)?;
+        if current.len() < channels {
+            return Err(ElasticError::SourceSampleCount {
+                actual: current.len(),
+                expected: channels,
+            });
+        }
+        if fraction == 0.0 {
+            output.copy_from_slice(&current[..channels]);
+            return Ok(());
+        }
+        let next_idx = sample_frame(1)?;
+        let next = frame_at(next_idx)?;
+        if next.len() < channels {
+            return Err(ElasticError::SourceSampleCount {
+                actual: next.len(),
+                expected: channels,
+            });
+        }
+        T::interpolate_typed_frame(&current[..channels], &next[..channels], fraction, output)
+            .map_err(|_| ElasticError::SampleConversion)?;
+        return Ok(());
+    }
+    let radius = i64::try_from(crate::consts::SOURCE_RADIUS)
+        .map_err(|_| ElasticError::SampleCountOverflow)?;
+    let required = crate::consts::SOURCE_TAPS
+        .checked_mul(channels)
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    let scratch = tap_scratch
+        .get_mut(..required)
+        .ok_or(ElasticError::PoolCapacity)?;
+    let mut weights = [0.0; crate::consts::SOURCE_TAPS];
+    let sum = tap_weights(radius, fraction, speed, &mut weights)?;
+    if !sum.is_finite() || sum == 0.0 {
+        return Err(ElasticError::SampleConversion);
+    }
+    for weight in &mut weights {
+        *weight /= sum;
+    }
+    for index in 0..crate::consts::SOURCE_TAPS {
+        let offset: i64 = index.as_();
+        let frame_idx = sample_frame(offset - radius)?;
+        let frame = frame_at(frame_idx)?;
+        if frame.len() < channels {
+            return Err(ElasticError::SourceSampleCount {
+                actual: frame.len(),
+                expected: channels,
+            });
+        }
+        let dst_start = index * channels;
+        scratch[dst_start..dst_start + channels].copy_from_slice(&frame[..channels]);
+    }
+    let offsets: [usize; crate::consts::SOURCE_TAPS] =
+        std::array::from_fn(|index| index * channels);
+    let mut totals = [T::ZERO; 8];
+    for (group, group_out) in output.chunks_mut(totals.len()).enumerate() {
+        let group_start = group * totals.len();
+        T::weighted_typed_frames(
+            &scratch[group_start..],
+            &offsets,
+            &weights,
+            group_out.len(),
+            &mut totals,
+        )
+        .map_err(|_| ElasticError::SampleConversion)?;
+        for (sample, &total) in group_out.iter_mut().zip(&totals[..group_out.len()]) {
+            *sample =
+                T::output(total, Store::Saturating).map_err(|_| ElasticError::SampleConversion)?;
+        }
     }
     Ok(())
 }

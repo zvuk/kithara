@@ -9,7 +9,10 @@ mod coordinate;
 #[cfg(feature = "render")]
 mod engine;
 #[cfg(feature = "render")]
-pub use engine::{backend_capabilities, build_engine, build_varispeed_engine};
+pub use engine::{
+    backend_capabilities, backend_capabilities_for, build_engine, build_engine_for,
+    build_varispeed_engine, build_varispeed_engine_for,
+};
 #[cfg(feature = "render")]
 mod render;
 mod segment;
@@ -37,7 +40,9 @@ pub(crate) use kithara_signal::{SessionEpoch, SessionFrame};
 pub use kithara_stretch::{BackendCapabilities as WarpCapabilities, StretchKind};
 pub use pitch::{Pitch, PitchStep, Semitones};
 #[cfg(feature = "render")]
-pub use render::{SourceTrajectory, WarpRenderError, WarpRenderer};
+pub use render::{
+    SourceTrajectory, TypedSourceWindow, TypedWarpRenderer, WarpRenderError, WarpRenderer,
+};
 pub use segment::{
     BeatEvidence, BeatMarker, BeatsPerMinute, BeatsPerMinuteError, MapRegion, MapRegionError,
     MapSegment, Meter, MeterError, MeterFacts, SegmentEndpoint, SegmentError, SegmentFacts,
