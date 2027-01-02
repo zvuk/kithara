@@ -95,30 +95,30 @@ where
             .as_ref()
             .map_or_else(EventBus::default, |prep| prep.bus.clone());
         let (postbox, mailbox) = answering_mailbox();
-        #[cfg(feature = "sources")]
-        let loader = config.prep.as_ref().map(|prep| {
-            let store = config.store.clone().unwrap_or_else(|| {
-                AssetStore::builder(prep.worker.pools().clone())
-                    .cancel(shutdown.child())
-                    .build()
-            });
-            Loader::new(
-                prep.clone(),
-                store,
-                config.downloader.clone(),
-                config
-                    .runtime
-                    .clone()
-                    .or_else(|| RuntimeHandle::try_current().ok()),
-                postbox.clone(),
-            )
-        });
         let mut navigation = NavigationState::new(config.max_history_size);
         navigation.set_playback_order(config.playback_order, &[], None);
         let tracks = Tracks::default();
         let deck = DeckObservation::new(config.mixer);
         let view = QueueView::new(&tracks, &navigation, &config, deck.clone());
         Self {
+            #[cfg(feature = "sources")]
+            loader: config.prep.as_ref().map(|prep| {
+                let store = config.store.clone().unwrap_or_else(|| {
+                    AssetStore::builder(prep.worker.pools().clone())
+                        .cancel(shutdown.child())
+                        .build()
+                });
+                Loader::new(
+                    prep.clone(),
+                    store,
+                    config.downloader.clone(),
+                    config
+                        .runtime
+                        .clone()
+                        .or_else(|| RuntimeHandle::try_current().ok()),
+                    postbox.clone(),
+                )
+            }),
             active: Slots::new(config.mixer.slots().get()),
             config,
             tracks,
@@ -134,8 +134,6 @@ where
             view,
             bus,
             source_binding: SourceBinding::new(),
-            #[cfg(feature = "sources")]
-            loader,
             shutdown,
             events: Vec::new(),
             clock: None,

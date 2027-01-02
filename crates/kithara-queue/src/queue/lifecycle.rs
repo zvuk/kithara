@@ -761,12 +761,14 @@ where
         loader.prefetch.update(targets);
     }
 
+    #[cfg(not(feature = "sources"))]
+    fn update_prefetch(&mut self) {}
+
     #[kithara_test_utils::kithara::hang_watchdog]
     pub(super) fn pump_loads(&mut self, output: Option<&OutputSnapshot>, out: &mut Outbox<'_>) {
         if self.shutdown.is_cancelled() || output.is_none() {
             return;
         }
-        #[cfg(feature = "sources")]
         self.update_prefetch();
         while self.active.parked_len() < self.config.max_concurrent_loads.get()
             && out.dispatcher_available() > consts::SELECT_DISPATCH_RESERVE

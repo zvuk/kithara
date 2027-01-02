@@ -461,14 +461,36 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         if self.material_owner() == Some(id) {
-            if let Some(loader) = &self.loader {
-                loader.source_config(id, source.clone())?;
-            }
+            self.validate_queued_source(id, &source)?;
             return self.queue_material(id, source, None);
         }
         self.start_material((id, MaterialEntry::Unbound), |queue| {
             queue.replace_current_source(id, source, output, out)
         })
+    }
+
+    #[cfg(feature = "sources")]
+    fn validate_queued_source(
+        &self,
+        id: TrackId,
+        source: &TrackSource<S>,
+    ) -> Result<(), QueueError> {
+        if matches!(source, TrackSource::Opener { .. }) {
+            return Ok(());
+        }
+        if let Some(loader) = &self.loader {
+            loader.source_config(id, source.clone())?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "sources"))]
+    fn validate_queued_source(
+        &self,
+        _id: TrackId,
+        _source: &TrackSource<S>,
+    ) -> Result<(), QueueError> {
+        Ok(())
     }
 
     fn set_repeat_mode(
