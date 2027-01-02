@@ -403,7 +403,7 @@ impl AppleCodec {
     }
 
     fn is_native_he(&self) -> bool {
-        self.codec == AudioCodec::AacHe
+        matches!(self.codec, AudioCodec::AacHe | AudioCodec::AacHeV2)
             && self.spec.sample_rate == self.codec_sample_rate
             && self.spec.sample_rate.get() == self.source_sample_rate
     }
