@@ -1396,7 +1396,7 @@ fn queue_wav_matches_manifest(
 fn find_retained_queue_capture(
     capture_root: &Path,
     expected_notes: &BTreeMap<String, Value>,
-) -> Option<(PathBuf, String, String, Value)> {
+) -> Option<(Option<PathBuf>, String, String, Value)> {
     let index = fs::read_to_string(capture_root.join("index.jsonl")).ok()?;
     for line in index.lines().rev() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
@@ -1409,8 +1409,7 @@ fn find_retained_queue_capture(
             continue;
         };
         let manifest_path = PathBuf::from(manifest_str);
-        let output_path = PathBuf::from(output_str);
-        if !manifest_path.is_file() || !output_path.is_file() {
+        if !manifest_path.is_file() {
             continue;
         }
         let Ok(bytes) = fs::read(&manifest_path) else {
@@ -1427,11 +1426,31 @@ fn find_retained_queue_capture(
         if !queue_capture_matches_notes(phase, expected_notes) {
             continue;
         }
-        let rate = u32::try_from(phase["rate"].as_u64().unwrap_or(0)).unwrap_or(0);
-        let Some(wav_samples) =
-            queue_wav_matches_manifest(&manifest, phase, output_str, &output_path, rate)
+        let provenance = json!({
+            "manifest_path": manifest_path,
+            "master_pcm_sha256": phase["master_pcm_sha256"],
+            "output_pcm_sha256": phase["output_pcm_sha256"],
+        });
+        let Some(engine) = phase["engine"]
+            .as_str()
+            .filter(|engine| !engine.trim().is_empty())
+            .map(str::to_owned)
         else {
-            continue;
+            return Some((
+                None,
+                "indeterminate".to_owned(),
+                "missing-engine".to_owned(),
+                provenance,
+            ));
+        };
+        let output_path = PathBuf::from(output_str);
+        let rate = u32::try_from(phase["rate"].as_u64().unwrap_or(0)).unwrap_or(0);
+        let Some(wav_samples) = output_path
+            .is_file()
+            .then(|| queue_wav_matches_manifest(&manifest, phase, output_str, &output_path, rate))
+            .flatten()
+        else {
+            return Some((None, "indeterminate".to_owned(), engine, provenance));
         };
         let checks_passed =
             checks["passed"] == true && checks["failures"].as_array().is_some_and(Vec::is_empty);
@@ -1441,19 +1460,7 @@ fn find_retained_queue_capture(
         } else {
             raw_verdict
         };
-        let Some(engine) = phase["engine"]
-            .as_str()
-            .filter(|engine| !engine.trim().is_empty())
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        let provenance = json!({
-            "manifest_path": manifest_path,
-            "master_pcm_sha256": phase["master_pcm_sha256"],
-            "output_pcm_sha256": phase["output_pcm_sha256"],
-        });
-        return Some((output_path, verdict.to_owned(), engine, provenance));
+        return Some((Some(output_path), verdict.to_owned(), engine, provenance));
     }
     None
 }
@@ -1516,7 +1523,7 @@ fn evaluate_licensed_queue_row(
         capture_root.and_then(|root| find_retained_queue_capture(root, &matched_notes))
     {
         return CorpusReceiptRow {
-            wav_path: Some(wav_path),
+            wav_path,
             reason: None,
             provenance: Some(provenance),
             cohort: "queue321-five-track-licensed".to_owned(),
@@ -2824,13 +2831,18 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     assert_eq!(queue_prov["manifest_path"], json!(manifest_path));
     assert!(queue_prov["master_pcm_sha256"].as_str().is_some());
 
-    let mut substituted = fs::read(&wav_path).expect("read queue wav");
-    substituted[44] ^= 0x01;
-    fs::write(&wav_path, &substituted).expect("substitute queue wav payload");
-    assert_ne!(
-        evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root)).numeric_verdict,
-        "passed"
+    let (newer_wav, _) = append_queue_capture(
+        &capture_root,
+        "queue321-newer-corrupt",
+        &full_queue_pcm,
+        &queue_capture_manifest("manual-v2", 0, "passed", true),
     );
+    let mut substituted = fs::read(&newer_wav).expect("read newer queue wav");
+    substituted[44] ^= 0x01;
+    fs::write(&newer_wav, &substituted).expect("corrupt newer queue wav");
+    let corrupt_newer = evaluate_licensed_queue_row(Some(&complete_notes), Some(&capture_root));
+    assert_eq!(corrupt_newer.numeric_verdict, "indeterminate");
+    assert!(corrupt_newer.wav_path.is_none());
 
     let mut delayed_pcm = vec![0.0_f32; full_queue_pcm.len()];
     delayed_pcm[960 * 2..].copy_from_slice(&full_queue_pcm[..full_queue_pcm.len() - 960 * 2]);

@@ -1166,6 +1166,40 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
     serde_json::json!({"synthetic_aligned": aligned, "synthetic_shifted_20ms": negative})
 }
 
+fn publish_queue_other_stem(dir: &std::path::Path, samples: &[f32]) -> io::Result<String> {
+    let bytes: Vec<u8> = samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let sha = crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(samples);
+    let path = dir.join(format!("{sha}.f32le"));
+    if path.exists() {
+        let existing = std::fs::read(&path)?;
+        if existing != bytes {
+            return Err(io::Error::other(format!(
+                "corrupted or truncated existing queue stem sidecar: {}",
+                path.display()
+            )));
+        }
+        return Ok(sha);
+    }
+    std::fs::write(&path, &bytes)?;
+    Ok(sha)
+}
+
+#[kithara::test(native)]
+fn real_music_phase_queue_stem_publication_rejects_truncated_sidecar() {
+    let dir = kithara_test_utils::TestTempDir::new();
+    let samples = [0.25_f32, -0.25_f32, 0.5_f32, -0.5_f32];
+    let sha = publish_queue_other_stem(dir.path(), &samples).expect("initial stem publish");
+    assert_eq!(
+        publish_queue_other_stem(dir.path(), &samples).expect("idempotent publish"),
+        sha
+    );
+    std::fs::write(dir.path().join(format!("{sha}.f32le")), b"short").expect("truncate sidecar");
+    assert!(publish_queue_other_stem(dir.path(), &samples).is_err());
+}
+
 fn queue_licensed_corpus_status(
     annotated_transitions: usize,
     qualified_transitions: usize,
@@ -1251,18 +1285,15 @@ fn queue_phase(
         let others =
             [0, 1].map(|i| mix_voice_references(spec, &references, range.clone(), Some(index + i)));
         let other_pcm_sha256 = [0, 1].map(|i| {
-            let bytes: Vec<u8> = others[i]
-                .iter()
-                .flat_map(|sample| sample.to_le_bytes())
-                .collect();
             let sha = crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(&others[i]);
             if !notes.is_empty()
                 && let Some(dir) = std::env::var_os("KITHARA_AUDIO_ARTIFACT_DIR")
+                && let Err(error) =
+                    publish_queue_other_stem(&std::path::PathBuf::from(dir), &others[i])
             {
-                let path = std::path::PathBuf::from(dir).join(format!("{sha}.f32le"));
-                if !path.exists() {
-                    let _ = std::fs::write(&path, &bytes);
-                }
+                failures.push(format!(
+                    "transition {index} side {i} stem publication failed: {error}"
+                ));
             }
             sha
         });
