@@ -63,8 +63,8 @@ mod sources {
         S: HasPool<u8> + Send + Sync + 'static,
     {
         pub(crate) prefetch: crate::queue::prefetch::PrefetchCoordinator<S>,
-        prep: ResourcePrep<S>,
-        store: AssetStore<S>,
+        pub(super) prep: ResourcePrep<S>,
+        pub(super) store: AssetStore<S>,
         downloader: Option<Downloader>,
         runtime: Option<RuntimeHandle>,
         postbox: QueuePostbox<S>,
@@ -494,7 +494,7 @@ mod tests {
     };
 
     use kithara_assets::{AssetStore, StorageBackend};
-    use kithara_audio::AudioObserverSlot;
+    use kithara_audio::{AudioObserver, AudioObserverSlot};
     use kithara_command::{ChannelConfig, answering_mailbox, channel};
     use kithara_download::{DownloaderEvent, RequestId};
     use kithara_events::{EventBus, TrackId};

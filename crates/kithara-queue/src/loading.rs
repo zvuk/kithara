@@ -1,3 +1,5 @@
+#[cfg(feature = "sources")]
+use kithara_bufpool::HasPool;
 use kithara_platform::CancelToken;
 #[cfg(feature = "sources")]
 use kithara_play::{ResourceConfig, SourceProtocol};
