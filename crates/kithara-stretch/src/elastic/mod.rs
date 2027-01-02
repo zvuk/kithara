@@ -22,6 +22,11 @@ pub use error::ElasticError;
 mod latency;
 pub use latency::{ElasticLatency, ElasticLatencyTag};
 
+mod precision;
+pub use precision::{
+    ElasticBoundary, ElasticConversion, ElasticPrecisionPolicy, ElasticSample, SampleFormat,
+};
+
 mod rate;
 pub use rate::ElasticRateEnvelope;
 
@@ -30,3 +35,6 @@ pub use request::ElasticRequest;
 
 mod span;
 pub use span::{ElasticCursor, ElasticSpan, ElasticSpanPlan, ElasticSpanRequest};
+
+#[cfg(test)]
+mod typed_tests;

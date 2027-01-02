@@ -1,7 +1,9 @@
 use kithara_dsp::{
-    interp,
+    StatefulSample, interp,
     interp::{sinc_hann_weights, weighted_frames, weighted_run},
+    pcm::Store,
 };
+use kithara_signal::{Sample, SamplePolicy, SampleSlice};
 use kithara_stretch::ElasticError;
 use num_traits::{AsPrimitive, ToPrimitive};
 
@@ -221,6 +223,154 @@ fn normalize(totals: &[f64], weights: f64, output: &mut [f32]) -> Result<(), Ela
             .to_f32()
             .ok_or(ElasticError::SampleCountOverflow)?;
     }
+    Ok(())
+}
+
+fn clamp_typed_frame(
+    first: i64,
+    last: Option<i64>,
+    source: i64,
+    offset: i64,
+) -> Result<i64, ElasticError> {
+    let frame = source
+        .checked_add(offset)
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    let frame = if first == 0 { frame.max(0) } else { frame };
+    Ok(last.map_or(frame, |last| frame.min(last)))
+}
+
+fn read_typed_frame<'a, T: StatefulSample, P: SamplePolicy<T>>(
+    frame_at: &impl Fn(i64) -> Result<SampleSlice<'a, T, P>, ElasticError>,
+    idx: i64,
+    channels: usize,
+) -> Result<SampleSlice<'a, T, P>, ElasticError> {
+    let slice = frame_at(idx)?;
+    if slice.len() < channels {
+        return Err(ElasticError::SourceSampleCount {
+            actual: slice.len(),
+            expected: channels,
+        });
+    }
+    Ok(slice)
+}
+
+fn accumulate_typed_taps<T: StatefulSample, P: SamplePolicy<T>>(
+    scratch: &[Sample<T, P>],
+    weights: &[f64; crate::consts::SOURCE_TAPS],
+    channels: usize,
+    output: &mut [Sample<T, P>],
+) -> Result<(), ElasticError> {
+    let offsets: [usize; crate::consts::SOURCE_TAPS] =
+        std::array::from_fn(|index| index * channels);
+    let mut totals = [T::ZERO; 8];
+    for (group, group_out) in output.chunks_mut(totals.len()).enumerate() {
+        let group_start = group * totals.len();
+        let group_len = group_out.len();
+        T::weighted_typed_frames(
+            &scratch[group_start..],
+            &offsets,
+            weights,
+            group_len,
+            &mut totals,
+        )
+        .map_err(|_| ElasticError::SampleConversion)?;
+        for (sample, &total) in group_out.iter_mut().zip(&totals[..group_len]) {
+            *sample =
+                T::output(total, Store::Saturating).map_err(|_| ElasticError::SampleConversion)?;
+        }
+    }
+    Ok(())
+}
+
+fn downsample_typed_frame<'a, T: StatefulSample, P: SamplePolicy<T>>(
+    first: i64,
+    last: Option<i64>,
+    (source, fraction): (i64, f64),
+    speed: f64,
+    frame_at: &impl Fn(i64) -> Result<SampleSlice<'a, T, P>, ElasticError>,
+    tap_scratch: &mut [Sample<T, P>],
+    output: &mut [Sample<T, P>],
+) -> Result<(), ElasticError> {
+    let channels = output.len();
+    let radius = i64::try_from(crate::consts::SOURCE_RADIUS)
+        .map_err(|_| ElasticError::SampleCountOverflow)?;
+    let required = crate::consts::SOURCE_TAPS
+        .checked_mul(channels)
+        .ok_or(ElasticError::SampleCountOverflow)?;
+    let scratch = tap_scratch
+        .get_mut(..required)
+        .ok_or(ElasticError::PoolCapacity)?;
+    let mut weights = [0.0; crate::consts::SOURCE_TAPS];
+    let sum = tap_weights(radius, fraction, speed, &mut weights)?;
+    if !sum.is_finite() || sum == 0.0 {
+        return Err(ElasticError::SampleConversion);
+    }
+    for weight in &mut weights {
+        *weight /= sum;
+    }
+    for index in 0..crate::consts::SOURCE_TAPS {
+        let offset: i64 = index.as_();
+        let idx = clamp_typed_frame(first, last, source, offset - radius)?;
+        let frame = read_typed_frame(frame_at, idx, channels)?;
+        let dst_start = index * channels;
+        scratch[dst_start..dst_start + channels].copy_from_slice(&frame[..channels]);
+    }
+    accumulate_typed_taps(scratch, &weights, channels, output)
+}
+
+/// Samples one typed frame at continuous coordinate `(source, fraction)`.
+/// Uses whole-frame copy at integer phase, linear interpolation at `speed <= 1.0`,
+/// or normalized sinc-Hann accumulation at `speed > 1.0`.
+pub(super) fn source_frame_typed<'a, T, P>(
+    first: i64,
+    last: Option<i64>,
+    (source, fraction): (i64, f64),
+    speed: f64,
+    frame_at: impl Fn(i64) -> Result<SampleSlice<'a, T, P>, ElasticError>,
+    tap_scratch: &mut [Sample<T, P>],
+    output: &mut [Sample<T, P>],
+) -> Result<(), ElasticError>
+where
+    T: StatefulSample,
+    P: SamplePolicy<T>,
+{
+    let channels = output.len();
+    if last.is_some_and(|last| last < first || source > last) {
+        return Err(ElasticError::EmptySource);
+    }
+    if source < first {
+        return Err(ElasticError::SourceHistoryLost {
+            requested: source,
+            resident: first,
+        });
+    }
+    if speed > 1.0 {
+        return downsample_typed_frame(
+            first,
+            last,
+            (source, fraction),
+            speed,
+            &frame_at,
+            tap_scratch,
+            output,
+        );
+    }
+    let current = read_typed_frame(
+        &frame_at,
+        clamp_typed_frame(first, last, source, 0)?,
+        channels,
+    )?;
+    if fraction == 0.0 {
+        output.copy_from_slice(&current[..channels]);
+        return Ok(());
+    }
+    let next = read_typed_frame(
+        &frame_at,
+        clamp_typed_frame(first, last, source, 1)?,
+        channels,
+    )?;
+    T::interpolate_typed_frame(&current[..channels], &next[..channels], fraction, output)
+        .map_err(|_| ElasticError::SampleConversion)?;
     Ok(())
 }
 

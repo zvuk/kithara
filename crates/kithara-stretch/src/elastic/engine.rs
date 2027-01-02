@@ -1,8 +1,7 @@
-use kithara_bufpool::HasPool;
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
 use kithara_derive::Ranged;
 
-use super::{ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticError, ElasticRequest};
+use super::{ElasticCapabilities, ElasticDrain, ElasticError, ElasticRequest};
 
 /// Valid native pitch factor shared by every elastic backend.
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
@@ -16,7 +15,7 @@ pub(crate) struct PitchScale(f64);
 /// frames, and frame counts are the only rate control.
 /// An engine never picks a rate, direction, or phase alone. Two engines with
 /// the same plan advance through the source identically.
-pub trait ElasticEngine: Send + 'static {
+pub trait ElasticEngine<T = f32>: Send + 'static {
     /// Immutable limits, latency and rate window of this engine.
     fn capabilities(&self) -> ElasticCapabilities;
 
@@ -29,18 +28,7 @@ pub trait ElasticEngine: Send + 'static {
     /// # Errors
     /// An active drain returns [`ElasticError`] for empty or partial-frame output
     /// or span overflow. An inactive drain completes without accessing `output`.
-    fn flush(&mut self, output: &mut [f32]) -> Result<ElasticDrain, ElasticError>;
-
-    /// Allocates and initializes an engine for a fixed preparation shape,
-    /// outside the render core.
-    ///
-    /// # Errors
-    /// Returns [`ElasticError`] when the shape is outside what the engine can
-    /// represent, or when the engine cannot be constructed.
-    fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
-    where
-        Self: Sized,
-        S: HasPool<f32>;
+    fn flush(&mut self, output: &mut [T]) -> Result<ElasticDrain, ElasticError>;
 
     /// Clears stream state, absorbs history/lookahead, and renders one latency-sized
     /// warmup span into caller-owned discard storage. `source_lookahead` holds exactly
@@ -54,10 +42,10 @@ pub trait ElasticEngine: Send + 'static {
     fn prime(
         &mut self,
         request: ElasticRequest,
-        source_history: &[f32],
-        source_lookahead: &[f32],
-        source: &[f32],
-        discarded_output: &mut [f32],
+        source_history: &[T],
+        source_lookahead: &[T],
+        source: &[T],
+        discarded_output: &mut [T],
     ) -> Result<(), ElasticError>;
 
     /// Renders exactly `request.output_frames()` interleaved frames and admits
@@ -74,8 +62,8 @@ pub trait ElasticEngine: Send + 'static {
     fn process(
         &mut self,
         request: ElasticRequest,
-        source: &[f32],
-        output: &mut [f32],
+        source: &[T],
+        output: &mut [T],
     ) -> Result<(), ElasticError>;
 
     /// Clears stream history while retaining the prepared shape and latency.

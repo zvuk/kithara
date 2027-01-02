@@ -3,8 +3,9 @@ use num_traits::ToPrimitive;
 use signalsmith_stretch::Stretch;
 
 use crate::{
-    ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticEngine, ElasticError, ElasticLatency,
-    ElasticRequest, SignalsmithConfig, elastic::PitchScale,
+    ElasticBoundary, ElasticCapabilities, ElasticConfig, ElasticDrain, ElasticEngine, ElasticError,
+    ElasticLatency, ElasticRequest, ElasticSample, SampleFormat, SignalsmithConfig,
+    elastic::PitchScale,
 };
 
 fn engine(
@@ -60,14 +61,55 @@ pub struct SignalsmithElastic {
 }
 
 impl SignalsmithElastic {
-    /// Reports capabilities for the configured native engine.
+    /// Reports capabilities for the configured native `f32` engine.
     ///
     /// # Errors
     /// Returns an error if native preparation fails.
     pub fn capabilities_for<S>(
         config: &ElasticConfig<S>,
     ) -> Result<ElasticCapabilities, ElasticError> {
-        Self::prepare_stretch(config).map(|(_, capabilities)| capabilities)
+        Self::capabilities_for_sample::<f32, S>(config)
+    }
+
+    /// Reports capabilities for sample element `T`, enforcing precision admission before activation.
+    ///
+    /// # Errors
+    /// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for non-`f32` samples,
+    /// or returns the native preparation error.
+    pub fn capabilities_for_sample<T: ElasticSample, S>(
+        config: &ElasticConfig<S>,
+    ) -> Result<ElasticCapabilities, ElasticError> {
+        let boundary =
+            ElasticBoundary::resolve(T::FORMAT, SampleFormat::F32, config.precision_policy())?;
+        Self::prepare_stretch(config).map(|(_, capabilities)| capabilities.with_boundary(boundary))
+    }
+
+    /// Allocates and initializes a native `f32` Signalsmith engine.
+    ///
+    /// # Errors
+    /// Returns [`ElasticError`] when native preparation or pool allocation fails.
+    pub fn prepare<S>(config: &ElasticConfig<S>) -> Result<Self, ElasticError>
+    where
+        S: HasPool<f32>,
+    {
+        let (inner, capabilities) = Self::prepare_stretch(config)?;
+        let latency = capabilities.latency();
+        let prime_window_samples = capabilities.samples(latency.first())?;
+        let prime_samples = prime_window_samples
+            .checked_add(prime_window_samples)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let native_tail_samples = capabilities.samples(latency.second())?;
+        let mut prime_input = config.pools().get::<f32>();
+        prime_input
+            .ensure_len(prime_samples.max(native_tail_samples))
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        prime_input.shrink_to_fit();
+        Ok(Self {
+            capabilities,
+            prime_input,
+            inner,
+            terminal: TerminalState::Idle,
+        })
     }
 
     fn flush_native(
@@ -160,7 +202,8 @@ impl SignalsmithElastic {
             config.shape(),
             latency,
             crate::BackendCapabilities::RATE.union(crate::BackendCapabilities::KEYLOCK),
-        );
+        )
+        .with_boundary(ElasticBoundary::fixed_native(SampleFormat::F32));
         Ok((inner, capabilities))
     }
 
@@ -222,30 +265,6 @@ impl ElasticEngine for SignalsmithElastic {
             TerminalState::Native { cursor } => self.flush_native(output, capacity, cursor),
             TerminalState::Idle => Ok(ElasticDrain::new(0, true)),
         }
-    }
-
-    fn prepare<S>(config: ElasticConfig<S>) -> Result<Self, ElasticError>
-    where
-        S: HasPool<f32>,
-    {
-        let (inner, capabilities) = Self::prepare_stretch(&config)?;
-        let latency = capabilities.latency();
-        let prime_window_samples = capabilities.samples(latency.first())?;
-        let prime_samples = prime_window_samples
-            .checked_add(prime_window_samples)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let native_tail_samples = capabilities.samples(latency.second())?;
-        let mut prime_input = config.pools().get::<f32>();
-        prime_input
-            .ensure_len(prime_samples.max(native_tail_samples))
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        prime_input.shrink_to_fit();
-        Ok(Self {
-            capabilities,
-            prime_input,
-            inner,
-            terminal: TerminalState::Idle,
-        })
     }
 
     fn prime(

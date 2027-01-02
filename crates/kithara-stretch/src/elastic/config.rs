@@ -6,7 +6,7 @@ use kithara_config::Config;
 use kithara_derive::Patch;
 use num_traits::ToPrimitive;
 
-use super::{ElasticError, ElasticRateEnvelope};
+use super::{ElasticError, ElasticPrecisionPolicy, ElasticRateEnvelope};
 use crate::{BackendCapabilities, StretchKind, consts};
 
 /// Signalsmith preparation geometry.
@@ -109,6 +109,9 @@ pub struct ElasticConfig<S> {
     pools: PoolRegion<S>,
     #[config(value, get(copy))]
     backend: StretchKind,
+    #[config(skip = "sample boundary admission policy")]
+    #[field(get(copy))]
+    precision_policy: ElasticPrecisionPolicy,
 }
 
 #[bon]
@@ -125,6 +128,7 @@ impl<S> ElasticConfig<S> {
     fn new(
         #[builder(default)] backend: StretchKind,
         #[builder(default)] backends: ElasticBackendConfig,
+        #[builder(default)] precision_policy: ElasticPrecisionPolicy,
         pools: PoolRegion<S>,
         sample_rate: u32,
         channels: usize,
@@ -163,6 +167,7 @@ impl<S> ElasticConfig<S> {
             shape,
             pools,
             backend,
+            precision_policy,
         })
     }
 

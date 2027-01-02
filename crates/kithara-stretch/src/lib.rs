@@ -16,15 +16,18 @@ pub use kind::{BackendCapabilities, StretchKind};
 pub mod backends;
 
 mod factory;
-pub use factory::{backend_capabilities_with, build_engine_with};
+pub use factory::{
+    backend_capabilities_for, backend_capabilities_with, build_engine_for, build_engine_with,
+};
 
 mod elastic;
 pub use elastic::{
     BungeeConfig, BungeeConfigPatch, ElasticBackendConfig, ElasticBackendConfigPatch,
-    ElasticBackendConfigPatchError, ElasticCapabilities, ElasticConfig, ElasticCursor,
-    ElasticDrain, ElasticEngine, ElasticError, ElasticLatency, ElasticLatencyTag,
-    ElasticRateEnvelope, ElasticRequest, ElasticSpan, ElasticSpanConfig, ElasticSpanPlan,
-    ElasticSpanRequest, SignalsmithConfig, SignalsmithConfigPatch, SignalsmithConfigPatchError,
+    ElasticBackendConfigPatchError, ElasticBoundary, ElasticCapabilities, ElasticConfig,
+    ElasticConversion, ElasticCursor, ElasticDrain, ElasticEngine, ElasticError, ElasticLatency,
+    ElasticLatencyTag, ElasticPrecisionPolicy, ElasticRateEnvelope, ElasticRequest, ElasticSample,
+    ElasticSpan, ElasticSpanConfig, ElasticSpanPlan, ElasticSpanRequest, SampleFormat,
+    SignalsmithConfig, SignalsmithConfigPatch, SignalsmithConfigPatchError,
 };
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;

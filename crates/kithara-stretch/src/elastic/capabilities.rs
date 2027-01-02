@@ -1,4 +1,7 @@
-use super::{ElasticError, ElasticLatency, ElasticRateEnvelope, ElasticRequest};
+use super::{
+    ElasticBoundary, ElasticError, ElasticLatency, ElasticRateEnvelope, ElasticRequest,
+    SampleFormat,
+};
 use crate::{BackendCapabilities, elastic::config::ElasticShape};
 
 /// Immutable limits, latency and rate window of a prepared elastic engine.
@@ -13,6 +16,9 @@ pub struct ElasticCapabilities {
     latency: ElasticLatency,
     #[field(get, copy)]
     functions: BackendCapabilities,
+    /// Disclosed sample representation and conversion boundary.
+    #[field(get, copy)]
+    boundary: ElasticBoundary,
     #[field(skip)]
     shape: ElasticShape,
 }
@@ -37,7 +43,15 @@ impl ElasticCapabilities {
             latency,
             functions,
             shape,
+            boundary: ElasticBoundary::native(SampleFormat::F32),
         }
+    }
+
+    /// Attaches a disclosed sample-representation boundary to these capabilities.
+    #[must_use]
+    pub const fn with_boundary(mut self, boundary: ElasticBoundary) -> Self {
+        self.boundary = boundary;
+        self
     }
 
     #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
@@ -90,7 +104,6 @@ impl ElasticCapabilities {
         self.validate_spans(request, source_samples, output_samples)
     }
 
-    #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
     pub(crate) fn validate_prime(
         self,
         request: ElasticRequest,

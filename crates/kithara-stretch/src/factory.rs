@@ -6,7 +6,9 @@ use kithara_bufpool::HasPool;
     feature = "stretch-identity"
 ))]
 use crate::backends;
-use crate::{ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError, StretchKind};
+use crate::{
+    ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError, ElasticSample, StretchKind,
+};
 
 macro_rules! dispatch_backend {
     ($kind:expr, $signalsmith:expr, $bungee:expr, $glide:expr, $identity:expr $(,)?) => {
@@ -35,12 +37,29 @@ where
     S: HasPool<f32>,
     F: FnOnce(&ElasticConfig<S>) -> Result<ElasticCapabilities, ElasticError>,
 {
+    backend_capabilities_for::<f32, S, F>(config, _rate_capabilities)
+}
+
+/// Reports capabilities for sample element `T` using the compiled backend set.
+/// # Errors
+/// Returns [`ElasticError`] on exact-mode rejection or preparation failure.
+pub fn backend_capabilities_for<T, S, F>(
+    config: &ElasticConfig<S>,
+    _rate_capabilities: F,
+) -> Result<ElasticCapabilities, ElasticError>
+where
+    T: ElasticSample,
+    S: HasPool<f32>,
+    F: FnOnce(&ElasticConfig<S>) -> Result<ElasticCapabilities, ElasticError>,
+{
     dispatch_backend!(
         config.backend(),
-        backends::SignalsmithElastic::capabilities_for(config),
-        backends::BungeeElastic::capabilities_for(config),
+        backends::SignalsmithElastic::capabilities_for_sample::<T, S>(config),
+        backends::BungeeElastic::capabilities_for_sample::<T, S>(config),
         _rate_capabilities(config),
-        Ok(backends::IdentityElastic::capabilities_for(config)),
+        Ok(backends::IdentityElastic::capabilities_for_sample::<T, S>(
+            config
+        )),
     )
 }
 
@@ -58,13 +77,43 @@ where
 {
     dispatch_backend!(
         config.backend(),
-        backends::SignalsmithElastic::prepare(config)
+        backends::SignalsmithElastic::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
-        backends::BungeeElastic::prepare(config)
+        backends::BungeeElastic::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
         _rate_engine(config),
-        backends::IdentityElastic::prepare(config)
+        backends::IdentityElastic::prepare(&config)
             .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>),
+    )
+}
+
+/// Prepares a selected engine for sample element `T` using the compiled backend set.
+/// # Errors
+/// Returns [`ElasticError`] on exact-mode rejection or preparation failure.
+pub fn build_engine_for<T, S, F>(
+    config: ElasticConfig<S>,
+    _rate_engine: F,
+) -> Result<Box<dyn ElasticEngine<T>>, ElasticError>
+where
+    T: ElasticSample,
+    S: HasPool<f32>,
+    F: FnOnce(ElasticConfig<S>) -> Result<Box<dyn ElasticEngine<T>>, ElasticError>,
+{
+    dispatch_backend!(
+        config.backend(),
+        backends::AdaptedElastic::<backends::SignalsmithElastic, T>::prepare_with(
+            &config,
+            backends::SignalsmithElastic::prepare,
+        )
+        .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>),
+        backends::AdaptedElastic::<backends::BungeeElastic, T>::prepare_with(
+            &config,
+            backends::BungeeElastic::prepare,
+        )
+        .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>),
+        _rate_engine(config),
+        backends::IdentityElastic::prepare_for::<T, S>(&config)
+            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>),
     )
 }
 

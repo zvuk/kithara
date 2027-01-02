@@ -1,7 +1,9 @@
 use kithara_bufpool::HasPool;
+use kithara_resampler::glide::GlideSample;
 use kithara_stretch::{
     BackendCapabilities, ElasticCapabilities, ElasticConfig, ElasticEngine, ElasticError,
-    backend_capabilities_with, build_engine_with,
+    ElasticSample, backend_capabilities_for as stretch_capabilities_for, backend_capabilities_with,
+    build_engine_for as stretch_build_engine_for, build_engine_with,
 };
 
 use super::VarispeedElastic;
@@ -16,7 +18,20 @@ pub fn backend_capabilities<S>(
 where
     S: HasPool<f32>,
 {
-    backend_capabilities_with(config, VarispeedElastic::capabilities_for)
+    backend_capabilities_with(config, VarispeedElastic::<f32>::capabilities_for)
+}
+
+/// Reports capabilities of the selected engine for sample element `T`.
+/// # Errors
+/// Returns [`ElasticError`] when exact admission or backend preparation fails.
+pub fn backend_capabilities_for<T, S>(
+    config: &ElasticConfig<S>,
+) -> Result<ElasticCapabilities, ElasticError>
+where
+    T: GlideSample + ElasticSample,
+    S: HasPool<f32>,
+{
+    stretch_capabilities_for::<T, S, _>(config, VarispeedElastic::<T>::capabilities_for)
 }
 
 /// Prepares the selected engine, including dependency-unified backends.
@@ -28,7 +43,24 @@ where
     S: HasPool<f32>,
 {
     build_engine_with(config, |config| {
-        VarispeedElastic::prepare(config).map(|engine| Box::new(engine) as Box<dyn ElasticEngine>)
+        VarispeedElastic::<f32>::prepare(&config)
+            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine>)
+    })
+}
+
+/// Prepares the selected engine for sample element `T`.
+/// # Errors
+/// Returns [`ElasticError`] when exact admission or backend preparation fails.
+pub fn build_engine_for<T, S>(
+    config: ElasticConfig<S>,
+) -> Result<Box<dyn ElasticEngine<T>>, ElasticError>
+where
+    T: GlideSample + ElasticSample,
+    S: HasPool<f32> + HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
+{
+    stretch_build_engine_for::<T, S, _>(config, |config| {
+        VarispeedElastic::<T>::prepare(&config)
+            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>)
     })
 }
 
@@ -43,14 +75,28 @@ pub fn build_varispeed_engine<S>(
 where
     S: HasPool<f32>,
 {
+    build_varispeed_engine_for::<f32, S>(config)
+}
+
+/// Prepares the typed varispeed engine for sample element `T`.
+/// # Errors
+/// Returns [`ElasticError`] when the configured shape cannot be prepared.
+pub fn build_varispeed_engine_for<T, S>(
+    config: ElasticConfig<S>,
+) -> Result<Box<dyn ElasticEngine<T>>, ElasticError>
+where
+    T: GlideSample + ElasticSample,
+    S: HasPool<f32> + HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
+{
     if config
         .backend()
         .capabilities()
         .contains(BackendCapabilities::RATE)
     {
-        VarispeedElastic::prepare(config).map(|engine| Box::new(engine) as Box<dyn ElasticEngine>)
+        VarispeedElastic::<T>::prepare(&config)
+            .map(|engine| Box::new(engine) as Box<dyn ElasticEngine<T>>)
     } else {
-        build_engine(config)
+        build_engine_for(config)
     }
 }
 

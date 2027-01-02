@@ -21,6 +21,7 @@ mod retirement;
 mod target;
 mod timeline;
 mod trajectory;
+mod typed;
 
 #[cfg(any(
     feature = "stretch-signalsmith",
