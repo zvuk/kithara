@@ -3,13 +3,13 @@
 use std::f64::consts::{PI, TAU};
 
 use kithara::{
-    audio::{AudioControl, AudioRead, AudioSession, ReadOutcome},
+    audio::{AudioControl, AudioRead, ChunkOutcome},
     events::EventBus,
     platform::{
         thread::paced_backoff,
         time::{Duration, sleep},
     },
-    signal::{AudioSpec, SourceSpan},
+    signal::{AudioChunk, AudioSpec, SourceSpan},
     stream::{Stream, StreamType},
 };
 use kithara_test_utils::Xorshift64;
@@ -114,26 +114,18 @@ pub fn measure_phase_rad_window(mono: &[f64], delta_rad: f64) -> (f64, f64) {
 
 /// `flash(true)` keeps `paced_backoff` on the virtual clock instead of sleeping 1 ms.
 #[kithara::flash(true)]
-fn read_block<T>(
+fn read_chunk<T>(
     audio: &mut LaneAudio<Stream<T>, TestPools>,
-    buf: &mut [f32],
     label: &str,
-) -> Option<(usize, SourceSpan)>
+) -> Option<Box<AudioChunk>>
 where
     T: StreamType<Events = EventBus>,
 {
     let mut retries = 0usize;
     loop {
-        match audio.read(buf) {
-            Ok(ReadOutcome::Frames {
-                count, source_span, ..
-            }) => {
-                return Some((
-                    count.get(),
-                    source_span.expect("phase read has source geometry"),
-                ));
-            }
-            Ok(ReadOutcome::Pending { .. }) => {
+        match audio.next_chunk() {
+            Ok(ChunkOutcome::Chunk(chunk)) => return Some(chunk),
+            Ok(ChunkOutcome::Pending { .. }) => {
                 retries += 1;
                 assert!(
                     retries < READ_PENDING_RETRIES,
@@ -141,31 +133,20 @@ where
                 );
                 paced_backoff(READ_PENDING_POLL);
             }
-            Ok(ReadOutcome::Eof { .. }) => return None,
+            Ok(ChunkOutcome::Eof { .. }) => return None,
             Err(e) => panic!("{label}: read error: {e}"),
         }
     }
 }
 
-/// Retries reads instead of awaiting `OutputAvailable` to avoid draining events.
+/// Retries chunk reads instead of awaiting `OutputAvailable` to avoid draining events.
 #[kithara::flash(true)]
-pub async fn read_block_async<A: AudioRead>(
-    audio: &mut A,
-    buf: &mut [f32],
-    label: &str,
-) -> Option<(usize, SourceSpan)> {
+pub async fn read_chunk_async<A: AudioRead>(audio: &mut A, label: &str) -> Option<Box<AudioChunk>> {
     let mut retries = 0usize;
     loop {
-        match audio.read(buf) {
-            Ok(ReadOutcome::Frames {
-                count, source_span, ..
-            }) => {
-                return Some((
-                    count.get(),
-                    source_span.expect("phase read has source geometry"),
-                ));
-            }
-            Ok(ReadOutcome::Pending { reason, .. }) => {
+        match audio.next_chunk() {
+            Ok(ChunkOutcome::Chunk(chunk)) => return Some(chunk),
+            Ok(ChunkOutcome::Pending { reason, .. }) => {
                 retries += 1;
                 assert!(
                     retries < READ_PENDING_RETRIES,
@@ -174,7 +155,7 @@ pub async fn read_block_async<A: AudioRead>(
                 );
                 sleep(READ_PENDING_POLL).await;
             }
-            Ok(ReadOutcome::Eof { .. }) => return None,
+            Ok(ChunkOutcome::Eof { .. }) => return None,
             Err(e) => panic!("{label}: read error: {e}"),
         }
     }
@@ -324,7 +305,6 @@ where
     let chan = sine.channels as usize;
     let total_frames = total_frames_truth.saturating_sub(SAFETY_END_MARGIN_FRAMES);
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
-    let mut buf = vec![0.0_f32; want_samples];
     let mut consumed: u64 = 0;
     let mut next_scan_at: u64 = E2E_SCAN_INTERVAL_FRAMES;
     let mut previous = None;
@@ -332,11 +312,15 @@ where
     let mut drifts: Vec<PhaseDrift> = Vec::new();
 
     while consumed < total_frames {
-        let Some((n, span)) = read_block(audio, &mut buf, &format!("e2e@frame{consumed}")) else {
+        let Some(chunk) = read_chunk(audio, &format!("e2e@frame{consumed}")) else {
             break;
         };
-        let origin = audio.media_origin().unwrap_or(Duration::ZERO);
-        let frames_this_read = (n / chan) as u64;
+        let span = chunk
+            .meta
+            .source_geometry()
+            .expect("phase read has source geometry");
+        let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
+        let frames_this_read = u64::from(chunk.meta.frames);
         let source_seconds = check_source_continuity(
             &mut previous,
             span,
@@ -345,11 +329,12 @@ where
             sine,
             "e2e phase",
         );
+        let window = chunk.samples.len().min(want_samples);
         if consumed >= next_scan_at
             && let Some(drift) = check_against_previous(
                 &mut anchor,
                 source_seconds,
-                &buf[..n],
+                &chunk.samples[..window],
                 chan,
                 sine,
                 "e2e phase",
@@ -380,7 +365,6 @@ where
     let chan = sine.channels as usize;
     let max_seek_secs = total_secs - 1.0;
     let want_samples = READ_FRAMES_AFTER_SEEK * chan;
-    let mut buf = vec![0.0_f32; want_samples];
     let mut rng = Xorshift64::new(rng_seed);
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
@@ -393,19 +377,30 @@ where
             .unwrap_or_else(|e| panic!("seek #{i} to {pos_secs:.3}s failed: {e}"));
         on_seek(i);
         let label = format!("seek#{i}@{pos_secs:.3}s");
-        let (n, span) = read_block(audio, &mut buf, &label)
+        let chunk = read_chunk(audio, &label)
             .unwrap_or_else(|| panic!("{label}: unexpected EOF immediately after seek"));
-        let origin = audio.media_origin().unwrap_or(Duration::ZERO);
+        let span = chunk
+            .meta
+            .source_geometry()
+            .expect("phase read has source geometry");
+        let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
+        let frames_this_read = u64::from(chunk.meta.frames);
         assert_eq!(
             span.position_at(0),
             Some(requested),
             "{label}: wrong seek entry"
         );
         let source_seconds =
-            check_source_continuity(&mut None, span, origin, (n / chan) as u64, sine, &label);
-        if let Some(drift) =
-            check_against_previous(&mut anchor, source_seconds, &buf[..n], chan, sine, &label)
-        {
+            check_source_continuity(&mut None, span, origin, frames_this_read, sine, &label);
+        let window = chunk.samples.len().min(want_samples);
+        if let Some(drift) = check_against_previous(
+            &mut anchor,
+            source_seconds,
+            &chunk.samples[..window],
+            chan,
+            sine,
+            &label,
+        ) {
             drifts.push(drift);
         }
     }
@@ -439,7 +434,6 @@ where
     };
 
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
-    let mut buf = vec![0.0_f32; want_samples];
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
 
@@ -462,20 +456,23 @@ where
         let mut next_scan_at = seek_frame;
         let mut previous = None;
         loop {
-            let read_samples = if previous.is_none() {
+            let chunk = read_chunk_async(audio, &label).await.unwrap_or_else(|| {
+                panic!("{label}: unexpected EOF at frame {consumed} before stop_frame {stop_frame}")
+            });
+            let span = chunk
+                .meta
+                .source_geometry()
+                .expect("phase read has source geometry");
+            let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
+            if let Some(p) = pace {
+                consumer_pace(p).await;
+            }
+            let frames_this_read = u64::from(chunk.meta.frames);
+            let window_samples = if previous.is_none() {
                 READ_FRAMES_AFTER_SEEK * chan
             } else {
                 want_samples
             };
-            let Some((n, span)) = read_block_async(audio, &mut buf[..read_samples], &label).await
-            else {
-                break;
-            };
-            let origin = audio.media_origin().unwrap_or(Duration::ZERO);
-            if let Some(p) = pace {
-                consumer_pace(p).await;
-            }
-            let frames_this_read = (n / chan) as u64;
             if previous.is_none() && !requested.is_zero() {
                 assert_eq!(
                     span.position_at(0),
@@ -492,10 +489,11 @@ where
                 &label,
             );
             if consumed >= next_scan_at {
+                let window = chunk.samples.len().min(window_samples);
                 if let Some(drift) = check_against_previous(
                     &mut anchor,
                     source_seconds,
-                    &buf[..n],
+                    &chunk.samples[..window],
                     chan,
                     sine,
                     &label,
@@ -510,6 +508,10 @@ where
             }
         }
     }
+    assert!(
+        anchor.is_some(),
+        "scripted phase scan must measure at least one audible sine window",
+    );
     drifts
 }
 

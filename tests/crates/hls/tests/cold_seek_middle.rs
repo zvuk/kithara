@@ -12,7 +12,7 @@ use kithara::{
         tokio::sync::broadcast::error::RecvError,
     },
     play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
-    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
+    queue::{Queue, QueueConfig, QueueControl, TrackSource, TrackStatus, Transition},
 };
 use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper,
@@ -214,17 +214,21 @@ async fn run_seek_scenario(ladders: &[Ladder], select_index: usize, backend: Sto
                 .expect("append cold-seek track"),
         );
     }
+    for (index, &track_id) in ids.iter().enumerate() {
+        if let Some(TrackStatus::Failed(err)) = queue.track(track_id).map(|entry| entry.status) {
+            panic!("track #{index} ({track_id:?}) failed before Loaded: {err}");
+        }
+        wait_for_loaded_event(
+            &mut rx,
+            &queue,
+            track_id,
+            Duration::from_secs(30),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("track #{index} ({track_id:?}) never reached Loaded: {e}"));
+    }
     let selected_id = ids[select_index];
-
-    wait_for_loaded_event(
-        &mut rx,
-        &queue,
-        selected_id,
-        Duration::from_secs(30),
-        Duration::from_millis(500),
-    )
-    .await
-    .unwrap_or_else(|e| panic!("selected track never reached Loaded: {e}"));
 
     queue
         .run(move |q| q.select(selected_id, Transition::None))
@@ -287,7 +291,6 @@ async fn run_seek_scenario(ladders: &[Ladder], select_index: usize, backend: Sto
 
     tick_handle.stop().await;
     queue.close().await;
-    let _ = ids;
 }
 
 #[kithara::test(

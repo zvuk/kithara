@@ -25,7 +25,7 @@ use kithara_integration_tests::{
     phase_continuity::{CHANNELS, FREQ_HZ, SAMPLE_RATE, SinePhaseSpec, scripted_phase_scan},
 };
 use kithara_test_utils::TestTempDir;
-use tracing::{info, warn};
+use tracing::info;
 
 const SEGMENT_DURATION_SECS: f64 = 2.0;
 const SEGMENTS_PER_VARIANT: usize = 30;
@@ -291,16 +291,28 @@ async fn run_case_paced(
         pace,
         |&mode| {
             if mode != current {
-                if let Some(h) = abr_handle.as_ref()
-                    && let Err(e) = h.set_mode(mode)
-                {
-                    warn!(?e, ?mode, "variant switch failed");
-                }
+                abr_handle
+                    .as_ref()
+                    .expect("HLS fixture must expose an ABR handle")
+                    .set_mode(mode)
+                    .unwrap_or_else(|e| panic!("variant switch to {mode:?} failed: {e}"));
                 current = mode;
             }
         },
     )
     .await;
+
+    if let Some((AbrMode::Manual(expected_variant), _)) = scenario.last() {
+        let actual = abr_handle
+            .as_ref()
+            .expect("HLS fixture must expose an ABR handle")
+            .current_variant_index();
+        assert_eq!(
+            actual,
+            Some(*expected_variant),
+            "HLS stream must switch to requested manual variant (fixture={fixture:?} backend={backend:?} drm={drm})",
+        );
+    }
 
     assert!(
         drifts.is_empty(),
@@ -536,7 +548,7 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
     use kithara::{audio::Audio, platform::sync::Arc, stream::mock::NoopWorkerWake};
     use kithara_integration_tests::phase_continuity::{
         READ_FRAMES_AFTER_SEEK, TOLERANCE_SAMPLES, check_against_previous, check_source_continuity,
-        phase_jump_samples, read_block_async,
+        phase_jump_samples, read_chunk_async,
     };
 
     let mut responses = Vec::new();
@@ -573,23 +585,28 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
         audio.preload().expect("preload");
         let sine = SinePhaseSpec::default_440();
         let channels = usize::from(CHANNELS);
-        let mut samples = vec![0.0; READ_FRAMES_AFTER_SEEK * channels];
+        let window_samples = READ_FRAMES_AFTER_SEEK * channels;
         let mut anchor = None;
         while anchor.is_none() {
-            let (count, span) = read_block_async(&mut audio, &mut samples, "HE v2 reference")
+            let chunk = read_chunk_async(&mut audio, "HE v2 reference")
                 .await
                 .expect("HE v2 PCM");
-            let origin = audio.media_origin().expect("resolved HE v2 content zero");
+            let span = chunk.meta.source_geometry().expect("HE v2 source geometry");
+            let origin = chunk
+                .meta
+                .media_origin
+                .expect("resolved HE v2 content zero");
             assert!(!origin.is_zero());
             let content_seconds = span.seconds_at(0).expect("source time") - origin.as_secs_f64();
             if content_seconds < 0.25 {
                 continue;
             }
+            let window = chunk.samples.len().min(window_samples);
             assert!(
                 check_against_previous(
                     &mut anchor,
                     content_seconds,
-                    &samples[..count],
+                    &chunk.samples[..window],
                     channels,
                     sine,
                     "HE v2 reference"
@@ -601,7 +618,7 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
         abr.set_mode(AbrMode::manual(TOP_VARIANT))
             .expect("select FLAC");
         while abr.current_variant_index() != Some(TOP_VARIANT) {
-            read_block_async(&mut audio, &mut samples, "apply FLAC selection")
+            read_chunk_async(&mut audio, "apply FLAC selection")
                 .await
                 .expect("variant selection progresses");
             kithara::platform::tokio::task::yield_now().await;
@@ -613,14 +630,15 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
         let mut previous = None;
         let mut checked = 0;
         while checked < 512 {
-            let (count, span) = read_block_async(&mut audio, &mut samples, "FLAC seek phase")
+            let chunk = read_chunk_async(&mut audio, "FLAC seek phase")
                 .await
                 .expect("FLAC PCM");
-            let frames = u64::try_from(count / channels).expect("read frames");
+            let span = chunk.meta.source_geometry().expect("FLAC source geometry");
+            let frames = u64::from(chunk.meta.frames);
             if previous.is_none() {
                 assert_eq!(span.position_at(0), Some(target), "FLAC seek landing");
             }
-            let origin = audio.media_origin().expect("FLAC content zero");
+            let origin = chunk.meta.media_origin.expect("FLAC content zero");
             assert_eq!(origin, Duration::ZERO);
             let seconds = check_source_continuity(
                 &mut previous,
@@ -630,11 +648,12 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
                 sine,
                 "FLAC seek phase",
             );
+            let window = chunk.samples.len().min(window_samples);
             assert!(
                 check_against_previous(
                     &mut flac_reference,
                     seconds,
-                    &samples[..count],
+                    &chunk.samples[..window],
                     channels,
                     sine,
                     "HE v2 to FLAC seek"
