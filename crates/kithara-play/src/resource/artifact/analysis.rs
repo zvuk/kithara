@@ -16,7 +16,6 @@ use crate::resource::ResourceConfig;
 pub(crate) type AnalysisSnapshot = TrackAnalysis<Option<NonZeroU32>>;
 
 type AnalysisDecoder = fn(&[u8]) -> Result<AnalysisSnapshot, String>;
-type AnalysisOwnedDecoder = fn(Vec<u8>) -> Result<AnalysisSnapshot, String>;
 
 /// Wire format for a track analysis document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,17 +50,12 @@ pub enum AnalysisSource {
 pub(crate) struct ConfiguredAnalysis {
     pub(crate) source: AnalysisSource,
     decode: AnalysisDecoder,
-    decode_owned: AnalysisOwnedDecoder,
 }
 
 impl ConfiguredAnalysis {
     pub(crate) fn new(source: AnalysisSource) -> Self {
-        let (decode, decode_owned) = decoders_for(&source);
-        Self {
-            source,
-            decode,
-            decode_owned,
-        }
+        let decode = decoder_for(&source);
+        Self { source, decode }
     }
 }
 
@@ -136,8 +130,7 @@ where
         source: &AnalysisSource,
         cancel: &CancelToken,
     ) -> Result<AnalysisSnapshot, ArtifactLoadError> {
-        let (decode, decode_owned) = decoders_for(source);
-        self.read_analysis_with(source, decode, decode_owned, cancel)
+        self.read_analysis_with(source, decoder_for(source), cancel)
             .await
     }
 
@@ -153,21 +146,15 @@ where
         let Some(configured) = self.config.analysis.as_ref() else {
             return Ok(None);
         };
-        self.read_analysis_with(
-            &configured.source,
-            configured.decode,
-            configured.decode_owned,
-            cancel,
-        )
-        .await
-        .map(Some)
+        self.read_analysis_with(&configured.source, configured.decode, cancel)
+            .await
+            .map(Some)
     }
 
     async fn read_analysis_with(
         &self,
         source: &AnalysisSource,
         decode: AnalysisDecoder,
-        decode_owned: AnalysisOwnedDecoder,
         cancel: &CancelToken,
     ) -> Result<AnalysisSnapshot, ArtifactLoadError> {
         if cancel.is_cancelled() {
@@ -188,10 +175,17 @@ where
                 let key = analysis_store_key(self.config, url, *format)?;
                 let spec = super::fetch::DecodeSpec {
                     kind: TrackAnalysis::KIND,
-                    decode: decode_owned,
+                    decode: super::fetch::DecodeFn::Borrowed(decode),
                 };
-                self.read_stored_key(key, url, headers.as_ref(), cancel, spec, accept_all)
-                    .await
+                self.read_stored_key(
+                    key,
+                    url,
+                    headers.as_ref(),
+                    cancel,
+                    spec,
+                    None::<fn(&AnalysisSnapshot) -> Result<(), String>>,
+                )
+                .await
             }
             AnalysisSource::Json(text) => {
                 check_inline_size(text.len())?;
@@ -205,10 +199,6 @@ where
     }
 }
 
-fn accept_all(_: &AnalysisSnapshot) -> Result<(), String> {
-    Ok(())
-}
-
 const fn check_inline_size(len: usize) -> Result<(), ArtifactLoadError> {
     if len > MAX_ARTIFACT_BYTES {
         return Err(ArtifactLoadError::TooLarge {
@@ -220,7 +210,7 @@ const fn check_inline_size(len: usize) -> Result<(), ArtifactLoadError> {
     Ok(())
 }
 
-fn decoders_for(source: &AnalysisSource) -> (AnalysisDecoder, AnalysisOwnedDecoder) {
+fn decoder_for(source: &AnalysisSource) -> AnalysisDecoder {
     match source {
         AnalysisSource::File {
             format: AnalysisFormat::Binary,
@@ -230,7 +220,7 @@ fn decoders_for(source: &AnalysisSource) -> (AnalysisDecoder, AnalysisOwnedDecod
             format: AnalysisFormat::Binary,
             ..
         }
-        | AnalysisSource::Binary(_) => (decode_binary_analysis, decode_binary_owned),
+        | AnalysisSource::Binary(_) => decode_binary_analysis,
         AnalysisSource::File {
             format: AnalysisFormat::Json,
             ..
@@ -239,7 +229,7 @@ fn decoders_for(source: &AnalysisSource) -> (AnalysisDecoder, AnalysisOwnedDecod
             format: AnalysisFormat::Json,
             ..
         }
-        | AnalysisSource::Json(_) => (decode_json_analysis, decode_json_owned),
+        | AnalysisSource::Json(_) => decode_json_analysis,
     }
 }
 
@@ -277,15 +267,7 @@ fn decode_binary_analysis(bytes: &[u8]) -> Result<AnalysisSnapshot, String> {
         .map_err(|error| error.to_string())
 }
 
-fn decode_binary_owned(bytes: Vec<u8>) -> Result<AnalysisSnapshot, String> {
-    decode_binary_analysis(&bytes)
-}
-
 fn decode_json_analysis(bytes: &[u8]) -> Result<AnalysisSnapshot, String> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     TrackAnalysis::from_json(text).map_err(|error| error.to_string())
-}
-
-fn decode_json_owned(bytes: Vec<u8>) -> Result<AnalysisSnapshot, String> {
-    decode_json_analysis(&bytes)
 }
