@@ -1394,3 +1394,34 @@ async fn read_analysis_two_tracks_with_different_audio_urls_share_one_download(
     );
     assert_eq!(served.requests.count(), 1);
 }
+
+#[kithara::test(native, tokio)]
+async fn read_analysis_preserves_time_only_json_bounds_and_unscored_camelot_key() {
+    let json = r#"{"v":1,"dur":182.0,"complete":true,"key":{"camelot":"8A"},"bounds":{"first_sound":1.25,"last_sound":180.5,"threshold_dbfs":-60.0}}"#;
+    let config = ResourceConfig::<TestPools>::for_src(audio())
+        .store(memory_store())
+        .build();
+
+    let got = config
+        .artifact_fetch()
+        .read_analysis(
+            &AnalysisSource::Json(Arc::from(json)),
+            &CancelToken::never(),
+        )
+        .await
+        .expect("BUG: time-only JSON reads");
+
+    assert_eq!(got.source_sample_rate(), None);
+    assert_eq!(got.key(), None);
+    assert_eq!(
+        got.musical_key(),
+        Some(MusicalKey {
+            tonic: PitchClass::A,
+            mode: Mode::Minor,
+        })
+    );
+    assert_eq!(got.sound_bounds_seconds(), Some((1.25, 180.5, -60.0)));
+    assert_eq!(got.duration_seconds(), Some(182.0));
+    assert!(got.is_complete());
+    assert!(got.active_bounds().is_none());
+}

@@ -9,6 +9,8 @@ use crate::error::QueueError;
 
 #[cfg(feature = "sources")]
 mod sources {
+    use std::num::NonZeroU32;
+
     use kithara_analysis::TrackAnalysis;
     use kithara_beat::BeatGridModel;
     use kithara_bufpool::HasPool;
@@ -40,7 +42,7 @@ mod sources {
         Analysis {
             id: TrackId,
             read: u64,
-            analysis: Option<Arc<TrackAnalysis>>,
+            analysis: Option<Arc<TrackAnalysis<Option<NonZeroU32>>>>,
         },
         BeatGrid {
             id: TrackId,

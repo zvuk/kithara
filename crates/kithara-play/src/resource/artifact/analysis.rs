@@ -1,7 +1,7 @@
 use std::{num::NonZeroU32, path::PathBuf};
 
 use bytes::Bytes;
-use kithara_analysis::{KeyEstimate, TrackAnalysis};
+use kithara_analysis::TrackAnalysis;
 use kithara_assets::{AssetResource, AssetSource, ResourceKey};
 use kithara_bufpool::HasPool;
 use kithara_file::File;
@@ -41,7 +41,7 @@ pub enum AnalysisSource {
     Binary(Bytes),
 }
 
-struct JsonAnalysisDocument(TrackAnalysis);
+struct JsonAnalysisDocument(TrackAnalysis<Option<NonZeroU32>>);
 
 impl ArtifactDocument for JsonAnalysisDocument {
     const KIND: &'static str = TrackAnalysis::KIND;
@@ -108,7 +108,7 @@ where
         &self,
         source: &AnalysisSource,
         cancel: &CancelToken,
-    ) -> Result<TrackAnalysis, ArtifactLoadError> {
+    ) -> Result<TrackAnalysis<Option<NonZeroU32>>, ArtifactLoadError> {
         if cancel.is_cancelled() {
             return Err(ArtifactLoadError::Cancelled {
                 kind: TrackAnalysis::KIND,
@@ -126,8 +126,8 @@ where
             } => {
                 let key = analysis_store_key(self.config(), url, *format)?;
                 match format {
-                    AnalysisFormat::Binary => {
-                        self.read_stored_key::<TrackAnalysis, _>(
+                    AnalysisFormat::Binary => self
+                        .read_stored_key::<TrackAnalysis, _>(
                             key,
                             url,
                             headers.as_ref(),
@@ -135,7 +135,7 @@ where
                             |_| Ok(()),
                         )
                         .await
-                    }
+                        .map(Into::into),
                     AnalysisFormat::Json => self
                         .read_stored_key::<JsonAnalysisDocument, _>(
                             key,
@@ -186,12 +186,12 @@ where
                 }
                 let bytes = bytes.clone();
                 let decoded = task::spawn_blocking(move || {
-                    TrackAnalysis::try_from(bytes.as_ref()).map_err(|error| {
-                        ArtifactLoadError::Decode {
+                    TrackAnalysis::try_from(bytes.as_ref())
+                        .map(Into::into)
+                        .map_err(|error| ArtifactLoadError::Decode {
                             kind: TrackAnalysis::KIND,
                             reason: error.to_string(),
-                        }
-                    })
+                        })
                 })
                 .await
                 .map_err(|_| ArtifactLoadError::Cancelled {
@@ -212,19 +212,19 @@ async fn decode_off_thread(
     bytes: Vec<u8>,
     format: AnalysisFormat,
     cancel: &CancelToken,
-) -> Result<TrackAnalysis, ArtifactLoadError> {
+) -> Result<TrackAnalysis<Option<NonZeroU32>>, ArtifactLoadError> {
     if cancel.is_cancelled() {
         return Err(ArtifactLoadError::Cancelled {
             kind: TrackAnalysis::KIND,
         });
     }
     let decoded = task::spawn_blocking(move || match format {
-        AnalysisFormat::Binary => {
-            TrackAnalysis::try_from(bytes.as_slice()).map_err(|error| ArtifactLoadError::Decode {
+        AnalysisFormat::Binary => TrackAnalysis::try_from(bytes.as_slice())
+            .map(Into::into)
+            .map_err(|error| ArtifactLoadError::Decode {
                 kind: TrackAnalysis::KIND,
                 reason: error.to_string(),
-            })
-        }
+            }),
         AnalysisFormat::Json => {
             decode_json_analysis(&bytes).map_err(|reason| ArtifactLoadError::Decode {
                 kind: TrackAnalysis::KIND,
@@ -244,44 +244,7 @@ async fn decode_off_thread(
     Ok(decoded)
 }
 
-fn decode_json_analysis(bytes: &[u8]) -> Result<TrackAnalysis, String> {
+fn decode_json_analysis(bytes: &[u8]) -> Result<TrackAnalysis<Option<NonZeroU32>>, String> {
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-    let parsed = TrackAnalysis::from_json(text).map_err(|error| error.to_string())?;
-    Ok(into_track_analysis(parsed))
-}
-
-fn into_track_analysis(parsed: TrackAnalysis<Option<NonZeroU32>>) -> TrackAnalysis {
-    const TIME_ONLY_JSON_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
-        Some(rate) => rate,
-        None => unreachable!(),
-    };
-    let key = parsed.key().or_else(|| {
-        parsed
-            .musical_key()
-            .and_then(|musical| KeyEstimate::new(musical, 0.0))
-    });
-    TrackAnalysis::builder()
-        .token(parsed.token().clone())
-        .revision(parsed.revision())
-        .source_sample_rate(
-            parsed
-                .source_sample_rate()
-                .unwrap_or(TIME_ONLY_JSON_SAMPLE_RATE),
-        )
-        .maybe_media_origin(parsed.media_origin())
-        .maybe_extent(parsed.extent())
-        .settled(parsed.is_settled())
-        .coverage(parsed.coverage().clone())
-        .fingerprint(parsed.fingerprint().clone())
-        .maybe_grid(parsed.grid().cloned())
-        .maybe_grid_confidence(parsed.grid_confidence())
-        .maybe_waveform(parsed.waveform().cloned())
-        .maybe_beat(parsed.beat().cloned())
-        .maybe_key(key)
-        .maybe_energy(parsed.energy().cloned())
-        .maybe_loudness(parsed.loudness())
-        .maybe_weighted_loudness(parsed.weighted_loudness().cloned())
-        .maybe_local_peak_rms(parsed.local_peak_rms().cloned())
-        .maybe_active_bounds(parsed.active_bounds())
-        .build()
+    TrackAnalysis::from_json(text).map_err(|error| error.to_string())
 }

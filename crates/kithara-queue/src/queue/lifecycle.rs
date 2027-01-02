@@ -1646,7 +1646,10 @@ mod analysis_tests {
             .into()
     }
 
-    fn analysis(queue: &Queue<TestPools>, id: TrackId) -> ArtifactState<TrackAnalysis> {
+    fn analysis(
+        queue: &Queue<TestPools>,
+        id: TrackId,
+    ) -> ArtifactState<TrackAnalysis<Option<NonZeroU32>>> {
         queue
             .tracks
             .records()
@@ -1658,7 +1661,7 @@ mod analysis_tests {
             .clone()
     }
 
-    fn revision(state: &ArtifactState<TrackAnalysis>) -> Option<u64> {
+    fn revision(state: &ArtifactState<TrackAnalysis<Option<NonZeroU32>>>) -> Option<u64> {
         match state {
             ArtifactState::Ready(analysis) => Some(analysis.revision()),
             ArtifactState::NotRequested | ArtifactState::Loading | ArtifactState::Failed => None,
@@ -1954,7 +1957,9 @@ mod analysis_tests {
             id,
             read: 1,
             analysis: Some(Arc::new(
-                TrackAnalysis::try_from(late.as_slice()).expect("BUG: the late document reads"),
+                TrackAnalysis::try_from(late.as_slice())
+                    .expect("BUG: the late document reads")
+                    .into(),
             )),
         });
 

@@ -518,6 +518,8 @@ where
 
 #[cfg(feature = "sources")]
 mod sources {
+    use std::num::NonZeroU32;
+
     use kithara_analysis::TrackAnalysis;
     use kithara_beat::BeatGridModel;
     use kithara_bufpool::HasPool;
@@ -538,7 +540,7 @@ mod sources {
     pub(super) type ArtifactReads = u64;
     pub(super) type BeatGridSlot = Option<Result<Arc<BeatGridModel>, String>>;
     pub(super) type ProtocolSlot = Option<SourceProtocol>;
-    pub(super) type TrackAnalysisState = ArtifactState<TrackAnalysis>;
+    pub(super) type TrackAnalysisState = ArtifactState<TrackAnalysis<Option<NonZeroU32>>>;
 
     pub(super) struct RecordSources {
         analysis: ArtifactState<TrackAnalysis>,
@@ -816,7 +818,7 @@ mod sources {
             &mut self,
             id: TrackId,
             read: u64,
-            analysis: Option<Arc<TrackAnalysis>>,
+            analysis: Option<Arc<TrackAnalysis<Option<NonZeroU32>>>>,
         ) {
             let Some(record) = self.record_mut(id) else {
                 return;
