@@ -152,8 +152,10 @@ where
 
     pub(crate) fn apply_detection(&mut self, output: DetectOutput) {
         if let Some(analyzers) = &mut self.analyzers {
-            analyzers.apply_detection(output);
-            self.beat_dirty = true;
+            match analyzers.apply_detection(output) {
+                Ok(()) => self.beat_dirty = true,
+                Err(error) => self.fail(error),
+            }
         }
     }
 
@@ -353,7 +355,13 @@ where
 
     pub(crate) fn prepare_detection(&mut self) -> Option<DetectRequest> {
         let trailing = self.is_ending();
-        self.analyzers.as_mut()?.prepare_detection(trailing)
+        match self.analyzers.as_mut()?.prepare_detection(trailing) {
+            Ok(request) => request,
+            Err(error) => {
+                self.fail(error);
+                None
+            }
+        }
     }
 
     fn publish(

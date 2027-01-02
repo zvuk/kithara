@@ -1,6 +1,6 @@
 use kithara_beat::{BEAT_MODEL_BYTES, BeatDetectError, BeatDetector, BeatThis, MEL_MODEL_BYTES};
 use kithara_bufpool::{HasPool, PoolRegion};
-#[cfg(feature = "beat-cuda")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "beat-cuda"))]
 use kithara_platform::sync::Arc;
 
 use crate::BeatAnalysisConfig;
@@ -25,7 +25,7 @@ where
         reason: e.to_string(),
     })?;
 
-    #[cfg(feature = "beat-cuda")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "beat-cuda"))]
     if matches!(
         config.beat().backend(),
         kithara_beat::BeatBackend::Cuda { .. }

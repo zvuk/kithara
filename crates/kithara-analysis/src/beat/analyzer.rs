@@ -208,8 +208,8 @@ where
         Ok(())
     }
 
-    pub(crate) fn failure(&self) -> Option<&BeatPassError> {
-        self.failure.as_ref()
+    pub(crate) fn take_failure(&mut self) -> Option<BeatPassError> {
+        self.failure.take()
     }
 
     pub(crate) fn observe_origin(&mut self, origin: u64) -> bool {

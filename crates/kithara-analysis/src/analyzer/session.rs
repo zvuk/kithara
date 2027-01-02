@@ -137,7 +137,7 @@ where
             range.start,
             opens,
             detector,
-        );
+        )?;
         tracing::debug!(
             ?range,
             seen,
@@ -156,7 +156,10 @@ where
         Ok(Ingest::Deferred)
     }
 
-    pub(crate) fn prepare_detection(&mut self, trailing: bool) -> Option<beat::DetectRequest> {
+    pub(crate) fn prepare_detection(
+        &mut self,
+        trailing: bool,
+    ) -> Result<Option<beat::DetectRequest>, PassError> {
         self.beat.prepare_detection(&self.pools, trailing)
     }
 
@@ -331,7 +334,7 @@ where
         let state = self.beat_state();
         let beat = self
             .beat
-            .snapshot(&self.pools, detector, ending, extent)
+            .snapshot(&self.pools, detector, ending, extent)?
             .map(|out| {
                 let mut beat = BeatSnapshot::new(out.artifact, state, out.unanalysed);
                 beat.set_observations(Some(out.observations));
@@ -441,7 +444,7 @@ where
 
     delegate::delegate! {
         to self.beat {
-            pub(crate) fn apply_detection(&mut self, output: beat::DetectOutput);
+            pub(crate) fn apply_detection(&mut self, output: beat::DetectOutput) -> Result<(), PassError>;
             #[call(intake)]
             pub(crate) fn beat_intake(&self) -> Intake;
         }

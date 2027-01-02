@@ -146,7 +146,7 @@ impl BeatPredictor {
 }
 
 fn chunk_time(chunk: &[f32]) -> Result<usize, BeatError> {
-    if chunk.is_empty() || chunk.len() % consts::MEL_BINS != 0 {
+    if chunk.is_empty() || !chunk.len().is_multiple_of(consts::MEL_BINS) {
         return Err(BeatError::Inference {
             reason: format!(
                 "chunk length {} is not a positive multiple of {}",
@@ -318,6 +318,17 @@ where
     })
 }
 
+fn expected_chunk_time(full_time: usize, start: i64) -> usize {
+    let full_time_i = as_i64(full_time);
+    let actual_start = as_usize(start.max(0));
+    let actual_end = as_usize((start + consts::CHUNK_SIZE).min(full_time_i));
+    let pad_left = as_usize((-start).max(0));
+    let n_frames = actual_end - actual_start;
+    let pad_right =
+        as_usize(0.max((start + consts::CHUNK_SIZE - full_time_i).min(consts::BORDER_SIZE)));
+    pad_left + n_frames + pad_right
+}
+
 pub(crate) fn write_chunk_logits(
     start: i64,
     beat: &[f32],
@@ -326,12 +337,15 @@ pub(crate) fn write_chunk_logits(
     logits: &mut (SampleBuffer, SampleBuffer),
 ) -> Result<(), BeatError> {
     let border = as_usize(consts::BORDER_SIZE);
+    let expected_time = expected_chunk_time(full_time, start);
     let chunk_time = beat.len();
-    if chunk_time != downbeat.len() || chunk_time < border.saturating_mul(2) {
+    if chunk_time != expected_time
+        || downbeat.len() != expected_time
+        || chunk_time < border.saturating_mul(2)
+    {
         return Err(BeatError::Inference {
             reason: format!(
-                "expected matching beat/downbeat logits longer than {}, got {}/{}",
-                border.saturating_mul(2),
+                "expected {expected_time} beat/downbeat logits, got {}/{}",
                 beat.len(),
                 downbeat.len()
             ),

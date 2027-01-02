@@ -19,7 +19,7 @@ use kithara::{
 
 use crate::{
     RunError,
-    input::{self, Args, Artifact, Track, energy_windows},
+    input::{self, Args, Artifact, Track},
     pools::{self, AnalyzePools, Pools},
 };
 
@@ -96,24 +96,14 @@ impl Engine {
         let beat_config = beat_analysis_config(args, jobs, parallelism)?;
         let mut builder =
             AnalyzerBuilder::<PlaybackResamplerBackend, AnalyzePools>::new(pools.clone());
-        let has_energy = args.artifacts.contains(&Artifact::Energy);
-        let has_loudness = args.artifacts.contains(&Artifact::Loudness);
         for artifact in &args.artifacts {
             builder = match artifact {
                 Artifact::Waveform => builder.with_waveform(args.waveform_fold),
                 Artifact::Beat => builder.with_beat().with_beat_config(beat_config.clone()),
                 Artifact::Key => builder.with_key(),
-                Artifact::Energy => {
-                    builder.with_energy_windows(energy_windows(args.energy_step_ms))
-                }
+                Artifact::Energy => builder.with_energy_step_ms(args.energy_step_ms),
                 Artifact::Loudness => builder.with_loudness(),
-                Artifact::Bounds => {
-                    if has_energy || has_loudness {
-                        builder
-                    } else {
-                        builder.with_loudness()
-                    }
-                }
+                Artifact::Bounds => builder.with_bounds(),
             };
         }
         let worker = AnalysisWorker::try_new(

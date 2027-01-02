@@ -269,7 +269,7 @@ async fn artifact_subsets_enable_only_the_requested_analyzers() {
             true,
             true,
         ),
-        ("bounds", false, false, false, false, true, true),
+        ("bounds", false, false, false, false, false, true),
     ] {
         let args =
             Args::try_parse_from(["analyze", "--artifacts", artifacts, source]).expect("args");
@@ -285,6 +285,11 @@ async fn artifact_subsets_enable_only_the_requested_analyzers() {
         assert_eq!(analysis.key().is_some(), key, "{artifacts}");
         assert_eq!(analysis.energy().is_some(), energy, "{artifacts}");
         assert_eq!(analysis.loudness().is_some(), loudness, "{artifacts}");
+        assert_eq!(
+            analysis.fingerprint().loudness().is_some(),
+            loudness,
+            "{artifacts}"
+        );
         assert_eq!(analysis.active_bounds().is_some(), bounds, "{artifacts}");
     }
 }

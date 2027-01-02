@@ -413,10 +413,7 @@ fn an_mp3_with_codec_delay_is_complete_on_its_original_source_clock() {
     assert!(origin > 0.0, "precondition: the MP3 has codec delay");
     assert_eq!(record["status"], "complete");
     assert!(record["analysis"].get("missing").is_none());
-    assert_eq!(
-        record["analysis"]["extent"].as_u64().expect("extent") > 0,
-        true
-    );
+    assert!(record["analysis"]["extent"].as_u64().expect("extent") > 0);
 
     let directory = TestTempDir::new();
     let output = invoke(

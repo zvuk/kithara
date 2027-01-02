@@ -95,19 +95,14 @@ fn default_artifacts_include_energy_loudness_and_bounds() {
     );
     assert_eq!(args.energy_step_ms.get(), 250);
     assert!(!args.include_raw_beats);
-    assert_eq!(super::energy_windows(args.energy_step_ms).get(), 4);
 }
 
 #[kithara::test]
-fn energy_step_snaps_to_a_multiple_of_sixty_four_milliseconds() {
-    use std::num::NonZeroU32;
-
-    for (step, windows) in [(1, 1), (32, 1), (64, 1), (96, 2), (250, 4), (256, 4)] {
-        assert_eq!(
-            super::energy_windows(NonZeroU32::new(step).expect("step")).get(),
-            windows
-        );
-    }
+fn oversized_cuda_batch_size_is_a_usage_error() {
+    let args =
+        Args::try_parse_from(["analyze", "--cuda-batch-size", "65", "one.wav"]).expect("arguments");
+    let error = Batch::try_new(args, Cursor::new("")).expect_err("oversized batch");
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
 }
 
 #[kithara::test]

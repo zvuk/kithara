@@ -131,6 +131,12 @@ impl Batch {
                     .to_owned(),
             ));
         }
+        if args.cuda_batch_size.get() > 64 {
+            return Err(usage(format!(
+                "CUDA batch size {} exceeds maximum 64",
+                args.cuda_batch_size.get()
+            )));
+        }
         let mut tracks: Vec<Track> = Vec::new();
         for src in &args.sources {
             if src == "-" {
@@ -185,11 +191,6 @@ pub(crate) fn source(src: &str) -> Result<ResourceSrc, String> {
             .map(ResourceSrc::Path)
             .map_err(|error| format!("{src}: {error}"))
     }
-}
-
-pub(crate) fn energy_windows(step_ms: NonZeroU32) -> NonZeroU32 {
-    let windows = ((step_ms.get() + 32) / 64).max(1);
-    NonZeroU32::new(windows).unwrap_or(NonZeroU32::MIN)
 }
 
 pub(crate) fn json_fields(artifacts: &[Artifact]) -> JsonFields {

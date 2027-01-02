@@ -20,6 +20,8 @@ mod consts {
     pub(super) const QUEUE_DEPTH_PER_BATCH_SLOT: usize = 4;
     /// Queue depth floor, so a small batch size still absorbs a whole window.
     pub(super) const MIN_QUEUE_DEPTH: usize = 8;
+    /// Maximum supported GPU batch size.
+    pub(super) const MAX_BATCH_SIZE: usize = 64;
 }
 
 /// What the scheduler hands back for one submitted chunk. A batch fails as a
@@ -46,6 +48,8 @@ where
     model: Arc<BeatThis<S>>,
     receiver: Receiver<BatchItem>,
     max_batch_size: NonZeroUsize,
+    #[cfg(test)]
+    observed_batches: Option<mpsc::Sender<usize>>,
 }
 
 impl<S> Task for BatchTask<S>
@@ -82,6 +86,10 @@ where
                 None => break,
             }
         }
+        #[cfg(test)]
+        if let Some(observer) = &self.observed_batches {
+            observer.send(items.len()).ok();
+        }
         dispatch(&self.model, &items);
         TickResult::Progress
     }
@@ -115,6 +123,28 @@ where
         model: Arc<BeatThis<S>>,
         max_batch_size: NonZeroUsize,
     ) -> Result<Self, BeatDetectError> {
+        Self::build_with_observer(
+            model,
+            max_batch_size,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn build_with_observer(
+        model: Arc<BeatThis<S>>,
+        max_batch_size: NonZeroUsize,
+        #[cfg(test)] observed_batches: Option<mpsc::Sender<usize>>,
+    ) -> Result<Self, BeatDetectError> {
+        if max_batch_size.get() > consts::MAX_BATCH_SIZE {
+            return Err(BeatDetectError::Init {
+                reason: format!(
+                    "CUDA batch size {} exceeds maximum {}",
+                    max_batch_size.get(),
+                    consts::MAX_BATCH_SIZE
+                ),
+            });
+        }
         let depth = max_batch_size
             .get()
             .saturating_mul(consts::QUEUE_DEPTH_PER_BATCH_SLOT)
@@ -141,6 +171,8 @@ where
                 model: scheduled,
                 receiver,
                 max_batch_size,
+                #[cfg(test)]
+                observed_batches,
             })
             .map_err(|error| BeatDetectError::Init {
                 reason: error.to_string(),
@@ -231,13 +263,21 @@ where
 
 #[cfg(all(test, feature = "beat-nn-small"))]
 mod tests {
-    use std::thread;
+    use std::{sync::Barrier, thread};
 
     use kithara_beat::{BEAT_MODEL_BYTES, BeatConfig, MEL_MODEL_BYTES};
     use kithara_test_fixtures::analysis_beat_fixtures::nn_tone;
     use kithara_test_utils::{bufpool::pools, kithara};
 
     use super::*;
+
+    fn shifted_signal(base: &[f32], offset: usize, scale: f32) -> Vec<f32> {
+        let mut out = vec![0.0_f32; base.len()];
+        for (i, sample) in out.iter_mut().enumerate() {
+            *sample = base[(i + offset) % base.len()] * scale;
+        }
+        out
+    }
 
     #[kithara::test(native)]
     fn concurrent_windows_share_one_batched_detector(nn_tone: Vec<f32>) {
@@ -250,27 +290,70 @@ mod tests {
             .config(BeatConfig::default())
             .build()
             .expect("the embedded models load");
-        let expected = model.detect(&nn_tone).expect("a direct window detects");
+        let signals: Vec<Vec<f32>> = (0..THREADS)
+            .map(|idx| {
+                let scale = 1.0 - f32::from(u8::try_from(idx).expect("small index")) * 0.15;
+                shifted_signal(&nn_tone, idx * 4_410, scale)
+            })
+            .collect();
+        let expected: Vec<RawBeats> = signals
+            .iter()
+            .map(|pcm| model.detect(pcm).expect("a direct window detects"))
+            .collect();
+        let (batch_tx, batch_rx) = mpsc::channel();
         let batched = Arc::new(
-            BatchBeatDetector::new(
+            BatchBeatDetector::build_with_observer(
                 Arc::new(model),
                 NonZeroUsize::new(THREADS).expect("batch size is non-zero"),
+                Some(batch_tx),
             )
             .expect("the scheduler starts"),
         );
-        let workers: Vec<_> = (0..THREADS)
-            .map(|_| {
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let workers: Vec<_> = signals
+            .into_iter()
+            .enumerate()
+            .map(|(idx, pcm)| {
                 let detector = Arc::clone(&batched);
-                let pcm = nn_tone.clone();
-                thread::spawn(move || detector.detect(&pcm).expect("a batched window detects"))
+                let gate = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    gate.wait();
+                    (
+                        idx,
+                        detector.detect(&pcm).expect("a batched window detects"),
+                    )
+                })
             })
             .collect();
         for worker in workers {
+            let (idx, got) = worker.join().expect("a worker finishes");
             assert_eq!(
-                worker.join().expect("a worker finishes"),
-                expected,
-                "a window batched beside others must detect exactly what it detects alone"
+                got, expected[idx],
+                "track {idx} batched beside others must match its own direct detection"
             );
         }
+        drop(batched);
+        let max_batch = batch_rx.into_iter().max().unwrap_or(0);
+        assert!(
+            max_batch >= 2,
+            "concurrent callers must coalesce into a combined batch, got max={max_batch}"
+        );
+    }
+
+    #[kithara::test(native)]
+    fn oversized_batch_size_is_rejected() {
+        let pools = pools();
+        let model = BeatThis::builder()
+            .mel_model(MEL_MODEL_BYTES)
+            .beat_model(BEAT_MODEL_BYTES)
+            .pools(pools)
+            .config(BeatConfig::default())
+            .build()
+            .expect("the embedded models load");
+        let oversized = NonZeroUsize::new(consts::MAX_BATCH_SIZE + 1).expect("non-zero");
+        assert!(matches!(
+            BatchBeatDetector::new(Arc::new(model), oversized),
+            Err(BeatDetectError::Init { .. })
+        ));
     }
 }

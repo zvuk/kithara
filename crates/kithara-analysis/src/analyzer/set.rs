@@ -26,6 +26,7 @@ where
     beat: Config<B>,
     beat_config: Option<BeatAnalysisConfig<B>>,
     energy: Option<NonZeroU32>,
+    energy_step_ms: Option<NonZeroU32>,
     /// Crossover boundaries and band layout of the shared window pass.
     params: AnalysisParams,
     /// Native windows folded into each bucket, when a waveform is configured.
@@ -36,6 +37,8 @@ where
     key: bool,
     /// Whether a gated loudness summary is measured at all.
     loudness: bool,
+    /// Whether active bounds are requested independently of loudness or energy.
+    bounds: bool,
     weighted_loudness: Option<crate::WeightedPreparation>,
     local_peak_rms: bool,
 }
@@ -53,10 +56,12 @@ where
             beat: Config::default(),
             beat_config: None,
             energy: None,
+            energy_step_ms: None,
             params: AnalysisParams::default(),
             waveform: None,
             key: false,
             loudness: false,
+            bounds: false,
             weighted_loudness: None,
             local_peak_rms: false,
         }
@@ -78,7 +83,18 @@ where
         };
         let energy = self.energy.filter(|_| demand.energy());
         #[cfg(feature = "analysis-energy")]
-        let waveform = waveform.enable_energy(rate, energy, self.params, &self.pools)?;
+        let (waveform, resolved_energy) = waveform.enable_energy(
+            rate,
+            energy,
+            self.energy_step_ms.filter(|_| demand.energy()),
+            self.params,
+            &self.pools,
+        )?;
+        #[cfg(not(feature = "analysis-energy"))]
+        let resolved_energy = energy;
+        let has_energy = resolved_energy.is_some();
+        let wants_loudness = self.loudness && demand.loudness();
+        let wants_bounds = (wants_loudness || self.bounds) && !has_energy;
         Ok(TrackAnalyzers {
             revision,
             token,
@@ -93,11 +109,11 @@ where
             } else {
                 key::Slot::default()
             },
-            loudness: LoudnessSlot::new(rate, self.loudness && demand.loudness(), energy.is_none())
+            loudness: LoudnessSlot::new(rate, wants_loudness, wants_bounds)
                 .with_weighted(self.weighted_loudness.clone().filter(|_| demand.loudness()))
                 .with_local(rate, self.local_peak_rms && demand.local_peak_rms()),
             coverage: RangeSet::new(),
-            fingerprint: self.fingerprint_for(demand),
+            fingerprint: self.fingerprint_for_energy(demand, resolved_energy),
             settled: false,
             source_sample_rate: rate,
             media_origin: None,
@@ -127,6 +143,17 @@ where
     /// narrowed fingerprint, so its result is never read as a full one.
     #[must_use]
     pub fn fingerprint_for(&self, demand: AnalysisDemand) -> AnalysisFingerprint {
+        let energy = self.energy.filter(|_| demand.energy());
+        self.fingerprint_for_energy(demand, energy)
+    }
+
+    fn fingerprint_for_energy(
+        &self,
+        demand: AnalysisDemand,
+        resolved_energy: Option<NonZeroU32>,
+    ) -> AnalysisFingerprint {
+        let has_energy =
+            resolved_energy.is_some() || (self.energy_step_ms.is_some() && demand.energy());
         AnalysisFingerprint::builder()
             .maybe_beat(
                 demand
@@ -150,18 +177,24 @@ where
             )
             .maybe_key(demand.key().then(|| key::cache_tag(self.key)).flatten())
             .maybe_energy(
-                self.energy
-                    .filter(|_| demand.energy())
-                    .map(|windows| self.energy_tag(windows)),
+                resolved_energy
+                    .map(|windows| self.energy_tag(windows))
+                    .or_else(|| {
+                        self.energy_step_ms
+                            .filter(|_| demand.energy())
+                            .map(|step_ms| format!("energy:lr4:ms{step_ms}:v3"))
+                    }),
             )
             .maybe_weighted_loudness(loudness::cache_tag(
                 self.weighted_loudness
                     .as_ref()
                     .filter(|_| demand.loudness()),
             ))
-            .maybe_bounds(match self.energy.filter(|_| demand.energy()) {
-                Some(_) => Some("active:rms48:lr4-window:v1"),
-                None => (self.loudness && demand.loudness()).then_some("active:rms48:segment:v1"),
+            .maybe_bounds(if has_energy {
+                Some("active:rms48:lr4-window:v1")
+            } else {
+                ((self.loudness && demand.loudness()) || self.bounds)
+                    .then_some("active:rms48:segment:v1")
             })
             .maybe_loudness((self.loudness && demand.loudness()).then_some(
                 if self.weighted_loudness.is_some() {
@@ -177,8 +210,10 @@ where
     pub const fn is_empty(&self) -> bool {
         self.waveform.is_none()
             && self.energy.is_none()
+            && self.energy_step_ms.is_none()
             && !self.key
             && !self.loudness
+            && !self.bounds
             && !self.local_peak_rms
             && self.beat.is_empty()
     }
@@ -206,12 +241,13 @@ where
     }
 
     pub(crate) fn resume_shape(&self) -> ResumeShape {
+        let has_energy = self.energy.is_some() || self.energy_step_ms.is_some();
         ResumeShape {
             beat: !self.beat.is_empty(),
-            energy: self.energy.is_some(),
+            energy: has_energy,
             key: self.key,
-            loudness: self.loudness || self.local_peak_rms,
-            waveform: self.waveform.is_some() || self.energy.is_some(),
+            loudness: self.loudness || self.bounds || self.local_peak_rms,
+            waveform: self.waveform.is_some() || has_energy,
         }
     }
 
@@ -286,6 +322,25 @@ where
     #[cfg(feature = "analysis-energy")]
     pub const fn with_energy_windows(mut self, windows: NonZeroU32) -> Self {
         self.energy = Some(windows);
+        self.energy_step_ms = None;
+        self
+    }
+
+    /// Enable energy analysis targeting `step_ms`, snapped per track to the
+    /// nearest positive multiple of the source rate's native LR4 window body.
+    #[must_use]
+    #[cfg(feature = "analysis-energy")]
+    pub const fn with_energy_step_ms(mut self, step_ms: NonZeroU32) -> Self {
+        self.energy = None;
+        self.energy_step_ms = Some(step_ms);
+        self
+    }
+
+    /// Enable active bounds without requesting a loudness summary.
+    #[must_use]
+    #[cfg(feature = "analysis-loudness")]
+    pub const fn with_bounds(mut self) -> Self {
+        self.bounds = true;
         self
     }
 
@@ -1247,5 +1302,78 @@ mod tests {
                 .media_origin(),
             foreign.meta.media_origin
         );
+    }
+
+    #[kithara::test(native)]
+    fn runtime_beat_detector_failure_fails_the_pass(analysis_silence: Vec<f32>) {
+        let pools = pools();
+        let failing = Unimock::new(BeatDetectorMock.next_call(matching!(_)).answers(&|_, _| {
+            Err(kithara_beat::BeatDetectError::Detect {
+                reason: "injected runtime failure".to_owned(),
+            })
+        }));
+        let mut builder = AnalyzerBuilder::<RubatoBackend, _>::new(pools.clone())
+            .with_beat_detector(Box::new(failing), GridParams::default());
+        let mut detector = builder.take_detector().expect("mock detector init");
+        let mut analyzers = builder
+            .build(
+                spec().sample_rate,
+                "track-fail".into(),
+                0,
+                AnalysisDemand::ALL,
+            )
+            .expect("analysis buffers fit the test region");
+        let pushed = analyzers.push(
+            &chunk(&pools, &analysis_silence, 8192, 0),
+            &mut Extent::default(),
+            detector.as_mut(),
+        );
+        let outcome = match pushed {
+            Err(error) => Err(error),
+            Ok(_) => analyzers.snapshot(detector.as_mut(), true, Some(8192)),
+        };
+        assert!(matches!(outcome, Err(crate::PassError::Beat(_))));
+    }
+
+    #[kithara::test(native, cfg(feature = "analysis-energy"))]
+    fn energy_step_ms_snaps_against_actual_sample_rate_without_overflow() {
+        use crate::slots::waveform::energy_windows_for_rate;
+
+        let rate_48k = NonZeroU32::new(48_000).expect("rate");
+        let rate_44k = NonZeroU32::new(44_100).expect("rate");
+        assert_eq!(
+            energy_windows_for_rate(NonZeroU32::new(250).expect("ms"), 3_072, rate_48k).get(),
+            4
+        );
+        assert_eq!(
+            energy_windows_for_rate(NonZeroU32::new(100).expect("ms"), 3_072, rate_44k).get(),
+            1
+        );
+        assert!(energy_windows_for_rate(NonZeroU32::MAX, 3_072, rate_48k).get() >= 1);
+    }
+
+    #[kithara::test(native, cfg(feature = "analysis-loudness"))]
+    fn bounds_only_pass_omits_loudness_summary_and_fingerprint() {
+        let pools = pools();
+        let mut analyzers = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
+            .with_bounds()
+            .build(
+                spec().sample_rate,
+                "bounds-only".into(),
+                0,
+                AnalysisDemand::ALL,
+            )
+            .expect("bounds pass builds");
+        let loud = vec![0.5_f32; 8192 * 2];
+        analyzers
+            .push(&chunk(&pools, &loud, 8192, 0), &mut Extent::default(), None)
+            .expect("bounds ingest succeeds");
+        let snapshot = analyzers
+            .snapshot(None, true, Some(8192))
+            .expect("bounds snapshot succeeds");
+        assert!(snapshot.active_bounds().is_some());
+        assert!(snapshot.fingerprint().bounds().is_some());
+        assert!(snapshot.loudness().is_none());
+        assert!(snapshot.fingerprint().loudness().is_none());
     }
 }

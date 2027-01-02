@@ -266,13 +266,15 @@ fn bind_batch_shape(
     beat_output: &str,
     downbeat_output: &str,
 ) -> Result<(), BeatError> {
-    state.binding.clear();
     let input_tensor = OrtTensor::<f32>::new(
         &state.input_allocator,
         [batch, time_frames, consts::MEL_BINS],
     )?;
     let beat_tensor = OrtTensor::<f32>::new(&state.output_allocator, [batch, time_frames])?;
     let downbeat_tensor = OrtTensor::<f32>::new(&state.output_allocator, [batch, time_frames])?;
+    state.cached_shape = None;
+    state.input_tensor = None;
+    state.binding.clear();
     state.binding.bind_output(beat_output, beat_tensor)?;
     state
         .binding
@@ -517,6 +519,41 @@ mod tests {
                 max_abs_diff(&batched_tail[index].1, &unbatched[0].1) <= 1e-3,
                 "downbeat logits differ for tail chunk {index}"
             );
+        }
+
+        let cpu = crate::BeatThis::builder()
+            .mel_model(crate::MEL_MODEL_BYTES)
+            .beat_model(BEAT_MODEL_BYTES)
+            .pools(pools.clone())
+            .config(BeatConfig::default())
+            .build()
+            .expect("CPU BeatThis");
+        let cuda_config = BeatConfig::builder()
+            .backend(crate::BeatBackend::Cuda { device_id: 0 })
+            .cuda_batch_size(std::num::NonZeroUsize::new(4).expect("non-zero batch"))
+            .build();
+        let cuda = crate::BeatThis::builder()
+            .mel_model(crate::MEL_MODEL_BYTES)
+            .beat_model(BEAT_MODEL_BYTES)
+            .pools(pools)
+            .config(cuda_config)
+            .environment(&environment)
+            .build()
+            .expect("CUDA BeatThis");
+        let multi_window_pcm: Vec<f32> = (0..(22_050 * 45))
+            .map(|i| {
+                let t =
+                    num_traits::cast::ToPrimitive::to_f32(&i).expect("index fits f32") / 22_050.0;
+                (t * 2.0 * std::f32::consts::PI * 2.0).sin().powi(8)
+                    * (t * 2.0 * std::f32::consts::PI * 110.0).sin()
+            })
+            .collect();
+        let cpu_marks = cpu.analyze(&multi_window_pcm).expect("CPU multi-window");
+        let cuda_marks = cuda.analyze(&multi_window_pcm).expect("CUDA multi-window");
+        assert_eq!(cpu_marks.beats.len(), cuda_marks.beats.len());
+        assert_eq!(cpu_marks.downbeats.len(), cuda_marks.downbeats.len());
+        for (a, b) in cpu_marks.beats.iter().zip(&cuda_marks.beats) {
+            assert!((a.at - b.at).abs() <= 0.02);
         }
     }
 }

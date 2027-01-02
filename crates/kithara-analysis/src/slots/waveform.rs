@@ -154,6 +154,19 @@ where
 }
 
 #[cfg(feature = "analysis-energy")]
+pub(crate) fn energy_windows_for_rate(
+    step_ms: NonZeroU32,
+    body_frames: u64,
+    rate: NonZeroU32,
+) -> NonZeroU32 {
+    let numerator = u128::from(step_ms.get()) * u128::from(rate.get());
+    let denominator = 1_000_u128 * u128::from(body_frames.max(1));
+    let rounded = (numerator + denominator / 2) / denominator;
+    let clamped = rounded.clamp(1, u128::from(u32::MAX));
+    NonZeroU32::new(u32::try_from(clamped).unwrap_or(u32::MAX)).unwrap_or(NonZeroU32::MIN)
+}
+
+#[cfg(feature = "analysis-energy")]
 impl Slot {
     pub(crate) fn bounds(&self, extent: Option<u64>) -> Result<Option<ActiveBounds>, BlobError> {
         self.energy
@@ -167,30 +180,38 @@ impl Slot {
         mut self,
         rate: NonZeroU32,
         windows: Option<NonZeroU32>,
+        step_ms: Option<NonZeroU32>,
         params: AnalysisParams,
         pools: &PoolRegion<S>,
-    ) -> Result<Self, PassError>
+    ) -> Result<(Self, Option<NonZeroU32>), PassError>
     where
         S: HasPool<f32>,
     {
-        if let Some(windows) = windows {
-            if self.analyzer.is_none() {
-                self.analyzer = Some(WaveformAnalyzer::power_only(rate.get(), params, pools)?);
-            }
-            if let Some(analyzer) = &self.analyzer {
-                let body = u32::try_from(analyzer.body_frames())
-                    .ok()
-                    .and_then(NonZeroU32::new)
-                    .ok_or(BlobError::Corrupt)?;
-                self.energy = Some(EnergyAnalyzer::new(
-                    rate,
-                    body,
-                    windows,
-                    params.layout().bands(),
-                )?);
-            }
+        if windows.is_none() && step_ms.is_none() {
+            return Ok((self, None));
         }
-        Ok(self)
+        if self.analyzer.is_none() {
+            self.analyzer = Some(WaveformAnalyzer::power_only(rate.get(), params, pools)?);
+        }
+        let mut resolved = windows;
+        if let Some(analyzer) = &self.analyzer {
+            let body = u32::try_from(analyzer.body_frames())
+                .ok()
+                .and_then(NonZeroU32::new)
+                .ok_or(BlobError::Corrupt)?;
+            let chosen = windows.unwrap_or_else(|| {
+                let target = step_ms.unwrap_or(NonZeroU32::MIN);
+                energy_windows_for_rate(target, analyzer.body_frames(), rate)
+            });
+            self.energy = Some(EnergyAnalyzer::new(
+                rate,
+                body,
+                chosen,
+                params.layout().bands(),
+            )?);
+            resolved = Some(chosen);
+        }
+        Ok((self, resolved))
     }
 
     pub(crate) fn energy(&self, extent: Option<u64>) -> Result<Option<EnergyMap>, BlobError> {
