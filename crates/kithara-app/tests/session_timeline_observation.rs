@@ -37,6 +37,7 @@ mod consts {
     use kithara::platform::time::Duration;
 
     pub(super) const BLOCK_FRAMES: u32 = 512;
+    pub(super) const BLOCK_YIELD: Duration = Duration::from_millis(1);
     pub(super) const LEAD_FRAMES: u64 = 4_096;
     pub(super) const POLL: Duration = Duration::from_millis(20);
     pub(super) const SAMPLE_RATE: u32 = 44_100;
@@ -79,11 +80,9 @@ fn grid() -> BeatGridModel {
     .expect("two-beat spacing is a grid")
 }
 
-type TicketOutcome<R, T> = Result<Result<T, Refused<R>>, Ticket<R, T>>;
-
 #[kithara::allow_block]
-fn settle_ticket<R, T>(ticket: Ticket<R, T>) -> TicketOutcome<R, T> {
-    ticket.wait_until(Instant::now() + consts::SETTLE)
+fn settle_ticket<R, T>(ticket: Ticket<R, T>) -> Option<Result<T, Refused<R>>> {
+    ticket.wait_until(Instant::now() + consts::SETTLE).ok()
 }
 
 struct Rig {
@@ -206,10 +205,7 @@ impl Rig {
 
     async fn block(&mut self) {
         self.render_block();
-        sleep(Duration::from_secs_f64(
-            f64::from(consts::BLOCK_FRAMES) / f64::from(consts::SAMPLE_RATE),
-        ))
-        .await;
+        sleep(consts::BLOCK_YIELD).await;
     }
 
     async fn wait(
@@ -391,13 +387,20 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
         .wait(
             &control_a,
             true,
-            "the grid lands and the deck syncs",
+            "the grid lands and both decks sync",
             |snapshot| {
-                snapshot
+                let b_synced = control_b
+                    .snapshot()
                     .track
                     .as_ref()
                     .and_then(|track| track.sync)
-                    .is_some_and(|sync| matches!(sync.status, SyncStatus::On))
+                    .is_some_and(|sync| matches!(sync.status, SyncStatus::On));
+                b_synced
+                    && snapshot
+                        .track
+                        .as_ref()
+                        .and_then(|track| track.sync)
+                        .is_some_and(|sync| matches!(sync.status, SyncStatus::On))
             },
         )
         .await;
@@ -424,15 +427,24 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
         .wait(
             &control_a,
             true,
-            "the first tempo revision reaches the deck",
+            "the first tempo revision reaches both decks",
             |snapshot| {
-                snapshot
+                let b_accepted = control_b
+                    .snapshot()
                     .track
                     .as_ref()
                     .and_then(|track| track.sync)
                     .is_some_and(|sync| {
                         matches!(sync.status, SyncStatus::On) && sync.accepted.is_some()
-                    })
+                    });
+                b_accepted
+                    && snapshot
+                        .track
+                        .as_ref()
+                        .and_then(|track| track.sync)
+                        .is_some_and(|sync| {
+                            matches!(sync.status, SyncStatus::On) && sync.accepted.is_some()
+                        })
             },
         )
         .await;
@@ -529,9 +541,10 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
             at: When::At(launch_at),
         })
         .expect("schedule exact future launch");
+    let play_outcome = settle_ticket(play_ticket);
     assert!(
-        matches!(settle_ticket(play_ticket), Ok(Ok(_))),
-        "owner admits scheduled third-deck launch"
+        matches!(play_outcome, Some(Ok(_))),
+        "owner admits scheduled third-deck launch: {play_outcome:?}"
     );
     let scheduled = rig
         .wait(
@@ -780,8 +793,8 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
 
     let refusal = settle_ticket(control.post(stale).expect("the queue accepts the post"));
     assert!(
-        matches!(refusal, Ok(Err(Refused::Owner(_)))),
-        "a seek bound to the replaced voice cannot reach the new one"
+        matches!(refusal, Some(Err(Refused::Owner(_)))),
+        "a seek bound to the replaced voice cannot reach the new one: {refusal:?}"
     );
     let after = control.snapshot();
     assert_eq!(
@@ -813,7 +826,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
     .await;
 
     let at = SessionFrame::new(
-        i64::try_from(rig.position + consts::LEAD_FRAMES).expect("a session frame"),
+        i64::try_from(rig.position + 4 * consts::LEAD_FRAMES).expect("a session frame"),
     );
     let first_arm = control
         .post(QueueCommand::Next {
@@ -821,9 +834,10 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
             at: When::At(at),
         })
         .expect("the queue arms a future crossfade");
+    let first_outcome = settle_ticket(first_arm);
     assert!(
-        matches!(settle_ticket(first_arm), Ok(Ok(_))),
-        "the first future transition is admitted"
+        matches!(first_outcome, Some(Ok(Some(_)))),
+        "the first future crossfade is admitted with a pending handover: {first_outcome:?}"
     );
 
     let replacement_arm = control
@@ -832,9 +846,10 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
             at: When::At(at),
         })
         .expect("the queue arms the same-frame replacement");
+    let replacement_outcome = settle_ticket(replacement_arm);
     assert!(
-        matches!(settle_ticket(replacement_arm), Ok(Ok(_))),
-        "the same-frame hard cut replaces the pending crossfade"
+        matches!(replacement_outcome, Some(Ok(_))),
+        "the same-frame hard cut replaces the pending crossfade: {replacement_outcome:?}"
     );
 
     let replaced = rig
@@ -881,7 +896,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("arm future transition to fourth");
     assert!(
-        matches!(settle_ticket(armed_fourth), Ok(Ok(_))),
+        matches!(settle_ticket(armed_fourth), Some(Ok(_))),
         "future transition to fourth is admitted"
     );
     rig.wait(
@@ -898,7 +913,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("immediate Select replaces armed future transition");
     assert!(
-        matches!(settle_ticket(immediate_replace), Ok(Ok(_))),
+        matches!(settle_ticket(immediate_replace), Some(Ok(_))),
         "immediate Select is admitted"
     );
     let immediate_superseded = rig
@@ -929,7 +944,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("arm future transition before resume_current");
     assert!(
-        matches!(settle_ticket(armed_before_resume), Ok(Ok(_))),
+        matches!(settle_ticket(armed_before_resume), Some(Ok(_))),
         "future transition before resume_current is admitted"
     );
     let resume_current = control
@@ -939,7 +954,7 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("Select(current) cancels armed future transition via resume_current");
     assert!(
-        matches!(settle_ticket(resume_current), Ok(Ok(_))),
+        matches!(settle_ticket(resume_current), Some(Ok(_))),
         "resume_current is admitted"
     );
     let resumed = rig
