@@ -1,4 +1,6 @@
 mod core;
+#[cfg(feature = "sources")]
+mod sources;
 
 #[cfg(feature = "mock")]
 pub(crate) mod mock;

@@ -112,16 +112,19 @@ fn main() {
         ),
     };
     let (tx, rx) = mpsc::channel();
-    let source = TrackSource::opener("pcm", move |request: OpenRequest<TestPools>| {
-        tx.send((
-            request.bus.id(),
-            request.cancel.clone(),
-            request.position,
-            request.rate,
-        ))
-        .expect("observer present");
-        Box::pin(open(request))
-    });
+    let source = TrackSource::Opener {
+        name: Arc::from("pcm"),
+        open: Arc::new(move |request: OpenRequest<TestPools>| {
+            tx.send((
+                request.bus.id(),
+                request.cancel.clone(),
+                request.position,
+                request.rate,
+            ))
+            .expect("observer present");
+            Box::pin(open(request))
+        }),
+    };
     let first = TrackId::allocate();
     let second = TrackId::allocate();
     let offset = Position::from_secs(1);

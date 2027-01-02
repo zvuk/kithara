@@ -20,7 +20,7 @@ supports ordered or shuffled playback, repeat, and crossfades between tracks.
 
 ## Source assembly
 
-Use `TrackSource::opener` to supply a new lane for each load or replay.
+Use `TrackSource::Opener` to supply a new lane for each load or replay.
 The queue gives each load its own event bus and cancellation token.
 The `sources` feature adds URL and file inputs, artifact reads, and prefetch.
 The default and `stretch-*` profiles include `sources`.
