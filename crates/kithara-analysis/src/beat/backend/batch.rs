@@ -3,7 +3,9 @@ use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
 };
 
-use kithara_beat::{BeatDetectError, BeatDetector, BeatError, BeatThis, RawBeats};
+use kithara_beat::{
+    BeatDetectError, BeatDetector, BeatError, BeatThis, PreparedMelWindow, RawBeats,
+};
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_platform::{sync::Arc, time::Instant};
 use kithara_worker::{
@@ -186,17 +188,7 @@ where
             _worker: worker,
         })
     }
-}
-
-impl<S> BeatDetector for BatchBeatDetector<S>
-where
-    S: HasPool<f32> + Send + Sync + 'static,
-{
-    fn detect(&self, mono_window: &[f32]) -> Result<RawBeats, BeatDetectError> {
-        let prepared = self
-            .model
-            .prepare_mel_chunks(mono_window)
-            .map_err(detect_error)?;
+    fn submit_prepared(&self, prepared: PreparedMelWindow) -> Result<RawBeats, BeatDetectError> {
         let (layout, chunks) = prepared.split();
         let sender = self
             .sender
@@ -225,6 +217,19 @@ where
         self.model
             .decode_chunk_logits(&layout, &logits)
             .map_err(detect_error)
+    }
+}
+
+impl<S> BeatDetector for BatchBeatDetector<S>
+where
+    S: HasPool<f32> + Send + Sync + 'static,
+{
+    fn detect(&self, mono_window: &[f32]) -> Result<RawBeats, BeatDetectError> {
+        let prepared = self
+            .model
+            .prepare_mel_chunks(mono_window)
+            .map_err(detect_error)?;
+        self.submit_prepared(prepared)
     }
 }
 
@@ -300,6 +305,10 @@ mod tests {
             .iter()
             .map(|pcm| model.detect(pcm).expect("a direct window detects"))
             .collect();
+        assert!(
+            expected.iter().any(|item| item != &expected[0]),
+            "distinct inputs must yield distinguishable expected marks"
+        );
         let (batch_tx, batch_rx) = mpsc::channel();
         let batched = Arc::new(
             BatchBeatDetector::build_with_observer(
@@ -317,10 +326,16 @@ mod tests {
                 let detector = Arc::clone(&batched);
                 let gate = Arc::clone(&barrier);
                 thread::spawn(move || {
+                    let prepared = detector
+                        .model
+                        .prepare_mel_chunks(&pcm)
+                        .expect("mel prepares");
                     gate.wait();
                     (
                         idx,
-                        detector.detect(&pcm).expect("a batched window detects"),
+                        detector
+                            .submit_prepared(prepared)
+                            .expect("a batched window detects"),
                     )
                 })
             })

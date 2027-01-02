@@ -528,32 +528,74 @@ mod tests {
             .config(BeatConfig::default())
             .build()
             .expect("CPU BeatThis");
-        let cuda_config = BeatConfig::builder()
-            .backend(crate::BeatBackend::Cuda { device_id: 0 })
-            .cuda_batch_size(std::num::NonZeroUsize::new(4).expect("non-zero batch"))
-            .build();
-        let cuda = crate::BeatThis::builder()
+        let cuda_b1 = crate::BeatThis::builder()
+            .mel_model(crate::MEL_MODEL_BYTES)
+            .beat_model(BEAT_MODEL_BYTES)
+            .pools(pools.clone())
+            .config(
+                BeatConfig::builder()
+                    .backend(crate::BeatBackend::Cuda { device_id: 0 })
+                    .cuda_batch_size(std::num::NonZeroUsize::MIN)
+                    .build(),
+            )
+            .environment(&environment)
+            .build()
+            .expect("CUDA batch=1 BeatThis");
+        let cuda_b4 = crate::BeatThis::builder()
             .mel_model(crate::MEL_MODEL_BYTES)
             .beat_model(BEAT_MODEL_BYTES)
             .pools(pools)
-            .config(cuda_config)
+            .config(
+                BeatConfig::builder()
+                    .backend(crate::BeatBackend::Cuda { device_id: 0 })
+                    .cuda_batch_size(std::num::NonZeroUsize::new(4).expect("non-zero batch"))
+                    .build(),
+            )
             .environment(&environment)
             .build()
-            .expect("CUDA BeatThis");
+            .expect("CUDA batch=4 BeatThis");
         let multi_window_pcm: Vec<f32> = (0..(22_050 * 45))
             .map(|i| {
                 let t =
                     num_traits::cast::ToPrimitive::to_f32(&i).expect("index fits f32") / 22_050.0;
-                (t * 2.0 * std::f32::consts::PI * 2.0).sin().powi(8)
-                    * (t * 2.0 * std::f32::consts::PI * 110.0).sin()
+                let beat_phase = t * 2.0;
+                let beat_index =
+                    num_traits::cast::ToPrimitive::to_u32(&beat_phase.floor()).unwrap_or(0);
+                let bar_accent = if beat_index.is_multiple_of(4) {
+                    1.0
+                } else {
+                    0.45
+                };
+                let env = (-(beat_phase.fract()) * 25.0).exp();
+                bar_accent * env * (t * 2.0 * std::f32::consts::PI * 90.0).sin()
             })
             .collect();
         let cpu_marks = cpu.analyze(&multi_window_pcm).expect("CPU multi-window");
-        let cuda_marks = cuda.analyze(&multi_window_pcm).expect("CUDA multi-window");
-        assert_eq!(cpu_marks.beats.len(), cuda_marks.beats.len());
-        assert_eq!(cpu_marks.downbeats.len(), cuda_marks.downbeats.len());
-        for (a, b) in cpu_marks.beats.iter().zip(&cuda_marks.beats) {
-            assert!((a.at - b.at).abs() <= 0.02);
+        let cuda_b1_marks = cuda_b1
+            .analyze(&multi_window_pcm)
+            .expect("CUDA batch=1 multi-window");
+        let cuda_b4_marks = cuda_b4
+            .analyze(&multi_window_pcm)
+            .expect("CUDA batch=4 multi-window");
+        assert!(!cpu_marks.beats.is_empty());
+        assert!(!cpu_marks.downbeats.is_empty());
+        for (label, other) in [("cpu", &cpu_marks), ("cuda_b1", &cuda_b1_marks)] {
+            assert_eq!(
+                other.beats.len(),
+                cuda_b4_marks.beats.len(),
+                "beat count mismatch vs {label}"
+            );
+            assert_eq!(
+                other.downbeats.len(),
+                cuda_b4_marks.downbeats.len(),
+                "downbeat count mismatch vs {label}"
+            );
+            for (a, b) in other.beats.iter().zip(&cuda_b4_marks.beats) {
+                assert!((a.at - b.at).abs() <= 0.02, "beat drift vs {label}");
+            }
+            for (a, b) in other.downbeats.iter().zip(&cuda_b4_marks.downbeats) {
+                assert!((a.at - b.at).abs() <= 0.02, "downbeat drift vs {label}");
+            }
         }
     }
 }

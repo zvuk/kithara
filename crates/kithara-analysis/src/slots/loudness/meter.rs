@@ -119,7 +119,7 @@ impl LoudnessAnalyzer {
     }
 
     pub(crate) fn validate_input(&self, pcm: &[f32], range: &Range<u64>) -> Result<(), PassError> {
-        if (self.local.is_some() || self.summary)
+        if (self.local.is_some() || self.summary || self.bounds)
             && !range.is_empty()
             && pcm.iter().any(|sample| !sample.is_finite())
         {
@@ -349,7 +349,7 @@ impl LoudnessAnalyzer {
         if let Some(local) = &mut self.local {
             local.push(pcm, at, layout, &self.true_peak.filter)?;
         }
-        if !self.summary {
+        if !self.summary && !self.bounds {
             return Ok(());
         }
         if let Some(stream) = &self.weighted {

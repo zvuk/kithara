@@ -113,7 +113,7 @@ where
                 .with_weighted(self.weighted_loudness.clone().filter(|_| demand.loudness()))
                 .with_local(rate, self.local_peak_rms && demand.local_peak_rms()),
             coverage: RangeSet::new(),
-            fingerprint: self.fingerprint_for_energy(demand, resolved_energy),
+            fingerprint: self.fingerprint_for(demand),
             settled: false,
             source_sample_rate: rate,
             media_origin: None,
@@ -132,6 +132,15 @@ where
         }
     }
 
+    fn energy_step_ms_tag(&self, step_ms: NonZeroU32) -> String {
+        let layout = self.params.layout_tag();
+        if layout == AnalysisParams::default().layout_tag() {
+            format!("energy:lr4:ms{step_ms}:v3")
+        } else {
+            format!("energy:lr4:e{layout}:ms{step_ms}:v3")
+        }
+    }
+
     /// What this configuration produces, per artifact. The tags are separate
     /// so a waveform resolution change cannot invalidate stored beat results.
     #[must_use]
@@ -143,17 +152,8 @@ where
     /// narrowed fingerprint, so its result is never read as a full one.
     #[must_use]
     pub fn fingerprint_for(&self, demand: AnalysisDemand) -> AnalysisFingerprint {
-        let energy = self.energy.filter(|_| demand.energy());
-        self.fingerprint_for_energy(demand, energy)
-    }
-
-    fn fingerprint_for_energy(
-        &self,
-        demand: AnalysisDemand,
-        resolved_energy: Option<NonZeroU32>,
-    ) -> AnalysisFingerprint {
         let has_energy =
-            resolved_energy.is_some() || (self.energy_step_ms.is_some() && demand.energy());
+            (self.energy.is_some() || self.energy_step_ms.is_some()) && demand.energy();
         AnalysisFingerprint::builder()
             .maybe_beat(
                 demand
@@ -177,12 +177,13 @@ where
             )
             .maybe_key(demand.key().then(|| key::cache_tag(self.key)).flatten())
             .maybe_energy(
-                resolved_energy
+                self.energy
+                    .filter(|_| demand.energy())
                     .map(|windows| self.energy_tag(windows))
                     .or_else(|| {
                         self.energy_step_ms
                             .filter(|_| demand.energy())
-                            .map(|step_ms| format!("energy:lr4:ms{step_ms}:v3"))
+                            .map(|step_ms| self.energy_step_ms_tag(step_ms))
                     }),
             )
             .maybe_weighted_loudness(loudness::cache_tag(
@@ -246,7 +247,7 @@ where
             beat: !self.beat.is_empty(),
             energy: has_energy,
             key: self.key,
-            loudness: self.loudness || self.bounds || self.local_peak_rms,
+            loudness: self.loudness || self.local_peak_rms || (self.bounds && !has_energy),
             waveform: self.waveform.is_some() || has_energy,
         }
     }
@@ -1375,5 +1376,37 @@ mod tests {
         assert!(snapshot.fingerprint().bounds().is_some());
         assert!(snapshot.loudness().is_none());
         assert!(snapshot.fingerprint().loudness().is_none());
+    }
+
+    #[kithara::test(
+        native,
+        cfg(all(feature = "analysis-energy", feature = "analysis-loudness"))
+    )]
+    fn energy_step_ms_checkpoint_resumes_and_energy_bounds_omits_loudness_resume() {
+        let pools = pools();
+        let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
+            .with_energy_step_ms(NonZeroU32::new(250).expect("ms"))
+            .with_bounds();
+        assert!(!builder.resume_shape().loudness);
+        let chunk_frames = NonZeroU64::new(8192).expect("chunk frames");
+        let mut pass = builder
+            .build(
+                spec().sample_rate,
+                "energy-resume".into(),
+                0,
+                AnalysisDemand::ALL,
+            )
+            .expect("energy pass builds");
+        let loud = vec![0.5_f32; 8192 * 2];
+        pass.push(&chunk(&pools, &loud, 8192, 0), &mut Extent::default(), None)
+            .expect("energy ingest succeeds");
+        let progress = pass
+            .progress(None, false, chunk_frames, Some(16_384))
+            .expect("checkpoint builds");
+        assert_eq!(progress.analysis().fingerprint(), &builder.fingerprint());
+        let restored = builder
+            .restore(&progress, chunk_frames)
+            .expect("energy_step_ms checkpoint restores cleanly");
+        assert_eq!(restored.covered_frames(), 8192);
     }
 }

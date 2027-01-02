@@ -1348,6 +1348,6 @@ mod tests {
         let mut analyzer = BeatAnalyzer::new(cfg);
         let detector = detector(|_| empty_raw()).no_verify_in_drop();
         assert!(!analyzer.push_interleaved(&pools, &[0.0_f32; 16], 2, 0, Opens::Run, &detector));
-        assert!(analyzer.failure().is_some());
+        assert!(analyzer.take_failure().is_some());
     }
 }
