@@ -14,7 +14,7 @@ use iced::{
 
 use crate::{
     iced::{
-        skin::IcedSkin,
+        skin as iced_skin,
         tree::geometry::{Pick, Picked, PressKind},
     },
     module::{PopoverAlign, PopoverAt},
@@ -82,13 +82,13 @@ impl PopChrome {
         } = skin.pop;
         Self {
             cap_height,
-            background: skin.color(background),
-            border: skin.border(frame),
-            cap_color: skin.color(cap_color),
+            background: iced_skin::color(skin, background),
+            border: iced_skin::border(skin, frame),
+            cap_color: iced_skin::color(skin, cap_color),
             shadow: Shadow {
                 color: Color {
                     a: shadow.alpha,
-                    ..skin.color(shadow.color)
+                    ..iced_skin::color(skin, shadow.color)
                 },
                 offset: Vector::new(shadow.offset_x, shadow.offset_y),
                 blur_radius: shadow.blur,

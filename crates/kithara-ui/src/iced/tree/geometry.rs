@@ -30,7 +30,7 @@ use crate::{
     iced::{
         controls::scroll_layout::pointer_regions,
         immediate::{corner_radius, frame_overlay},
-        skin::IcedSkin,
+        skin as iced_skin,
     },
     interact::{Input, iced as iced_interact},
     layout::{FrameCorners, FrameSides},
@@ -75,11 +75,11 @@ pub(super) fn hinted<'a>(
 
 fn hint_pill<'a>(hint: &str, skin: &Skin) -> Element<'a, Published> {
     let style = ContainerStyle::default()
-        .background(skin.color(skin.pop.background))
-        .border(skin.border(skin.pop.frame));
+        .background(iced_skin::color(skin, skin.pop.background))
+        .border(iced_skin::border(skin, skin.pop.frame));
     let text = skin.nav.text;
     let label = widget::text(hint.to_owned()).size(text.size);
-    container(label.color(skin.color(text.color)))
+    container(label.color(iced_skin::color(skin, text.color)))
         .padding(padding(consts::HINT_PAD_X, consts::HINT_PAD_Y))
         .style(move |_| style)
         .into()
@@ -105,7 +105,7 @@ pub(super) fn filled<'a>(
     };
     let color = Color {
         a: alpha.unwrap_or(1.0),
-        ..skin.color(role)
+        ..iced_skin::color(skin, role)
     };
     let radius = corner_radius(round, skin);
     element
@@ -126,7 +126,7 @@ pub(super) fn bordered<'a>(
 ) -> Element<'a, Published> {
     let (role, width) = tone;
     match frame {
-        Some(sides) => frame_overlay(element, sides, size, skin.color(role), width),
+        Some(sides) => frame_overlay(element, sides, size, iced_skin::color(skin, role), width),
         None => element,
     }
 }
