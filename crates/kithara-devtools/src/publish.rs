@@ -473,12 +473,6 @@ impl<'a> PublishMode<'a> {
     fn cargo_args(self, no_verify: bool) -> Vec<&'a str> {
         let mut args = vec!["publish", "--allow-dirty"];
         match self {
-            // Verification compiles each package, and every compile can run
-            // cargo's daily cache gc. That gc drops the last-use row of any
-            // registry without an index directory under CARGO_HOME, which the
-            // verification overlay never has; the overlay's next last-use save
-            // then re-creates the row under a new id while the invocation still
-            // holds the old one, and cargo aborts on the mismatch.
             Self::DryRun { target_dir } => args.extend([
                 "--workspace",
                 "--dry-run",
