@@ -369,18 +369,13 @@ fn bench_sampler_voices(c: &mut Criterion) {
     group.finish();
 }
 
-macro_rules! voice_probe {
-    ($id:ident $run:ident, $mode:ident, $voices:tt, $frames:tt) => {
+macro_rules! voice_setup {
+    ($id:ident $run:ident, $mode:ident, $voices:tt) => {
         impl Prepared {
             fn $run() -> Self {
                 let frames = $id.benchmark_name().parse().expect("frames");
                 Self::new(stringify!($mode), $voices, frames)
             }
-        }
-
-        #[metabench::benchmark($id, concat!("sampler_voices/", stringify!($mode), "/", stringify!($voices), "v"), $frames, gungraun_setup = Prepared::$run, gungraun_teardown = check_probe)]
-        fn $run(prepared: Prepared) -> (Prepared, RenderReport) {
-            prepared.mix()
         }
     };
 }
@@ -394,9 +389,9 @@ macro_rules! voice_matrix {
         )+
     })+) => {
         $($(
-            voice_probe!($id128 $run128, $mode, $voices, "128");
-            voice_probe!($id256 $run256, $mode, $voices, "256");
-            voice_probe!($id512 $run512, $mode, $voices, "512");
+            voice_setup!($id128 $run128, $mode, $voices);
+            voice_setup!($id256 $run256, $mode, $voices);
+            voice_setup!($id512 $run512, $mode, $voices);
         )+)+
 
         const PROBES: &[metabench::BenchmarkIdentity] = &[$($($id128, $id256, $id512,)+)+];
@@ -487,4 +482,829 @@ voice_matrix! {
         32 => SPECTRAL_32_128 spectral_32_128, SPECTRAL_32_256 spectral_32_256, SPECTRAL_32_512 spectral_32_512;
         64 => SPECTRAL_64_128 spectral_64_128, SPECTRAL_64_256 spectral_64_256, SPECTRAL_64_512 spectral_64_512;
     }
+}
+
+#[metabench::benchmark(RESIDENT_1_128, "sampler_voices/resident/1v", "128", gungraun_setup = Prepared::resident_1_128, gungraun_teardown = check_probe)]
+fn resident_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_1_256, "sampler_voices/resident/1v", "256", gungraun_setup = Prepared::resident_1_256, gungraun_teardown = check_probe)]
+fn resident_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_1_512, "sampler_voices/resident/1v", "512", gungraun_setup = Prepared::resident_1_512, gungraun_teardown = check_probe)]
+fn resident_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_8_128, "sampler_voices/resident/8v", "128", gungraun_setup = Prepared::resident_8_128, gungraun_teardown = check_probe)]
+fn resident_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_8_256, "sampler_voices/resident/8v", "256", gungraun_setup = Prepared::resident_8_256, gungraun_teardown = check_probe)]
+fn resident_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_8_512, "sampler_voices/resident/8v", "512", gungraun_setup = Prepared::resident_8_512, gungraun_teardown = check_probe)]
+fn resident_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_16_128, "sampler_voices/resident/16v", "128", gungraun_setup = Prepared::resident_16_128, gungraun_teardown = check_probe)]
+fn resident_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_16_256, "sampler_voices/resident/16v", "256", gungraun_setup = Prepared::resident_16_256, gungraun_teardown = check_probe)]
+fn resident_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_16_512, "sampler_voices/resident/16v", "512", gungraun_setup = Prepared::resident_16_512, gungraun_teardown = check_probe)]
+fn resident_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_32_128, "sampler_voices/resident/32v", "128", gungraun_setup = Prepared::resident_32_128, gungraun_teardown = check_probe)]
+fn resident_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_32_256, "sampler_voices/resident/32v", "256", gungraun_setup = Prepared::resident_32_256, gungraun_teardown = check_probe)]
+fn resident_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_32_512, "sampler_voices/resident/32v", "512", gungraun_setup = Prepared::resident_32_512, gungraun_teardown = check_probe)]
+fn resident_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_64_128, "sampler_voices/resident/64v", "128", gungraun_setup = Prepared::resident_64_128, gungraun_teardown = check_probe)]
+fn resident_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_64_256, "sampler_voices/resident/64v", "256", gungraun_setup = Prepared::resident_64_256, gungraun_teardown = check_probe)]
+fn resident_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(RESIDENT_64_512, "sampler_voices/resident/64v", "512", gungraun_setup = Prepared::resident_64_512, gungraun_teardown = check_probe)]
+fn resident_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_1_128, "sampler_voices/pitched/1v", "128", gungraun_setup = Prepared::pitch_1_128, gungraun_teardown = check_probe)]
+fn pitch_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_1_256, "sampler_voices/pitched/1v", "256", gungraun_setup = Prepared::pitch_1_256, gungraun_teardown = check_probe)]
+fn pitch_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_1_512, "sampler_voices/pitched/1v", "512", gungraun_setup = Prepared::pitch_1_512, gungraun_teardown = check_probe)]
+fn pitch_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_8_128, "sampler_voices/pitched/8v", "128", gungraun_setup = Prepared::pitch_8_128, gungraun_teardown = check_probe)]
+fn pitch_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_8_256, "sampler_voices/pitched/8v", "256", gungraun_setup = Prepared::pitch_8_256, gungraun_teardown = check_probe)]
+fn pitch_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_8_512, "sampler_voices/pitched/8v", "512", gungraun_setup = Prepared::pitch_8_512, gungraun_teardown = check_probe)]
+fn pitch_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_16_128, "sampler_voices/pitched/16v", "128", gungraun_setup = Prepared::pitch_16_128, gungraun_teardown = check_probe)]
+fn pitch_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_16_256, "sampler_voices/pitched/16v", "256", gungraun_setup = Prepared::pitch_16_256, gungraun_teardown = check_probe)]
+fn pitch_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_16_512, "sampler_voices/pitched/16v", "512", gungraun_setup = Prepared::pitch_16_512, gungraun_teardown = check_probe)]
+fn pitch_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_32_128, "sampler_voices/pitched/32v", "128", gungraun_setup = Prepared::pitch_32_128, gungraun_teardown = check_probe)]
+fn pitch_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_32_256, "sampler_voices/pitched/32v", "256", gungraun_setup = Prepared::pitch_32_256, gungraun_teardown = check_probe)]
+fn pitch_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_32_512, "sampler_voices/pitched/32v", "512", gungraun_setup = Prepared::pitch_32_512, gungraun_teardown = check_probe)]
+fn pitch_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_64_128, "sampler_voices/pitched/64v", "128", gungraun_setup = Prepared::pitch_64_128, gungraun_teardown = check_probe)]
+fn pitch_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_64_256, "sampler_voices/pitched/64v", "256", gungraun_setup = Prepared::pitch_64_256, gungraun_teardown = check_probe)]
+fn pitch_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(PITCH_64_512, "sampler_voices/pitched/64v", "512", gungraun_setup = Prepared::pitch_64_512, gungraun_teardown = check_probe)]
+fn pitch_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_1_128, "sampler_voices/looped/1v", "128", gungraun_setup = Prepared::loop_1_128, gungraun_teardown = check_probe)]
+fn loop_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_1_256, "sampler_voices/looped/1v", "256", gungraun_setup = Prepared::loop_1_256, gungraun_teardown = check_probe)]
+fn loop_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_1_512, "sampler_voices/looped/1v", "512", gungraun_setup = Prepared::loop_1_512, gungraun_teardown = check_probe)]
+fn loop_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_8_128, "sampler_voices/looped/8v", "128", gungraun_setup = Prepared::loop_8_128, gungraun_teardown = check_probe)]
+fn loop_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_8_256, "sampler_voices/looped/8v", "256", gungraun_setup = Prepared::loop_8_256, gungraun_teardown = check_probe)]
+fn loop_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_8_512, "sampler_voices/looped/8v", "512", gungraun_setup = Prepared::loop_8_512, gungraun_teardown = check_probe)]
+fn loop_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_16_128, "sampler_voices/looped/16v", "128", gungraun_setup = Prepared::loop_16_128, gungraun_teardown = check_probe)]
+fn loop_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_16_256, "sampler_voices/looped/16v", "256", gungraun_setup = Prepared::loop_16_256, gungraun_teardown = check_probe)]
+fn loop_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_16_512, "sampler_voices/looped/16v", "512", gungraun_setup = Prepared::loop_16_512, gungraun_teardown = check_probe)]
+fn loop_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_32_128, "sampler_voices/looped/32v", "128", gungraun_setup = Prepared::loop_32_128, gungraun_teardown = check_probe)]
+fn loop_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_32_256, "sampler_voices/looped/32v", "256", gungraun_setup = Prepared::loop_32_256, gungraun_teardown = check_probe)]
+fn loop_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_32_512, "sampler_voices/looped/32v", "512", gungraun_setup = Prepared::loop_32_512, gungraun_teardown = check_probe)]
+fn loop_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_64_128, "sampler_voices/looped/64v", "128", gungraun_setup = Prepared::loop_64_128, gungraun_teardown = check_probe)]
+fn loop_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_64_256, "sampler_voices/looped/64v", "256", gungraun_setup = Prepared::loop_64_256, gungraun_teardown = check_probe)]
+fn loop_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LOOP_64_512, "sampler_voices/looped/64v", "512", gungraun_setup = Prepared::loop_64_512, gungraun_teardown = check_probe)]
+fn loop_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_1_128, "sampler_voices/reversed/1v", "128", gungraun_setup = Prepared::reverse_1_128, gungraun_teardown = check_probe)]
+fn reverse_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_1_256, "sampler_voices/reversed/1v", "256", gungraun_setup = Prepared::reverse_1_256, gungraun_teardown = check_probe)]
+fn reverse_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_1_512, "sampler_voices/reversed/1v", "512", gungraun_setup = Prepared::reverse_1_512, gungraun_teardown = check_probe)]
+fn reverse_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_8_128, "sampler_voices/reversed/8v", "128", gungraun_setup = Prepared::reverse_8_128, gungraun_teardown = check_probe)]
+fn reverse_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_8_256, "sampler_voices/reversed/8v", "256", gungraun_setup = Prepared::reverse_8_256, gungraun_teardown = check_probe)]
+fn reverse_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_8_512, "sampler_voices/reversed/8v", "512", gungraun_setup = Prepared::reverse_8_512, gungraun_teardown = check_probe)]
+fn reverse_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_16_128, "sampler_voices/reversed/16v", "128", gungraun_setup = Prepared::reverse_16_128, gungraun_teardown = check_probe)]
+fn reverse_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_16_256, "sampler_voices/reversed/16v", "256", gungraun_setup = Prepared::reverse_16_256, gungraun_teardown = check_probe)]
+fn reverse_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_16_512, "sampler_voices/reversed/16v", "512", gungraun_setup = Prepared::reverse_16_512, gungraun_teardown = check_probe)]
+fn reverse_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_32_128, "sampler_voices/reversed/32v", "128", gungraun_setup = Prepared::reverse_32_128, gungraun_teardown = check_probe)]
+fn reverse_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_32_256, "sampler_voices/reversed/32v", "256", gungraun_setup = Prepared::reverse_32_256, gungraun_teardown = check_probe)]
+fn reverse_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_32_512, "sampler_voices/reversed/32v", "512", gungraun_setup = Prepared::reverse_32_512, gungraun_teardown = check_probe)]
+fn reverse_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_64_128, "sampler_voices/reversed/64v", "128", gungraun_setup = Prepared::reverse_64_128, gungraun_teardown = check_probe)]
+fn reverse_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_64_256, "sampler_voices/reversed/64v", "256", gungraun_setup = Prepared::reverse_64_256, gungraun_teardown = check_probe)]
+fn reverse_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(REVERSE_64_512, "sampler_voices/reversed/64v", "512", gungraun_setup = Prepared::reverse_64_512, gungraun_teardown = check_probe)]
+fn reverse_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_1_128, "sampler_voices/materialized_baked_slot/1v", "128", gungraun_setup = Prepared::baked_1_128, gungraun_teardown = check_probe)]
+fn baked_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_1_256, "sampler_voices/materialized_baked_slot/1v", "256", gungraun_setup = Prepared::baked_1_256, gungraun_teardown = check_probe)]
+fn baked_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_1_512, "sampler_voices/materialized_baked_slot/1v", "512", gungraun_setup = Prepared::baked_1_512, gungraun_teardown = check_probe)]
+fn baked_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_8_128, "sampler_voices/materialized_baked_slot/8v", "128", gungraun_setup = Prepared::baked_8_128, gungraun_teardown = check_probe)]
+fn baked_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_8_256, "sampler_voices/materialized_baked_slot/8v", "256", gungraun_setup = Prepared::baked_8_256, gungraun_teardown = check_probe)]
+fn baked_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_8_512, "sampler_voices/materialized_baked_slot/8v", "512", gungraun_setup = Prepared::baked_8_512, gungraun_teardown = check_probe)]
+fn baked_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_16_128, "sampler_voices/materialized_baked_slot/16v", "128", gungraun_setup = Prepared::baked_16_128, gungraun_teardown = check_probe)]
+fn baked_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_16_256, "sampler_voices/materialized_baked_slot/16v", "256", gungraun_setup = Prepared::baked_16_256, gungraun_teardown = check_probe)]
+fn baked_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_16_512, "sampler_voices/materialized_baked_slot/16v", "512", gungraun_setup = Prepared::baked_16_512, gungraun_teardown = check_probe)]
+fn baked_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_32_128, "sampler_voices/materialized_baked_slot/32v", "128", gungraun_setup = Prepared::baked_32_128, gungraun_teardown = check_probe)]
+fn baked_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_32_256, "sampler_voices/materialized_baked_slot/32v", "256", gungraun_setup = Prepared::baked_32_256, gungraun_teardown = check_probe)]
+fn baked_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_32_512, "sampler_voices/materialized_baked_slot/32v", "512", gungraun_setup = Prepared::baked_32_512, gungraun_teardown = check_probe)]
+fn baked_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_64_128, "sampler_voices/materialized_baked_slot/64v", "128", gungraun_setup = Prepared::baked_64_128, gungraun_teardown = check_probe)]
+fn baked_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_64_256, "sampler_voices/materialized_baked_slot/64v", "256", gungraun_setup = Prepared::baked_64_256, gungraun_teardown = check_probe)]
+fn baked_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(BAKED_64_512, "sampler_voices/materialized_baked_slot/64v", "512", gungraun_setup = Prepared::baked_64_512, gungraun_teardown = check_probe)]
+fn baked_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_1_128, "sampler_voices/dsp_full/1v", "128", gungraun_setup = Prepared::dsp_1_128, gungraun_teardown = check_probe)]
+fn dsp_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_1_256, "sampler_voices/dsp_full/1v", "256", gungraun_setup = Prepared::dsp_1_256, gungraun_teardown = check_probe)]
+fn dsp_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_1_512, "sampler_voices/dsp_full/1v", "512", gungraun_setup = Prepared::dsp_1_512, gungraun_teardown = check_probe)]
+fn dsp_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_8_128, "sampler_voices/dsp_full/8v", "128", gungraun_setup = Prepared::dsp_8_128, gungraun_teardown = check_probe)]
+fn dsp_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_8_256, "sampler_voices/dsp_full/8v", "256", gungraun_setup = Prepared::dsp_8_256, gungraun_teardown = check_probe)]
+fn dsp_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_8_512, "sampler_voices/dsp_full/8v", "512", gungraun_setup = Prepared::dsp_8_512, gungraun_teardown = check_probe)]
+fn dsp_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_16_128, "sampler_voices/dsp_full/16v", "128", gungraun_setup = Prepared::dsp_16_128, gungraun_teardown = check_probe)]
+fn dsp_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_16_256, "sampler_voices/dsp_full/16v", "256", gungraun_setup = Prepared::dsp_16_256, gungraun_teardown = check_probe)]
+fn dsp_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_16_512, "sampler_voices/dsp_full/16v", "512", gungraun_setup = Prepared::dsp_16_512, gungraun_teardown = check_probe)]
+fn dsp_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_32_128, "sampler_voices/dsp_full/32v", "128", gungraun_setup = Prepared::dsp_32_128, gungraun_teardown = check_probe)]
+fn dsp_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_32_256, "sampler_voices/dsp_full/32v", "256", gungraun_setup = Prepared::dsp_32_256, gungraun_teardown = check_probe)]
+fn dsp_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_32_512, "sampler_voices/dsp_full/32v", "512", gungraun_setup = Prepared::dsp_32_512, gungraun_teardown = check_probe)]
+fn dsp_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_64_128, "sampler_voices/dsp_full/64v", "128", gungraun_setup = Prepared::dsp_64_128, gungraun_teardown = check_probe)]
+fn dsp_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_64_256, "sampler_voices/dsp_full/64v", "256", gungraun_setup = Prepared::dsp_64_256, gungraun_teardown = check_probe)]
+fn dsp_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DSP_64_512, "sampler_voices/dsp_full/64v", "512", gungraun_setup = Prepared::dsp_64_512, gungraun_teardown = check_probe)]
+fn dsp_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_1_128, "sampler_voices/adsr/1v", "128", gungraun_setup = Prepared::adsr_1_128, gungraun_teardown = check_probe)]
+fn adsr_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_1_256, "sampler_voices/adsr/1v", "256", gungraun_setup = Prepared::adsr_1_256, gungraun_teardown = check_probe)]
+fn adsr_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_1_512, "sampler_voices/adsr/1v", "512", gungraun_setup = Prepared::adsr_1_512, gungraun_teardown = check_probe)]
+fn adsr_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_8_128, "sampler_voices/adsr/8v", "128", gungraun_setup = Prepared::adsr_8_128, gungraun_teardown = check_probe)]
+fn adsr_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_8_256, "sampler_voices/adsr/8v", "256", gungraun_setup = Prepared::adsr_8_256, gungraun_teardown = check_probe)]
+fn adsr_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_8_512, "sampler_voices/adsr/8v", "512", gungraun_setup = Prepared::adsr_8_512, gungraun_teardown = check_probe)]
+fn adsr_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_16_128, "sampler_voices/adsr/16v", "128", gungraun_setup = Prepared::adsr_16_128, gungraun_teardown = check_probe)]
+fn adsr_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_16_256, "sampler_voices/adsr/16v", "256", gungraun_setup = Prepared::adsr_16_256, gungraun_teardown = check_probe)]
+fn adsr_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_16_512, "sampler_voices/adsr/16v", "512", gungraun_setup = Prepared::adsr_16_512, gungraun_teardown = check_probe)]
+fn adsr_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_32_128, "sampler_voices/adsr/32v", "128", gungraun_setup = Prepared::adsr_32_128, gungraun_teardown = check_probe)]
+fn adsr_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_32_256, "sampler_voices/adsr/32v", "256", gungraun_setup = Prepared::adsr_32_256, gungraun_teardown = check_probe)]
+fn adsr_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_32_512, "sampler_voices/adsr/32v", "512", gungraun_setup = Prepared::adsr_32_512, gungraun_teardown = check_probe)]
+fn adsr_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_64_128, "sampler_voices/adsr/64v", "128", gungraun_setup = Prepared::adsr_64_128, gungraun_teardown = check_probe)]
+fn adsr_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_64_256, "sampler_voices/adsr/64v", "256", gungraun_setup = Prepared::adsr_64_256, gungraun_teardown = check_probe)]
+fn adsr_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(ADSR_64_512, "sampler_voices/adsr/64v", "512", gungraun_setup = Prepared::adsr_64_512, gungraun_teardown = check_probe)]
+fn adsr_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_1_128, "sampler_voices/filter/1v", "128", gungraun_setup = Prepared::filter_1_128, gungraun_teardown = check_probe)]
+fn filter_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_1_256, "sampler_voices/filter/1v", "256", gungraun_setup = Prepared::filter_1_256, gungraun_teardown = check_probe)]
+fn filter_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_1_512, "sampler_voices/filter/1v", "512", gungraun_setup = Prepared::filter_1_512, gungraun_teardown = check_probe)]
+fn filter_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_8_128, "sampler_voices/filter/8v", "128", gungraun_setup = Prepared::filter_8_128, gungraun_teardown = check_probe)]
+fn filter_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_8_256, "sampler_voices/filter/8v", "256", gungraun_setup = Prepared::filter_8_256, gungraun_teardown = check_probe)]
+fn filter_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_8_512, "sampler_voices/filter/8v", "512", gungraun_setup = Prepared::filter_8_512, gungraun_teardown = check_probe)]
+fn filter_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_16_128, "sampler_voices/filter/16v", "128", gungraun_setup = Prepared::filter_16_128, gungraun_teardown = check_probe)]
+fn filter_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_16_256, "sampler_voices/filter/16v", "256", gungraun_setup = Prepared::filter_16_256, gungraun_teardown = check_probe)]
+fn filter_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_16_512, "sampler_voices/filter/16v", "512", gungraun_setup = Prepared::filter_16_512, gungraun_teardown = check_probe)]
+fn filter_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_32_128, "sampler_voices/filter/32v", "128", gungraun_setup = Prepared::filter_32_128, gungraun_teardown = check_probe)]
+fn filter_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_32_256, "sampler_voices/filter/32v", "256", gungraun_setup = Prepared::filter_32_256, gungraun_teardown = check_probe)]
+fn filter_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_32_512, "sampler_voices/filter/32v", "512", gungraun_setup = Prepared::filter_32_512, gungraun_teardown = check_probe)]
+fn filter_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_64_128, "sampler_voices/filter/64v", "128", gungraun_setup = Prepared::filter_64_128, gungraun_teardown = check_probe)]
+fn filter_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_64_256, "sampler_voices/filter/64v", "256", gungraun_setup = Prepared::filter_64_256, gungraun_teardown = check_probe)]
+fn filter_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(FILTER_64_512, "sampler_voices/filter/64v", "512", gungraun_setup = Prepared::filter_64_512, gungraun_teardown = check_probe)]
+fn filter_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_1_128, "sampler_voices/lfo/1v", "128", gungraun_setup = Prepared::lfo_1_128, gungraun_teardown = check_probe)]
+fn lfo_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_1_256, "sampler_voices/lfo/1v", "256", gungraun_setup = Prepared::lfo_1_256, gungraun_teardown = check_probe)]
+fn lfo_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_1_512, "sampler_voices/lfo/1v", "512", gungraun_setup = Prepared::lfo_1_512, gungraun_teardown = check_probe)]
+fn lfo_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_8_128, "sampler_voices/lfo/8v", "128", gungraun_setup = Prepared::lfo_8_128, gungraun_teardown = check_probe)]
+fn lfo_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_8_256, "sampler_voices/lfo/8v", "256", gungraun_setup = Prepared::lfo_8_256, gungraun_teardown = check_probe)]
+fn lfo_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_8_512, "sampler_voices/lfo/8v", "512", gungraun_setup = Prepared::lfo_8_512, gungraun_teardown = check_probe)]
+fn lfo_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_16_128, "sampler_voices/lfo/16v", "128", gungraun_setup = Prepared::lfo_16_128, gungraun_teardown = check_probe)]
+fn lfo_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_16_256, "sampler_voices/lfo/16v", "256", gungraun_setup = Prepared::lfo_16_256, gungraun_teardown = check_probe)]
+fn lfo_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_16_512, "sampler_voices/lfo/16v", "512", gungraun_setup = Prepared::lfo_16_512, gungraun_teardown = check_probe)]
+fn lfo_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_32_128, "sampler_voices/lfo/32v", "128", gungraun_setup = Prepared::lfo_32_128, gungraun_teardown = check_probe)]
+fn lfo_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_32_256, "sampler_voices/lfo/32v", "256", gungraun_setup = Prepared::lfo_32_256, gungraun_teardown = check_probe)]
+fn lfo_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_32_512, "sampler_voices/lfo/32v", "512", gungraun_setup = Prepared::lfo_32_512, gungraun_teardown = check_probe)]
+fn lfo_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_64_128, "sampler_voices/lfo/64v", "128", gungraun_setup = Prepared::lfo_64_128, gungraun_teardown = check_probe)]
+fn lfo_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_64_256, "sampler_voices/lfo/64v", "256", gungraun_setup = Prepared::lfo_64_256, gungraun_teardown = check_probe)]
+fn lfo_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(LFO_64_512, "sampler_voices/lfo/64v", "512", gungraun_setup = Prepared::lfo_64_512, gungraun_teardown = check_probe)]
+fn lfo_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_1_128, "sampler_voices/dfd_handoff/1v", "128", gungraun_setup = Prepared::dfd_1_128, gungraun_teardown = check_probe)]
+fn dfd_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_1_256, "sampler_voices/dfd_handoff/1v", "256", gungraun_setup = Prepared::dfd_1_256, gungraun_teardown = check_probe)]
+fn dfd_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_1_512, "sampler_voices/dfd_handoff/1v", "512", gungraun_setup = Prepared::dfd_1_512, gungraun_teardown = check_probe)]
+fn dfd_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_8_128, "sampler_voices/dfd_handoff/8v", "128", gungraun_setup = Prepared::dfd_8_128, gungraun_teardown = check_probe)]
+fn dfd_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_8_256, "sampler_voices/dfd_handoff/8v", "256", gungraun_setup = Prepared::dfd_8_256, gungraun_teardown = check_probe)]
+fn dfd_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_8_512, "sampler_voices/dfd_handoff/8v", "512", gungraun_setup = Prepared::dfd_8_512, gungraun_teardown = check_probe)]
+fn dfd_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_16_128, "sampler_voices/dfd_handoff/16v", "128", gungraun_setup = Prepared::dfd_16_128, gungraun_teardown = check_probe)]
+fn dfd_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_16_256, "sampler_voices/dfd_handoff/16v", "256", gungraun_setup = Prepared::dfd_16_256, gungraun_teardown = check_probe)]
+fn dfd_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_16_512, "sampler_voices/dfd_handoff/16v", "512", gungraun_setup = Prepared::dfd_16_512, gungraun_teardown = check_probe)]
+fn dfd_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_32_128, "sampler_voices/dfd_handoff/32v", "128", gungraun_setup = Prepared::dfd_32_128, gungraun_teardown = check_probe)]
+fn dfd_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_32_256, "sampler_voices/dfd_handoff/32v", "256", gungraun_setup = Prepared::dfd_32_256, gungraun_teardown = check_probe)]
+fn dfd_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_32_512, "sampler_voices/dfd_handoff/32v", "512", gungraun_setup = Prepared::dfd_32_512, gungraun_teardown = check_probe)]
+fn dfd_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_64_128, "sampler_voices/dfd_handoff/64v", "128", gungraun_setup = Prepared::dfd_64_128, gungraun_teardown = check_probe)]
+fn dfd_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_64_256, "sampler_voices/dfd_handoff/64v", "256", gungraun_setup = Prepared::dfd_64_256, gungraun_teardown = check_probe)]
+fn dfd_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(DFD_64_512, "sampler_voices/dfd_handoff/64v", "512", gungraun_setup = Prepared::dfd_64_512, gungraun_teardown = check_probe)]
+fn dfd_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_1_128, "sampler_voices/spectral/1v", "128", gungraun_setup = Prepared::spectral_1_128, gungraun_teardown = check_probe)]
+fn spectral_1_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_1_256, "sampler_voices/spectral/1v", "256", gungraun_setup = Prepared::spectral_1_256, gungraun_teardown = check_probe)]
+fn spectral_1_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_1_512, "sampler_voices/spectral/1v", "512", gungraun_setup = Prepared::spectral_1_512, gungraun_teardown = check_probe)]
+fn spectral_1_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_8_128, "sampler_voices/spectral/8v", "128", gungraun_setup = Prepared::spectral_8_128, gungraun_teardown = check_probe)]
+fn spectral_8_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_8_256, "sampler_voices/spectral/8v", "256", gungraun_setup = Prepared::spectral_8_256, gungraun_teardown = check_probe)]
+fn spectral_8_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_8_512, "sampler_voices/spectral/8v", "512", gungraun_setup = Prepared::spectral_8_512, gungraun_teardown = check_probe)]
+fn spectral_8_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_16_128, "sampler_voices/spectral/16v", "128", gungraun_setup = Prepared::spectral_16_128, gungraun_teardown = check_probe)]
+fn spectral_16_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_16_256, "sampler_voices/spectral/16v", "256", gungraun_setup = Prepared::spectral_16_256, gungraun_teardown = check_probe)]
+fn spectral_16_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_16_512, "sampler_voices/spectral/16v", "512", gungraun_setup = Prepared::spectral_16_512, gungraun_teardown = check_probe)]
+fn spectral_16_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_32_128, "sampler_voices/spectral/32v", "128", gungraun_setup = Prepared::spectral_32_128, gungraun_teardown = check_probe)]
+fn spectral_32_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_32_256, "sampler_voices/spectral/32v", "256", gungraun_setup = Prepared::spectral_32_256, gungraun_teardown = check_probe)]
+fn spectral_32_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_32_512, "sampler_voices/spectral/32v", "512", gungraun_setup = Prepared::spectral_32_512, gungraun_teardown = check_probe)]
+fn spectral_32_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_64_128, "sampler_voices/spectral/64v", "128", gungraun_setup = Prepared::spectral_64_128, gungraun_teardown = check_probe)]
+fn spectral_64_128(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_64_256, "sampler_voices/spectral/64v", "256", gungraun_setup = Prepared::spectral_64_256, gungraun_teardown = check_probe)]
+fn spectral_64_256(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
+}
+
+#[metabench::benchmark(SPECTRAL_64_512, "sampler_voices/spectral/64v", "512", gungraun_setup = Prepared::spectral_64_512, gungraun_teardown = check_probe)]
+fn spectral_64_512(prepared: Prepared) -> (Prepared, RenderReport) {
+    prepared.mix()
 }
