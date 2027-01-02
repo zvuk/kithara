@@ -406,6 +406,36 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    struct UnqualifiedFloatBackend;
+
+    impl ResamplerBackend for UnqualifiedFloatBackend {
+        type Resampler = NoResampler;
+
+        fn build<S>(
+            &self,
+            settings: &ResamplerSettings<S>,
+        ) -> Result<Self::Resampler, ResamplerBuildError>
+        where
+            S: HasPool<f32>,
+        {
+            settings.validate(self)?;
+            Ok(NoResampler)
+        }
+
+        fn capabilities(&self) -> ResamplerCapabilities {
+            ResamplerCapabilities::FIXED_RATIO | ResamplerCapabilities::STANDALONE
+        }
+
+        fn name(&self) -> &'static str {
+            "unqualified-f32-probe"
+        }
+
+        fn supports_precision<R: SampleRepr>(&self) -> bool {
+            false
+        }
+    }
+
     fn fixed_settings(dither: DitherRoute) -> ResamplerSettings<TestPools> {
         ResamplerSettings::builder()
             .channels(stereo())
@@ -649,6 +679,21 @@ mod tests {
                 backend: "default-int-probe",
                 domain: SampleDomain::SignedInt,
                 bits: 16,
+            })
+        ));
+
+        assert!(UnqualifiedFloatBackend.supports_format::<f32>());
+        assert!(!UnqualifiedFloatBackend.supports_precision::<f32>());
+        let float_config = ResamplerConfig::builder()
+            .backend(UnqualifiedFloatBackend)
+            .settings(fixed_settings(DitherRoute::Forbidden))
+            .build();
+        assert!(matches!(
+            create_resampler(&float_config),
+            Err(ResamplerBuildError::UnqualifiedPrecision {
+                backend: "unqualified-f32-probe",
+                domain: SampleDomain::Float,
+                bits: 32,
             })
         ));
     }
