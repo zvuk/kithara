@@ -19,11 +19,13 @@ pub use kithara_devtools_test as test;
 #[cfg(feature = "viz")]
 pub use kithara_devtools_viz as viz;
 
+pub mod agent_hook;
 pub mod ast_grep;
 mod ast_rules;
 #[cfg(feature = "lint")]
 pub mod audit;
 pub mod audit_clippy;
+pub mod changelog;
 pub mod clippy;
 mod command;
 pub mod common;
@@ -36,6 +38,7 @@ pub mod lint;
 pub mod orphans;
 pub mod plugin;
 pub mod powerset;
+pub mod publish;
 pub mod semver;
 #[cfg(test)]
 mod testing;

@@ -4,13 +4,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools::{Ctx, common::tools::ToolsConfig};
+use kithara_devtools::{Ctx, common::tools::ToolsConfig, publish};
 
 use super::{process::Process, run::PipelineKind};
 use crate::{
     android,
     config::{KitharaExt, PublishStep},
-    consts, publish,
+    consts,
     release::{self, sha256},
 };
 
@@ -248,7 +248,7 @@ pub(crate) fn publish(process: &Process, ctx: &Ctx, ext: &KitharaExt, channel: &
                     &ctx.root,
                 )?;
             }
-            PublishStep::Crates => publish::publish_release(ctx)?,
+            PublishStep::Crates => publish::publish_release(&ext.publish)?,
         }
     }
     Ok(())

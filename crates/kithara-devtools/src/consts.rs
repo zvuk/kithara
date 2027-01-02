@@ -152,3 +152,11 @@ source = "git+https://github.com/example/firewheel#0000000"
 
 pub(crate) const CONFIG_PATH: &str = ".config/typos.toml";
 pub(crate) const TYPOS_INSTALL_HINT: &str = "cargo install typos-cli";
+
+pub(crate) const AGENT_HOOK_INPUT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const AGENT_HOOK_PATCH_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const AGENT_HOOK_PATCH_OPERATIONS: usize = 4096;
+pub(crate) const AGENT_HOOK_PATH_BYTES: usize = 4096;
+
+pub(crate) const DEFAULT_USER_AGENT: &str = "xtask-publish";
+pub(crate) const PUBLISH_VERIFICATION_DIR: &str = "publish-verify";

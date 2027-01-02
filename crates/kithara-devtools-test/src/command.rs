@@ -3,10 +3,8 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
-    process::{self, Command},
-    sync::atomic::{AtomicUsize, Ordering},
+    process::Command,
 };
 
 use anyhow::{Context, Result, bail};
@@ -16,6 +14,7 @@ use kithara_devtools_context::{
     common::project::{ProjectConfig, TestCommandConfig, TestRunner},
     util::nightly_toolchain,
 };
+use tempfile::TempDir;
 
 use super::{
     build_scope::{self, PlatformScan},
@@ -415,23 +414,9 @@ fn replay_draft(
     execute(test, root, lane, &mut command)
 }
 
-static SELENIUM_DIST_SEQ: AtomicUsize = AtomicUsize::new(0);
-
-/// Removes a per-run prebuilt selenium dist directory when the lane finishes.
-struct PrebuiltDistGuard(PathBuf);
-
-impl Drop for PrebuiltDistGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Pre-builds `test_server` and the wasm bundle before `cargo test` starts its
 /// per-test wall timers, respecting valid caller overrides.
-fn prebuild_selenium_firefox(
-    root: &Path,
-    command: &mut Command,
-) -> Result<Option<PrebuiltDistGuard>> {
+fn prebuild_selenium_firefox(root: &Path, command: &mut Command) -> Result<Option<TempDir>> {
     prebuild_selenium_firefox_with(
         root,
         command,
@@ -471,7 +456,7 @@ fn resolve_existing_override(
     Some(fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
-fn create_unique_prebuilt_dist_dir(target_dir: &Path) -> Result<PathBuf> {
+fn create_unique_prebuilt_dist_dir(target_dir: &Path) -> Result<TempDir> {
     let dist_root = target_dir.join("selenium-dist");
     fs::create_dir_all(&dist_root).with_context(|| {
         format!(
@@ -479,23 +464,15 @@ fn create_unique_prebuilt_dist_dir(target_dir: &Path) -> Result<PathBuf> {
             dist_root.display()
         )
     })?;
-    let pid = process::id();
-    loop {
-        let seq = SELENIUM_DIST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = dist_root.join(format!("prebuilt-{pid}-{seq}"));
-        match fs::create_dir(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!(
-                        "failed to create selenium prebuilt dist directory {}",
-                        candidate.display()
-                    )
-                });
-            }
-        }
-    }
+    tempfile::Builder::new()
+        .prefix("prebuilt-")
+        .tempdir_in(&dist_root)
+        .with_context(|| {
+            format!(
+                "failed to create selenium prebuilt dist directory in {}",
+                dist_root.display()
+            )
+        })
 }
 
 fn prebuild_selenium_firefox_with(
@@ -503,7 +480,7 @@ fn prebuild_selenium_firefox_with(
     command: &mut Command,
     env_var: impl Fn(&str) -> Option<OsString>,
     mut run: impl FnMut(&mut Command) -> Result<()>,
-) -> Result<Option<PrebuiltDistGuard>> {
+) -> Result<Option<TempDir>> {
     let target_dir = env_var("CARGO_TARGET_DIR").map_or_else(
         || root.join("target"),
         |dir| {
@@ -555,8 +532,7 @@ fn prebuild_selenium_firefox_with(
         return Ok(None);
     }
 
-    let dist_dir = create_unique_prebuilt_dist_dir(&target_dir)?;
-    let guard = PrebuiltDistGuard(dist_dir.clone());
+    let guard = create_unique_prebuilt_dist_dir(&target_dir)?;
     let toolchain = env_var("KITHARA_SELENIUM_TOOLCHAIN").map_or_else(nightly_toolchain, |value| {
         value.to_string_lossy().into_owned()
     });
@@ -567,12 +543,12 @@ fn prebuild_selenium_firefox_with(
         .env_remove("NO_COLOR")
         .arg("build")
         .arg("--dist")
-        .arg(&dist_dir);
+        .arg(guard.path());
     if env_var("KITHARA_SELENIUM_DEBUG").is_none() {
         trunk.arg("--release");
     }
     run(&mut trunk)?;
-    command.env("KITHARA_SELENIUM_DIST", dist_dir);
+    command.env("KITHARA_SELENIUM_DIST", guard.path());
     Ok(Some(guard))
 }
 
@@ -1185,8 +1161,8 @@ mod selection_tests {
             )
             .unwrap()
             .expect("fresh build creates unique dist guard");
-            assert!(guard.0.is_dir());
-            guard.0.clone()
+            assert!(guard.path().is_dir());
+            guard.path().to_path_buf()
         };
         assert!(!dist_path.exists(), "guard drop removes unique dist dir");
         assert_eq!(ran_fresh, vec!["cargo", "trunk"]);

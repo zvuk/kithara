@@ -1,41 +1,60 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{DependencyKind, MetadataCommand};
-use kithara_devtools::Ctx;
+use serde::Deserialize;
 
-use crate::{
-    config::{KitharaExt, PublishConfig},
-    consts,
-};
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PublishConfig {
+    /// Generated workspace-hack crate, stripped from published manifests.
+    pub workspace_hack_crate: String,
+    /// Delay in seconds between crate uploads when `--delay` is omitted.
+    pub delay_secs: Option<u64>,
+    /// New crates crates.io registers for one uploader at once.
+    pub new_crate_burst: Option<usize>,
+    /// Seconds crates.io makes one uploader wait between new crates once the
+    /// burst is spent.
+    pub new_crate_interval_secs: Option<u64>,
+    /// Seconds before crates.io availability checks time out.
+    pub http_timeout_secs: Option<u64>,
+    /// User-agent sent to the registry when checking crate availability.
+    pub user_agent: String,
+}
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct PublishArgs {
+pub struct PublishArgs {
     /// Run a dry run (pass --dry-run to cargo publish).
     #[arg(long)]
-    dry_run: bool,
+    pub dry_run: bool,
 
     /// Delay in seconds between publishes. Skipped during dry-run. New crates
     /// also keep to the registry's pace from `[ext.publish]`.
     #[arg(long)]
-    delay: Option<u64>,
+    pub delay: Option<u64>,
 
     /// Skip the verification build (`cargo publish --no-verify`). Required for
     /// workspace crates that leave the HTTP backend to consumers. Isolated
     /// default-feature builds pick no backend and fail to compile even when
     /// packaged right.
     #[arg(long)]
-    no_verify: bool,
+    pub no_verify: bool,
 }
 
-pub(crate) fn run(args: &PublishArgs, ctx: &Ctx) -> Result<()> {
+/// Publish workspace crates in dependency order or run a dry-run check.
+///
+/// # Errors
+/// Returns an error if dependency resolution, registry checks, manifest
+/// preparation, or `cargo publish` fails.
+pub fn run(args: &PublishArgs, config: &PublishConfig) -> Result<()> {
     let order = resolve_publish_order()?;
 
     if order.is_empty() {
@@ -49,15 +68,14 @@ pub(crate) fn run(args: &PublishArgs, ctx: &Ctx) -> Result<()> {
     }
     println!();
 
-    let ext = KitharaExt::from_ctx(ctx)?;
     if args.dry_run {
         println!("Mode: dry-run (validate packaging without upload)");
-        run_dry_run(&order, &ext.publish.workspace_hack_crate, args.no_verify)?;
+        run_dry_run(&order, &config.workspace_hack_crate, args.no_verify)?;
     } else {
-        let delay = resolve_delay_secs(args, &ext.publish)?;
+        let delay = resolve_delay_secs(args, config)?;
         println!("Mode: publish ({delay}s delay between crates)");
         println!();
-        run_publish(&order, delay, args.no_verify, &ext.publish)?;
+        run_publish(&order, delay, args.no_verify, config)?;
     }
 
     println!();
@@ -65,21 +83,29 @@ pub(crate) fn run(args: &PublishArgs, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn publish_release(ctx: &Ctx) -> Result<()> {
+/// Publish workspace crates for a release without verification builds.
+///
+/// # Errors
+/// Returns an error if publishing fails.
+pub fn publish_release(config: &PublishConfig) -> Result<()> {
     run(
         &PublishArgs {
             dry_run: false,
             delay: None,
             no_verify: true,
         },
-        ctx,
+        config,
     )
 }
 
 /// Every crate a release publishes, by name, once each of them is at
 /// `version`. A release names one version, and a crate left behind at another
 /// would reach the registry under a number nobody released.
-pub(crate) fn release_crates(version: &str) -> Result<Vec<String>> {
+///
+/// # Errors
+/// Returns an error if workspace metadata cannot be read or any publishable
+/// crate carries a version different from `version`.
+pub fn release_crates(version: &str) -> Result<Vec<String>> {
     let order = resolve_publish_order()?;
     crates_at_version(locate_versions(&order)?, version)
 }
@@ -87,12 +113,15 @@ pub(crate) fn release_crates(version: &str) -> Result<Vec<String>> {
 /// The crates among `crates` that crates.io already holds at `version`. The
 /// registry never takes a version back, so a release any of them reached is
 /// final.
-pub(crate) fn registered(ctx: &Ctx, crates: &[String], version: &str) -> Result<Vec<String>> {
-    let publish = KitharaExt::from_ctx(ctx)?.publish;
-    let http_timeout_secs = resolve_http_timeout_secs(&publish)?;
+///
+/// # Errors
+/// Returns an error if the HTTP timeout is unconfigured or the registry check
+/// fails.
+pub fn registered(config: &PublishConfig, crates: &[String], version: &str) -> Result<Vec<String>> {
+    let http_timeout_secs = resolve_http_timeout_secs(config)?;
     let mut held = Vec::new();
     for name in crates {
-        if registry_has(name, Some(version), &publish.user_agent, http_timeout_secs)? {
+        if registry_has(name, Some(version), &config.user_agent, http_timeout_secs)? {
             held.push(name.clone());
         }
     }
@@ -126,7 +155,7 @@ fn run_dry_run(order: &[String], hack_crate: &str, no_verify: bool) -> Result<()
         .target_directory;
     let verification = fresh_verification_target(target.as_std_path())?;
     let target_dir = verification
-        .path()
+        .path
         .to_str()
         .context("the verification target is not UTF-8")?;
     let args = PublishMode::DryRun { target_dir }.cargo_args(no_verify);
@@ -154,7 +183,7 @@ fn run_publish(
     let inputs = locate_publish_inputs(order)?;
     let versions = locate_versions(order)?;
     let http_timeout_secs = resolve_http_timeout_secs(publish)?;
-    let mut pace = NewCratePace::from_config(publish)?;
+    let mut pace = NewCratePace::try_from(publish)?;
 
     let mut published_count = 0usize;
     let mut last_action_was_publish = false;
@@ -220,8 +249,10 @@ struct NewCratePace {
     last: Option<Instant>,
 }
 
-impl NewCratePace {
-    fn from_config(publish: &PublishConfig) -> Result<Self> {
+impl TryFrom<&PublishConfig> for NewCratePace {
+    type Error = anyhow::Error;
+
+    fn try_from(publish: &PublishConfig) -> Result<Self> {
         let burst = publish.new_crate_burst.context(
             "ext.publish.new_crate_burst is not set; fill in the [ext.publish] section of .config/xtask.toml",
         )?;
@@ -235,7 +266,9 @@ impl NewCratePace {
             last: None,
         })
     }
+}
 
+impl NewCratePace {
     /// How long a new crate has to wait at `now` before crates.io takes it.
     fn wait(&self, now: Instant) -> Duration {
         match self.last {
@@ -299,7 +332,7 @@ fn registry_has(
     let path = version.map_or_else(|| name.to_string(), |version| format!("{name}/{version}"));
     let url = format!("https://crates.io/api/v1/crates/{path}");
     let user_agent = if configured_agent.is_empty() {
-        consts::DEFAULT_USER_AGENT
+        crate::consts::DEFAULT_USER_AGENT
     } else {
         configured_agent
     };
@@ -389,32 +422,51 @@ enum PublishMode<'a> {
     Upload(&'a str),
 }
 
+struct VerificationTarget {
+    path: PathBuf,
+}
+
+impl Drop for VerificationTarget {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+static VERIFICATION_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// Cargo checks each packaged crate against earlier ones built as registry
 /// crates. It fingerprints crates by name and version alone and reuses overlay
 /// unpacks keyed by path. A reused or lasting verification target can compile
 /// or link an earlier run's output. Every run checks in its own new directory,
 /// removed when the run ends.
-fn fresh_verification_target(target: &Path) -> Result<tempfile::TempDir> {
+fn fresh_verification_target(target: &Path) -> Result<VerificationTarget> {
     fs::create_dir_all(target).with_context(|| format!("create {}", target.display()))?;
     let target = target
         .canonicalize()
         .with_context(|| format!("resolve verification target {}", target.display()))?;
-    tempfile::Builder::new()
-        .prefix(consts::PUBLISH_VERIFICATION_DIR)
-        .tempdir_in(&target)
-        .with_context(|| format!("create a verification target in {}", target.display()))
+    let pid = std::process::id();
+    loop {
+        let seq = VERIFICATION_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = target.join(format!(
+            "{}-{pid}-{seq}",
+            crate::consts::PUBLISH_VERIFICATION_DIR
+        ));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(VerificationTarget { path: candidate }),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("create a verification target in {}", target.display())
+                });
+            }
+        }
+    }
 }
 
 impl<'a> PublishMode<'a> {
     fn cargo_args(self, no_verify: bool) -> Vec<&'a str> {
         let mut args = vec!["publish", "--allow-dirty"];
         match self {
-            // Verification compiles each package, and every compile can run
-            // cargo's daily cache gc. That gc drops the last-use row of any
-            // registry without an index directory under CARGO_HOME, which the
-            // verification overlay never has; the overlay's next last-use save
-            // then re-creates the row under a new id while the invocation still
-            // holds the old one, and cargo aborts on the mismatch.
             Self::DryRun { target_dir } => args.extend([
                 "--workspace",
                 "--dry-run",
@@ -521,7 +573,7 @@ impl PublishLockfile {
         let path = PathBuf::from("Cargo.lock");
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => Some(contents),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
         };
         Ok(Self { path, contents })
@@ -533,7 +585,7 @@ impl PublishLockfile {
                 .with_context(|| format!("restore {}", self.path.display())),
             None => match fs::remove_file(&self.path) {
                 Ok(()) => Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(err) => Err(err).with_context(|| format!("remove {}", self.path.display())),
             },
         }
@@ -783,14 +835,14 @@ mod tests {
         let target = tempfile::tempdir().expect("target");
         let physical_target = target.path().canonicalize().expect("canonical target");
         let earlier = fresh_verification_target(target.path()).expect("earlier run");
-        fs::write(earlier.path().join("libdep.rlib"), b"earlier").expect("earlier build");
+        fs::write(earlier.path.join("libdep.rlib"), b"earlier").expect("earlier build");
 
         let fresh = fresh_verification_target(target.path()).expect("fresh target");
 
-        assert_ne!(fresh.path(), earlier.path());
-        assert!(fresh.path().starts_with(&physical_target));
-        assert_eq!(fs::read_dir(fresh.path()).expect("read target").count(), 0);
-        let ended = earlier.path().to_path_buf();
+        assert_ne!(fresh.path, earlier.path);
+        assert!(fresh.path.starts_with(&physical_target));
+        assert_eq!(fs::read_dir(&fresh.path).expect("read target").count(), 0);
+        let ended = earlier.path.clone();
         drop(earlier);
         assert!(!ended.exists());
         assert!(fresh_verification_target(&target.path().join("absent")).is_ok());
@@ -804,23 +856,23 @@ mod tests {
         let second = targets.path().join("second");
         fs::create_dir(&first)?;
         fs::create_dir(&second)?;
-        let _lease = xtask::lease::PROTOCOL.hold(&first)?;
+        let _lease = crate::lease::hold(&first)?;
         let alias = targets.path().join("build");
         std::os::unix::fs::symlink(&first, &alias)?;
         let verification = fresh_verification_target(&alias)?;
-        let original = verification.path().canonicalize()?;
+        let original = verification.path.canonicalize()?;
         assert!(original.starts_with(first.canonicalize()?));
 
         let staged = targets.path().join("next-build");
         std::os::unix::fs::symlink(&second, &staged)?;
         fs::rename(&staged, &alias)?;
         assert_eq!(alias.canonicalize()?, second.canonicalize()?);
-        assert!(xtask::lease::PROTOCOL.evict(&first)?.is_none());
+        assert!(crate::lease::evict(&first)?.is_none());
         let decoy = second.join(original.file_name().context("verification target name")?);
         fs::create_dir(&decoy)?;
         fs::write(decoy.join("keep"), b"second target")?;
 
-        fs::write(verification.path().join("after-retarget"), b"first target")?;
+        fs::write(verification.path.join("after-retarget"), b"first target")?;
         assert!(
             original.join("after-retarget").is_file(),
             "verification writes must stay in the original leased directory"
@@ -1284,7 +1336,7 @@ kithara-workspace-hack = { version = \"0.0.1-alpha1\", path = \"../kithara-works
             new_crate_interval_secs: Some(600),
             ..PublishConfig::default()
         };
-        let mut pace = NewCratePace::from_config(&publish).unwrap();
+        let mut pace = NewCratePace::try_from(&publish).unwrap();
         let start = Instant::now();
         let at = |secs| start + Duration::from_secs(secs);
 
@@ -1302,7 +1354,7 @@ kithara-workspace-hack = { version = \"0.0.1-alpha1\", path = \"../kithara-works
 
     #[test]
     fn new_crate_pace_requires_config() {
-        let error = NewCratePace::from_config(&PublishConfig::default()).unwrap_err();
+        let error = NewCratePace::try_from(&PublishConfig::default()).unwrap_err();
         assert!(error.to_string().contains("new_crate_burst"), "{error}");
     }
 }

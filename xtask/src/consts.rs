@@ -5,8 +5,6 @@ use std::{
 
 pub(crate) use xtask::ci::cache_report::INPUT_LIMIT as CACHE_EVIDENCE_INPUT_LIMIT;
 
-pub(crate) const INPUT_BYTES: usize = 32 * 1024 * 1024;
-
 pub(crate) const DRAFT_FLAG: &str = "--draft";
 pub(crate) const REST_OF_DRAFT_FLAG: &str = "--rest-of-draft";
 
@@ -152,10 +150,6 @@ pub(crate) const WASM_WEBCODECS_TEST: &[&str] = &[
     "--test",
     "webcodecs_browser",
 ];
-
-pub(crate) const PATCH_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const PATCH_OPERATIONS: usize = 4096;
-pub(crate) const PATH_BYTES: usize = 4096;
 
 /// Android target triples paired with ABI names.
 pub(crate) const RUST_TARGETS: &[(&str, &str)] = &[
@@ -690,10 +684,6 @@ pub(crate) const SETS: [&str; 5] = ["iced", "masonry", "masks", "parts", "studio
 pub(crate) const STUDIO_BUDGET: &str = "crates/kithara-app/assets/ui/parity-budget.txt";
 
 pub(crate) const STUDIO_CAPTURE: &str = "KITHARA_STUDIO_CAPTURE";
-
-pub(crate) const DEFAULT_USER_AGENT: &str = "xtask-publish";
-
-pub(crate) const PUBLISH_VERIFICATION_DIR: &str = "publish-verify";
 
 pub(crate) const IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "kithara-release"),

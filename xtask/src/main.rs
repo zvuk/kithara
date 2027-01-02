@@ -1,8 +1,13 @@
+use anyhow::Context as _;
 use clap::{Parser, Subcommand};
-use kithara_devtools::{CoreCommand, Ctx, lint::LintCommand, stress::StressCommand};
+use kithara_devtools::{
+    CoreCommand, Ctx,
+    lint::LintCommand,
+    publish::{self, PublishArgs},
+    stress::StressCommand,
+};
 
 mod affected;
-mod agent_hook;
 mod android;
 mod apple;
 mod apple_docgen;
@@ -18,7 +23,6 @@ mod miri;
 mod mutants;
 mod parity;
 mod platform_targets;
-mod publish;
 mod release;
 mod self_cache;
 use kithara_devtools::cargo::sysroot;
@@ -33,7 +37,6 @@ use apple::AppleCommand;
 use ci::CiArgs;
 use mutants::MutantsArgs;
 use parity::ParityArgs;
-use publish::PublishArgs;
 use release::ReleaseArgs;
 use self_cache::SelfCacheArgs;
 use wasm::WasmCommand;
@@ -142,7 +145,7 @@ fn work() -> anyhow::Result<()> {
         self_cache::lease_current()?
     };
     match &cli.command {
-        Command::AgentHook => return agent_hook::run(),
+        Command::AgentHook => return run_agent_hook(),
         Command::SelfCache(args) => return self_cache::run(args),
         Command::Ci(args) if ci::is_standalone(args) => return ci::run_standalone(args),
         _ => {}
@@ -169,11 +172,13 @@ fn work() -> anyhow::Result<()> {
         Command::Miri(ref args) => miri::run(args, &ctx),
         #[cfg(unix)]
         Command::MeasureChild(ref args) => measure_child::run(args),
-        Command::Publish(ref args) => publish::run(args, &ctx),
+        Command::Publish(ref args) => {
+            publish::run(args, &config::KitharaExt::from_ctx(&ctx)?.publish)
+        }
         Command::Mutants(ref args) => mutants::run(args, &ctx),
         Command::Parity(ref args) => parity::run(args, &ctx),
         Command::Release(ref args) => release::run(args, &ctx),
-        Command::AgentHook => agent_hook::run(),
+        Command::AgentHook => run_agent_hook(),
         Command::SelfCache(ref args) => self_cache::run(args),
         Command::Core(CoreCommand::Stress {
             command: StressCommand::Run(args),
@@ -184,6 +189,15 @@ fn work() -> anyhow::Result<()> {
             kithara_devtools::run_with_plugins(&cmd, &ctx, &platform_targets::registry())
         }
     }
+}
+
+fn run_agent_hook() -> anyhow::Result<()> {
+    let root = std::env::current_dir().context("resolve agent hook working directory")?;
+    let root = std::fs::canonicalize(&root)
+        .with_context(|| format!("resolve agent hook root {}", root.display()))?;
+    let ext = config::KitharaExt::load(&root)?;
+    let config = ext.agent_hook()?;
+    kithara_devtools::agent_hook::run(&root, config)
 }
 
 #[cfg(test)]
