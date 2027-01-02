@@ -1166,6 +1166,61 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
     serde_json::json!({"synthetic_aligned": aligned, "synthetic_shifted_20ms": negative})
 }
 
+fn publish_queue_other_stem(dir: &std::path::Path, samples: &[f32]) -> io::Result<String> {
+    let bytes: Vec<u8> = samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let sha = crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(samples);
+    let path = dir.join(format!("{sha}.f32le"));
+    if path.exists() {
+        let existing = std::fs::read(&path)?;
+        if existing != bytes {
+            return Err(io::Error::other(format!(
+                "corrupted or truncated existing queue stem sidecar: {}",
+                path.display()
+            )));
+        }
+        return Ok(sha);
+    }
+    std::fs::write(&path, &bytes)?;
+    Ok(sha)
+}
+
+#[kithara::test(native)]
+fn real_music_phase_queue_stem_publication_rejects_truncated_sidecar() {
+    let dir = kithara_test_utils::TestTempDir::new();
+    let samples = [0.25_f32, -0.25_f32, 0.5_f32, -0.5_f32];
+    let sha = publish_queue_other_stem(dir.path(), &samples).expect("initial stem publish");
+    assert_eq!(
+        publish_queue_other_stem(dir.path(), &samples).expect("idempotent publish"),
+        sha
+    );
+    std::fs::write(dir.path().join(format!("{sha}.f32le")), b"short").expect("truncate sidecar");
+    assert!(publish_queue_other_stem(dir.path(), &samples).is_err());
+}
+
+fn queue_licensed_corpus_status(
+    annotated_transitions: usize,
+    qualified_transitions: usize,
+    total_transitions: usize,
+) -> &'static str {
+    match annotated_transitions {
+        0 => "not run",
+        count if count < total_transitions => "incomplete",
+        _ if qualified_transitions == total_transitions => "passed",
+        _ => "failed",
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_queue_corpus_status_requires_complete_matching_annotations() {
+    assert_eq!(queue_licensed_corpus_status(0, 0, 4), "not run");
+    assert_eq!(queue_licensed_corpus_status(2, 2, 4), "incomplete");
+    assert_eq!(queue_licensed_corpus_status(4, 3, 4), "failed");
+    assert_eq!(queue_licensed_corpus_status(4, 4, 4), "passed");
+}
+
 fn queue_phase(
     spec: &ReferenceSpec<'_>,
     refs: &[Option<VoiceReference>],
@@ -1177,6 +1232,8 @@ fn queue_phase(
     let notes = phase_notes();
     let references: Vec<_> = refs.iter().map(Option::as_ref).collect();
     let mut transitions = Vec::new();
+    let mut annotated_transitions = 0_usize;
+    let mut qualified_transitions = 0_usize;
     for (index, pair) in spec.voices.windows(2).enumerate() {
         let start = spec
             .capture
@@ -1218,19 +1275,37 @@ fn queue_phase(
                 "planned_entry_seconds": entry_boundary(&pair[i]).as_secs_f64(),
                 "consumed_at_overlap_seconds": slice.source.position_at(offset).expect("source time").as_secs_f64(),
                 "annotation_source": inputs[i].map(|n| &n.provenance),
+                "annotation_profile": inputs[i].map(|n| n.profile),
+                "annotation_attacks": inputs[i].map(|n| &n.attacks),
             })
         });
         let start = usize::try_from(range.start).expect("overlap start");
         let end = usize::try_from(range.end).expect("overlap end");
         let master = &data.pcm.as_chunks::<2>().0[start..end];
+        let others =
+            [0, 1].map(|i| mix_voice_references(spec, &references, range.clone(), Some(index + i)));
+        let other_pcm_sha256 = [0, 1].map(|i| {
+            let sha = crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(&others[i]);
+            if !notes.is_empty()
+                && let Some(dir) = std::env::var_os("KITHARA_AUDIO_ARTIFACT_DIR")
+                && let Err(error) =
+                    publish_queue_other_stem(&std::path::PathBuf::from(dir), &others[i])
+            {
+                failures.push(format!(
+                    "transition {index} side {i} stem publication failed: {error}"
+                ));
+            }
+            sha
+        });
         let stems = [0, 1].map(|i| {
-            let others = mix_voice_references(spec, &references, range.clone(), Some(index + i));
             master
                 .iter()
-                .zip(others.as_chunks::<2>().0)
+                .zip(others[i].as_chunks::<2>().0)
                 .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
                 .collect::<Vec<_>>()
         });
+        let overlap_start = range.start;
+        let overlap_end = range.end;
         let [observed, shifted] = measure_with_twin(
             RATE,
             range,
@@ -1242,6 +1317,13 @@ fn queue_phase(
             }),
         );
         let discriminated = observed.discriminates_20ms(&shifted);
+        let transition_annotated = inputs[0].is_some() && inputs[1].is_some();
+        if transition_annotated {
+            annotated_transitions += 1;
+            if discriminated {
+                qualified_transitions += 1;
+            }
+        }
         if !notes.is_empty() && !discriminated {
             failures.push(format!(
                 "transition {index} lacks qualified phase or a measured +20 ms displacement"
@@ -1249,16 +1331,31 @@ fn queue_phase(
         }
         transitions.push(serde_json::json!({
             "request": frame(data.next_requests[index].1), "coordinates": coordinates,
+            "overlap_frames": {"start": overlap_start, "end": overlap_end},
+            "other_pcm_sha256": other_pcm_sha256,
+            "first_host_beat": first,
             "host_beats": beats, "observed": observed, "shifted_20ms": shifted,
             "host_controls": host_phase_controls(grid, first - 16),
             "shift_discriminated": discriminated,
         }));
     }
     assert_eq!(transitions.len(), 4);
+    let licensed_corpus = queue_licensed_corpus_status(
+        annotated_transitions,
+        qualified_transitions,
+        transitions.len(),
+    );
     serde_json::json!({
         "method": "captured Master minus other native references at consumed spans",
-        "engine": "OfflineHostRender Signalsmith rate", "rate": RATE,
-        "annotations_present": !notes.is_empty(), "transitions": transitions,
+        "engine": "OfflineHostRender Signalsmith rate", "rate": RATE, "channels": 2,
+        "inputs": REAL_SOURCES,
+        "master_pcm_sha256": crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(&data.pcm),
+        "output_pcm_sha256": crate::real_music_phase_oracle::artifacts::pcm_f32_sha256_hex(&data.output),
+        "annotations_present": !notes.is_empty(),
+        "annotated_transitions": annotated_transitions,
+        "qualified_transitions": qualified_transitions,
+        "licensed_corpus": licensed_corpus,
+        "transitions": transitions,
         "listening": "not run", "validation-pop-mixing-matrix": "not run",
     })
 }
