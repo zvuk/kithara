@@ -370,7 +370,8 @@ where
         channels,
     )?;
     T::interpolate_typed_frame(&current[..channels], &next[..channels], fraction, output)
-        .map_err(|_| ElasticError::SampleConversion)
+        .map_err(|_| ElasticError::SampleConversion)?;
+    Ok(())
 }
 
 #[cfg(test)]
