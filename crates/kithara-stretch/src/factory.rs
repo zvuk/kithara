@@ -40,10 +40,9 @@ where
     backend_capabilities_for::<f32, S, F>(config, _rate_capabilities)
 }
 
-/// Reports capabilities for sample element `T` using the selector's compiled backend set.
+/// Reports capabilities for sample element `T` using the compiled backend set.
 /// # Errors
-/// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for incompatible
-/// fixed-port backends, a native preparation error, or the supplied adapter's error.
+/// Returns [`ElasticError`] on exact-mode rejection or preparation failure.
 pub fn backend_capabilities_for<T, S, F>(
     config: &ElasticConfig<S>,
     _rate_capabilities: F,
@@ -90,8 +89,7 @@ where
 
 /// Prepares a selected engine for sample element `T` using the compiled backend set.
 /// # Errors
-/// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for incompatible
-/// fixed-port backends, a native preparation error, or the supplied adapter's error.
+/// Returns [`ElasticError`] on exact-mode rejection or preparation failure.
 pub fn build_engine_for<T, S, F>(
     config: ElasticConfig<S>,
     _rate_engine: F,

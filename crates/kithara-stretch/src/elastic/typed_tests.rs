@@ -24,7 +24,6 @@ mod suite {
     fn unused_caps<S>(_: &ElasticConfig<S>) -> Result<crate::ElasticCapabilities, ElasticError> {
         Err(ElasticError::EnginePreparation("unused rate adapter"))
     }
-
     fn unused_engine<T, S>(
         _: ElasticConfig<S>,
     ) -> Result<Box<dyn crate::ElasticEngine<T>>, ElasticError> {
@@ -67,10 +66,11 @@ mod suite {
 
         let mut engine =
             build_engine_for::<Sample<T>, _, _>(config, unused_engine).expect("engine");
-        let source = raw.map(|value| Sample::<T>::new(value).expect("valid sample"));
-        let mut output = [Sample::<T>::silence().expect("silence"); 6];
-        let req = ElasticRequest::new(3, 3).expect("unity");
-        engine.process(req, &source, &mut output).expect("copy");
+        let source = raw.map(|v| Sample::<T>::new(v).expect("s"));
+        let mut output = [Sample::<T>::silence().expect("s"); 6];
+        engine
+            .process(ElasticRequest::new(3, 3).expect("u"), &source, &mut output)
+            .expect("copy");
         assert_eq!(output, source);
         let drain = engine.flush(&mut output).expect("flush");
         assert_eq!((drain.frames(), drain.complete()), (0, true));
@@ -80,26 +80,19 @@ mod suite {
     #[cfg(feature = "stretch-identity")]
     #[kithara::test]
     fn identity_preserves_exact_codes_across_all_builtin_sample_types() {
+        let e = f64::EPSILON;
         assert_identity_exact::<f32>([0.0, -0.5, 0.25, f32::from_bits(1), 0.75, -0.125]);
-        assert_identity_exact::<f64>([
-            1.0,
-            1.0 + f64::EPSILON,
-            1.0 + 2.0 * f64::EPSILON,
-            -1.0,
-            -1.0 - f64::EPSILON,
-            0.5 + f64::EPSILON,
-        ]);
+        assert_identity_exact::<f64>([1.0, 1.0 + e, 1.0 + 2.0 * e, -1.0, -1.0 - e, 0.5 + e]);
         macro_rules! check_int_id {
             ($($ty:ty => $min:expr, $max:expr);+ $(;)?) => {
                 $(assert_identity_exact::<$ty>([$min, $min + 1, $max / 2, $max / 2 + 1, $max - 1, $max]);)+
             };
         }
         check_int_id!(
-            i8 => i8::MIN, i8::MAX; u8 => 0, u8::MAX;
-            i16 => i16::MIN, i16::MAX; u16 => 0, u16::MAX;
-            I24 => I24::MIN, I24::MAX; U24 => 0, U24::MAX;
-            i32 => i32::MIN, i32::MAX; u32 => 0, u32::MAX;
-            i64 => i64::MIN, i64::MAX; u64 => 0, u64::MAX;
+            i8 => i8::MIN, i8::MAX; u8 => 0, u8::MAX; i16 => i16::MIN, i16::MAX;
+            u16 => 0, u16::MAX; I24 => I24::MIN, I24::MAX; U24 => 0, U24::MAX;
+            i32 => i32::MIN, i32::MAX; u32 => 0, u32::MAX; i64 => i64::MIN, i64::MAX;
+            u64 => 0, u64::MAX;
         );
     }
 
@@ -133,24 +126,22 @@ mod suite {
             })
         };
         assert_eq!(
-            backend_capabilities_for::<Sample<f64>, _, _>(&exact, unused_caps),
-            expect_err(SampleFormat::F64)
-        );
-        assert_eq!(
-            backend_capabilities_for::<Sample<i32>, _, _>(&exact, unused_caps),
-            expect_err(SampleFormat::of::<i32>())
-        );
-        assert_eq!(
-            backend_capabilities_for::<Sample<i64>, _, _>(&exact, unused_caps),
-            expect_err(SampleFormat::of::<i64>())
-        );
-        assert_eq!(
-            build_engine_for::<Sample<f64>, _, _>(
-                cfg(ElasticPrecisionPolicy::Exact),
-                unused_engine
+            (
+                backend_capabilities_for::<Sample<f64>, _, _>(&exact, unused_caps),
+                backend_capabilities_for::<Sample<i32>, _, _>(&exact, unused_caps),
+                backend_capabilities_for::<Sample<i64>, _, _>(&exact, unused_caps),
+                build_engine_for::<Sample<f64>, _, _>(
+                    cfg(ElasticPrecisionPolicy::Exact),
+                    unused_engine
+                )
+                .err(),
+            ),
+            (
+                expect_err(SampleFormat::F64),
+                expect_err(SampleFormat::of::<i32>()),
+                expect_err(SampleFormat::of::<i64>()),
+                expect_err(SampleFormat::F64).err(),
             )
-            .err(),
-            expect_err(SampleFormat::F64).err()
         );
         let f32_caps =
             backend_capabilities_for::<Sample<f32>, _, _>(&exact, unused_caps).expect("f32");
@@ -178,28 +169,31 @@ mod suite {
 
         let mut engine = build_engine_for::<Sample<f64>, _, _>(adapt, unused_engine).expect("ad");
         assert_eq!(engine.capabilities(), f64_caps);
-        let (lat_in, lat_out) = (f64_caps.latency().first(), f64_caps.latency().second());
+        let (li, lo) = (f64_caps.latency().first(), f64_caps.latency().second());
         let silence = Sample::<f64>::silence().expect("s");
         let sine = |n: usize, step: f64| -> Vec<Sample<f64>> {
             (0..n)
                 .map(|i| {
-                    Sample::new((f64::from(u32::try_from(i % 256).expect("i")) * step).sin() * 0.5)
-                        .expect("f")
+                    let t = f64::from(u32::try_from(i % 256).expect("i")) * step;
+                    Sample::new(t.sin() * 0.5).expect("f")
                 })
                 .collect()
         };
-        let mut discard = vec![silence; lat_out * 2];
-        let zero = vec![silence; lat_in * 2];
+        let (mut discard, zero, mut output, mut tail) = (
+            vec![silence; lo * 2],
+            vec![silence; li * 2],
+            vec![silence; 512],
+            vec![silence; 1024],
+        );
         engine
             .prime(
-                ElasticRequest::new(lat_out, lat_out).expect("p"),
+                ElasticRequest::new(lo, lo).expect("p"),
                 &zero,
                 &zero,
-                &sine(lat_out * 2, 0.05),
+                &sine(lo * 2, 0.05),
                 &mut discard,
             )
             .expect("prime");
-        let mut output = vec![silence; 512];
         engine
             .process(
                 ElasticRequest::new(256, 256).expect("p"),
@@ -208,8 +202,6 @@ mod suite {
             )
             .expect("proc");
         assert!(output.iter().any(|s| s.get().abs() > 1e-4));
-
-        let mut tail = vec![silence; 1024];
         let mut drained = 0;
         assert!((0..32).any(|_| {
             let step = engine.flush(&mut tail).expect("flush");

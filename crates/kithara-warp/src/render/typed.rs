@@ -19,22 +19,18 @@ use crate::{Pitch, Semitones, WarpConfig, build_engine_for};
 fn ovf<T>(v: Option<T>) -> Result<T, ElasticError> {
     v.ok_or(ElasticError::SampleCountOverflow)
 }
-
 fn cast<I, O: TryFrom<I>>(v: I) -> Result<O, ElasticError> {
     O::try_from(v).map_err(|_| ElasticError::SampleCountOverflow)
 }
-
 fn lost(requested: i64, resident: i64) -> ElasticError {
     ElasticError::SourceHistoryLost {
         requested,
         resident,
     }
 }
-
 fn prep_err(msg: &'static str) -> ElasticError {
     ElasticError::EnginePreparation(msg)
 }
-
 fn whole_frames(samples: usize, ch: usize) -> Result<usize, ElasticError> {
     if !samples.is_multiple_of(ch) {
         return Err(ElasticError::OutputSampleCount {
@@ -91,9 +87,9 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
     /// # Errors
     /// Returns [`ElasticError`] when `frame` precedes origin or is not resident.
     pub fn frame_slice(&self, frame: i64) -> Result<SampleSlice<'_, T, P>, ElasticError> {
-        let origin_i64: i64 = cast(self.origin.ok_or(ElasticError::EmptySource)?)?;
-        if frame < origin_i64 {
-            return Err(lost(frame, origin_i64));
+        let origin: i64 = cast(self.origin.ok_or(ElasticError::EmptySource)?)?;
+        if frame < origin {
+            return Err(lost(frame, origin));
         }
         let target: u64 = cast(frame)?;
         let idx = self
@@ -101,7 +97,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
             .partition_point(|p| p.meta().frame_range().end <= target);
         let page = self.pages.get(idx).ok_or(prep_err("source not resident"))?;
         let range = page.meta().frame_range();
-        if target < range.start || target >= range.end {
+        if !range.contains(&target) {
             return Err(prep_err("source not resident"));
         }
         let ch = self.channels();
@@ -172,7 +168,9 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedSourceWindow<T, P> {
         let ch = self.channels();
         let total = whole_frames(output.len(), ch)?;
         let first: i64 = cast(self.origin.ok_or(ElasticError::EmptySource)?)?;
-        let last: Option<i64> = terminal.map(|e| cast(e.saturating_sub(1))).transpose()?;
+        let last: Option<i64> = terminal
+            .map(|e| cast::<u64, i64>(e).map(|v| v - 1))
+            .transpose()?;
         let abs_speed = ovf(step.0.unsigned_abs().to_f64())? / ovf(step.1.get().to_f64())?;
         let (mut pos_num, pos_den, step_num) = align_rational(start_pos, step)?;
         let mut exhausted = false;
@@ -371,7 +369,6 @@ where
             .then(|| self.elastic.as_ref().map(|e| e.engine.capabilities()))
             .flatten()
     }
-
     /// Drains terminal elastic audio into `output`, preserving delay and drain accounting.
     /// # Errors
     /// Returns [`ElasticError`] when the active engine rejects the drain buffer.
@@ -394,19 +391,16 @@ where
             drain.complete(),
         ))
     }
-
     /// Drops whole resident pages wholly preceding `frame`.
     pub fn retire_before(&mut self, frame: u64) {
         self.window.trim_before(frame);
     }
-
     /// Appends one contiguous typed source page without copying or converting samples.
     /// # Errors
     /// Returns [`ElasticError`] on spec mismatch or discontinuous source offset.
     pub fn push_page(&mut self, chunk: Chunk<T, P>) -> Result<(), ElasticError> {
         self.window.push_page(chunk)
     }
-
     /// Renders `output_frames` into a pooled typed [`Chunk`].
     /// # Errors
     /// Returns [`ElasticError`] when frames are missing, exhausted, or rejected.
@@ -464,11 +458,9 @@ where
     /// # Errors
     /// Returns [`ElasticError`] if the active elastic engine fails to reset.
     pub fn seek(&mut self, frame: u64) -> Result<(), ElasticError> {
-        self.cursor = (u128::from(frame), NonZeroU128::MIN);
-        self.reverse_exhausted = false;
+        (self.cursor, self.reverse_exhausted) = ((u128::from(frame), NonZeroU128::MIN), false);
         self.reset_elastic_state()
     }
-
     /// Updates pitch and keylock controls transactionally.
     /// # Errors
     /// Returns [`ElasticError`] on unsupported backend or exact-mode rejection.
@@ -492,7 +484,6 @@ where
         }
         Ok(())
     }
-
     /// Updates playback speed. Positive values play forward; negative values play in reverse.
     /// # Errors
     /// Returns [`ElasticError::InvalidRate`] when `speed` is zero or not finite.
@@ -518,11 +509,28 @@ where
         }
         Ok(())
     }
-
     pub const fn set_terminal_source_end(&mut self, end: Option<u64>) {
         self.terminal_source_end = end;
     }
-
+    fn check_window_range(&self, start: i64, frames: usize) -> Result<(), ElasticError> {
+        if frames == 0 {
+            return Ok(());
+        }
+        let origin = self.window.origin().ok_or(ElasticError::EmptySource)?;
+        let (o64, e64): (i64, i64) = (
+            cast(origin)?,
+            cast(self.window.end().ok_or(ElasticError::EmptySource)?)?,
+        );
+        if start < o64 && !(origin == 0 && start < 0) {
+            return Err(lost(start, o64));
+        }
+        let hi = ovf(start.checked_add(cast(frames)?))?;
+        let eof: Option<i64> = self.terminal_source_end.map(cast).transpose()?;
+        if eof.map_or(hi, |e| hi.min(e)) > e64 {
+            return Err(prep_err("source not resident"));
+        }
+        Ok(())
+    }
     fn copy_window_range(
         &self,
         start: i64,
@@ -530,12 +538,11 @@ where
         len: usize,
     ) -> Result<(), ElasticError> {
         let dst = dst.get_mut(..len).ok_or(ElasticError::PoolCapacity)?;
-        let ch = self.window.channels();
         let silence = Sample::<T, P>::silence().map_err(|_| ElasticError::SampleConversion)?;
         let origin = self.window.origin().ok_or(ElasticError::EmptySource)?;
         let origin_i64: i64 = cast(origin)?;
         let eof_i64: Option<i64> = self.terminal_source_end.map(cast).transpose()?;
-        for (i, slot) in dst.chunks_exact_mut(ch).enumerate() {
+        for (i, slot) in dst.chunks_exact_mut(self.window.channels()).enumerate() {
             let frame = ovf(start.checked_add(cast(i)?))?;
             if (frame < 0 && origin == 0) || eof_i64.is_some_and(|eof| frame >= eof) {
                 slot.fill(silence);
@@ -599,6 +606,55 @@ where
         Ok(())
     }
 
+    fn warm_in_frames(&self, lat_out: usize) -> Result<usize, ElasticError> {
+        Ok((ovf(lat_out.to_f64())? * self.speed)
+            .round()
+            .to_usize()
+            .unwrap_or(1)
+            .max(1))
+    }
+
+    fn elastic_packet_out(&self, caps: ElasticCapabilities) -> Result<usize, ElasticError> {
+        let src = self
+            .config
+            .source_block_frames()
+            .get()
+            .min(caps.max_source_frames());
+        let out = crate::consts::NATIVE_PACKET_FRAMES.min(caps.max_output_frames());
+        let by_src = (ovf(src.saturating_sub(1).to_f64())? / self.speed)
+            .floor()
+            .to_usize()
+            .unwrap_or(0)
+            .min(out);
+        if by_src > 0 {
+            return Ok(by_src);
+        }
+        caps.rate_envelope()
+            .largest_request_at(self.speed, src, out)
+            .map(|r| r.output_frames())
+            .ok_or(ElasticError::InvalidRate(self.speed))
+    }
+
+    fn plan_packet(
+        &self,
+        cursor: Option<ElasticCursor>,
+        packet_out: usize,
+        caps: ElasticCapabilities,
+    ) -> Result<(ElasticRequest, i64, ElasticCursor), ElasticError> {
+        let start = match cursor {
+            Some(c) => c.continuous(),
+            None => ovf(self.cursor.0.to_f64())? / ovf(self.cursor.1.get().to_f64())?,
+        };
+        let span = ElasticSpan::try_from((
+            start..start + ovf(packet_out.to_f64())? * self.speed,
+            packet_out,
+        ))?;
+        let plan =
+            ElasticSpanPlan::new([span], cursor, caps, ElasticSpanConfig::builder().build()?)?;
+        let seg = *plan.segments().first().ok_or(ElasticError::EmptySpanPlan)?;
+        Ok((seg.request(), seg.source_start(), plan.cursor()))
+    }
+
     fn prime_elastic(
         &self,
         el: &mut ElasticState<T, P>,
@@ -607,43 +663,33 @@ where
     ) -> Result<(), ElasticError> {
         let (lat_in, lat_out) = (caps.latency().first(), caps.latency().second());
         if lat_in == 0 && lat_out == 0 {
-            el.feed = cue;
-            el.primed = true;
+            (el.feed, el.primed) = (cue, true);
             return Ok(());
         }
         let ch = self.window.channels();
-        let lat_in_i64: i64 = cast(lat_in)?;
-        let warm_in = (ovf(lat_out.to_f64())? * self.speed)
-            .round()
-            .to_usize()
-            .unwrap_or(1)
-            .max(1);
-        let (h_len, w_len, d_len) = (
+        let (lat_in_i64, warm_in) = (cast::<usize, i64>(lat_in)?, self.warm_in_frames(lat_out)?);
+        let (h, w, d) = (
             ovf(lat_in.checked_mul(ch))?,
             ovf(warm_in.checked_mul(ch))?,
             ovf(lat_out.checked_mul(ch))?,
         );
         let (hist, look) = el
             .prime
-            .get_mut(..ovf(h_len.checked_add(h_len))?)
+            .get_mut(..ovf(h.checked_add(h))?)
             .ok_or(ElasticError::PoolCapacity)?
-            .split_at_mut(h_len);
-        self.copy_window_range(cue - lat_in_i64, hist, h_len)?;
-        self.copy_window_range(cue, look, h_len)?;
-        self.copy_window_range(cue + lat_in_i64, &mut el.source, w_len)?;
-        let discard = el
-            .discard
-            .get_mut(..d_len)
-            .ok_or(ElasticError::PoolCapacity)?;
+            .split_at_mut(h);
+        self.copy_window_range(cue - lat_in_i64, hist, h)?;
+        self.copy_window_range(cue, look, h)?;
+        self.copy_window_range(cue + lat_in_i64, &mut el.source, w)?;
+        let discard = el.discard.get_mut(..d).ok_or(ElasticError::PoolCapacity)?;
         el.engine.prime(
             ElasticRequest::new(warm_in, lat_out)?,
             hist,
             look,
-            &el.source[..w_len],
+            &el.source[..w],
             discard,
         )?;
-        el.feed = ovf(cue.checked_add(cast(lat_in + warm_in)?))?;
-        el.primed = true;
+        (el.feed, el.primed) = (ovf(cue.checked_add(cast(lat_in + warm_in)?))?, true);
         Ok(())
     }
 
@@ -662,10 +708,27 @@ where
                 return Err(ElasticError::InvalidRate(self.speed));
             }
             let ch = self.window.channels();
-            let packet_out = caps
-                .max_output_frames()
-                .min(crate::consts::NATIVE_PACKET_FRAMES)
-                .max(1);
+            let packet_out = self.elastic_packet_out(caps)?;
+            let avail = el.cached_len.saturating_sub(el.cached_offset) / ch;
+            let (mut sc, mut sf, mut sp) = (el.cursor, el.feed, el.primed);
+            let (li, lo) = (caps.latency().first(), caps.latency().second());
+            for _ in 0..out_frames.saturating_sub(avail).div_ceil(packet_out) {
+                let (req, cue, nc) = self.plan_packet(sc, packet_out, caps)?;
+                if !sp {
+                    let warm = if li + lo == 0 {
+                        0
+                    } else {
+                        self.warm_in_frames(lo)?
+                    };
+                    if li + lo > 0 {
+                        let span = ovf(li.checked_add(li).and_then(|v| v.checked_add(warm)))?;
+                        self.check_window_range(cue - cast::<usize, i64>(li)?, span)?;
+                    }
+                    (sf, sp) = (ovf(cue.checked_add(cast(li + warm)?))?, true);
+                }
+                self.check_window_range(sf, req.source_frames())?;
+                (sf, sc) = (ovf(sf.checked_add(cast(req.source_frames())?))?, Some(nc));
+            }
             let mut written = 0;
             while written < output.len() {
                 let taken = el.drain_cached(&mut output[written..], ch);
@@ -673,25 +736,10 @@ where
                     written += taken;
                     continue;
                 }
-                let start = match el.cursor {
-                    Some(c) => c.continuous(),
-                    None => ovf(self.cursor.0.to_f64())? / ovf(self.cursor.1.get().to_f64())?,
-                };
-                let span = ElasticSpan::try_from((
-                    start..start + ovf(packet_out.to_f64())? * self.speed,
-                    packet_out,
-                ))?;
-                let plan = ElasticSpanPlan::new(
-                    [span],
-                    el.cursor,
-                    caps,
-                    ElasticSpanConfig::builder().build()?,
-                )?;
-                let seg = *plan.segments().first().ok_or(ElasticError::EmptySpanPlan)?;
+                let (req, cue, nc) = self.plan_packet(el.cursor, packet_out, caps)?;
                 if !el.primed {
-                    self.prime_elastic(&mut el, seg.source_start(), caps)?;
+                    self.prime_elastic(&mut el, cue, caps)?;
                 }
-                let req = seg.request();
                 let (src_len, out_len) = (
                     ovf(req.source_frames().checked_mul(ch))?,
                     ovf(packet_out.checked_mul(ch))?,
@@ -703,8 +751,10 @@ where
                     .ok_or(ElasticError::PoolCapacity)?;
                 el.engine.process(req, &el.source[..src_len], dst)?;
                 (el.cached_offset, el.cached_len) = (0, out_len);
-                el.feed = ovf(el.feed.checked_add(cast(req.source_frames())?))?;
-                el.cursor = Some(plan.cursor());
+                (el.feed, el.cursor) = (
+                    ovf(el.feed.checked_add(cast(req.source_frames())?))?,
+                    Some(nc),
+                );
             }
             Ok(())
         })();
@@ -718,15 +768,17 @@ where
 
     fn reset_elastic_state(&mut self) -> Result<(), ElasticError> {
         if let Some(el) = self.elastic.as_mut() {
-            el.primed = false;
-            el.cursor = None;
-            el.feed = 0;
-            (el.cached_offset, el.cached_len) = (0, 0);
+            (
+                el.primed,
+                el.cursor,
+                el.feed,
+                el.cached_offset,
+                el.cached_len,
+            ) = (false, None, 0, 0, 0);
             el.engine.reset()?;
         }
         Ok(())
     }
-
     fn uses_elastic(&self) -> bool {
         self.pitch.keylock() || self.pitch.shift() != Semitones::DEFAULT
     }

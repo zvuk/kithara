@@ -18,13 +18,11 @@ fn prepare_scratch<S: HasPool<f32>>(
     buf.shrink_to_fit();
     Ok(buf)
 }
-
 fn encode<T: ElasticSample>(src: &[T], dst: &mut [f32]) {
     for (out, &s) in dst[..src.len()].iter_mut().zip(src) {
         *out = s.encode_f32();
     }
 }
-
 fn decode<T: ElasticSample>(src: &[f32], dst: &mut [T]) -> Result<(), ElasticError> {
     for (out, &s) in dst.iter_mut().zip(src) {
         *out = T::decode_f32(s)?;
@@ -67,12 +65,12 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
         let inner = build_inner(config)?;
         let capabilities = inner.capabilities().with_boundary(boundary);
         let lat = capabilities.latency();
-        let prime_frames = lat
-            .first()
-            .checked_add(lat.first())
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let prime_samples = capabilities.samples(prime_frames)?;
-        let warm_frames = (lat
+        let prime_samples = capabilities.samples(
+            lat.first()
+                .checked_add(lat.first())
+                .ok_or(ElasticError::SampleCountOverflow)?,
+        )?;
+        let warm = (lat
             .second()
             .to_f64()
             .ok_or(ElasticError::SampleCountOverflow)?
@@ -80,15 +78,13 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> AdaptedElastic<E, T> {
         .ceil()
         .to_usize()
         .ok_or(ElasticError::SampleCountOverflow)?;
-        let src_samples =
-            capabilities.samples(capabilities.max_source_frames().max(warm_frames))?;
-        let out_samples =
-            capabilities.samples(capabilities.max_output_frames().max(lat.second()))?;
+        let src = capabilities.samples(capabilities.max_source_frames().max(warm))?;
+        let out = capabilities.samples(capabilities.max_output_frames().max(lat.second()))?;
         Ok(Self {
             capabilities,
             inner,
-            source_scratch: prepare_scratch(&pools, src_samples)?,
-            output_scratch: prepare_scratch(&pools, out_samples)?,
+            source_scratch: prepare_scratch(&pools, src)?,
+            output_scratch: prepare_scratch(&pools, out)?,
             prime_scratch: prepare_scratch(&pools, prime_samples)?,
             _sample: PhantomData,
         })
@@ -125,17 +121,12 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
     fn prime(
         &mut self,
         request: ElasticRequest,
-        source_history: &[T],
-        source_lookahead: &[T],
+        hist: &[T],
+        look: &[T],
         source: &[T],
-        discarded_output: &mut [T],
+        discard: &mut [T],
     ) -> Result<(), ElasticError> {
-        let (h, l, s, d) = (
-            source_history.len(),
-            source_lookahead.len(),
-            source.len(),
-            discarded_output.len(),
-        );
+        let (h, l, s, d) = (hist.len(), look.len(), source.len(), discard.len());
         self.capabilities.validate_prime(request, h, l, s, d)?;
         let total = h.checked_add(l).ok_or(ElasticError::SampleCountOverflow)?;
         if s > self.source_scratch.len()
@@ -144,8 +135,8 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
         {
             return Err(ElasticError::PoolCapacity);
         }
-        encode(source_history, &mut self.prime_scratch[..h]);
-        encode(source_lookahead, &mut self.prime_scratch[h..total]);
+        encode(hist, &mut self.prime_scratch[..h]);
+        encode(look, &mut self.prime_scratch[h..total]);
         encode(source, &mut self.source_scratch);
         self.inner.prime(
             request,
@@ -154,7 +145,7 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
             &self.source_scratch[..s],
             &mut self.output_scratch[..d],
         )?;
-        decode(&self.output_scratch[..d], discarded_output)
+        decode(&self.output_scratch[..d], discard)
     }
 
     fn process(
@@ -180,7 +171,6 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
     fn reset(&mut self) -> Result<(), ElasticError> {
         self.inner.reset()
     }
-
     fn set_pitch(&mut self, scale: f64) -> Result<(), ElasticError> {
         self.inner.set_pitch(scale)
     }

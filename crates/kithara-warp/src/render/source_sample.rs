@@ -252,6 +252,9 @@ where
             resident: first,
         });
     }
+    if last.is_some_and(|last| source > last) {
+        return Err(ElasticError::EmptySource);
+    }
     let sample_frame = |offset: i64| {
         let frame = source
             .checked_add(offset)

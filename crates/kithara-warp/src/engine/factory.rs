@@ -22,10 +22,8 @@ where
 }
 
 /// Reports capabilities of the selected engine for sample element `T`.
-///
 /// # Errors
-/// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for incompatible
-/// fixed-port backends, or returns the backend preparation error.
+/// Returns [`ElasticError`] when exact admission or backend preparation fails.
 pub fn backend_capabilities_for<T, S>(
     config: &ElasticConfig<S>,
 ) -> Result<ElasticCapabilities, ElasticError>
@@ -50,11 +48,9 @@ where
     })
 }
 
-/// Prepares the selected engine for sample element `T`, including dependency-unified backends.
-///
+/// Prepares the selected engine for sample element `T`.
 /// # Errors
-/// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode for incompatible
-/// fixed-port backends, or returns the backend preparation error.
+/// Returns [`ElasticError`] when exact admission or backend preparation fails.
 pub fn build_engine_for<T, S>(
     config: ElasticConfig<S>,
 ) -> Result<Box<dyn ElasticEngine<T>>, ElasticError>
@@ -92,10 +88,8 @@ where
 }
 
 /// Prepares the typed varispeed engine for sample element `T`.
-/// A selected backend without rate support preserves unity spans.
-///
 /// # Errors
-/// Returns an error when the configured shape cannot be prepared.
+/// Returns [`ElasticError`] when the configured shape cannot be prepared.
 pub fn build_varispeed_engine_for<T, S>(
     config: ElasticConfig<S>,
 ) -> Result<Box<dyn ElasticEngine<T>>, ElasticError>

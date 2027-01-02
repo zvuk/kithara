@@ -33,22 +33,17 @@ impl SampleFormat {
         const F32_SIG: u16 = 24;
         const F64_BITS: u16 = 64;
         const F64_SIG: u16 = 53;
-
         match (self.domain, target.domain) {
-            (SampleDomain::Float, SampleDomain::Float) => self.bit_depth > target.bit_depth,
-            (SampleDomain::SignedInt | SampleDomain::UnsignedInt, SampleDomain::Float) => {
-                let sig = match target.bit_depth {
-                    F32_BITS => F32_SIG,
-                    F64_BITS => F64_SIG,
-                    _ => 0,
-                };
-                self.bit_depth > sig
-            }
             (SampleDomain::Float, SampleDomain::SignedInt | SampleDomain::UnsignedInt) => true,
-            (
-                SampleDomain::SignedInt | SampleDomain::UnsignedInt,
-                SampleDomain::SignedInt | SampleDomain::UnsignedInt,
-            ) => self.bit_depth > target.bit_depth,
+            (SampleDomain::SignedInt | SampleDomain::UnsignedInt, SampleDomain::Float) => {
+                self.bit_depth
+                    > match target.bit_depth {
+                        F32_BITS => F32_SIG,
+                        F64_BITS => F64_SIG,
+                        _ => 0,
+                    }
+            }
+            _ => self.bit_depth > target.bit_depth,
         }
     }
 }
@@ -125,17 +120,14 @@ impl ElasticBoundary {
             egress,
         }
     }
-
     #[must_use]
     pub const fn native(format: SampleFormat) -> Self {
         Self::parts(format, format, false, None, None)
     }
-
     #[must_use]
     pub const fn fixed_native(format: SampleFormat) -> Self {
         Self::parts(format, format, true, None, None)
     }
-
     /// Resolves admission for a fixed-port backend under `policy`.
     /// # Errors
     /// Returns [`ElasticError::UnsupportedSampleFormat`] in exact mode when formats differ.
@@ -161,18 +153,15 @@ impl ElasticBoundary {
             )),
         }
     }
-
     #[must_use]
     pub const fn conversion_count(self) -> usize {
         (if self.ingress.is_some() { 1 } else { 0 }) + (if self.egress.is_some() { 1 } else { 0 })
     }
-
     #[must_use]
     pub const fn is_narrowing(self) -> bool {
         matches!(self.ingress, Some(c) if c.is_narrowing())
             || matches!(self.egress, Some(c) if c.is_narrowing())
     }
-
     #[must_use]
     pub const fn requires_conversion(self) -> bool {
         self.ingress.is_some() || self.egress.is_some()
@@ -182,15 +171,12 @@ impl ElasticBoundary {
 /// Sample element carried across an [`crate::ElasticEngine`] boundary.
 pub trait ElasticSample: Copy + Send + Sync + 'static {
     const FORMAT: SampleFormat;
-
     /// Converts an `f32` value from a single-precision port into this sample type.
     /// # Errors
     /// Returns [`ElasticError::SampleConversion`] if `value` is not finite or rejected.
     fn decode_f32(value: f32) -> Result<Self, ElasticError>;
-
     /// Converts this sample into an `f32` value for a single-precision audio port.
     fn encode_f32(self) -> f32;
-
     /// Returns physical silence for this sample type.
     /// # Errors
     /// Returns [`ElasticError::SampleConversion`] if the policy rejects silence.
@@ -199,36 +185,27 @@ pub trait ElasticSample: Copy + Send + Sync + 'static {
 
 impl ElasticSample for f32 {
     const FORMAT: SampleFormat = SampleFormat::F32;
-    #[inline]
     fn decode_f32(value: f32) -> Result<Self, ElasticError> {
         Ok(value)
     }
-    #[inline]
     fn encode_f32(self) -> f32 {
         self
     }
-    #[inline]
     fn silence() -> Result<Self, ElasticError> {
         Ok(0.0)
     }
 }
 
-macro_rules! impl_float_elastic_sample {
+macro_rules! impl_sample_codec {
     ($ty:ty, $fmt:expr, $decode:expr, $encode:expr) => {
         impl<P: SamplePolicy<$ty> + Send + Sync + 'static> ElasticSample for Sample<$ty, P> {
             const FORMAT: SampleFormat = $fmt;
-            #[inline]
             fn decode_f32(value: f32) -> Result<Self, ElasticError> {
-                if !value.is_finite() {
-                    return Err(ElasticError::SampleConversion);
-                }
-                Self::sanitize($decode(value)).map_err(|_| ElasticError::SampleConversion)
+                $decode(value)
             }
-            #[inline]
             fn encode_f32(self) -> f32 {
-                $encode(self.get())
+                $encode(self)
             }
-            #[inline]
             fn silence() -> Result<Self, ElasticError> {
                 Self::silence().map_err(|_| ElasticError::SampleConversion)
             }
@@ -236,12 +213,32 @@ macro_rules! impl_float_elastic_sample {
     };
 }
 
-impl_float_elastic_sample!(f32, SampleFormat::F32, |v: f32| v, |v: f32| v);
-impl_float_elastic_sample!(f64, SampleFormat::F64, f64::from, |v: f64| {
-    v.clamp(f64::from(-f32::MAX), f64::from(f32::MAX))
+fn decode_float<T: SampleRepr, P: SamplePolicy<T>>(
+    value: f32,
+    map: fn(f32) -> T::Raw,
+) -> Result<Sample<T, P>, ElasticError> {
+    if !value.is_finite() {
+        return Err(ElasticError::SampleConversion);
+    }
+    Sample::sanitize(map(value)).map_err(|_| ElasticError::SampleConversion)
+}
+
+impl_sample_codec!(
+    f32,
+    SampleFormat::F32,
+    |v| decode_float(v, |x| x),
+    |s: Self| s.get()
+);
+impl_sample_codec!(
+    f64,
+    SampleFormat::F64,
+    |v| decode_float(v, f64::from),
+    |s: Self| s
+        .get()
+        .clamp(f64::from(-f32::MAX), f64::from(f32::MAX))
         .to_f32()
         .unwrap_or(0.0)
-});
+);
 
 fn int_scale<T: IntSample>() -> f64 {
     const RADIX: f64 = 2.0;
@@ -271,23 +268,7 @@ fn f32_to_int<T: IntSample, P: SamplePolicy<T>>(value: f32) -> Result<Sample<T, 
 
 macro_rules! impl_int_elastic_sample {
     ($($ty:ty),+ $(,)?) => {
-        $(
-            impl<P: SamplePolicy<$ty> + Send + Sync + 'static> ElasticSample for Sample<$ty, P> {
-                const FORMAT: SampleFormat = SampleFormat::of::<$ty>();
-                #[inline]
-                fn decode_f32(value: f32) -> Result<Self, ElasticError> {
-                    f32_to_int::<$ty, P>(value)
-                }
-                #[inline]
-                fn encode_f32(self) -> f32 {
-                    int_to_f32::<$ty, P>(self)
-                }
-                #[inline]
-                fn silence() -> Result<Self, ElasticError> {
-                    Self::silence().map_err(|_| ElasticError::SampleConversion)
-                }
-            }
-        )+
+        $(impl_sample_codec!($ty, SampleFormat::of::<$ty>(), f32_to_int::<$ty, P>, int_to_f32::<$ty, P>);)+
     };
 }
 
