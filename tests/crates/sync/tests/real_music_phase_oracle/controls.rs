@@ -299,63 +299,80 @@ fn real_music_phase_marker_profile_remains_frame_exact(#[case] rate: u32) {
     assert_eq!(failures(1).len(), beats.len());
 }
 
+fn require_adverse_rejection(profile: &str, case: &str, failures: &[String]) -> Result<(), String> {
+    if failures.is_empty() {
+        Err(format!(
+            "{profile} accepted adverse control `{case}` with zero failures"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 #[kithara::test(native)]
 #[case::cd_rate(44_100)]
 #[case::render_rate(48_000)]
-fn real_music_phase_estimated_profile_cannot_establish_independent_host_verdict(#[case] rate: u32) {
+fn real_music_phase_estimated_profile_fails_adverse_rejection_contract(#[case] rate: u32) {
     let rate_frames = usize::try_from(rate).expect("sample rate fits usize");
     let delay = rate_frames / 50;
     let pulses = cochlea_pulses(rate, 127.0);
 
     let antiphase: Vec<f32> = pulses.iter().map(|&sample| -sample).collect();
-    assert!(
-        synchronization_failures(
+    let antiphase_red = require_adverse_rejection(
+        "estimated_synchronization_failures",
+        "cross-deck-antiphase",
+        &synchronization_failures(
             "estimated-antiphase",
             &[&pulses, &antiphase],
             1,
             rate,
-            127.0
-        )
-        .is_empty(),
-        "estimated profile cannot distinguish cross-deck polarity inversion"
-    );
+            127.0,
+        ),
+    )
+    .expect_err("estimated profile must fail the antiphase adverse-rejection contract");
+    eprintln!("REAL_MUSIC_PHASE_ESTIMATED_RED[{rate}]: {antiphase_red}");
 
     let shifted_both = [vec![0.0_f32; delay], pulses].concat();
-    assert!(
-        synchronization_failures(
+    let shifted_red = require_adverse_rejection(
+        "estimated_synchronization_failures",
+        "both-decks-shifted-20ms-vs-host",
+        &synchronization_failures(
             "estimated-both-shifted-20ms",
             &[&shifted_both, &shifted_both],
             1,
             rate,
             127.0,
-        )
-        .is_empty(),
-        "estimated profile has no Host timeline and passes both decks shifted +20 ms"
-    );
+        ),
+    )
+    .expect_err("estimated profile must fail the Host-shift adverse-rejection contract");
+    eprintln!("REAL_MUSIC_PHASE_ESTIMATED_RED[{rate}]: {shifted_red}");
 
     let hats = hat_pulse_train(rate);
-    assert!(
-        marked_synchronization_failures("fullband-hats", &[&hats, &hats], 1, rate, 120.0)
-            .is_empty(),
-        "full-band markers treat 16 kHz hats as valid beat truth"
-    );
+    let hats_red = require_adverse_rejection(
+        "fullband_marked_synchronization_failures",
+        "16khz-hats-without-kick-or-snare",
+        &marked_synchronization_failures("fullband-hats", &[&hats, &hats], 1, rate, 120.0),
+    )
+    .expect_err("full-band markers must fail the hats-without-percussion rejection contract");
+    eprintln!("REAL_MUSIC_PHASE_ESTIMATED_RED[{rate}]: {hats_red}");
 
     let mut kick_ref = ControlDeck::new(rate, Percussion::Kick, 16);
     kick_ref.render(0);
     let mut kick_shifted = ControlDeck::new(rate, Percussion::Kick, 16);
     kick_shifted.render(delay);
-    assert_eq!(
-        kick_shifted.check(&kick_shifted).windows[0].verdict,
-        Verdict::Failed
-    );
+    let shifted_report = kick_shifted.check(&kick_shifted);
+    assert!(!shifted_report.complete);
+    assert_eq!(shifted_report.windows[0].verdict, Verdict::Failed);
 
     let mut kick_antiphase = ControlDeck::new(rate, Percussion::Kick, 16);
     kick_antiphase.render(0);
     for frame in &mut kick_antiphase.pcm {
         *frame = [-frame[0], -frame[1]];
     }
+    let antiphase_report = kick_ref.check(&kick_antiphase);
+    assert!(!antiphase_report.complete);
     assert_eq!(
-        kick_ref.check(&kick_antiphase).windows[0].verdict,
+        antiphase_report.windows[0].verdict,
         Verdict::Indeterminate("opposite kick polarity across decks")
     );
 
@@ -365,6 +382,7 @@ fn real_music_phase_estimated_profile_cannot_establish_independent_host_verdict(
         let mut hat_deck = ControlDeck::new(rate, profile, 16);
         hat_deck.hats();
         let report = ref_deck.check(&hat_deck);
+        assert!(!report.complete);
         assert!(report.windows[0].sides[1].candidates.is_empty());
         assert!(matches!(
             report.windows[0].verdict,

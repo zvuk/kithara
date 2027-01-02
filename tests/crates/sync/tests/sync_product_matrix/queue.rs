@@ -1166,6 +1166,27 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
     serde_json::json!({"synthetic_aligned": aligned, "synthetic_shifted_20ms": negative})
 }
 
+fn queue_licensed_corpus_status(
+    annotated_transitions: usize,
+    qualified_transitions: usize,
+    total_transitions: usize,
+) -> &'static str {
+    match annotated_transitions {
+        0 => "not run",
+        count if count < total_transitions => "incomplete",
+        _ if qualified_transitions == total_transitions => "passed",
+        _ => "failed",
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_queue_corpus_status_requires_complete_matching_annotations() {
+    assert_eq!(queue_licensed_corpus_status(0, 0, 4), "not run");
+    assert_eq!(queue_licensed_corpus_status(2, 2, 4), "incomplete");
+    assert_eq!(queue_licensed_corpus_status(4, 3, 4), "failed");
+    assert_eq!(queue_licensed_corpus_status(4, 4, 4), "passed");
+}
+
 fn queue_phase(
     spec: &ReferenceSpec<'_>,
     refs: &[Option<VoiceReference>],
@@ -1177,6 +1198,8 @@ fn queue_phase(
     let notes = phase_notes();
     let references: Vec<_> = refs.iter().map(Option::as_ref).collect();
     let mut transitions = Vec::new();
+    let mut annotated_transitions = 0_usize;
+    let mut qualified_transitions = 0_usize;
     for (index, pair) in spec.voices.windows(2).enumerate() {
         let start = spec
             .capture
@@ -1242,6 +1265,13 @@ fn queue_phase(
             }),
         );
         let discriminated = observed.discriminates_20ms(&shifted);
+        let transition_annotated = inputs[0].is_some() && inputs[1].is_some();
+        if transition_annotated {
+            annotated_transitions += 1;
+            if discriminated {
+                qualified_transitions += 1;
+            }
+        }
         if !notes.is_empty() && !discriminated {
             failures.push(format!(
                 "transition {index} lacks qualified phase or a measured +20 ms displacement"
@@ -1255,12 +1285,19 @@ fn queue_phase(
         }));
     }
     assert_eq!(transitions.len(), 4);
+    let licensed_corpus = queue_licensed_corpus_status(
+        annotated_transitions,
+        qualified_transitions,
+        transitions.len(),
+    );
     serde_json::json!({
         "method": "captured Master minus other native references at consumed spans",
         "engine": "OfflineHostRender Signalsmith rate", "rate": RATE, "channels": 2,
         "inputs": REAL_SOURCES,
         "annotations_present": !notes.is_empty(),
-        "licensed_corpus": if notes.is_empty() { "not run" } else { "measured" },
+        "annotated_transitions": annotated_transitions,
+        "qualified_transitions": qualified_transitions,
+        "licensed_corpus": licensed_corpus,
         "transitions": transitions,
         "listening": "not run", "validation-pop-mixing-matrix": "not run",
     })
