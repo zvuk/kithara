@@ -346,11 +346,7 @@ async fn run_case_paced(
                     .set_mode(mode)
                     .unwrap_or_else(|e| panic!("variant switch to {mode:?} failed: {e}"));
                 current = mode;
-                if let AbrMode::Manual(target) = mode {
-                    return Some(target.get());
-                }
             }
-            None
         },
     )
     .await;

@@ -3,13 +3,12 @@
 use std::f64::consts::{PI, TAU};
 
 use kithara::{
-    abr::AbrHandle,
-    audio::{AudioControl, AudioRead, AudioSession, ChunkOutcome},
+    audio::{AudioControl, AudioRead, ChunkOutcome},
     events::EventBus,
     platform::{
         thread::paced_backoff,
         time::{Duration, sleep},
-        tokio::task::yield_now,
+        tokio::task::yield_runnable,
     },
     signal::{AudioChunk, AudioSpec, SourceSpan},
     stream::{Stream, StreamType},
@@ -442,7 +441,7 @@ pub async fn scripted_phase_scan<T, S, F>(
 ) -> ScriptedScanOutcome
 where
     T: StreamType<Events = EventBus>,
-    F: FnMut(&S) -> Option<usize>,
+    F: FnMut(&S),
 {
     assert!(
         !scenario.is_empty(),
@@ -457,7 +456,6 @@ where
             .min(max_seek_frame)
     };
 
-    let abr = audio.abr_handle();
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
@@ -473,7 +471,7 @@ where
             .seek(requested)
             .unwrap_or_else(|e| panic!("step #{i} seek to {seek_secs:.3}s failed: {e}"));
         wait_for_preload(audio, &format!("step #{i}")).await;
-        let pending_target = switch(payload);
+        switch(payload);
 
         let stop_frame = scenario
             .get(i + 1)
@@ -501,17 +499,10 @@ where
                 observed_variants.push(variant);
             }
             let frames_this_read = chunk_frames(&chunk, chan, &label);
-            let switch_pending = pending_target.is_some_and(|target| {
-                abr.as_ref().and_then(AbrHandle::current_variant_index) != Some(target)
-            });
             if let Some(p) = pace {
                 consumer_pace(p).await;
-            } else if switch_pending {
-                let chunk_duration =
-                    Duration::from_secs_f64(frames_this_read as f64 / f64::from(sine.sample_rate));
-                consumer_pace(chunk_duration).await;
             } else {
-                yield_now().await;
+                yield_runnable().await;
             }
             let window_samples = if previous.is_none() {
                 READ_FRAMES_AFTER_SEEK * chan
