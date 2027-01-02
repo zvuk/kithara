@@ -80,13 +80,16 @@ where
     ///
     /// # Errors
     /// Returns an error for an invalid output rate or buffer geometry.
-    pub fn prepare_opener(
+    pub fn prepare_opener<F>(
         &self,
         output: &OutputSnapshot,
         bus: EventBus,
         observer: Box<dyn AudioObserver>,
-        open: impl FnOnce(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + 'static,
-    ) -> Result<(ResourceLoad, CancelToken), PlayError> {
+        open: F,
+    ) -> Result<(ResourceLoad, CancelToken), PlayError>
+    where
+        F: FnOnce(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + 'static,
+    {
         let rate = output_rate(output)?;
         let track = self.geometry(output, None, None)?;
         let cancel = CancelScope::new(self.cancel.clone()).token();

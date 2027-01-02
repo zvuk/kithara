@@ -102,10 +102,11 @@ where
 {
     /// Supply a fresh lane for each load, retry, or replay.
     #[must_use]
-    pub fn opener(
-        name: impl Into<Arc<str>>,
-        open: impl Fn(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + Sync + 'static,
-    ) -> Self {
+    pub fn opener<N, F>(name: N, open: F) -> Self
+    where
+        N: Into<Arc<str>>,
+        F: Fn(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + Sync + 'static,
+    {
         Self::Opener {
             name: name.into(),
             open: Arc::new(open),
