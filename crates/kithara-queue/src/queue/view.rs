@@ -136,12 +136,6 @@ where
                 .is_some_and(|track| matches!(track.status, PlayingStatus::Playing { .. }))
     }
 
-    /// Mix settings applied by the deck's last receipt.
-    #[must_use]
-    pub const fn mix_settings(&self) -> DeckMixSettings {
-        self.deck.mix
-    }
-
     fn position_seconds(&self) -> Option<f64> {
         self.requested_position
             .or_else(|| self.track.as_ref().map(|track| track.position))
@@ -168,10 +162,17 @@ where
         })
     }
 
-    /// Latest future transition replaced before its boundary: `(superseded, replacement)`.
-    #[must_use]
-    pub const fn superseded_transition(&self) -> Option<(TrackId, TrackId)> {
-        self.deck.superseded_transition
+    delegate::delegate! {
+        to self.deck {
+            /// Mix settings applied by the deck's last receipt.
+            #[must_use]
+            #[field(mix)]
+            pub const fn mix_settings(&self) -> DeckMixSettings;
+            /// Latest future transition replaced before its boundary: `(superseded, replacement)`.
+            #[must_use]
+            #[field]
+            pub const fn superseded_transition(&self) -> Option<(TrackId, TrackId)>;
+        }
     }
 }
 

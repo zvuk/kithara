@@ -64,22 +64,6 @@ impl Player for StaleEpochTrack {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
 
-    fn apply(
-        &mut self,
-        command: Self::Command,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        self.inner.apply(command, out)
-    }
-
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        self.inner.entry(bound)
-    }
-
-    fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
-        self.inner.settle(receipt, out)
-    }
-
     fn snapshot(&self) -> Self::Snapshot {
         let mut snap = self.inner.snapshot();
         snap.mark = Some(SlotMark {
@@ -99,80 +83,59 @@ impl Player for StaleEpochTrack {
         snap
     }
 
-    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
-        self.inner.tick(now, out);
+    delegate::delegate! {
+        to self.inner {
+            fn apply(
+                &mut self,
+                command: Self::Command,
+                out: &mut Outbox<'_>,
+            ) -> Result<Option<Seq>, PlayError>;
+            fn entry(&self, bound: Bound) -> Option<SessionFrame>;
+            fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled;
+            fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>);
+        }
     }
 }
 
 impl Track for StaleEpochTrack {
-    fn admit(
-        &mut self,
-        change: TrackSettingsChange,
-        at: When<SessionFrame>,
-        out: &Outbox<'_>,
-    ) -> Result<Option<usize>, PlayError> {
-        self.inner.admit(change, at, out)
-    }
-
-    fn cue(
-        &mut self,
-        position: Position,
-        speed: SpeedCurve,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        self.inner.cue(position, speed, out)
-    }
-
-    fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>) {
-        self.inner.finish_group(result);
-    }
-
-    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
-        self.inner.lane_receipt()
-    }
-
-    fn planned(
-        &self,
-        at: SessionFrame,
-        sample_rate: NonZeroU32,
-    ) -> Result<(Position, f64), PlayError> {
-        self.inner.planned(at, sample_rate)
-    }
-
-    fn planned_end(&self, sample_rate: NonZeroU32) -> Result<Option<SessionFrame>, PlayError> {
-        self.inner.planned_end(sample_rate)
-    }
-
-    fn planned_law(&self, at: SessionFrame) -> Result<SpeedCurve, PlayError> {
-        self.inner.planned_law(at)
-    }
-
-    fn prepare_entry(&mut self, at: SessionFrame, out: &mut Outbox<'_>) -> Result<bool, PlayError> {
-        self.inner.prepare_entry(at, out)
-    }
-
-    fn prepared_speed(&self) -> Option<&SpeedCurve> {
-        self.inner.prepared_speed()
-    }
-
-    fn projected(&self) -> TrackSettings {
-        self.inner.projected()
-    }
-
-    fn seek_applied(&mut self, seq: Seq) -> Option<bool> {
-        self.inner.seek_applied(seq)
-    }
-
-    fn source_closed(&self) -> bool {
-        self.inner.source_closed()
-    }
-
-    fn source_request(&self) -> Option<Seq> {
-        self.inner.source_request()
-    }
-
-    fn wants_output(&self) -> bool {
-        self.inner.wants_output()
+    delegate::delegate! {
+        to self.inner {
+            fn admit(
+                &mut self,
+                change: TrackSettingsChange,
+                at: When<SessionFrame>,
+                out: &Outbox<'_>,
+            ) -> Result<Option<usize>, PlayError>;
+            fn cue(
+                &mut self,
+                position: Position,
+                speed: SpeedCurve,
+                out: &mut Outbox<'_>,
+            ) -> Result<Option<Seq>, PlayError>;
+            fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);
+            fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>>;
+            fn planned(
+                &self,
+                at: SessionFrame,
+                sample_rate: NonZeroU32,
+            ) -> Result<(Position, f64), PlayError>;
+            fn planned_end(
+                &self,
+                sample_rate: NonZeroU32,
+            ) -> Result<Option<SessionFrame>, PlayError>;
+            fn planned_law(&self, at: SessionFrame) -> Result<SpeedCurve, PlayError>;
+            fn prepare_entry(
+                &mut self,
+                at: SessionFrame,
+                out: &mut Outbox<'_>,
+            ) -> Result<bool, PlayError>;
+            fn prepared_speed(&self) -> Option<&SpeedCurve>;
+            fn projected(&self) -> TrackSettings;
+            fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
+            fn source_closed(&self) -> bool;
+            fn source_request(&self) -> Option<Seq>;
+            fn wants_output(&self) -> bool;
+        }
     }
 }
 

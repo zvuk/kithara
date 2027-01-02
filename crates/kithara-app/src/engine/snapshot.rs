@@ -271,24 +271,6 @@ impl DeckSnapshot {
             .filter(|duration| duration.is_finite() && *duration > 0.0)
     }
 
-    pub(crate) fn requested_position(&self) -> Option<Position> {
-        self.published
-            .as_deref()
-            .and_then(|snap| snap.requested_position)
-    }
-
-    pub(crate) fn session_frame(&self) -> Option<SessionFrame> {
-        self.published
-            .as_deref()
-            .and_then(|snap| snap.session_frame)
-    }
-
-    pub(crate) fn superseded_transition(&self) -> Option<(TrackId, TrackId)> {
-        self.published
-            .as_deref()
-            .and_then(AppQueueSnapshot::superseded_transition)
-    }
-
     pub(crate) fn sync(&self) -> Option<SyncObservation> {
         self.track().and_then(|track| track.sync)
     }
@@ -328,10 +310,21 @@ impl DeckSnapshot {
             .unwrap_or(false)
     }
 
-    pub(crate) fn track(&self) -> Option<&TrackSnapshot> {
-        self.published
-            .as_deref()
-            .and_then(|snap| snap.track.as_ref())
+    delegate::delegate! {
+        to self.published {
+            #[expr($.and_then(|snap| snap.requested_position))]
+            #[call(as_deref)]
+            pub(crate) fn requested_position(&self) -> Option<Position>;
+            #[expr($.and_then(|snap| snap.session_frame))]
+            #[call(as_deref)]
+            pub(crate) fn session_frame(&self) -> Option<SessionFrame>;
+            #[expr($.and_then(AppQueueSnapshot::superseded_transition))]
+            #[call(as_deref)]
+            pub(crate) fn superseded_transition(&self) -> Option<(TrackId, TrackId)>;
+            #[expr($.and_then(|snap| snap.track.as_ref()))]
+            #[call(as_deref)]
+            pub(crate) fn track(&self) -> Option<&TrackSnapshot>;
+        }
     }
 }
 
