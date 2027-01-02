@@ -422,6 +422,13 @@ where
     drifts
 }
 
+#[derive(Debug, Default)]
+pub struct ScriptedScanOutcome {
+    pub drifts: Vec<PhaseDrift>,
+    pub measured_variants: Vec<usize>,
+    pub seam_transitions: Vec<(usize, usize)>,
+}
+
 /// Walks `[(payload, seek_fraction)]` with one shared sine-phase anchor.
 pub async fn scripted_phase_scan<T, S, F>(
     audio: &mut LaneAudio<Stream<T>, TestPools>,
@@ -430,7 +437,7 @@ pub async fn scripted_phase_scan<T, S, F>(
     scenario: &[(S, f64)],
     pace: Option<Duration>,
     mut switch: F,
-) -> Vec<PhaseDrift>
+) -> ScriptedScanOutcome
 where
     T: StreamType<Events = EventBus>,
     F: FnMut(&S),
@@ -453,6 +460,7 @@ where
     let mut drifts: Vec<PhaseDrift> = Vec::new();
     let mut observed_variants: Vec<usize> = Vec::new();
     let mut measured_variants: Vec<usize> = Vec::new();
+    let mut seam_transitions: Vec<(usize, usize)> = Vec::new();
 
     for (i, (payload, at_frac)) in scenario.iter().enumerate() {
         let seek_frame = frame_at(*at_frac);
@@ -505,6 +513,7 @@ where
                     "{label}: wrong seek entry"
                 );
             }
+            let had_previous = previous.is_some();
             let source_seconds = check_source_continuity(
                 &mut previous,
                 span,
@@ -514,6 +523,13 @@ where
                 &label,
             );
             let variant_changed = prev_variant.is_some() && variant != prev_variant;
+            if had_previous
+                && let (Some(from), Some(to)) = (prev_variant, variant)
+                && from != to
+                && !seam_transitions.contains(&(from, to))
+            {
+                seam_transitions.push((from, to));
+            }
             prev_variant = variant;
             if consumed >= next_scan_at || variant_changed {
                 let window = chunk.samples.len().min(window_samples);
@@ -561,7 +577,11 @@ where
              (measured={measured_variants:?}, observed={observed_variants:?})",
         );
     }
-    drifts
+    ScriptedScanOutcome {
+        drifts,
+        measured_variants,
+        seam_transitions,
+    }
 }
 
 pub use crate::mock::wait_for_preload;

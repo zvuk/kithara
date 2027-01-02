@@ -283,7 +283,7 @@ async fn run_case_paced(
 
     let sine = SinePhaseSpec::default_440();
     let mut current = initial_mode;
-    let drifts = scripted_phase_scan(
+    let outcome = scripted_phase_scan(
         &mut audio,
         sine,
         total_frames_truth,
@@ -303,21 +303,40 @@ async fn run_case_paced(
     .await;
 
     if let Some((AbrMode::Manual(expected_variant), _)) = scenario.last() {
+        let expected = expected_variant.get();
         let actual = abr_handle
             .as_ref()
             .expect("HLS fixture must expose an ABR handle")
             .current_variant_index();
         assert_eq!(
             actual,
-            Some(expected_variant.get()),
+            Some(expected),
             "HLS stream must switch to requested manual variant (fixture={fixture:?} backend={backend:?} drm={drm})",
+        );
+        assert!(
+            outcome.measured_variants.contains(&expected),
+            "decoded PCM must include measured audio from variant {expected} \
+             (measured={:?}, fixture={fixture:?} backend={backend:?} drm={drm})",
+            outcome.measured_variants,
+        );
+    }
+    if matches!(
+        fixture,
+        Fixture::AacWithFlacTop | Fixture::EditListedHeV2WithFlacTop
+    ) {
+        assert!(
+            outcome.seam_transitions.contains(&(0, TOP_VARIANT)),
+            "cross-codec test must observe consecutive PCM transition 0 -> {TOP_VARIANT} \
+             without resetting continuity (transitions={:?}, fixture={fixture:?} backend={backend:?} drm={drm})",
+            outcome.seam_transitions,
         );
     }
 
     assert!(
-        drifts.is_empty(),
-        "phase continuity broken on {} scan(s) (fixture={fixture:?} backend={backend:?} drm={drm}): {drifts:?}",
-        drifts.len(),
+        outcome.drifts.is_empty(),
+        "phase continuity broken on {} scan(s) (fixture={fixture:?} backend={backend:?} drm={drm}): {:?}",
+        outcome.drifts.len(),
+        outcome.drifts,
     );
     drop(abr_handle);
     drop(audio);
