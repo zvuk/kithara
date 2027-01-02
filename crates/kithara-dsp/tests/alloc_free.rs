@@ -847,29 +847,29 @@ where
 {
     let spec = AudioSpec::new(ChannelLayout::unspecified(3), NonZeroU32::MIN);
     let region = typed_pools();
-    let mut planar = Planar::<T>::new(&region, spec, FrameCount::new(4)).unwrap();
-    let samples = raws.map(|raw| Sample::<T>::new(raw).unwrap());
+    let mut planar = Planar::<T>::new(&region, spec, FrameCount::new(4)).expect("prepared planar");
+    let samples = raws.map(|raw| Sample::<T>::new(raw).expect("valid fixture sample"));
     let zero = samples[0];
-    let slice = SampleSlice::try_from_samples(&samples).unwrap();
-    let source = Interleaved::new(slice, spec, FrameCount::new(2)).unwrap();
+    let slice = SampleSlice::try_from_samples(&samples).expect("validated sample slice");
+    let source = Interleaved::new(slice, spec, FrameCount::new(2)).expect("three-channel view");
     let mut out = [zero; 6];
     let mut short_out = [zero; 5];
     let mut planes = [[zero; 4]; 3];
     let mut short_planes = [[zero; 2]; 3];
     assert_no_alloc(|| {
         planar.clear();
-        append_interleaved_typed(&mut planar, source).unwrap();
-        interleave_typed_into(planar.view(), &mut out).unwrap();
+        append_interleaved_typed(&mut planar, source).expect("matching channel count");
+        interleave_typed_into(planar.view(), &mut out).expect("output fits");
         assert!(interleave_typed_into(planar.view(), &mut short_out).is_err());
         {
             let mut dest = planes.each_mut().map(<[Sample<T>; 4]>::as_mut_slice);
-            deinterleave_typed_into_at(source, &mut dest, 1).unwrap();
+            deinterleave_typed_into_at(source, &mut dest, 1).expect("offset fits");
         }
         {
             let mut short_dest = short_planes.each_mut().map(<[Sample<T>; 2]>::as_mut_slice);
             assert!(deinterleave_typed_into_at(source, &mut short_dest, 1).is_err());
         }
-        permute_typed_channels(&mut planar, &[2, 0, 1]).unwrap();
+        permute_typed_channels(&mut planar, &[2, 0, 1]).expect("valid channel permutation");
         assert!(permute_typed_channels(&mut planar, &[0, 0, 1]).is_err());
     });
 }
