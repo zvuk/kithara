@@ -145,7 +145,6 @@ pub(crate) fn pending_selection(
     (queue, first, second, rig, dir)
 }
 
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FixtureSource {
     Decoded,

@@ -133,7 +133,6 @@ impl<S> Loader<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-
     pub(crate) fn prefetch_target(
         &self,
         id: TrackId,

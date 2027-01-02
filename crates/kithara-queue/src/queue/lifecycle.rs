@@ -1532,9 +1532,7 @@ mod analysis_tests {
         fn closed() -> Self {
             Self(watch::channel(false).0)
         }
-    }
 
-    impl Latch {
         fn open(&self) {
             self.0.send_replace(true);
         }
