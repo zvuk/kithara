@@ -8,6 +8,7 @@ use kithara::{
     platform::{
         thread::paced_backoff,
         time::{Duration, sleep},
+        tokio::task::yield_now,
     },
     signal::{AudioChunk, AudioSpec, SourceSpan},
     stream::{Stream, StreamType},
@@ -499,6 +500,8 @@ where
             }
             if let Some(p) = pace {
                 consumer_pace(p).await;
+            } else {
+                yield_now().await;
             }
             let frames_this_read = chunk_frames(&chunk, chan, &label);
             let window_samples = if previous.is_none() {
