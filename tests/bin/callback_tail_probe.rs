@@ -17,7 +17,7 @@ mod consts {
     pub(super) const DURATION_MS: u64 = 1_500;
     pub(super) const LEVEL: f32 = 0.25;
     pub(super) const MIN_PEAK: f32 = 1e-4;
-    pub(super) const MAX_PEAK: f32 = 1.05;
+    pub(super) const MAX_PEAK: f32 = 1.0;
     pub(super) const CHANNELS: u64 = 2;
     pub(super) const EXIT_UNAVAILABLE: i32 = 2;
 }
@@ -105,8 +105,16 @@ fn main() {
         fail(e.to_string());
     }
     sleep(Duration::from_millis(ms));
+    let device_name = host
+        .output_device()
+        .active
+        .map(|device| device.name.trim().to_owned())
+        .filter(|name| !name.is_empty());
     let _ = host.detach_outputs(Tap::Output);
     drop(host);
+    let Some(device_name) = device_name else {
+        fail("active output device identity unavailable".to_owned());
+    };
     let st = rx.recv().unwrap_or_default();
     let denom =
         f64::from(u32::try_from(st.frames.saturating_mul(consts::CHANNELS)).unwrap_or(u32::MAX));
@@ -122,7 +130,7 @@ fn main() {
         && st.peak <= consts::MAX_PEAK
         && rms.is_finite();
     exit_json(
-        &serde_json::json!({"device_available": true, "device_name": null, "sample_rate": st.rate, "frames": st.frames, "non_finite": st.non_finite, "clipped": st.clipped, "peak": st.peak, "pcm_ok": ok, "error": null}),
+        &serde_json::json!({"device_available": true, "device_name": device_name, "sample_rate": st.rate, "frames": st.frames, "non_finite": st.non_finite, "clipped": st.clipped, "peak": st.peak, "pcm_ok": ok, "error": null}),
         i32::from(!ok),
     );
 }
