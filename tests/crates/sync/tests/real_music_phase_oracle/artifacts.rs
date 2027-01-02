@@ -691,61 +691,112 @@ fn has_per_channel_variation(interleaved_stereo: &[f32], threshold: f32) -> bool
     (max[0] - min[0]) > threshold || (max[1] - min[1]) > threshold
 }
 
+fn parse_qualified_side(
+    side: &Value,
+    window_start: i64,
+    window_end: i64,
+    rate: u32,
+) -> Option<Vec<(i64, i64)>> {
+    let notes = side["annotations"].as_array().filter(|n| n.len() >= 4)?;
+    let offsets = side["offsets"]
+        .as_array()
+        .filter(|o| o.len() == notes.len())?;
+    let candidates = side["candidates"]
+        .as_array()
+        .filter(|c| c.len() == notes.len())?;
+    if !side["inverted"].as_array().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    let parsed_notes: Vec<(i64, u64, i64)> = notes
+        .iter()
+        .map(|note| {
+            let host = note["host"].as_i64()?;
+            let source = note["source"].as_u64()?;
+            let consumed = note["consumed"].as_i64()?;
+            (window_start..window_end)
+                .contains(&host)
+                .then_some((host, source, consumed))
+        })
+        .collect::<Option<_>>()?;
+    if !parsed_notes
+        .windows(2)
+        .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1 && pair[0].2 < pair[1].2)
+    {
+        return None;
+    }
+    let parsed_offsets: Vec<i64> = offsets.iter().map(Value::as_i64).collect::<Option<_>>()?;
+    let mut parsed_candidates: Vec<i64> = candidates
+        .iter()
+        .map(Value::as_i64)
+        .collect::<Option<_>>()?;
+    let mut expected_candidates: Vec<i64> = parsed_notes
+        .iter()
+        .zip(&parsed_offsets)
+        .map(|((host, _, _), offset)| host.checked_add(*offset))
+        .collect::<Option<_>>()?;
+    parsed_candidates.sort_unstable();
+    expected_candidates.sort_unstable();
+    if parsed_candidates != expected_candidates {
+        return None;
+    }
+    let computed_p95 = recomputed_p95(offsets)?;
+    if side["p95"].as_u64() != Some(computed_p95) || computed_p95 * 2000 > u64::from(rate) * 15 {
+        return None;
+    }
+    Some(
+        parsed_notes
+            .into_iter()
+            .zip(parsed_offsets)
+            .map(|((host, _, _), offset)| (host, offset))
+            .collect(),
+    )
+}
+
 fn oracle_window_is_qualified_pass(window: &Value, rate: u32) -> bool {
     if window["verdict"] != "Passed" {
         return false;
     }
+    let Some((window_start, window_end)) = window["frames"]["start"]
+        .as_i64()
+        .zip(window["frames"]["end"].as_i64())
+    else {
+        return false;
+    };
     let Some(sides) = window["sides"].as_array().filter(|sides| sides.len() == 2) else {
         return false;
     };
-    let sides_ok = sides.iter().all(|side| {
-        let Some(notes) = side["annotations"].as_array().filter(|n| n.len() >= 4) else {
-            return false;
-        };
-        let Some(offsets) = side["offsets"]
-            .as_array()
-            .filter(|o| o.len() == notes.len())
-        else {
-            return false;
-        };
-        let candidates_ok = side["candidates"]
-            .as_array()
-            .is_some_and(|c| c.len() == notes.len());
-        let inverted_empty = side["inverted"].as_array().is_some_and(Vec::is_empty);
-        let parsed: Option<Vec<(i64, u64, i64)>> = notes
-            .iter()
-            .map(|note| {
-                Some((
-                    note["host"].as_i64()?,
-                    note["source"].as_u64()?,
-                    note["consumed"].as_i64()?,
-                ))
-            })
-            .collect();
-        let ordered = parsed.is_some_and(|rows| {
-            rows.windows(2)
-                .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1 && pair[0].2 < pair[1].2)
-        });
-        let p95_ok = recomputed_p95(offsets).is_some_and(|computed| {
-            side["p95"].as_u64() == Some(computed) && computed * 2000 <= u64::from(rate) * 15
-        });
-        candidates_ok && inverted_empty && ordered && p95_ok
-    });
-    let mutual_ok = window["mutual"]
+    let Some(left) = parse_qualified_side(&sides[0], window_start, window_end, rate) else {
+        return false;
+    };
+    let Some(right) = parse_qualified_side(&sides[1], window_start, window_end, rate) else {
+        return false;
+    };
+    let mut expected_mutual = Vec::new();
+    for (host_a, off_a) in &left {
+        if let Some((_, off_b)) = right.iter().find(|(host_b, _)| host_b == host_a) {
+            expected_mutual.push(off_b - off_a);
+        }
+    }
+    let Some(mutual) = window["mutual"]
         .as_array()
-        .filter(|mutual| mutual.len() >= 4)
-        .and_then(|mutual| recomputed_p95(mutual))
-        .is_some_and(|computed| {
-            window["mutual_p95"].as_u64() == Some(computed)
-                && computed * 1000 <= u64::from(rate) * 15
-        });
+        .filter(|m| m.len() >= 4 && m.len() == expected_mutual.len())
+    else {
+        return false;
+    };
+    let mutual_matches = mutual
+        .iter()
+        .zip(&expected_mutual)
+        .all(|(actual, expected)| actual.as_i64() == Some(*expected));
+    let mutual_p95_ok = recomputed_p95(mutual).is_some_and(|computed| {
+        window["mutual_p95"].as_u64() == Some(computed) && computed * 1000 <= u64::from(rate) * 15
+    });
     let polarity_ok = !window["min_kick_correlation"]
         .as_f64()
         .is_some_and(|corr| corr < 0.0)
         && !window["min_kick_host_correlation"]
             .as_f64()
             .is_some_and(|corr| corr < 0.0);
-    sides_ok && mutual_ok && polarity_ok
+    mutual_matches && mutual_p95_ok && polarity_ok
 }
 
 fn wav_frame_count(path: &Path, expected_rate: u32, expected_channels: u16) -> Option<i64> {
@@ -854,7 +905,33 @@ fn queue_transition_annotations_match_declared(transition: &Value, host_beats: &
     true
 }
 
-fn validated_queue_verdict(phase: &Value, wav_frames: i64) -> &'static str {
+fn window_slice_has_variation(
+    interleaved_stereo: &[f32],
+    start_frame: i64,
+    end_frame: i64,
+    threshold: f32,
+) -> bool {
+    let Some(start) = usize::try_from(start_frame)
+        .ok()
+        .and_then(|f| f.checked_mul(2))
+    else {
+        return false;
+    };
+    let Some(end) = usize::try_from(end_frame)
+        .ok()
+        .and_then(|f| f.checked_mul(2))
+    else {
+        return false;
+    };
+    interleaved_stereo
+        .get(start..end)
+        .is_some_and(|slice| has_per_channel_variation(slice, threshold))
+}
+
+fn validated_queue_verdict(phase: &Value, wav_samples: &[f32]) -> &'static str {
+    let Ok(wav_frames) = i64::try_from(wav_samples.len() / 2) else {
+        return "indeterminate";
+    };
     let declared = phase["licensed_corpus"].as_str().unwrap_or(STATUS_NOT_RUN);
     if declared != "passed" {
         return match declared {
@@ -925,6 +1002,12 @@ fn validated_queue_verdict(phase: &Value, wav_frames: i64) -> &'static str {
                     orig["frames"]["start"].as_i64() == Some(exp.frames.start)
                         && orig["frames"]["end"].as_i64() == Some(exp.frames.end)
                         && exp.frames.end <= wav_frames
+                        && window_slice_has_variation(
+                            wav_samples,
+                            exp.frames.start,
+                            exp.frames.end,
+                            0.01,
+                        )
                         && oracle_window_is_qualified_pass(orig, rate)
                         && twin_window_discriminates_20ms(orig, twin, rate)
                 });
@@ -979,7 +1062,7 @@ fn queue_wav_matches_manifest(
     output_str: &str,
     output_path: &Path,
     rate: u32,
-) -> Option<i64> {
+) -> Option<Vec<f32>> {
     if manifest["output"].as_str() != Some(output_str) {
         return None;
     }
@@ -1006,7 +1089,7 @@ fn queue_wav_matches_manifest(
     for chunk in chunks {
         samples.push(f32::from_le_bytes(*chunk));
     }
-    has_per_channel_variation(&samples, 0.01).then_some(wav_frames)
+    has_per_channel_variation(&samples, 0.01).then_some(samples)
 }
 
 fn find_retained_queue_capture(
@@ -1043,12 +1126,12 @@ fn find_retained_queue_capture(
             continue;
         }
         let rate = u32::try_from(phase["rate"].as_u64().unwrap_or(0)).unwrap_or(0);
-        let Some(wav_frames) =
+        let Some(wav_samples) =
             queue_wav_matches_manifest(&manifest, phase, output_str, &output_path, rate)
         else {
             continue;
         };
-        let verdict = validated_queue_verdict(phase, wav_frames);
+        let verdict = validated_queue_verdict(phase, &wav_samples);
         let engine = phase["engine"].as_str().unwrap_or(ENGINE_ID).to_owned();
         return Some((output_path, verdict.to_owned(), engine));
     }
@@ -1136,7 +1219,11 @@ fn evaluate_licensed_queue_row(
     }
 }
 
-fn validate_pop_master_pcm(pop_root: &Path, host: &Value) -> Option<(Vec<f32>, u32, u16, String)> {
+fn validate_pop_master_pcm(
+    pop_root: &Path,
+    host: &Value,
+    pcm_report: &Value,
+) -> Option<(Vec<f32>, u32, u16, String)> {
     if host["status"] != "captured" || host["target_bpm"] != 120.0 {
         return None;
     }
@@ -1188,12 +1275,19 @@ fn validate_pop_master_pcm(pop_root: &Path, host: &Value) -> Option<(Vec<f32>, u
         .ok()?
         .checked_mul(usize::from(channels))?;
     let overlap_samples = samples.get(start..stop)?;
-    has_per_channel_variation(overlap_samples, 1e-4).then_some((
-        samples,
-        sample_rate,
-        channels,
-        hash.to_owned(),
-    ))
+    if !has_per_channel_variation(overlap_samples, 1e-4) {
+        return None;
+    }
+    if let Some(windows) = pcm_report["windows"].as_array() {
+        for window in windows {
+            let w_start = window["oracle"]["frames"]["start"].as_i64()?;
+            let w_end = window["oracle"]["frames"]["end"].as_i64()?;
+            if !window_slice_has_variation(&samples, w_start, w_end, 1e-4) {
+                return None;
+            }
+        }
+    }
+    Some((samples, sample_rate, channels, hash.to_owned()))
 }
 
 fn failed_pop_row(
@@ -1246,6 +1340,17 @@ fn non_captured_pop_row(
     verdict: String,
 ) -> CorpusReceiptRow {
     let host_status = host["status"].as_str().unwrap_or(STATUS_NOT_RUN);
+    let numeric_verdict = if host_status == STATUS_NOT_RUN {
+        STATUS_NOT_RUN.to_owned()
+    } else if verdict == "passed" {
+        if host_status == "failed" {
+            "failed".to_owned()
+        } else {
+            "indeterminate".to_owned()
+        }
+    } else {
+        verdict
+    };
     CorpusReceiptRow {
         reason: host["reason"].as_str().map(str::to_owned),
         wav_path: None,
@@ -1253,11 +1358,7 @@ fn non_captured_pop_row(
         corpus: "external_licensed".to_owned(),
         engine,
         listening_status: STATUS_NOT_RUN.to_owned(),
-        numeric_verdict: if host_status == STATUS_NOT_RUN {
-            STATUS_NOT_RUN.to_owned()
-        } else {
-            verdict
-        },
+        numeric_verdict,
         status: host_status.to_owned(),
         inputs,
     }
@@ -1391,7 +1492,8 @@ fn render_pop_pair_row(
         return non_captured_pop_row(cohort, engine, inputs, host, verdict);
     }
 
-    let Some((samples, sample_rate, channels, hash)) = validate_pop_master_pcm(pop_root, host)
+    let Some((samples, sample_rate, channels, hash)) =
+        validate_pop_master_pcm(pop_root, host, &pair["pcm"])
     else {
         return failed_pop_row(
             cohort,
@@ -2152,49 +2254,57 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
 
 #[kithara::test(native)]
 fn real_music_phase_queue_validator_rejects_boundary_window_deletion_and_mismatched_beats() {
-    let manifest = queue_capture_manifest_with_bars("manual-v2", 0, "passed", true, 5);
+    let manifest = queue_capture_manifest_with_bars("manual-v2", 0, "passed", true, 8);
     let phase = &manifest["evidence"]["queue321_final_checks"]["percussion_phase"];
-    let wav_frames = 4 * 20 * 24_000_i64;
-    assert_eq!(validated_queue_verdict(phase, wav_frames), "passed");
-    let obs_len = phase["transitions"][0]["observed"]["windows"]
-        .as_array()
-        .expect("five-bar windows")
-        .len();
-    assert!(obs_len >= 2);
+    let mut kick = ControlDeck::new(48_000, Percussion::Kick, 32);
+    kick.render(0);
+    let one_t = mix_decks(&kick.pcm, &kick.pcm);
+    let mut wav_samples = Vec::with_capacity(one_t.len() * 4);
+    for _ in 0..4 {
+        wav_samples.extend_from_slice(&one_t);
+    }
+    assert_eq!(validated_queue_verdict(phase, &wav_samples), "passed");
+    assert!(
+        phase["transitions"][0]["observed"]["windows"]
+            .as_array()
+            .expect("eight-bar windows")
+            .len()
+            >= 2
+    );
 
     let mut drop_first = phase.clone();
     drop_first["transitions"][0]["observed"]["windows"]
         .as_array_mut()
-        .expect("obs windows")
+        .expect("obs")
         .remove(0);
     drop_first["transitions"][0]["shifted_20ms"]["windows"]
         .as_array_mut()
-        .expect("shift windows")
+        .expect("shift")
         .remove(0);
     assert_eq!(
-        validated_queue_verdict(&drop_first, wav_frames),
+        validated_queue_verdict(&drop_first, &wav_samples),
         "indeterminate"
     );
 
     let mut drop_last = phase.clone();
     drop_last["transitions"][0]["observed"]["windows"]
         .as_array_mut()
-        .expect("obs windows")
+        .expect("obs")
         .pop();
     drop_last["transitions"][0]["shifted_20ms"]["windows"]
         .as_array_mut()
-        .expect("shift windows")
+        .expect("shift")
         .pop();
     assert_eq!(
-        validated_queue_verdict(&drop_last, wav_frames),
+        validated_queue_verdict(&drop_last, &wav_samples),
         "indeterminate"
     );
 
     let mut wrong_beats = phase.clone();
     wrong_beats["transitions"][1]["coordinates"][0]["annotation_attacks"] =
-        json!(queue_track_attacks(0, 0, 5));
+        json!(queue_track_attacks(0, 0, 8));
     assert_eq!(
-        validated_queue_verdict(&wrong_beats, wav_frames),
+        validated_queue_verdict(&wrong_beats, &wav_samples),
         "indeterminate"
     );
 
@@ -2202,14 +2312,43 @@ fn real_music_phase_queue_validator_rejects_boundary_window_deletion_and_mismatc
     missing_consumed["transitions"][0]["observed"]["windows"][0]["sides"][0]["annotations"][0]["consumed"] =
         Value::Null;
     assert_eq!(
-        validated_queue_verdict(&missing_consumed, wav_frames),
+        validated_queue_verdict(&missing_consumed, &wav_samples),
         "indeterminate"
     );
 
     let mut bad_p95 = phase.clone();
     bad_p95["transitions"][0]["observed"]["windows"][0]["sides"][0]["offsets"][0] = json!(5_000);
     assert_eq!(
-        validated_queue_verdict(&bad_p95, wav_frames),
+        validated_queue_verdict(&bad_p95, &wav_samples),
+        "indeterminate"
+    );
+
+    let mut null_candidates = phase.clone();
+    for slot in
+        null_candidates["transitions"][0]["observed"]["windows"][0]["sides"][0]["candidates"]
+            .as_array_mut()
+            .expect("candidates")
+    {
+        *slot = Value::Null;
+    }
+    assert_eq!(
+        validated_queue_verdict(&null_candidates, &wav_samples),
+        "indeterminate"
+    );
+
+    let mut bad_mutual = phase.clone();
+    bad_mutual["transitions"][0]["observed"]["windows"][0]["mutual"][0] = json!(10);
+    assert_eq!(
+        validated_queue_verdict(&bad_mutual, &wav_samples),
+        "indeterminate"
+    );
+
+    let mut partial_silence = wav_samples;
+    for sample in &mut partial_silence[384_000 * 2..768_000 * 2] {
+        *sample = 0.0;
+    }
+    assert_eq!(
+        validated_queue_verdict(phase, &partial_silence),
         "indeterminate"
     );
 }
@@ -2379,12 +2518,141 @@ fn assert_tampered_pop_inputs_fail(
         &stereo_dc_bytes,
     );
 
+    let mut failed_host: Value =
+        serde_json::from_slice(&original_report).expect("parse original report");
+    failed_host["pairs"][0]["host"]["status"] = json!("failed");
+    let failed_capture =
+        pop_capture_sha256(&failed_host["pairs"][0]).expect("recompute failed host capture digest");
+    failed_host["pairs"][0]["capture_sha256"] = json!(failed_capture);
+    fs::write(
+        report_path,
+        serde_json::to_vec(&failed_host).expect("serialize failed host report"),
+    )
+    .expect("write failed host report");
+    let failed_host_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(failed_host_rows[0].status, "failed");
+    assert_eq!(failed_host_rows[0].numeric_verdict, "failed");
+    assert!(failed_host_rows[0].wav_path.is_none());
+
     fs::write(report_path, &original_report).expect("restore original report");
     fs::write(pop_dir.join("101.mp3"), b"replaced-audio-101").expect("replace track audio");
     let replaced_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
     assert_eq!(replaced_rows[0].status, "failed");
     assert_eq!(replaced_rows[0].numeric_verdict, "failed");
     assert!(replaced_rows[0].wav_path.is_none());
+}
+
+fn partial_silence_pop_pair(
+    track_hashes: &[String; 3],
+    pcm_hash: &str,
+    windows: &[Value],
+) -> Value {
+    let mut pair = json!({
+        "from": "101",
+        "to": "102",
+        "mode": "next",
+        "audio_sha256": [track_hashes[0], track_hashes[1]],
+        "grid_sha256": [sha256_hex(b"g1"), sha256_hex(b"g2")],
+        "host": {
+            "status": "captured",
+            "decoder_backend": "symphonia",
+            "sample_rate": 48_000,
+            "channels": 2,
+            "target_bpm": 120.0,
+            "frames": 792_000,
+            "start_frames": [0, 24_000],
+            "outgoing_end_frame": 792_000,
+            "pcm_sha256": pcm_hash
+        },
+        "pcm": {
+            "status": "passed",
+            "windows": windows,
+            "aggregate": {
+                "complete_window_count": windows.len(),
+                "evaluated_window_count": windows.len(),
+                "passed_window_count": windows.len(),
+                "failed_window_count": 0,
+                "indeterminate_window_count": 0,
+                "left_abs_p95_ms": 0.0,
+                "right_abs_p95_ms": 0.0,
+                "mutual_abs_p95_ms": 0.0
+            }
+        }
+    });
+    pair["capture_sha256"] = json!(pop_capture_sha256(&pair).expect("capture sha"));
+    pair
+}
+
+#[kithara::test(native)]
+fn real_music_phase_pop_rejects_digest_consistent_partial_window_silence() {
+    let temp = TestTempDir::new();
+    let output_root = temp.path().join("pop-partial-out");
+    fs::create_dir_all(&output_root).expect("create pop partial output root");
+    let (pop_dir, corpus_sha, track_hashes) = setup_synthetic_pop_corpus(&temp);
+    fs::write(pop_dir.join("102.mp3"), b"audio-102").expect("write track 102");
+    fs::write(pop_dir.join("103.mp3"), b"audio-103").expect("write track 103");
+
+    let backbeats = pop_backbeats();
+    let mut eight_bars = Vec::with_capacity(backbeats.len() * 2);
+    eight_bars.extend_from_slice(&backbeats);
+    eight_bars.extend_from_slice(&backbeats);
+    let beats: Vec<i64> = (1..=33).map(|beat| i64::from(beat) * 24_000).collect();
+    let attacks: Vec<Attack> = beats[1..32]
+        .iter()
+        .step_by(2)
+        .map(|&host| Attack {
+            source: u64::try_from(host - 24_000).expect("source frame"),
+            consumed: Some(host),
+            host,
+        })
+        .collect();
+    let deck = Deck {
+        profile: Percussion::Backbeat,
+        pcm: &eight_bars,
+        attacks: &attacks,
+    };
+    let measured = measure_phase(48_000, 24_000..792_000, &beats, &[deck; 2]);
+    assert!(measured.complete && measured.windows.len() >= 2);
+
+    let mut samples = vec![0.0_f32; 24_000 * 2];
+    for frame in &backbeats {
+        samples.extend_from_slice(frame);
+    }
+    samples.resize(792_000 * 2, 0.0_f32);
+    let pcm_bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let pcm_hash = sha256_hex(&pcm_bytes);
+    fs::write(pop_dir.join(format!("{pcm_hash}.f32le")), &pcm_bytes).expect("write partial PCM");
+
+    let windows: Vec<Value> = measured
+        .windows
+        .iter()
+        .map(|w| {
+            json!({
+                "status": "passed",
+                "common_beat_count": w.mutual.len(),
+                "left_abs_p95_ms": 0.0,
+                "right_abs_p95_ms": 0.0,
+                "mutual_abs_p95_ms": 0.0,
+                "oracle": w,
+            })
+        })
+        .collect();
+    let report = json!({
+        "corpus_sha256": corpus_sha,
+        "split": "dev",
+        "pairs": [partial_silence_pop_pair(&track_hashes, &pcm_hash, &windows)]
+    });
+    fs::write(
+        pop_dir.join("partial-dev.scored.json"),
+        serde_json::to_vec(&report).expect("serialize partial report"),
+    )
+    .expect("write partial report");
+
+    let rows = evaluate_licensed_pop_rows(&output_root, Some(&pop_dir));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "failed");
+    assert_eq!(rows[0].numeric_verdict, "failed");
+    assert!(rows[0].wav_path.is_none());
 }
 
 fn assert_digest_consistent_pop_pcm_rejected(
