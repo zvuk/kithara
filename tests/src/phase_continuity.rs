@@ -161,6 +161,21 @@ pub async fn read_chunk_async<A: AudioRead>(audio: &mut A, label: &str) -> Optio
     }
 }
 
+fn chunk_frames(chunk: &AudioChunk, chan: usize, label: &str) -> u64 {
+    assert_eq!(
+        chunk.samples.len() % chan,
+        0,
+        "{label}: PCM sample count is not a whole number of frames",
+    );
+    let pcm_frames = (chunk.samples.len() / chan) as u64;
+    assert_eq!(
+        u64::from(chunk.meta.frames),
+        pcm_frames,
+        "{label}: chunk metadata frame count differs from PCM samples",
+    );
+    pcm_frames
+}
+
 pub fn check_source_continuity(
     previous: &mut Option<(SourceSpan, Duration)>,
     span: SourceSpan,
@@ -320,7 +335,7 @@ where
             .source_geometry()
             .expect("phase read has source geometry");
         let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
-        let frames_this_read = u64::from(chunk.meta.frames);
+        let frames_this_read = chunk_frames(&chunk, chan, "e2e phase");
         let source_seconds = check_source_continuity(
             &mut previous,
             span,
@@ -384,7 +399,7 @@ where
             .source_geometry()
             .expect("phase read has source geometry");
         let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
-        let frames_this_read = u64::from(chunk.meta.frames);
+        let frames_this_read = chunk_frames(&chunk, chan, &label);
         assert_eq!(
             span.position_at(0),
             Some(requested),
@@ -436,6 +451,8 @@ where
     let want_samples = E2E_PHASE_WINDOW_FRAMES * chan;
     let mut anchor: Option<(f64, f64)> = None;
     let mut drifts: Vec<PhaseDrift> = Vec::new();
+    let mut observed_variants: Vec<usize> = Vec::new();
+    let mut measured_variants: Vec<usize> = Vec::new();
 
     for (i, (payload, at_frac)) in scenario.iter().enumerate() {
         let seek_frame = frame_at(*at_frac);
@@ -455,6 +472,8 @@ where
         let mut consumed = seek_frame;
         let mut next_scan_at = seek_frame;
         let mut previous = None;
+        let mut prev_variant: Option<usize> = None;
+        let mut step_measured = false;
         loop {
             let chunk = read_chunk_async(audio, &label).await.unwrap_or_else(|| {
                 panic!("{label}: unexpected EOF at frame {consumed} before stop_frame {stop_frame}")
@@ -464,10 +483,16 @@ where
                 .source_geometry()
                 .expect("phase read has source geometry");
             let origin = chunk.meta.media_origin.unwrap_or(Duration::ZERO);
+            let variant = chunk.meta.variant_index;
+            if let Some(variant) = variant
+                && !observed_variants.contains(&variant)
+            {
+                observed_variants.push(variant);
+            }
             if let Some(p) = pace {
                 consumer_pace(p).await;
             }
-            let frames_this_read = u64::from(chunk.meta.frames);
+            let frames_this_read = chunk_frames(&chunk, chan, &label);
             let window_samples = if previous.is_none() {
                 READ_FRAMES_AFTER_SEEK * chan
             } else {
@@ -488,8 +513,11 @@ where
                 sine,
                 &label,
             );
-            if consumed >= next_scan_at {
+            let variant_changed = prev_variant.is_some() && variant != prev_variant;
+            prev_variant = variant;
+            if consumed >= next_scan_at || variant_changed {
                 let window = chunk.samples.len().min(window_samples);
+                let prev_anchor = anchor;
                 if let Some(drift) = check_against_previous(
                     &mut anchor,
                     source_seconds,
@@ -500,18 +528,39 @@ where
                 ) {
                     drifts.push(drift);
                 }
-                next_scan_at = next_scan_at.saturating_add(E2E_SCAN_INTERVAL_FRAMES);
+                if anchor != prev_anchor {
+                    step_measured = true;
+                    if let Some(variant) = variant
+                        && !measured_variants.contains(&variant)
+                    {
+                        measured_variants.push(variant);
+                    }
+                }
+                if consumed >= next_scan_at {
+                    next_scan_at = next_scan_at.saturating_add(E2E_SCAN_INTERVAL_FRAMES);
+                }
             }
             consumed += frames_this_read;
             if consumed >= stop_frame {
                 break;
             }
         }
+        assert!(
+            step_measured,
+            "{label}: step produced no audible sine window",
+        );
     }
     assert!(
         anchor.is_some(),
         "scripted phase scan must measure at least one audible sine window",
     );
+    for variant in &observed_variants {
+        assert!(
+            measured_variants.contains(variant),
+            "decoded variant {variant} produced no audible sine window \
+             (measured={measured_variants:?}, observed={observed_variants:?})",
+        );
+    }
     drifts
 }
 

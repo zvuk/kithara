@@ -309,7 +309,7 @@ async fn run_case_paced(
             .current_variant_index();
         assert_eq!(
             actual,
-            Some(*expected_variant),
+            Some(expected_variant.get()),
             "HLS stream must switch to requested manual variant (fixture={fixture:?} backend={backend:?} drm={drm})",
         );
     }
@@ -634,7 +634,17 @@ async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
                 .await
                 .expect("FLAC PCM");
             let span = chunk.meta.source_geometry().expect("FLAC source geometry");
-            let frames = u64::from(chunk.meta.frames);
+            assert_eq!(
+                chunk.samples.len() % channels,
+                0,
+                "FLAC PCM sample count is not a whole number of frames",
+            );
+            let frames = (chunk.samples.len() / channels) as u64;
+            assert_eq!(
+                u64::from(chunk.meta.frames),
+                frames,
+                "FLAC chunk metadata frame count differs from PCM samples",
+            );
             if previous.is_none() {
                 assert_eq!(span.position_at(0), Some(target), "FLAC seek landing");
             }
