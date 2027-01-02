@@ -1813,6 +1813,7 @@ fn validate_pop_master_pcm(
     pop_root: &Path,
     host: &Value,
     pcm_report: &Value,
+    verdict: &str,
 ) -> Option<(Vec<f32>, u32, u16, String)> {
     if host["status"] != "captured" || host["target_bpm"] != 120.0 {
         return None;
@@ -1863,7 +1864,7 @@ fn validate_pop_master_pcm(
     if !has_per_channel_variation(overlap_samples, 1e-4) {
         return None;
     }
-    if pcm_report["status"] == "passed"
+    if verdict == "passed"
         || pcm_report["windows"]
             .as_array()
             .is_some_and(|w| !w.is_empty())
@@ -2088,7 +2089,7 @@ fn render_pop_pair_row(
     }
 
     let Some((samples, sample_rate, channels, hash)) =
-        validate_pop_master_pcm(pop_root, host, &pair["pcm"])
+        validate_pop_master_pcm(pop_root, host, &pair["pcm"], &verdict)
     else {
         return failed_pop_row(
             cohort,
