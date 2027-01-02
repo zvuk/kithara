@@ -327,9 +327,7 @@ impl StateController {
                     .mark
                     .is_some_and(|mark| mark.lane.segment == track.segment)
         });
-        let position = published
-            .confirmed_position
-            .map_or(0.0, |pos| pos.as_secs_f64().max(0.0));
+        let position = published.position_seconds().unwrap_or(0.0);
         let duration = published
             .track
             .as_ref()
@@ -349,9 +347,7 @@ impl StateController {
         st.position = position;
         st.duration = duration;
         st.engine_load = published.engine_load();
-        if let Some(current) = published.current
-            && let Some(idx) = st.tracks.iter().position(|track| track.id == current)
-        {
+        if let Some(idx) = published.current_index() {
             st.current_track_index = Some(idx);
         }
         st.current_variant = current_variant

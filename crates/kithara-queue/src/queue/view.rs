@@ -101,6 +101,13 @@ where
             .map_or(0.0, |track| track.speed)
     }
 
+    /// The 0-based playlist index of `current`, when present in the published rows.
+    #[must_use]
+    pub fn current_index(&self) -> Option<usize> {
+        let id = self.current?;
+        self.rows.iter().position(|row| row.entry.id == id)
+    }
+
     /// The shown speed or its configured default before consumption.
     #[must_use]
     pub fn default_rate(&self) -> f32 {
@@ -138,7 +145,9 @@ where
                 .is_some_and(|track| matches!(track.status, PlayingStatus::Playing { .. }))
     }
 
-    fn position_seconds(&self) -> Option<f64> {
+    /// Published source position in seconds, preferring a pending seek target.
+    #[must_use]
+    pub fn position_seconds(&self) -> Option<f64> {
         self.requested_position
             .or_else(|| self.track.as_ref().map(|track| track.position))
             .map(|position| position.as_secs_f64())
@@ -470,13 +479,6 @@ where
             .and_then(|track| track.abr.clone())
     }
 
-    #[must_use]
-    pub fn current_index(&self) -> Option<usize> {
-        let snapshot = self.view.read();
-        let id = snapshot.current?;
-        snapshot.rows.iter().position(|row| row.entry.id == id)
-    }
-
     /// The current receiver's track and `EventMeta::origin` after handover.
     #[must_use]
     pub fn current_signal_origin(&self) -> Option<(TrackId, u64)> {
@@ -665,6 +667,8 @@ where
 
     delegate::delegate! {
         to self.view.read() {
+            #[must_use]
+            pub fn current_index(&self) -> Option<usize>;
             /// Consumed speed during playback, or zero without a current mark.
             #[must_use]
             #[call(applied_rate)]

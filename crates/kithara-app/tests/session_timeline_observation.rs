@@ -189,7 +189,14 @@ impl Rig {
             if done(&snapshot) {
                 return snapshot;
             }
-            assert!(Instant::now() < deadline, "the deck never reached {what}");
+            assert!(
+                Instant::now() < deadline,
+                "the deck never reached {what} (frame={:?}, current={:?}, playing={}, sync={:?})",
+                snapshot.session_frame,
+                snapshot.current,
+                snapshot.is_playing(),
+                snapshot.track.as_ref().and_then(|track| track.sync),
+            );
             if rendered {
                 self.block().await;
             } else {
@@ -442,10 +449,14 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
         .post(QueueCommand::Pause { at: When::Next })
         .expect("pause third track before scheduled launch");
     rig.wait(&control_c, true, "third track seated paused", |snapshot| {
-        snapshot
-            .track
-            .as_ref()
-            .is_some_and(|track| track.item == third)
+        control_c
+            .current_signal_origin()
+            .is_some_and(|(item, _)| item == third)
+            && snapshot
+                .track
+                .as_ref()
+                .is_some_and(|track| track.item == third)
+            && !snapshot.is_playing()
     })
     .await;
     rig.ask(LinkedHostCommand::Sync {
@@ -508,7 +519,13 @@ async fn two_decks_tempo_change_and_third_track_insertion_without_ui_cadence() {
     );
     let scheduled_u64 =
         u64::try_from(i64::from(scheduled_at)).expect("non-negative scheduled frame");
+    let launch_deadline = Instant::now() + consts::SETTLE;
     while rig.position + u64::from(consts::BLOCK_FRAMES) <= scheduled_u64 {
+        assert!(
+            Instant::now() < launch_deadline,
+            "third deck never reached scheduled frame {scheduled_u64} (at {})",
+            rig.position
+        );
         rig.block().await;
         assert!(
             rig.last_peak <= before_third_peak * 1.5,
@@ -613,11 +630,15 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         .expect("the queue accepts a pause");
 
     let loaded = rig
-        .wait(&control, false, "the selected voice shows", |snapshot| {
-            snapshot
-                .track
-                .as_ref()
-                .is_some_and(|track| track.item == first)
+        .wait(&control, true, "the selected voice shows", |snapshot| {
+            control
+                .current_signal_origin()
+                .is_some_and(|(item, _)| item == first)
+                && snapshot
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.item == first)
+                && !snapshot.is_playing()
         })
         .await;
     let shown = loaded.track.as_ref().expect("the shown voice");
@@ -691,11 +712,14 @@ async fn loaded_without_start_pending_seek_overlap_and_superseded_transition() {
         })
         .expect("the queue accepts the replacement selection");
     let switched = rig
-        .wait(&control, false, "the replacement voice shows", |snapshot| {
-            snapshot
-                .track
-                .as_ref()
-                .is_some_and(|track| track.item == second)
+        .wait(&control, true, "the replacement voice shows", |snapshot| {
+            control
+                .current_signal_origin()
+                .is_some_and(|(item, _)| item == second)
+                && snapshot
+                    .track
+                    .as_ref()
+                    .is_some_and(|track| track.item == second)
         })
         .await;
     assert_eq!(

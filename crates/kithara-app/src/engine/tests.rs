@@ -1956,11 +1956,21 @@ async fn a_prepared_deck_joins_a_running_host_without_ui_ticks(
         vec![(track_a, tx_a), (track_b, tx_b)],
     ));
     rig.call(|rig| {
+        rig.send("deck-a/play", ControlAction::Activate);
+        rig.pump();
+        rig.until(
+            "deck A plays on the host clock",
+            Rig::DEADLINE,
+            Rig::frame,
+            |rig| {
+                rig.flag("deck.playback.actual_available@deck=a")
+                    && rig.scalar("clock.session_frame") > 0.0
+            },
+        );
         let tempo = Tempo::new(126.0).expect("fixture tempo is in range");
         mock::host(rig)
             .set_tempo(tempo)
             .expect("the host takes the tempo");
-        rig.send("deck-a/play", ControlAction::Activate);
         rig.send("deck-a/sync", ControlAction::Activate);
         rig.pump();
         rig.until(
