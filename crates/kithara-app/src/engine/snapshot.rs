@@ -246,15 +246,6 @@ impl DeckSnapshot {
         }
     }
 
-    pub(crate) fn actual_position(&self) -> Option<f64> {
-        self.consumed()
-            .map(|track| track.position.as_secs_f64().max(0.0))
-    }
-
-    pub(crate) fn actual_speed(&self) -> Option<f32> {
-        self.consumed().map(|track| track.speed)
-    }
-
     pub(crate) fn consumed(&self) -> Option<&TrackSnapshot> {
         self.track().filter(|track| {
             track.consumed_epoch.is_some()
@@ -269,10 +260,6 @@ impl DeckSnapshot {
             .and_then(|track| track.duration)
             .map(|duration| duration.as_secs_f64())
             .filter(|duration| duration.is_finite() && *duration > 0.0)
-    }
-
-    pub(crate) fn sync(&self) -> Option<SyncObservation> {
-        self.track().and_then(|track| track.sync)
     }
 
     pub(crate) fn sync_actual(&self) -> bool {
@@ -311,6 +298,17 @@ impl DeckSnapshot {
     }
 
     delegate::delegate! {
+        to self {
+            #[expr($.map(|track| track.position.as_secs_f64().max(0.0)))]
+            #[call(consumed)]
+            pub(crate) fn actual_position(&self) -> Option<f64>;
+            #[expr($.map(|track| track.speed))]
+            #[call(consumed)]
+            pub(crate) fn actual_speed(&self) -> Option<f32>;
+            #[expr($.and_then(|track| track.sync))]
+            #[call(track)]
+            pub(crate) fn sync(&self) -> Option<SyncObservation>;
+        }
         to self.published {
             #[expr($.and_then(|snap| snap.requested_position))]
             #[call(as_deref)]
