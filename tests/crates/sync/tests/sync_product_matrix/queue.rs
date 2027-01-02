@@ -1241,6 +1241,8 @@ fn queue_phase(
                 "planned_entry_seconds": entry_boundary(&pair[i]).as_secs_f64(),
                 "consumed_at_overlap_seconds": slice.source.position_at(offset).expect("source time").as_secs_f64(),
                 "annotation_source": inputs[i].map(|n| &n.provenance),
+                "annotation_profile": inputs[i].map(|n| n.profile),
+                "annotation_attacks": inputs[i].map(|n| &n.attacks),
             })
         });
         let start = usize::try_from(range.start).expect("overlap start");

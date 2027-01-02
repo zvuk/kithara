@@ -654,7 +654,7 @@ fn not_run_row(cohort: &str, corpus: &str, inputs: Vec<String>, reason: &str) ->
     }
 }
 
-fn queue_capture_matches_notes(phase: &Value, expected: &BTreeMap<String, String>) -> bool {
+fn queue_capture_matches_notes(phase: &Value, expected: &BTreeMap<String, Value>) -> bool {
     let Some(inputs) = phase["inputs"].as_array() else {
         return false;
     };
@@ -681,16 +681,19 @@ fn queue_capture_matches_notes(phase: &Value, expected: &BTreeMap<String, String
             };
             coords.len() == 2
                 && coords.iter().zip(pair).all(|(coord, name)| {
-                    coord["fixture"].as_str() == Some(*name)
-                        && coord["annotation_source"].as_str()
-                            == expected.get(*name).map(String::as_str)
+                    expected.get(*name).is_some_and(|note| {
+                        coord["fixture"].as_str() == Some(*name)
+                            && coord["annotation_source"] == note["provenance"]
+                            && coord["annotation_profile"] == note["profile"]
+                            && coord["annotation_attacks"] == note["attacks"]
+                    })
                 })
         })
 }
 
 fn find_retained_queue_capture(
     capture_root: &Path,
-    expected_provenance: &BTreeMap<String, String>,
+    expected_notes: &BTreeMap<String, Value>,
 ) -> Option<(PathBuf, String, String)> {
     let index = fs::read_to_string(capture_root.join("index.jsonl")).ok()?;
     for line in index.lines().rev() {
@@ -718,7 +721,7 @@ fn find_retained_queue_capture(
         let Some(verdict) = phase["licensed_corpus"].as_str() else {
             continue;
         };
-        if !queue_capture_matches_notes(phase, expected_provenance) {
+        if !queue_capture_matches_notes(phase, expected_notes) {
             continue;
         }
         let engine = phase["engine"].as_str().unwrap_or(ENGINE_ID).to_owned();
@@ -744,20 +747,21 @@ fn evaluate_licensed_queue_row(
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let mut provenance = BTreeMap::new();
+    let mut matched_notes = BTreeMap::new();
     for name in QUEUE_REAL_SOURCES {
         if let Some(entry) = parsed.get(name)
-            && let Some(text) = entry["provenance"]
+            && entry["provenance"]
                 .as_str()
-                .filter(|text| !text.trim().is_empty())
+                .is_some_and(|text| !text.trim().is_empty())
+            && matches!(entry["profile"].as_str(), Some("Kick" | "Backbeat"))
             && entry["attacks"]
                 .as_array()
                 .is_some_and(|attacks| !attacks.is_empty())
         {
-            provenance.insert(name.to_owned(), text.to_owned());
+            matched_notes.insert(name.to_owned(), entry.clone());
         }
     }
-    if provenance.is_empty() {
+    if matched_notes.is_empty() {
         return not_run_row(
             "queue321-five-track-licensed",
             "external_licensed",
@@ -765,10 +769,10 @@ fn evaluate_licensed_queue_row(
             "no matching queue321 source annotations",
         );
     }
-    let matched: Vec<String> = provenance.keys().cloned().collect();
-    if provenance.len() < QUEUE_REAL_SOURCES.len() {
+    let matched: Vec<String> = matched_notes.keys().cloned().collect();
+    if matched_notes.len() < QUEUE_REAL_SOURCES.len() {
         return CorpusReceiptRow {
-            reason: Some(format!("annotated {}/5 sources", provenance.len())),
+            reason: Some(format!("annotated {}/5 sources", matched_notes.len())),
             wav_path: None,
             cohort: "queue321-five-track-licensed".to_owned(),
             corpus: "external_licensed".to_owned(),
@@ -780,7 +784,7 @@ fn evaluate_licensed_queue_row(
         };
     }
     if let Some((wav_path, numeric_verdict, engine)) =
-        capture_root.and_then(|root| find_retained_queue_capture(root, &provenance))
+        capture_root.and_then(|root| find_retained_queue_capture(root, &matched_notes))
     {
         return CorpusReceiptRow {
             reason: None,
@@ -922,6 +926,13 @@ fn non_captured_pop_row(
     }
 }
 
+fn pop_capture_sha256(pair: &Value) -> Option<String> {
+    let fields = ["from", "to", "mode", "audio_sha256", "grid_sha256", "host"];
+    let binding = fields.map(|field| &pair[field]);
+    let bytes = serde_json::to_vec(&binding).ok()?;
+    Some(sha256_hex(&bytes))
+}
+
 fn render_pop_pair_row(
     output_root: &Path,
     pop_root: &Path,
@@ -951,6 +962,9 @@ fn render_pop_pair_row(
             inputs,
             "pair does not match corpus split or audio_sha256",
         );
+    }
+    if pop_capture_sha256(pair).as_deref() != pair["capture_sha256"].as_str() {
+        return failed_pop_row(cohort, engine, inputs, "pair capture_sha256 mismatch");
     }
 
     let verdict = pair["pcm"]["status"]
@@ -1050,6 +1064,55 @@ fn load_pop_corpus_tracks(root: &Path) -> Option<(String, Vec<String>, CorpusTra
     Some((corpus_sha256, ids, corpus_tracks))
 }
 
+fn verify_pop_track_audio_files(
+    root: &Path,
+    ids: &[String],
+    corpus_tracks: &CorpusTracks,
+) -> Option<CorpusReceiptRow> {
+    let mut missing = 0_usize;
+    let mut mismatched = 0_usize;
+    for id in ids {
+        let path = root.join(format!("{id}.mp3"));
+        match fs::read(&path) {
+            Ok(bytes) => {
+                if corpus_tracks
+                    .get(id)
+                    .is_none_or(|(_, expected)| sha256_hex(&bytes) != *expected)
+                {
+                    mismatched += 1;
+                }
+            }
+            Err(_) => missing += 1,
+        }
+    }
+    if missing > 0 {
+        return Some(CorpusReceiptRow {
+            reason: Some(format!(
+                "present {}/{} audio files",
+                ids.len() - missing,
+                ids.len()
+            )),
+            wav_path: None,
+            cohort: "validation-pop-mixing-matrix".to_owned(),
+            corpus: "external_licensed".to_owned(),
+            engine: ENGINE_ID.to_owned(),
+            listening_status: STATUS_NOT_RUN.to_owned(),
+            numeric_verdict: STATUS_NOT_RUN.to_owned(),
+            status: "incomplete".to_owned(),
+            inputs: ids.to_vec(),
+        });
+    }
+    if mismatched > 0 {
+        return Some(failed_pop_row(
+            "validation-pop-mixing-matrix".to_owned(),
+            ENGINE_ID.to_owned(),
+            ids.to_vec(),
+            "track audio SHA-256 does not match corpus.json",
+        ));
+    }
+    None
+}
+
 fn evaluate_licensed_pop_rows(
     output_root: &Path,
     pop_root: Option<&Path>,
@@ -1082,22 +1145,8 @@ fn evaluate_licensed_pop_rows(
             "corpus.json contains no tracks",
         )];
     }
-    let present = ids
-        .iter()
-        .filter(|id| root.join(format!("{id}.mp3")).is_file())
-        .count();
-    if present < ids.len() {
-        return vec![CorpusReceiptRow {
-            reason: Some(format!("present {present}/{} audio files", ids.len())),
-            wav_path: None,
-            cohort: "validation-pop-mixing-matrix".to_owned(),
-            corpus: "external_licensed".to_owned(),
-            engine: ENGINE_ID.to_owned(),
-            listening_status: STATUS_NOT_RUN.to_owned(),
-            numeric_verdict: STATUS_NOT_RUN.to_owned(),
-            status: "incomplete".to_owned(),
-            inputs: ids,
-        }];
+    if let Some(error_row) = verify_pop_track_audio_files(root, &ids, &corpus_tracks) {
+        return vec![error_row];
     }
     let mut rows = Vec::new();
     for report_path in scored_pop_report_paths(root) {
@@ -1228,14 +1277,24 @@ fn produce_corpus_listening_artifacts(
     })
 }
 
-fn queue_capture_manifest(provenance: &str, verdict: &str) -> Value {
+fn queue_capture_manifest(provenance: &str, attack_frame: u64, verdict: &str) -> Value {
     let transitions: Vec<Value> = QUEUE_REAL_SOURCES
         .windows(2)
         .map(|pair| {
             json!({
                 "coordinates": [
-                    {"fixture": pair[0], "annotation_source": provenance},
-                    {"fixture": pair[1], "annotation_source": provenance},
+                    {
+                        "fixture": pair[0],
+                        "annotation_source": provenance,
+                        "annotation_profile": "Kick",
+                        "annotation_attacks": [[attack_frame, 1]],
+                    },
+                    {
+                        "fixture": pair[1],
+                        "annotation_source": provenance,
+                        "annotation_profile": "Kick",
+                        "annotation_attacks": [[attack_frame, 1]],
+                    },
                 ]
             })
         })
@@ -1506,7 +1565,7 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
         .expect("stale wav path");
     let stale_manifest = audio_artifact_path(
         &stale_set
-            .write_manifest(&queue_capture_manifest("manual-v1", "passed"))
+            .write_manifest(&queue_capture_manifest("manual-v2", 48_000, "passed"))
             .expect("stale manifest"),
     )
     .expect("stale manifest path");
@@ -1524,7 +1583,7 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
     let wav_path =
         audio_artifact_path(&AudioArtifactSet::finish(rec).expect("queue wav")).expect("wav path");
     let manifest_path = audio_artifact_path(
-        &set.write_manifest(&queue_capture_manifest("manual-v2", "passed"))
+        &set.write_manifest(&queue_capture_manifest("manual-v2", 24_000, "passed"))
             .expect("queue manifest"),
     )
     .expect("manifest path");
@@ -1542,40 +1601,43 @@ fn real_music_phase_licensed_queue_row_associates_retained_capture_and_verdict()
 }
 
 fn scored_pop_fixture(corpus_sha256: &str, hash: &str, track_hashes: [&str; 3]) -> Value {
+    let mut first = json!({
+        "from": "101",
+        "to": "102",
+        "mode": "next",
+        "audio_sha256": [track_hashes[0], track_hashes[1]],
+        "grid_sha256": [sha256_hex(b"grid-101"), sha256_hex(b"grid-102")],
+        "host": {
+            "status": "captured",
+            "sample_rate": 48_000,
+            "channels": 2,
+            "target_bpm": 120.0,
+            "decoder_backend": "symphonia",
+            "start_frames": [0, 1],
+            "outgoing_end_frame": 3,
+            "frames": 4,
+            "pcm_sha256": hash
+        },
+        "pcm": { "status": "passed" }
+    });
+    first["capture_sha256"] = json!(pop_capture_sha256(&first).expect("first capture binding"));
+    let mut second = json!({
+        "from": "102",
+        "to": "103",
+        "mode": "natural",
+        "audio_sha256": [track_hashes[1], track_hashes[2]],
+        "grid_sha256": [sha256_hex(b"grid-102"), Value::Null],
+        "host": {
+            "status": "not run",
+            "reason": "missing final grid"
+        },
+        "pcm": { "status": "indeterminate" }
+    });
+    second["capture_sha256"] = json!(pop_capture_sha256(&second).expect("second capture binding"));
     json!({
         "corpus_sha256": corpus_sha256,
         "split": "dev",
-        "pairs": [
-            {
-                "from": "101",
-                "to": "102",
-                "mode": "next",
-                "audio_sha256": [track_hashes[0], track_hashes[1]],
-                "host": {
-                    "status": "captured",
-                    "sample_rate": 48_000,
-                    "channels": 2,
-                    "target_bpm": 120.0,
-                    "decoder_backend": "symphonia",
-                    "start_frames": [0, 1],
-                    "outgoing_end_frame": 3,
-                    "frames": 4,
-                    "pcm_sha256": hash
-                },
-                "pcm": { "status": "passed" }
-            },
-            {
-                "from": "102",
-                "to": "103",
-                "mode": "natural",
-                "audio_sha256": [track_hashes[1], track_hashes[2]],
-                "host": {
-                    "status": "not run",
-                    "reason": "missing final grid"
-                },
-                "pcm": { "status": "indeterminate" }
-            }
-        ]
+        "pairs": [first, second]
     })
 }
 
@@ -1611,6 +1673,28 @@ fn setup_synthetic_pop_corpus(temp: &TestTempDir) -> (PathBuf, String, [String; 
     fs::write(pop_dir.join("corpus.json"), &corpus_bytes).expect("write synthetic corpus");
     fs::write(pop_dir.join("101.mp3"), b"audio-101").expect("write track 101");
     (pop_dir, corpus_sha, track_hashes)
+}
+
+fn assert_tampered_pop_inputs_fail(
+    output_root: &Path,
+    pop_dir: &Path,
+    pcm_path: &Path,
+    pcm_bytes: &[u8],
+) {
+    let mut tampered = pcm_bytes.to_vec();
+    tampered[0] ^= 0x01;
+    fs::write(pcm_path, &tampered).expect("write same-size tampered PCM");
+    let tampered_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(tampered_rows[0].status, "failed");
+    assert_eq!(tampered_rows[0].numeric_verdict, "failed");
+    assert!(tampered_rows[0].wav_path.is_none());
+
+    fs::write(pcm_path, pcm_bytes).expect("restore valid PCM");
+    fs::write(pop_dir.join("101.mp3"), b"replaced-audio-101").expect("replace track audio");
+    let replaced_rows = evaluate_licensed_pop_rows(output_root, Some(pop_dir));
+    assert_eq!(replaced_rows[0].status, "failed");
+    assert_eq!(replaced_rows[0].numeric_verdict, "failed");
+    assert!(replaced_rows[0].wav_path.is_none());
 }
 
 #[kithara::test(native)]
@@ -1703,11 +1787,5 @@ fn real_music_phase_licensed_pop_rows_render_all_scored_pairs_with_integrity_che
     assert_eq!(second.inputs, ["102", "103"]);
     assert!(second.wav_path.is_none());
 
-    let mut tampered = pcm_bytes;
-    tampered[0] ^= 0x01;
-    fs::write(&pcm_path, &tampered).expect("write same-size tampered PCM");
-    let tampered_rows = evaluate_licensed_pop_rows(&output_root, Some(&pop_dir));
-    assert_eq!(tampered_rows[0].status, "failed");
-    assert_eq!(tampered_rows[0].numeric_verdict, "failed");
-    assert!(tampered_rows[0].wav_path.is_none());
+    assert_tampered_pop_inputs_fail(&output_root, &pop_dir, &pcm_path, &pcm_bytes);
 }
