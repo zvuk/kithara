@@ -2994,6 +2994,12 @@ fn assert_newer_defective_queue_captures_hide_stale_pass(
             bad_row.provenance.as_ref().expect("header prov")["manifest_path"],
             json!(header_manifest)
         );
+        assert!(
+            bad_row
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("missing or digest-invalid"))
+        );
     }
 
     let mut delayed_pcm = vec![0.0_f32; full_queue_pcm.len()];
