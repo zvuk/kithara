@@ -168,10 +168,10 @@ impl<E: ElasticEngine<f32>, T: ElasticSample> ElasticEngine<T> for AdaptedElasti
         decode(&self.output_scratch[..output.len()], output)
     }
 
-    fn reset(&mut self) -> Result<(), ElasticError> {
-        self.inner.reset()
-    }
-    fn set_pitch(&mut self, scale: f64) -> Result<(), ElasticError> {
-        self.inner.set_pitch(scale)
+    delegate::delegate! {
+        to self.inner {
+            fn reset(&mut self) -> Result<(), ElasticError>;
+            fn set_pitch(&mut self, scale: f64) -> Result<(), ElasticError>;
+        }
     }
 }

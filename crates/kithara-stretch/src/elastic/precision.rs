@@ -7,10 +7,12 @@ use super::ElasticError;
 
 /// Static PCM representation identity at an elastic boundary.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, fieldwork::Fieldwork)]
-#[fieldwork(get, copy)]
+#[fieldwork(get)]
 #[non_exhaustive]
 pub struct SampleFormat {
+    #[field(get, copy)]
     domain: SampleDomain,
+    #[field(get, copy)]
     bit_depth: u16,
 }
 
@@ -70,10 +72,12 @@ pub enum ElasticPrecisionPolicy {
 
 /// One explicit sample-representation crossing at an elastic boundary.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, fieldwork::Fieldwork)]
-#[fieldwork(get, copy)]
+#[fieldwork(get)]
 #[non_exhaustive]
 pub struct ElasticConversion {
+    #[field(get, copy)]
     from_format: SampleFormat,
+    #[field(get, copy)]
     to_format: SampleFormat,
 }
 
@@ -85,22 +89,25 @@ impl ElasticConversion {
             to_format,
         }
     }
-
     #[must_use]
     pub const fn is_narrowing(self) -> bool {
         self.from_format.is_narrowed_to(self.to_format)
     }
 }
-
 /// Representation boundary disclosed by an elastic engine before activation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, fieldwork::Fieldwork)]
-#[fieldwork(get, copy)]
+#[fieldwork(get)]
 #[non_exhaustive]
 pub struct ElasticBoundary {
+    #[field(get, copy)]
     requested: SampleFormat,
+    #[field(get, copy)]
     native_audio: SampleFormat,
+    #[field(get, copy)]
     fixed_audio_port: bool,
+    #[field(get, copy)]
     ingress: Option<ElasticConversion>,
+    #[field(get, copy)]
     egress: Option<ElasticConversion>,
 }
 
@@ -244,7 +251,6 @@ fn int_scale<T: IntSample>() -> f64 {
     const RADIX: f64 = 2.0;
     RADIX.powi(i32::from(T::BIT_DEPTH) - 1)
 }
-
 fn int_to_f32<T: IntSample, P: SamplePolicy<T>>(sample: Sample<T, P>) -> f32 {
     let storage = T::try_from_raw(sample.get()).unwrap_or(T::EQUILIBRIUM);
     let centered = T::to_i128(storage) - T::EQUILIBRIUM_I128;
@@ -252,7 +258,6 @@ fn int_to_f32<T: IntSample, P: SamplePolicy<T>>(sample: Sample<T, P>) -> f32 {
         .to_f32()
         .unwrap_or(0.0)
 }
-
 fn f32_to_int<T: IntSample, P: SamplePolicy<T>>(value: f32) -> Result<Sample<T, P>, ElasticError> {
     if !value.is_finite() {
         return Err(ElasticError::SampleConversion);
@@ -265,7 +270,6 @@ fn f32_to_int<T: IntSample, P: SamplePolicy<T>>(value: f32) -> Result<Sample<T, 
     let storage = T::from_i128_checked(raw).map_err(|_| ElasticError::SampleConversion)?;
     Sample::sanitize(T::to_raw(storage)).map_err(|_| ElasticError::SampleConversion)
 }
-
 macro_rules! impl_int_elastic_sample {
     ($($ty:ty),+ $(,)?) => {
         $(impl_sample_codec!($ty, SampleFormat::of::<$ty>(), f32_to_int::<$ty, P>, int_to_f32::<$ty, P>);)+
