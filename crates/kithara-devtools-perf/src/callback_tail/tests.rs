@@ -31,9 +31,10 @@ mod callback_tail_verdict_controls {
                 TailDistribution, VerdictReason as R, VerdictStatus,
             },
             profile::{
-                CollectorStatus, ProbeReceipt, SupervisedRunner, apply_collector_outcome,
-                feed_dtrace_events, parse_probe_executable, parse_probe_receipt, persist_report,
-                read_dtrace_stderr, remaining_budget,
+                CollectorStatus, EventLogBounds, ProbeReceipt, SupervisedRunner,
+                apply_collector_outcome, feed_dtrace_events, feed_dtrace_events_with_bounds,
+                native_build_args, native_probe_command, parse_probe_executable,
+                parse_probe_receipt, persist_report, read_dtrace_stderr, remaining_budget,
             },
             rtsan::{
                 Backend, ExpectedInterval, attributed_allocation, check_recorder, dtrace_command,
@@ -1033,6 +1034,139 @@ mod callback_tail_verdict_controls {
         let (_receipt, pcm) = parse_probe_receipt(&path, &mut prov, &mut diags).expect("receipt");
         assert!(prov.device.is_none());
         assert!(pcm.is_none());
+        assert_eq!(prov.pcm_check, PcmCheckStatus::Failed);
+    }
+
+    #[test]
+    fn missing_or_blank_device_identity_remains_unavailable_even_with_passing_samples() {
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
+        for device in [None, Some(String::new()), Some("   ".to_owned())] {
+            let mut prov = CollectionProvenance::control();
+            prov.device = device;
+            let verdict = evaluate_verdict(
+                &prov,
+                &ok.distribution,
+                &ok.device_errors,
+                &CollectionLoss::default(),
+            );
+            assert_eq!(
+                (verdict.status, verdict.reason),
+                (VerdictStatus::Unavailable, R::HardwareDeviceUnavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_contradictory_pcm_evidence_cannot_pass_verdict() {
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("probe.stdout.json");
+        for payload in [
+            r#"{"device_available":true,"device_name":"Built-in Output","pcm_ok":true,"error":null}"#,
+            r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":0,"frames":72000,"non_finite":0,"clipped":0,"peak":0.25,"pcm_ok":true,"error":null}"#,
+            r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":0,"non_finite":0,"clipped":0,"peak":0.25,"pcm_ok":true,"error":null}"#,
+            r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":1,"clipped":0,"peak":0.25,"pcm_ok":true,"error":null}"#,
+            r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":1,"peak":0.25,"pcm_ok":true,"error":null}"#,
+            r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":0,"peak":0.0,"pcm_ok":true,"error":null}"#,
+            r#"{"device_available":true,"device_name":"Built-in Output","sample_rate":48000,"frames":72000,"non_finite":0,"clipped":0,"peak":1.5,"pcm_ok":true,"error":null}"#,
+        ] {
+            fs::write(&path, payload).expect("write receipt");
+            let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+            let _ = parse_probe_receipt(&path, &mut prov, &mut diags).expect("receipt");
+            assert_eq!(prov.pcm_check, PcmCheckStatus::Failed, "{payload}");
+            let verdict = evaluate_verdict(
+                &prov,
+                &ok.distribution,
+                &ok.device_errors,
+                &CollectionLoss::default(),
+            );
+            assert_eq!(
+                (verdict.status, verdict.reason),
+                (VerdictStatus::Fail, R::PcmCheckFailed),
+                "{payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_event_ingestion_rejects_byte_and_record_overflow_with_integrity_loss() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("dtrace.events.log");
+        let (b, e) = (
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            consts::OP_OUTPUT_CALLBACK_END,
+        );
+        let (sub, g) = (1_u64 << consts::CALLBACK_END_SUBCHUNKS_SHIFT, geom(2, 1));
+        let mut log = String::new();
+        for seq in 1..=3_u64 {
+            let ts = seq * 1_000_000;
+            log += &log_line(ts, b, [7, seq, 512, 48_000, g]);
+            log += &log_line(ts + 100_000, e, [7, seq, 512, sub, 0]);
+        }
+        fs::write(&path, &log).expect("write events");
+
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        let mut collector = CallbackTailCollector::new(8, 2);
+        feed_dtrace_events_with_bounds(
+            &path,
+            EventLogBounds {
+                max_bytes: 16,
+                max_events: 16,
+            },
+            &mut collector,
+            &mut prov,
+            &mut diags,
+        );
+        let obs = collector.into_observation(0, &prov);
+        assert_eq!(obs.loss.capacity_dropped, 1);
+        assert_eq!(obs.verdict.reason, R::ObservationIntegrityLoss);
+
+        let (mut prov, mut diags) = (CollectionProvenance::control(), Vec::new());
+        let mut collector = CallbackTailCollector::new(8, 2);
+        feed_dtrace_events_with_bounds(
+            &path,
+            EventLogBounds {
+                max_bytes: 4_096,
+                max_events: 4,
+            },
+            &mut collector,
+            &mut prov,
+            &mut diags,
+        );
+        let obs = collector.into_observation(0, &prov);
+        assert_eq!(obs.distribution.observation_count, 2);
+        assert_eq!(obs.loss.capacity_dropped, 2);
+        assert_eq!(obs.verdict.reason, R::ObservationIntegrityLoss);
+    }
+
+    #[test]
+    fn native_execution_parameters_match_declared_provenance() {
+        let prov = CollectionProvenance::native("abc123", false, "macos/aarch64/ci".into());
+        let cmd = native_probe_command(Path::new("/tmp/dir with space/callback_tail_probe"));
+        assert_eq!(
+            cmd,
+            format!(
+                "/tmp/dir\\ with\\ space/callback_tail_probe --duration-ms {}",
+                prov.workload.duration_ms
+            )
+        );
+        let args = native_build_args();
+        assert_eq!(
+            args,
+            vec![
+                "build",
+                "--profile",
+                prov.build.profile,
+                "-p",
+                prov.build.package,
+                "--bin",
+                prov.build.binary,
+                "--features",
+                &prov.build.features.join(","),
+                "--message-format=json",
+                "--quiet",
+            ]
+        );
     }
 
     #[test]

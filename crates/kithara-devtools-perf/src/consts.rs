@@ -36,8 +36,12 @@ pub(crate) const PROBE_EXIT_UNAVAILABLE: i32 = 2;
 pub(crate) const PROFILE_WORKLOAD_NAME: &str = "audio-callback-tails";
 pub(crate) const PROFILE_SCENARIO: &str = "realtime-device-metronome";
 pub(crate) const PROFILE_DURATION_MS: u64 = 1_500;
+pub(crate) const PROFILE_PCM_MIN_PEAK: f32 = 1e-4;
+pub(crate) const PROFILE_PCM_MAX_PEAK: f32 = 1.05;
 pub(crate) const PROFILE_PCM_CHECKS: &str =
     "non-empty, finite, unclipped, peak in (1e-4, 1.05], finite RMS";
+pub(crate) const MAX_EVENT_LOG_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_PARSED_EVENTS: usize = (DEFAULT_MAX_INTERVALS * 2) + DEFAULT_MAX_OPEN_STREAMS;
 pub(crate) const PROFILE_BUILD_PROFILE: &str = "release";
 pub(crate) const PROFILE_BUILD_PACKAGE: &str = "kithara-integration-tests";
 pub(crate) const PROFILE_BUILD_FEATURES: &[&str] = &["all", "usdt"];

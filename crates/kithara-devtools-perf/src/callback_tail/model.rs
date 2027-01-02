@@ -195,6 +195,18 @@ pub(super) struct PcmEvidence {
     pub(super) non_finite: u64,
 }
 
+impl PcmEvidence {
+    pub(super) fn is_consistent(self) -> bool {
+        self.sample_rate > 0
+            && self.frames > 0
+            && self.non_finite == 0
+            && self.clipped == 0
+            && self.peak.is_finite()
+            && self.peak > consts::PROFILE_PCM_MIN_PEAK
+            && self.peak <= consts::PROFILE_PCM_MAX_PEAK
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(super) struct CollectionProvenance {
     pub(super) commit: String,
@@ -220,6 +232,7 @@ pub(super) struct CollectionProvenance {
 impl CollectionProvenance {
     pub(super) fn control() -> Self {
         let mut p = Self::native(consts::CONTROL_COMMIT, false, "macos/aarch64/ctrl".into());
+        p.device = Some("control-coreaudio-output".into());
         (p.device_available, p.pcm_check) = (true, PcmCheckStatus::Passed);
         p
     }

@@ -192,6 +192,10 @@ impl CallbackTailCollector {
             _ => {}
         }
     }
+
+    pub(super) fn record_capacity_drop(&mut self, count: u64) {
+        self.loss.capacity_dropped = self.loss.capacity_dropped.saturating_add(count);
+    }
 }
 
 pub(super) fn evaluate_verdict(
@@ -231,8 +235,13 @@ fn evaluate_native(
     if let Some(err) = &prov.collector_error {
         return (R::CollectorExecutionFailed, err.clone());
     }
-    if !prov.device_available {
-        return (R::HardwareDeviceUnavailable, "no device".into());
+    if !prov.device_available || prov.device.as_deref().is_none_or(|d| d.trim().is_empty()) {
+        let detail = if prov.device_available {
+            "missing device identity"
+        } else {
+            "no device"
+        };
+        return (R::HardwareDeviceUnavailable, detail.into());
     }
     if empty_ev {
         return (R::NoEnabledCallbackRecords, "zero records".into());
@@ -580,13 +589,34 @@ pub(super) fn dtrace_recorder_error(diagnostics: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn parse_dtrace_events(log: &str) -> Result<Vec<RawProbeEvent>> {
-    let mut rows: Vec<RawProbeEvent> = log
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| parse_dtrace_line(line)?.context("unexpected line in the event log"))
-        .collect::<Result<_>>()?;
+pub(super) fn parse_dtrace_events_bounded(
+    log: &str,
+    max_events: usize,
+) -> Result<(Vec<RawProbeEvent>, u64)> {
+    let mut rows = Vec::new();
+    let mut overflow: u64 = 0;
+    for line in log.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event = parse_dtrace_line(line)?.context("unexpected line in the event log")?;
+        if rows.len() < max_events {
+            rows.push(event);
+        } else {
+            overflow = overflow.saturating_add(1);
+        }
+    }
     rows.sort_by_key(|event| event.ts);
+    Ok((rows, overflow))
+}
+
+pub(super) fn parse_dtrace_events(log: &str) -> Result<Vec<RawProbeEvent>> {
+    let (rows, overflow) = parse_dtrace_events_bounded(log, consts::MAX_PARSED_EVENTS)?;
+    ensure!(
+        overflow == 0,
+        "event log exceeded capacity limit of {} events ({overflow} dropped)",
+        consts::MAX_PARSED_EVENTS
+    );
     Ok(rows)
 }
 
