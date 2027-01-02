@@ -137,12 +137,19 @@ where
             }
             assert!(input[..start].iter().all(|code| *code == poison));
             let planar = prepare_typed_planar(&planes, spec, frames);
-            let mut joined = vec![poison; size + SUFFIX];
-            let written =
-                interleave_typed_into(planar.view(), &mut joined[..size]).expect("interleave");
+            let (mut joined, join_start) = prefixed(&vec![poison; size], off, poison);
+            joined.extend(std::iter::repeat_n(poison, SUFFIX));
+            let join_end = join_start + size;
+            let written = interleave_typed_into(planar.view(), &mut joined[join_start..join_end])
+                .expect("interleave");
             assert_eq!(written.frames().get(), frames);
-            assert_eq!(&joined[..size], &input[start..]);
-            assert!(joined[size..].iter().all(|code| *code == poison));
+            assert_eq!(&joined[join_start..join_end], &input[start..]);
+            assert!(
+                joined[..join_start]
+                    .iter()
+                    .chain(&joined[join_end..])
+                    .all(|code| *code == poison)
+            );
             throughput(&mut group, size);
             let split_id = case_id(channels.get(), off, "split", size, lane_width(wide));
             group.bench_function(split_id, move |b| {
@@ -153,7 +160,7 @@ where
                 b.iter(|| {
                     let out = interleave_typed_into(
                         std::hint::black_box(planar.view()),
-                        std::hint::black_box(&mut joined[..size]),
+                        std::hint::black_box(&mut joined[join_start..join_end]),
                     )
                     .expect("interleave");
                     std::hint::black_box(out.frames());
@@ -292,7 +299,7 @@ struct TypedJoin<T: SampleRepr> {
 impl<T: SampleRepr> TypedJoin<T> {
     fn prepare(raw: &[T::Raw], poison: T::Raw, frames: usize) -> Self
     where
-        Sample<T>: Send,
+        Sample<T>: Send + PartialEq,
     {
         let spec = AudioSpec::stereo(NonZeroU32::MIN);
         let codes = typed_codes::<T>(raw);
@@ -302,10 +309,12 @@ impl<T: SampleRepr> TypedJoin<T> {
         ];
         let input = prepare_typed_planar(&planes, spec, frames);
         let poison = Sample::<T>::new(poison).expect("valid poison");
-        Self {
-            input,
-            output: vec![poison; frames * 2],
-        }
+        let mut output = vec![poison; frames * 2];
+        let written = interleave_typed_into(input.view(), &mut output).expect("interleave");
+        assert_eq!(written.frames().get(), frames);
+        assert_eq!(output, codes);
+        output.fill(poison);
+        Self { input, output }
     }
 
     fn run(&mut self) -> usize {
@@ -419,11 +428,21 @@ fn prepare_typed_layout(frames: usize, case: TypedLayoutCase) -> TypedLayoutPrep
     let spec = AudioSpec::stereo(NonZeroU32::MIN);
     match case {
         TypedLayoutCase::FloatInterleave => {
-            let input = dyadic_f32(size);
-            TypedLayoutPrepared::FloatInterleave {
-                input: prepare_planar(&input, consts::TWO, frames),
-                output: vec![POISON32; size],
-            }
+            let raw = dyadic_f32(size);
+            let mut channel_major: Vec<f32> = raw.iter().copied().step_by(2).collect();
+            channel_major.extend(raw.iter().copied().skip(1).step_by(2));
+            let input = prepare_planar(&channel_major, consts::TWO, frames);
+            let mut output = vec![POISON32; size];
+            let written = interleave_into(input.view(), &mut output).expect("raw interleave");
+            assert_eq!(written.frames().get(), frames);
+            assert!(
+                output
+                    .iter()
+                    .zip(&raw)
+                    .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+            );
+            output.fill(POISON32);
+            TypedLayoutPrepared::FloatInterleave { input, output }
         }
         TypedLayoutCase::FloatSplit => TypedLayoutPrepared::FloatSplit {
             input: dyadic_f32(size),
