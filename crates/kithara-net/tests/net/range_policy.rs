@@ -8,6 +8,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+use async_trait::async_trait;
 use axum::{
     Router,
     body::Body,
@@ -17,19 +18,22 @@ use axum::{
 };
 use bytes::Bytes;
 use futures::{StreamExt, stream};
+use http::{Request, Response as HttpResponse};
 use kithara_net::{
-    ByteStream, HttpClient, NetError, NetOptions, RangeSpec, RetryPolicy, Retryability,
+    ByteStream, HttpBody, HttpClient, HttpTransport, NetError, NetOptions, RangeSpec, RetryPolicy,
+    Retryability,
 };
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_test_utils::{TestHttpServer, bufpool::pools, kithara};
+use url::Url;
 
 use self::{
     Outcome::{Complete, Exhausted, Refused, Unsatisfiable},
     Reply::{Chunked, Full, Held, Partial, RangeNotSatisfiable},
 };
 
-fn client(max_retries: u32) -> HttpClient {
-    let options = NetOptions::builder()
+fn options(max_retries: u32) -> NetOptions {
+    NetOptions::builder()
         .inactivity_timeout(Duration::from_millis(100))
         .retry_policy(
             RetryPolicy::builder()
@@ -38,8 +42,35 @@ fn client(max_retries: u32) -> HttpClient {
                 .max_delay(Duration::from_millis(10))
                 .build(),
         )
-        .build();
-    HttpClient::new(options, pools(), CancelToken::never())
+        .build()
+}
+
+fn client(max_retries: u32) -> HttpClient {
+    HttpClient::new(options(max_retries), pools(), CancelToken::never())
+}
+
+struct MalformedResponse {
+    status: u16,
+    interval: Option<&'static str>,
+    length: Option<usize>,
+}
+
+#[async_trait]
+impl HttpTransport for MalformedResponse {
+    async fn open(&self, _request: Request<Bytes>) -> Result<HttpResponse<HttpBody>, NetError> {
+        let mut response = HttpResponse::builder().status(self.status);
+        if let Some(interval) = self.interval {
+            response = response.header(header::CONTENT_RANGE, interval);
+        }
+        let body: HttpBody = match self.length {
+            Some(length) => {
+                response = response.header(header::CONTENT_LENGTH, length);
+                Box::pin(stream::iter([Ok(Bytes::from(vec![b'x'; length]))]))
+            }
+            None => Box::pin(stream::iter([Ok(Bytes::from_static(b"abcd"))])),
+        };
+        Ok(response.body(body).expect("invalid response fixture"))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -306,23 +337,16 @@ async fn a_response_that_misstates_the_request_fails_before_any_byte(
     #[case] interval: Option<&'static str>,
     #[case] length: Option<usize>,
 ) {
-    let app = Router::new().route(
-        "/m",
-        get(move || async move {
-            let mut response = Response::builder().status(status);
-            if let Some(interval) = interval {
-                response = response.header(header::CONTENT_RANGE, interval);
-            }
-            let body = length.map_or_else(
-                || chunked(Bytes::from_static(b"abcd")),
-                |length| Body::from(vec![b'x'; length]),
-            );
-            response.body(body).expect("invalid response fixture")
-        }),
+    let client = HttpClient::new_with_transport(
+        options(0),
+        MalformedResponse {
+            status,
+            interval,
+            length,
+        },
+        CancelToken::never(),
     );
-    let server = TestHttpServer::new(app).await;
-    let client = client(0);
-    let url = server.url("/m");
+    let url = Url::parse("http://example.invalid/m").expect("fixture url");
     let result = match request {
         Some((start, end)) => {
             client
