@@ -900,8 +900,7 @@ mod native {
 
     impl Task for PanicTask {
         fn tick(&mut self) -> TickResult {
-            kithara_test_utils::hang::suppress_expected_panic_dumps();
-            panic!("test task panic");
+            std::panic::resume_unwind(Box::new("test task panic"))
         }
     }
 
