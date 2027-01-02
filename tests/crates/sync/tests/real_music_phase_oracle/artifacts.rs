@@ -41,8 +41,8 @@ const STATUS_NOT_RUN: &str = "not run";
 
 fn sha256_schedule(block: &[u8]) -> [u32; 64] {
     let mut schedule = [0_u32; 64];
-    for (word, chunk) in schedule[..16].iter_mut().zip(block.chunks_exact(4)) {
-        *word = u32::from_be_bytes(chunk.try_into().expect("4-byte SHA-256 word"));
+    for (word, chunk) in schedule[..16].iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*chunk);
     }
     for i in 16..64 {
         let s0 = schedule[i - 15].rotate_right(7)
@@ -176,7 +176,7 @@ fn sha256_hex(data: &[u8]) -> String {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
     let mut hash = INITIAL;
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         sha256_compress(&mut hash, block);
     }
     let mut out = String::with_capacity(64);
@@ -3262,7 +3262,7 @@ fn assert_queue_profile_omission_and_silence_rejected(phase: &Value, wav_samples
     );
 
     let mut right_silent = wav_samples.clone();
-    for pair in right_silent.chunks_exact_mut(2) {
+    for pair in right_silent.as_chunks_mut::<2>().0 {
         pair[1] = 0.0;
     }
     assert_eq!(
@@ -3469,7 +3469,7 @@ fn assert_tampered_pop_inputs_fail(
     );
 
     let mut right_silent = pcm_bytes.to_vec();
-    for frame in right_silent.chunks_exact_mut(8) {
+    for frame in right_silent.as_chunks_mut::<8>().0 {
         frame[4..8].fill(0);
     }
     assert_digest_consistent_pop_pcm_rejected(
