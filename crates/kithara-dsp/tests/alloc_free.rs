@@ -4,22 +4,28 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use kithara_bufpool::{HasPool, OverallBudget, PoolConfig, PoolKey, PoolRegion, PoolSlot};
 use kithara_dsp::{
+    append_interleaved_typed,
     curve::CurveShape,
+    deinterleave_typed_into_at,
     delay::TypedDelay,
     fade::{self, FadeCurve},
     filter::{
         Biquad, Coefficients, Crossover, FilterError, Hertz, Response, StateVariableFilter, Type,
         TypedFilter,
     },
+    interleave_typed_into,
     interp::{
         InterpError, Interpolation, RateRamp, interpolate, interpolate_frame, weighted_frames,
     },
-    pcm::Store,
-    window,
+    pcm::{self, BinaryGain, PcmError, Store},
+    permute_typed_channels, window,
 };
-use kithara_sample::Sample;
-use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, PlanarBuffer};
+use kithara_sample::{Bounded, I24, IntOffset, RatioBound, Sample, SampleRepr, SampleSlice, U24};
+use kithara_signal::{
+    AudioSpec, ChannelLayout, FrameCount, Interleaved, InterleavedView, Planar, PlanarBuffer,
+};
 use kithara_test_utils::{bufpool::pools, kithara};
 
 #[global_allocator]
@@ -709,6 +715,48 @@ mod pcm16_routes {
         assert_eq!(&decoded[65..], &[7.0; 2]);
         assert_eq!(&encoded[65..], &[123; 2]);
     }
+
+    #[kithara::test(native)]
+    fn each_available_typed_pcm_route_never_allocates() {
+        use kithara_dsp::pcm::{Route, routes};
+
+        let half = BinaryGain::try_new(1, 1).unwrap();
+        let mut f32_buf = [Sample::<f32>::new(0.25).unwrap(); 33];
+        let f32_src = f32_buf;
+        let mut f64_buf = [Sample::<f64>::new(0.25).unwrap(); 33];
+        let f64_src = f64_buf;
+        let mut i16_buf = [Sample::<i16>::new(128).unwrap(); 33];
+        let mut u16_buf = [Sample::<u16>::new(32_896).unwrap(); 33];
+        let mut i24_buf = [Sample::<I24>::new(1_024).unwrap(); 33];
+        let mut u24_buf = [Sample::<U24>::new((1 << 23) + 1_024).unwrap(); 33];
+        let mut i32_buf = [Sample::<i32>::new(4_096).unwrap(); 33];
+        let mut u32_buf = [Sample::<u32>::new(0x8000_1000).unwrap(); 33];
+        let mut i64_buf = [Sample::<i64>::new(4_096).unwrap(); 17];
+        assert_no_alloc(|| {
+            for route in [Route::Scalar, Route::Simd, Route::Default] {
+                for res in [
+                    routes::scale_in_place(&mut f32_buf, 0.5, Store::Checked, route),
+                    routes::add(&f32_src, &mut f32_buf, Store::Checked, route),
+                    routes::scale_add(&f32_src, 0.5, &mut f32_buf, Store::Checked, route),
+                    routes::scale_in_place(&mut f64_buf, 0.5, Store::Checked, route),
+                    routes::add(&f64_src, &mut f64_buf, Store::Checked, route),
+                    routes::scale_add(&f64_src, 0.5, &mut f64_buf, Store::Checked, route),
+                    routes::scale_in_place(&mut i16_buf, half, Store::Saturating, route),
+                    routes::scale_in_place(&mut u16_buf, half, Store::Saturating, route),
+                    routes::scale_in_place(&mut i24_buf, half, Store::Saturating, route),
+                    routes::scale_in_place(&mut u24_buf, half, Store::Saturating, route),
+                    routes::scale_in_place(&mut i32_buf, half, Store::Saturating, route),
+                    routes::scale_in_place(&mut u32_buf, half, Store::Saturating, route),
+                    routes::scale_in_place(&mut i64_buf, half, Store::Saturating, route),
+                ] {
+                    if let Err(err) = res {
+                        assert_eq!(route, Route::Simd);
+                        assert_eq!(err, PcmError::SimdUnavailable);
+                    }
+                }
+            }
+        });
+    }
 }
 
 #[kithara::test(native)]
@@ -773,5 +821,126 @@ fn typed_first_order_and_wrapped_fractional_retry_use_prepared_storage() {
             .unwrap();
         line.process(&mut planes, 0..33, 6.0, 0.0, Store::Checked)
             .unwrap();
+    });
+}
+
+struct TypedPools<K: PoolKey>(PoolSlot<K>);
+
+impl<K: PoolKey> HasPool<K> for TypedPools<K> {
+    fn __slot(&self) -> &PoolSlot<K> {
+        &self.0
+    }
+}
+
+fn typed_pools<K: PoolKey>() -> PoolRegion<TypedPools<K>> {
+    PoolRegion::__build(OverallBudget(64 * 1024), |c| {
+        Ok(TypedPools(
+            c.slot(PoolConfig::builder().max_buffers(8).build())?,
+        ))
+    })
+    .expect("typed pool")
+}
+
+fn check_typed_layout_no_alloc<T: SampleRepr>(raws: [T::Raw; 6])
+where
+    Sample<T>: Send,
+{
+    let spec = AudioSpec::new(ChannelLayout::unspecified(3), NonZeroU32::MIN);
+    let region = typed_pools();
+    let mut planar = Planar::<T>::new(&region, spec, FrameCount::new(4)).expect("prepared planar");
+    let samples = raws.map(|raw| Sample::<T>::new(raw).expect("valid fixture sample"));
+    let zero = samples[0];
+    let slice = SampleSlice::try_from_samples(&samples).expect("validated sample slice");
+    let source = Interleaved::new(slice, spec, FrameCount::new(2)).expect("three-channel view");
+    let mut out = [zero; 6];
+    let mut short_out = [zero; 5];
+    let mut planes = [[zero; 4]; 3];
+    let mut short_planes = [[zero; 2]; 3];
+    assert_no_alloc(|| {
+        planar.clear();
+        append_interleaved_typed(&mut planar, source).expect("matching channel count");
+        interleave_typed_into(planar.view(), &mut out).expect("output fits");
+        assert!(interleave_typed_into(planar.view(), &mut short_out).is_err());
+        {
+            let mut dest = planes.each_mut().map(<[Sample<T>; 4]>::as_mut_slice);
+            deinterleave_typed_into_at(source, &mut dest, 1).expect("offset fits");
+        }
+        {
+            let mut short_dest = short_planes.each_mut().map(<[Sample<T>; 2]>::as_mut_slice);
+            assert!(deinterleave_typed_into_at(source, &mut short_dest, 1).is_err());
+        }
+        permute_typed_channels(&mut planar, &[2, 0, 1]).expect("valid channel permutation");
+        assert!(permute_typed_channels(&mut planar, &[0, 0, 1]).is_err());
+    });
+}
+
+#[kithara::test(native)]
+fn typed_pcm_layout_operations_never_allocate() {
+    check_typed_layout_no_alloc::<f32>([0.25, -0.25, 0.5, -0.5, 0.125, -0.125]);
+    check_typed_layout_no_alloc::<f64>([0.25, -0.25, 0.5, -0.5, 0.125, -0.125]);
+    check_typed_layout_no_alloc::<i16>([1, 2, 3, 4, 5, 6]);
+    check_typed_layout_no_alloc::<u16>([32_768, 32_769, 32_770, 32_771, 32_772, 32_773]);
+    check_typed_layout_no_alloc::<I24>([-3, -2, -1, 0, 1, 2]);
+    check_typed_layout_no_alloc::<U24>([
+        8_388_605, 8_388_606, 8_388_607, 8_388_608, 8_388_609, 8_388_610,
+    ]);
+    check_typed_layout_no_alloc::<i32>([-3, -2, -1, 0, 1, 2]);
+    check_typed_layout_no_alloc::<i64>([-3, -2, -1, 0, 1, 2]);
+}
+
+#[kithara::test(native)]
+fn typed_pcm_arithmetic_never_allocates() {
+    let half = BinaryGain::try_new(1, 1).unwrap();
+    let double = BinaryGain::try_new(2, 0).unwrap();
+    macro_rules! check_int {
+        ($ty:ty, $raw:expr) => {{
+            let mut acc = [Sample::<$ty>::new($raw).unwrap(); 33];
+            let src = acc;
+            let mut mono = [Sample::<$ty>::silence().unwrap(); 16];
+            assert_no_alloc(|| {
+                pcm::scale_in_place(&mut acc, half, Store::Checked).unwrap();
+                pcm::add(&src, &mut acc, Store::Saturating).unwrap();
+                pcm::scale_add(&src, half, &mut acc, Store::Saturating).unwrap();
+                pcm::downmix(&src, TWO, &mut mono, Store::Checked).unwrap();
+            });
+        }};
+    }
+    check_int!(i8, 16);
+    check_int!(u8, 144);
+    check_int!(i16, 128);
+    check_int!(u16, 32_896);
+    check_int!(I24, 1_024);
+    check_int!(U24, (1 << 23) + 1_024);
+    check_int!(i32, 4_096);
+    check_int!(u32, 0x8000_1000);
+    check_int!(i64, 4_096);
+    check_int!(u64, (1 << 63) + 4_096);
+    let mut f32_acc = [Sample::<f32>::new(0.25).unwrap(); 33];
+    let f32_src = f32_acc;
+    let mut f32_mono = [Sample::<f32>::silence().unwrap(); 16];
+    let mut f64_acc = [Sample::<f64>::new(0.25).unwrap(); 33];
+    let f64_src = f64_acc;
+    let mut f64_mono = [Sample::<f64>::silence().unwrap(); 16];
+    let mut bounded_i16 = [Sample::<i16, Bounded<IntOffset<100>>>::new(10).unwrap(); 17];
+    bounded_i16[16] = Sample::<i16, Bounded<IntOffset<100>>>::new(80).unwrap();
+    let mut bounded_f64 = [Sample::<f64, Bounded<RatioBound<1>>>::new(0.25).unwrap(); 17];
+    bounded_f64[16] = Sample::<f64, Bounded<RatioBound<1>>>::new(0.75).unwrap();
+    assert_no_alloc(|| {
+        pcm::scale_in_place(&mut f32_acc, 0.5, Store::Checked).unwrap();
+        pcm::add(&f32_src, &mut f32_acc, Store::Checked).unwrap();
+        pcm::scale_add(&f32_src, 0.5, &mut f32_acc, Store::Checked).unwrap();
+        pcm::downmix(&f32_src, TWO, &mut f32_mono, Store::Checked).unwrap();
+        pcm::scale_in_place(&mut f64_acc, 0.5, Store::Checked).unwrap();
+        pcm::add(&f64_src, &mut f64_acc, Store::Checked).unwrap();
+        pcm::scale_add(&f64_src, 0.5, &mut f64_acc, Store::Checked).unwrap();
+        pcm::downmix(&f64_src, TWO, &mut f64_mono, Store::Checked).unwrap();
+        assert!(matches!(
+            pcm::scale_in_place(&mut bounded_i16, double, Store::Checked),
+            Err(PcmError::Sample { index: 16, .. })
+        ));
+        assert!(matches!(
+            pcm::scale_in_place(&mut bounded_f64, 2.0, Store::Checked),
+            Err(PcmError::Sample { index: 16, .. })
+        ));
     });
 }

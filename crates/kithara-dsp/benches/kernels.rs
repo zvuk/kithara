@@ -623,7 +623,7 @@ fn ratio_ramp(c: &mut Criterion) {
             u64::try_from(frames).expect("frame count fits u64"),
         ));
         let mut output = vec![0.0; frames];
-        for (name, kernel) in kithara_dsp::routes::ratio_ramp::routes() {
+        for (name, kernel) in ratio_ramp::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
                 |b| {
@@ -1616,8 +1616,15 @@ metabench::main!(
         KERNEL_LLC_DYADIC_I16,
         KERNEL_LLC_DYADIC_I32,
         KERNEL_HALF_I16,
+        KERNEL_HALF_U16,
+        KERNEL_HALF_I24,
+        KERNEL_HALF_U24,
+        KERNEL_HALF_I32,
+        KERNEL_HALF_U32,
+        KERNEL_HALF_I64,
         KERNEL_HALF_F32,
         KERNEL_HALF_F64,
+        KERNEL_TYPED_LAYOUT,
         KERNEL_LAST_LOUD,
         KERNEL_SVF_FIXED,
         KERNEL_CROSSFADE_LINEAR,

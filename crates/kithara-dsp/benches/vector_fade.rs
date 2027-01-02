@@ -2,18 +2,22 @@
 
 mod signal;
 
+use std::num::NonZeroU32;
+
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
+    deinterleave_channels_into_at, deinterleave_typed_into_at,
     envelope::AttackRelease,
     fade::{self, FadeCurve},
     filter::Fir,
-    pcm::{self, Store},
+    pcm::{self, BinaryGain, PcmError, Route, Store, Working, routes as pcm_routes},
     routes::{
         add, affine, attack_release, fir_begin_block, fir_magnitude, fir_process,
         multiply_in_place, scale_add, scale_in_place, sub,
     },
 };
-use kithara_sample::Sample;
+use kithara_sample::{Sample, SampleSlice};
+use kithara_signal::{AudioSpec, FrameCount, Interleaved, InterleavedView};
 use num_traits::ToPrimitive;
 
 use crate::signal::{SIZES, tone};
@@ -454,6 +458,18 @@ fn routed_vector_fade(c: &mut Criterion) {
     group.finish();
 }
 
+fn dyadic_f32(len: usize) -> Vec<f32> {
+    (0..len)
+        .map(|i| (f32::from(u8::try_from(i % 17).unwrap_or(0)) - 8.0) / 16.0)
+        .collect()
+}
+
+fn even_i16(len: usize) -> Vec<i16> {
+    (0..len)
+        .map(|i| (i16::try_from(i % 32).unwrap_or(0) - 16) * 2)
+        .collect()
+}
+
 fn typed_vector_gain(c: &mut Criterion) {
     let scale = |samples: &mut [Sample<f32>]| {
         pcm::scale_in_place(samples, -1.0, Store::Checked).expect("finite gain")
@@ -477,8 +493,178 @@ fn typed_vector_gain(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("f32_typed_entry", size), |b| {
             b.iter(|| scale(std::hint::black_box(&mut typed)));
         });
+        bench_typed_routes(&mut group, size);
+        bench_typed_layout_pair(&mut group, size);
     }
     group.finish();
+}
+
+fn bench_typed_routes(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    size: usize,
+) {
+    let raw_f32 = dyadic_f32(size);
+    let src_f32: Vec<_> = raw_f32
+        .iter()
+        .map(|&v| Sample::<f32>::new(v).expect("dyadic"))
+        .collect();
+    let mut expected_add = raw_f32.clone();
+    kithara_dsp::scale_add(&raw_f32, 0.5, &mut expected_add);
+    group.bench_function(BenchmarkId::new("f32_float_scale_add", size), |b| {
+        b.iter_batched_ref(
+            || raw_f32.clone(),
+            |acc| {
+                kithara_dsp::scale_add(
+                    std::hint::black_box(&raw_f32),
+                    0.5,
+                    std::hint::black_box(acc),
+                );
+            },
+            BatchSize::SmallInput,
+        );
+    });
+    for route in [Route::Scalar, Route::Simd, Route::Default] {
+        let mut probe = src_f32.clone();
+        let result = pcm_routes::scale_add(&src_f32, 0.5, &mut probe, Store::Checked, route);
+        if matches!(result, Err(PcmError::SimdUnavailable)) {
+            assert_eq!(route, Route::Simd);
+            continue;
+        }
+        let (_, meta) = result.expect("scale_add route");
+        assert_eq!(meta.working, Working::F32);
+        for (actual, reference) in probe.iter().zip(&expected_add) {
+            assert_eq!(actual.get().to_bits(), reference.to_bits());
+        }
+        let label = format!("f32_typed_scale_add_{route:?}_{}", meta.target);
+        group.bench_function(BenchmarkId::new(label, size), |b| {
+            b.iter_batched_ref(
+                || src_f32.clone(),
+                |acc| {
+                    pcm_routes::scale_add(
+                        std::hint::black_box(&src_f32),
+                        0.5,
+                        std::hint::black_box(acc),
+                        Store::Checked,
+                        route,
+                    )
+                    .expect("scale_add");
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    let half = BinaryGain::try_new(1, 1).expect("half");
+    let raw_i16 = even_i16(size);
+    let src_i16: Vec<_> = raw_i16
+        .iter()
+        .map(|&v| Sample::<i16>::new(v).expect("even i16"))
+        .collect();
+    let src_u16: Vec<_> = raw_i16
+        .iter()
+        .map(|&v| Sample::<u16>::new(32_768_u16.wrapping_add_signed(v)).expect("even u16"))
+        .collect();
+    let src_f64: Vec<_> = raw_f32
+        .iter()
+        .map(|&v| Sample::<f64>::new(f64::from(v)).expect("dyadic f64"))
+        .collect();
+    for route in [Route::Scalar, Route::Simd, Route::Default] {
+        bench_typed_scale_route(group, "i16", size, &src_i16, half, Working::I128, route);
+        bench_typed_scale_route(group, "u16", size, &src_u16, half, Working::I128, route);
+        bench_typed_scale_route(group, "f64", size, &src_f64, 0.5, Working::F64, route);
+    }
+}
+
+fn bench_typed_scale_route<T: pcm::Kernel>(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    name: &str,
+    size: usize,
+    input: &[Sample<T>],
+    gain: T::Gain,
+    working: Working,
+    route: Route,
+) {
+    let mut probe = input.to_vec();
+    let result = pcm_routes::scale_in_place(&mut probe, gain, Store::Checked, route);
+    if matches!(result, Err(PcmError::SimdUnavailable)) {
+        assert_eq!(route, Route::Simd);
+        return;
+    }
+    let (count, meta) = result.expect("available route");
+    assert_eq!((count, meta.working), (size, working));
+    let label = format!("{name}_typed_gain_{route:?}_{}", meta.target);
+    group.bench_function(BenchmarkId::new(label, size), |b| {
+        b.iter_batched_ref(
+            || input.to_vec(),
+            |buf| {
+                pcm_routes::scale_in_place(std::hint::black_box(buf), gain, Store::Checked, route)
+                    .expect("scale");
+            },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+fn bench_typed_layout_pair(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    frames: usize,
+) {
+    let spec = AudioSpec::stereo(NonZeroU32::MIN);
+    let raw = dyadic_f32(frames * 2);
+    let typed: Vec<_> = raw
+        .iter()
+        .map(|&v| Sample::<f32>::new(v).expect("dyadic"))
+        .collect();
+    let raw_view = InterleavedView::new(&raw, spec, FrameCount::new(frames)).expect("raw stereo");
+    let typed_slice = SampleSlice::try_from_samples(&typed).expect("typed samples");
+    let typed_view =
+        Interleaved::new(typed_slice, spec, FrameCount::new(frames)).expect("typed stereo");
+    let mut raw_planes = [vec![0.0_f32; frames], vec![0.0_f32; frames]];
+    let mut typed_planes = [
+        vec![Sample::<f32>::new(0.0).expect("zero"); frames],
+        vec![Sample::<f32>::new(0.0).expect("zero"); frames],
+    ];
+    {
+        let [l, r] = &mut raw_planes;
+        deinterleave_channels_into_at(raw_view, &mut [l.as_mut_slice(), r.as_mut_slice()], 0)
+            .expect("raw split");
+    }
+    {
+        let [l, r] = &mut typed_planes;
+        deinterleave_typed_into_at(typed_view, &mut [l.as_mut_slice(), r.as_mut_slice()], 0)
+            .expect("typed split");
+    }
+    for (raw_ch, typed_ch) in raw_planes.iter().zip(&typed_planes) {
+        assert!(
+            raw_ch
+                .iter()
+                .zip(typed_ch)
+                .all(|(a, b)| a.to_bits() == b.get().to_bits())
+        );
+    }
+    group.bench_function(BenchmarkId::new("f32_float_split", frames), |b| {
+        b.iter(|| {
+            let [l, r] = &mut raw_planes;
+            deinterleave_channels_into_at(
+                std::hint::black_box(raw_view),
+                &mut [l.as_mut_slice(), r.as_mut_slice()],
+                0,
+            )
+            .expect("raw split");
+            std::hint::black_box(&raw_planes);
+        });
+    });
+    group.bench_function(BenchmarkId::new("f32_typed_split", frames), |b| {
+        b.iter(|| {
+            let [l, r] = &mut typed_planes;
+            deinterleave_typed_into_at(
+                std::hint::black_box(typed_view),
+                &mut [l.as_mut_slice(), r.as_mut_slice()],
+                0,
+            )
+            .expect("typed split");
+            std::hint::black_box(&typed_planes);
+        });
+    });
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {
@@ -821,6 +1007,222 @@ fn native_envelope(mut prepared: EnvelopePrepared) -> EnvelopePrepared {
     prepared
 }
 
+#[derive(Clone, Copy)]
+enum TypedGainCase {
+    F32FloatEntry,
+    F32TypedDefault,
+    F32FloatScaleAdd,
+    F32TypedScaleAddDefault,
+    F64TypedDefault,
+    I16TypedDefault,
+    U16TypedDefault,
+    F32FloatSplit,
+    F32TypedSplit,
+}
+
+enum TypedGainPrepared {
+    F32FloatEntry(Vec<f32>),
+    F32TypedDefault(Vec<Sample<f32>>),
+    F32FloatScaleAdd {
+        acc: Vec<f32>,
+        src: Vec<f32>,
+    },
+    F32TypedScaleAddDefault {
+        acc: Vec<Sample<f32>>,
+        src: Vec<Sample<f32>>,
+    },
+    F64TypedDefault(Vec<Sample<f64>>),
+    I16TypedDefault(Vec<Sample<i16>>),
+    U16TypedDefault(Vec<Sample<u16>>),
+    F32FloatSplit {
+        input: Vec<f32>,
+        spec: AudioSpec,
+        frames: usize,
+        planes: [Vec<f32>; 2],
+    },
+    F32TypedSplit {
+        input: Vec<Sample<f32>>,
+        spec: AudioSpec,
+        frames: usize,
+        planes: [Vec<Sample<f32>>; 2],
+    },
+}
+
+fn prepare_typed_gain(size: usize, case: TypedGainCase) -> TypedGainPrepared {
+    let spec = AudioSpec::stereo(NonZeroU32::MIN);
+    match case {
+        TypedGainCase::F32FloatEntry => TypedGainPrepared::F32FloatEntry(dyadic_f32(size)),
+        TypedGainCase::F32TypedDefault => TypedGainPrepared::F32TypedDefault(
+            dyadic_f32(size)
+                .into_iter()
+                .map(|v| Sample::<f32>::new(v).expect("dyadic"))
+                .collect(),
+        ),
+        TypedGainCase::F32FloatScaleAdd => {
+            let src = dyadic_f32(size);
+            TypedGainPrepared::F32FloatScaleAdd {
+                acc: src.clone(),
+                src,
+            }
+        }
+        TypedGainCase::F32TypedScaleAddDefault => {
+            let src: Vec<_> = dyadic_f32(size)
+                .into_iter()
+                .map(|v| Sample::<f32>::new(v).expect("dyadic"))
+                .collect();
+            TypedGainPrepared::F32TypedScaleAddDefault {
+                acc: src.clone(),
+                src,
+            }
+        }
+        TypedGainCase::F64TypedDefault => TypedGainPrepared::F64TypedDefault(
+            dyadic_f32(size)
+                .into_iter()
+                .map(|v| Sample::<f64>::new(f64::from(v)).expect("dyadic f64"))
+                .collect(),
+        ),
+        TypedGainCase::I16TypedDefault => TypedGainPrepared::I16TypedDefault(
+            even_i16(size)
+                .into_iter()
+                .map(|v| Sample::<i16>::new(v).expect("even i16"))
+                .collect(),
+        ),
+        TypedGainCase::U16TypedDefault => TypedGainPrepared::U16TypedDefault(
+            even_i16(size)
+                .into_iter()
+                .map(|v| Sample::<u16>::new(32_768_u16.wrapping_add_signed(v)).expect("even u16"))
+                .collect(),
+        ),
+        TypedGainCase::F32FloatSplit => TypedGainPrepared::F32FloatSplit {
+            input: dyadic_f32(size * 2),
+            spec,
+            frames: size,
+            planes: [vec![0.0; size], vec![0.0; size]],
+        },
+        TypedGainCase::F32TypedSplit => TypedGainPrepared::F32TypedSplit {
+            input: dyadic_f32(size * 2)
+                .into_iter()
+                .map(|v| Sample::<f32>::new(v).expect("dyadic"))
+                .collect(),
+            spec,
+            frames: size,
+            planes: [
+                vec![Sample::<f32>::new(0.0).expect("zero"); size],
+                vec![Sample::<f32>::new(0.0).expect("zero"); size],
+            ],
+        },
+    }
+}
+
+#[metabench::benchmark(TYPED_VECTOR_GAIN, "typed_gain", "case", gungraun_setup = prepare_typed_gain)]
+#[bench::f32_float_entry_128(args = (128_usize, TypedGainCase::F32FloatEntry))]
+#[bench::f32_typed_default_128(args = (128_usize, TypedGainCase::F32TypedDefault))]
+#[bench::f32_float_scale_add_128(args = (128_usize, TypedGainCase::F32FloatScaleAdd))]
+#[bench::f32_typed_scale_add_default_128(args = (128_usize, TypedGainCase::F32TypedScaleAddDefault))]
+#[bench::f64_typed_default_128(args = (128_usize, TypedGainCase::F64TypedDefault))]
+#[bench::i16_typed_default_128(args = (128_usize, TypedGainCase::I16TypedDefault))]
+#[bench::u16_typed_default_128(args = (128_usize, TypedGainCase::U16TypedDefault))]
+#[bench::f32_float_split_128(args = (128_usize, TypedGainCase::F32FloatSplit))]
+#[bench::f32_typed_split_128(args = (128_usize, TypedGainCase::F32TypedSplit))]
+#[bench::f32_float_entry_513(args = (513_usize, TypedGainCase::F32FloatEntry))]
+#[bench::f32_typed_default_513(args = (513_usize, TypedGainCase::F32TypedDefault))]
+#[bench::f32_float_scale_add_513(args = (513_usize, TypedGainCase::F32FloatScaleAdd))]
+#[bench::f32_typed_scale_add_default_513(args = (513_usize, TypedGainCase::F32TypedScaleAddDefault))]
+#[bench::f64_typed_default_513(args = (513_usize, TypedGainCase::F64TypedDefault))]
+#[bench::i16_typed_default_513(args = (513_usize, TypedGainCase::I16TypedDefault))]
+#[bench::u16_typed_default_513(args = (513_usize, TypedGainCase::U16TypedDefault))]
+#[bench::f32_float_split_513(args = (513_usize, TypedGainCase::F32FloatSplit))]
+#[bench::f32_typed_split_513(args = (513_usize, TypedGainCase::F32TypedSplit))]
+fn native_typed_gain(mut prepared: TypedGainPrepared) -> TypedGainPrepared {
+    let half = BinaryGain::try_new(1, 1).expect("half");
+    match &mut prepared {
+        TypedGainPrepared::F32FloatEntry(samples) => {
+            std::hint::black_box(kithara_dsp::scale_in_place(
+                std::hint::black_box(samples),
+                -1.0,
+            ));
+        }
+        TypedGainPrepared::F32TypedDefault(samples) => {
+            std::hint::black_box(
+                pcm::scale_in_place(std::hint::black_box(samples), -1.0, Store::Checked)
+                    .expect("scale"),
+            );
+        }
+        TypedGainPrepared::F32FloatScaleAdd { acc, src } => {
+            std::hint::black_box(kithara_dsp::scale_add(
+                std::hint::black_box(src),
+                0.5,
+                std::hint::black_box(acc),
+            ));
+        }
+        TypedGainPrepared::F32TypedScaleAddDefault { acc, src } => {
+            std::hint::black_box(
+                pcm::scale_add(
+                    std::hint::black_box(src),
+                    0.5,
+                    std::hint::black_box(acc),
+                    Store::Checked,
+                )
+                .expect("scale_add"),
+            );
+        }
+        TypedGainPrepared::F64TypedDefault(samples) => {
+            std::hint::black_box(
+                pcm::scale_in_place(std::hint::black_box(samples), 0.5, Store::Checked)
+                    .expect("scale"),
+            );
+        }
+        TypedGainPrepared::I16TypedDefault(samples) => {
+            std::hint::black_box(
+                pcm::scale_in_place(std::hint::black_box(samples), half, Store::Checked)
+                    .expect("scale"),
+            );
+        }
+        TypedGainPrepared::U16TypedDefault(samples) => {
+            std::hint::black_box(
+                pcm::scale_in_place(std::hint::black_box(samples), half, Store::Checked)
+                    .expect("scale"),
+            );
+        }
+        TypedGainPrepared::F32FloatSplit {
+            input,
+            spec,
+            frames,
+            planes,
+        } => {
+            let view =
+                InterleavedView::new(input, *spec, FrameCount::new(*frames)).expect("raw stereo");
+            let [l, r] = planes;
+            deinterleave_channels_into_at(
+                std::hint::black_box(view),
+                &mut [l.as_mut_slice(), r.as_mut_slice()],
+                0,
+            )
+            .expect("raw split");
+            std::hint::black_box(planes);
+        }
+        TypedGainPrepared::F32TypedSplit {
+            input,
+            spec,
+            frames,
+            planes,
+        } => {
+            let slice = SampleSlice::try_from_samples(input).expect("typed samples");
+            let view =
+                Interleaved::new(slice, *spec, FrameCount::new(*frames)).expect("typed stereo");
+            let [l, r] = planes;
+            deinterleave_typed_into_at(
+                std::hint::black_box(view),
+                &mut [l.as_mut_slice(), r.as_mut_slice()],
+                0,
+            )
+            .expect("typed split");
+            std::hint::black_box(planes);
+        }
+    }
+    prepared
+}
+
 metabench::main!(
     criterion = criterion_benchmarks,
     benchmarks = [
@@ -840,6 +1242,7 @@ metabench::main!(
         DETECTOR_QUIET,
         DETECTOR_OVERLOADED,
         ENVELOPE_PROCESS,
+        TYPED_VECTOR_GAIN,
     ],
     allocator = std::alloc::System,
 );
