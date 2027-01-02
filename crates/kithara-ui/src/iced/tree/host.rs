@@ -32,7 +32,7 @@ use crate::{
         controls::{blur_artwork, scroll_layout::clipped, snapped, sync_tree_scroll},
         immediate::{Pressed, blur_custom, blur_window, project_capture},
         picker::{hosted_picker_overlay, sync_picker},
-        skin::IcedSkin,
+        skin as iced_skin,
         table::sync_table_scroll,
         text_input::{blur_field, sync_text_input},
         tree::{engine as engine_event, measure},
@@ -149,7 +149,7 @@ pub(super) fn hosted<'a>(
     skin: &Skin,
 ) -> Element<'a, Published> {
     let focus = Border {
-        color: skin.color(ColorRole::AccentStrong),
+        color: iced_skin::color(skin, ColorRole::AccentStrong),
         width: consts::FOCUS_WIDTH,
         ..Border::default()
     };

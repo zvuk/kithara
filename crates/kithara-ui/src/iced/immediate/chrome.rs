@@ -19,7 +19,7 @@ use crate::{
     iced::{
         controls::{ChromeLeaf, chrome_leaf, header_chevron},
         immediate::cache::Cache,
-        skin::IcedSkin,
+        skin as iced_skin,
         tree::Widget,
     },
     layout::{FrameCorners, FrameSides},
@@ -76,7 +76,7 @@ where
         ChromeStyle::Frame => framed(
             chrome.content.into(),
             chrome.skin,
-            chrome.skin.color(chrome.skin.chrome.panel_background),
+            iced_skin::color(chrome.skin, chrome.skin.chrome.panel_background),
             Length::Fill,
             chrome.frame,
             chrome.corners,
@@ -88,7 +88,7 @@ where
 
 pub(crate) fn drop_outline(skin: &Skin) -> Border {
     Border::default()
-        .color(skin.color(skin.chrome.drop_zone_color))
+        .color(iced_skin::color(skin, skin.chrome.drop_zone_color))
         .width(skin.chrome.frame.border_width)
 }
 
@@ -111,7 +111,7 @@ where
         return framed(
             header,
             skin,
-            skin.color(metrics.panel_background),
+            iced_skin::color(skin, metrics.panel_background),
             Length::Fixed(metrics.header_height),
             chrome.frame,
             chrome.corners,
@@ -119,9 +119,9 @@ where
         );
     }
 
-    let panel_background = skin.color(metrics.panel_background);
-    let footer_background = skin.color(metrics.footer_background);
-    let footer_border = skin.border(metrics.footer_frame);
+    let panel_background = iced_skin::color(skin, metrics.panel_background);
+    let footer_background = iced_skin::color(skin, metrics.footer_background);
+    let footer_border = iced_skin::border(skin, metrics.footer_frame);
     let content = container(chrome.content)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -146,7 +146,7 @@ where
     framed(
         shell.into(),
         skin,
-        skin.color(metrics.panel_background),
+        iced_skin::color(skin, metrics.panel_background),
         Length::Fill,
         chrome.frame,
         chrome.corners,
@@ -178,8 +178,8 @@ fn header<'a>(
             .into_iter()
             .map(|label| chrome_leaf(ChromeLeaf::Chip(label), skin)),
     );
-    let chevron_background = skin.color(metrics.header_background);
-    let chevron_border = skin.border(metrics.chevron_frame);
+    let chevron_background = iced_skin::color(skin, metrics.header_background);
+    let chevron_border = iced_skin::border(skin, metrics.chevron_frame);
     children.push(
         container(Space::new())
             .width(Length::Fixed(metrics.chevron_size))
@@ -198,8 +198,8 @@ fn header<'a>(
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let background = skin.color(metrics.header_background);
-    let border = skin.border(metrics.header_frame);
+    let background = iced_skin::color(skin, metrics.header_background);
+    let border = iced_skin::border(skin, metrics.header_frame);
     container(content)
         .width(Length::Fill)
         .height(Length::Fixed(metrics.header_height))
@@ -238,7 +238,7 @@ where
         sides,
         round,
         radius: skin.chrome.frame.radius,
-        frame_color: skin.color(skin.chrome.frame.border),
+        frame_color: iced_skin::color(skin, skin.chrome.frame.border),
         frame_width: skin.chrome.frame.border_width,
         corners: corners.then(|| CornerTicks::from(skin)),
     })
@@ -318,7 +318,7 @@ struct CornerTicks {
 impl From<&Skin> for CornerTicks {
     fn from(skin: &Skin) -> Self {
         Self {
-            color: skin.color(skin.chrome.corner_color),
+            color: iced_skin::color(skin, skin.chrome.corner_color),
             size: skin.chrome.corner_size,
             width: skin.chrome.corner_width,
             offset: skin.chrome.corner_offset,

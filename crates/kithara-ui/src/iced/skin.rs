@@ -5,23 +5,16 @@ use crate::{
     skin::{ColorRole, FrameSkin},
 };
 
-/// Iced-typed view over a neutral [`Skin`].
-pub(crate) trait IcedSkin {
-    fn border(&self, frame: FrameSkin) -> Border;
-
-    fn color(&self, role: ColorRole) -> Color;
+/// Convert a neutral frame token to an iced border with `skin`.
+pub(crate) fn border(skin: &Skin, frame: FrameSkin) -> Border {
+    Border {
+        color: color(skin, frame.border),
+        width: frame.border_width,
+        radius: frame.radius.into(),
+    }
 }
 
-impl IcedSkin for Skin {
-    fn border(&self, frame: FrameSkin) -> Border {
-        Border {
-            color: self.color(frame.border),
-            width: frame.border_width,
-            radius: frame.radius.into(),
-        }
-    }
-
-    fn color(&self, role: ColorRole) -> Color {
-        self.rgba(role).into()
-    }
+/// Convert a neutral color role to an iced color with `skin`.
+pub(crate) fn color(skin: &Skin, role: ColorRole) -> Color {
+    skin.rgba(role).into()
 }

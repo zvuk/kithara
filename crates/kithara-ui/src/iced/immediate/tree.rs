@@ -5,7 +5,7 @@ use iced::{
 
 use crate::{
     atoms::tree::Tree as TreeFace,
-    iced::{controls::tree_rows, skin::IcedSkin, text_input::search_input, tree::Widget},
+    iced::{controls::tree_rows, skin as iced_skin, text_input::search_input, tree::Widget},
     render::{InputOwner, Published, ReadValue, Skin},
 };
 
@@ -37,7 +37,7 @@ impl<'a, 'skin: 'a> Widget<'a> for Tree<'_, '_, '_, '_, 'skin> {
             .width(Length::Fill)
             .height(Length::Fill)
             .style({
-                let background = self.skin.color(self.skin.tree.panel_background);
+                let background = iced_skin::color(self.skin, self.skin.tree.panel_background);
                 move |_| ContainerStyle::default().background(Background::Color(background))
             });
 

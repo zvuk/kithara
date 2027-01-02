@@ -297,7 +297,7 @@ mod tests {
         builtin,
         draw::DrawCmd,
         iced::{
-            controls::painted::picture_tests, fonts, skin::IcedSkin, testing::headless_renderer,
+            controls::painted::picture_tests, fonts, skin as iced_skin, testing::headless_renderer,
         },
         render::ControlAction,
         shaping::FontId,
@@ -418,7 +418,7 @@ mod tests {
             shaped("FX")
                 .font(fonts::mono(FontWeight::Normal))
                 .size(metrics.chip_text.size)
-                .color(skin.color(metrics.chip_text.color)),
+                .color(iced_skin::color(skin, metrics.chip_text.color)),
         )
         .padding([0.0, metrics.chip_pad])
         .height(Length::Fill)
@@ -428,7 +428,7 @@ mod tests {
             shaped("DECK")
                 .font(fonts::display(FontWeight::Medium))
                 .size(metrics.title_text.size)
-                .color(skin.color(metrics.title_text.color)),
+                .color(iced_skin::color(skin, metrics.title_text.color)),
         )
         .padding([0.0, metrics.chip_pad])
         .height(Length::Fill)
